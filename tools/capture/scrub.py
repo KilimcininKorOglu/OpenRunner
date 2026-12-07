@@ -157,6 +157,11 @@ UUID = re.compile(rf"^{UUID_TEXT}$")
 UUID_ANYWHERE = re.compile(UUID_TEXT)
 VARIANT_KEYS = ("errorKind", "jobDisplayName", "messageType")
 JWT = re.compile(r"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*$")
+# "<" and ">" are outside the base64url alphabet, so a scrubbed token is never a valid JWT
+# and secret scanners do not report it.
+SIGNATURE_REMOVED = "<signature-removed>"
+# Secret scanners report any long value after these key names, so a JWT under them is summarized.
+CREDENTIAL_KEYS = frozenset({"token", "secret", "password", "passwd", "api_key", "api-key", "apikey"})
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$", re.I)
 
 
@@ -270,7 +275,7 @@ class Scrubber:
         if nested is not None:
             return json.dumps(self.value(key, nested), separators=(",", ":"))
         if JWT.match(value):
-            return self.jwt(value)
+            return jwt_summary(value) if key.lower() in CREDENTIAL_KEYS else self.jwt(value)
         if key in KEEP_STRING_KEYS:
             return value
         if UUID.match(value):
@@ -280,13 +285,22 @@ class Scrubber:
         return self.faker.text(value)
 
     def jwt(self, token: str) -> str:
-        head, _, rest = token.partition(".")
-        claims = rest.partition(".")[0]
-        header = _b64json(head) or {}
-        kept_header = {k: v for k, v in header.items() if k in ("alg", "typ")}
-        claim_data = _b64json(claims) or {}
+        kept_header, claim_data = _jwt_parts(token)
         fake_claims = {k: (v if k in ("exp", "nbf") else self.value(k, v)) for k, v in claim_data.items()}
-        return f"{_b64(kept_header)}.{_b64(fake_claims)}.signature-removed"
+        return f"{_b64(kept_header)}.{_b64(fake_claims)}.{SIGNATURE_REMOVED}"
+
+
+def jwt_summary(token: str) -> str:
+    """Describe a JWT by its algorithm and claim names, with spaces so no secret scanner reads it as a value."""
+    kept_header, claim_data = _jwt_parts(token)
+    return f"<jwt alg={kept_header.get('alg', '')} claims={','.join(sorted(claim_data))}>"
+
+
+def _jwt_parts(token: str) -> tuple[dict[str, object], dict[str, object]]:
+    head, _, rest = token.partition(".")
+    header = _b64json(head) or {}
+    kept_header = {k: v for k, v in header.items() if k in ("alg", "typ")}
+    return kept_header, _b64json(rest.partition(".")[0]) or {}
 
 
 def _json_container(value: str) -> object | None:

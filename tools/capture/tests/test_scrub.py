@@ -10,6 +10,7 @@ import base64
 import contextlib
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +21,13 @@ from rawio import Exchange, write_jsonl
 from scrub import Faker, Scrubber, fixture_name, scrub_exchange
 
 SALT = b"test-salt-0123456789abcdef"
+# JWT shape that secret scanners report (header, claims, signature of base64url text).
+# A scrubbed token must not match it, or the fixture cannot be committed.
+SECRET_SCANNER_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
+# Credential assignment that secret scanners report: a long value after a credential key name.
+SECRET_SCANNER_ASSIGNMENT = re.compile(
+    r"""\b(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["']([^"'\s]{16,})["']""", re.I
+)
 
 
 def b64(data: dict) -> str:
@@ -128,7 +136,14 @@ class ScrubberTest(unittest.TestCase):
         self.assertEqual(sorted(decode(claims)), ["exp", "sub"])
         self.assertNotEqual(decode(claims)["sub"], "client-123")
         self.assertEqual(decode(claims)["exp"], 1)
-        self.assertEqual(signature, "signature-removed")
+        self.assertEqual(signature, "<signature-removed>")
+        self.assertIsNone(SECRET_SCANNER_JWT.search(result))
+
+    def test_jwt_under_a_credential_key_becomes_a_summary(self) -> None:
+        token = f"{b64({'alg': 'RS256', 'typ': 'JWT'})}.{b64({'sid': 'session-1', 'exp': 1, 'aud': 'x'})}.c2ln"
+        result = as_str(as_dict(self.scrubber.value("", {"token": token}))["token"])
+        self.assertEqual(result, "<jwt alg=RS256 claims=aud,exp,sid>")
+        self.assertIsNone(SECRET_SCANNER_ASSIGNMENT.search(json.dumps({"token": result})))
 
     def test_form_body_keeps_grant_type_and_replaces_client_id(self) -> None:
         body = "grant_type=client_credentials&client_id=abc123secret"
@@ -168,7 +183,7 @@ class ScrubberTest(unittest.TestCase):
         head, claims, signature = as_str(result["client_assertion"]).split(".")
         self.assertEqual(decode(head), {"alg": "PS256", "typ": "JWT"})
         self.assertEqual(sorted(decode(claims)), ["exp", "iss"])
-        self.assertEqual(signature, "signature-removed")
+        self.assertEqual(signature, "<signature-removed>")
 
     def test_non_json_value_type_is_refused(self) -> None:
         with self.assertRaises(TypeError):
