@@ -1,0 +1,6 @@
+{
+  "include": ["tools/capture"],
+  "extraPaths": ["tools/capture"],
+  "venvPath": "tools/capture",
+  "venv": ".venv"
+}

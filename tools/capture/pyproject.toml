@@ -1,0 +1,22 @@
+[project]
+name = "openrunner-capture-tools"
+version = "0.1.0"
+description = "Turn captured GitHub Actions runner traffic into scrubbed protocol fixtures"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["mitmproxy", "ruff"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C90"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10

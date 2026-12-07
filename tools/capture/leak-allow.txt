@@ -1,0 +1,85 @@
+# Reviewed public values that leakcheck.py may find in fixtures.
+# One exact value per line. Every line was checked by hand: none of these is a
+# secret, an account name, an id or other user data.
+
+# Protocol words and public GitHub Actions names.
+action
+cancel
+capture
+checkout
+comments
+commits
+container
+labels
+notice
+operations
+pipelines
+private
+Provisioned
+pull_request
+runner
+runtime
+secrets
+statuses
+summary
+system
+visibility
+warning
+Actions
+GitHub Actions
+LocationService2
+Microsoft.TeamFoundation.Location
+actions/checkout
+
+# Common words and a GitHub API URL template fragment that the tool tests use.
+acquire
+GitHub
+messages
+number}
+public
+records
+
+# Package index and platform words in uv.lock, and the runner label of the capture workflows.
+darwin
+packages
+tar.gz
+openrunner-capture
+
+# Commit of the public actions/checkout release pinned in the capture workflows.
+3d3c42e5aac5ba805825da76410c181273ba90b1
+
+# Public client and storage versions.
+2.338.2
+2025-11-05
+
+# Synthetic job names and step text from the capture test workflows.
+consumer
+from-producer
+produce
+producer
+pull-request
+cancel cleanup step
+Check out with a JavaScript action
+Expression in run
+Failing step that is allowed
+hello from the basic job
+inside the group
+Inside the job container
+List the checkout
+Long sleep to be cancelled
+Multi-line secret
+Plain run step
+Produce a job output
+Pull request context
+Read file commands
+Read the needs context
+Runs only when cancelled
+Runtime mask
+Secret in job env
+Secret in step env
+Secret inline in run
+Skipped step
+Step env and working directory
+waiting to be cancelled
+Workflow commands
+Write file commands
