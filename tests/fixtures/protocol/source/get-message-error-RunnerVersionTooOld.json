@@ -1,0 +1,24 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:122-126",
+      "src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs"
+    ]
+  },
+  "notes": "The broker rejects the runnerVersion query value as too old. The official runner turns this into an access-denied error with ErrorCode 1. The source does not name the status code.",
+  "request": {
+    "method": "GET",
+    "url": "https://broker.actions.githubusercontent.com/message?sessionId=00000000-0000-4000-8000-000000000002&status=Online&runnerVersion=example-version&os=Linux&architecture=X64&disableUpdate=false",
+    "headers": {"Authorization": "Bearer <redacted>"},
+    "body": null
+  },
+  "response": {
+    "status": null,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"source": "example-source", "errorKind": "RunnerVersionTooOld", "statusCode": 0, "errorMessage": "example message"}
+  },
+  "websocket_messages": []
+}

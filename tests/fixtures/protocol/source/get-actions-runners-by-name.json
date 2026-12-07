@@ -1,0 +1,25 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Runner.Common/RunnerDotcomServer.cs:45-50",
+      "src/Sdk/DTWebApi/WebApi/ListRunnersResponse.cs:11-31",
+      "src/Runner.Listener/Configuration/ConfigurationManager.cs:266-269"
+    ]
+  },
+  "notes": "Runner-admin path: look up an existing runner with the same name before registration. An empty list means a new runner. The source accepts any success status.",
+  "request": {
+    "method": "GET",
+    "url": "https://api.github.com/repos/example-owner/example-repo/actions/runners?name=example-runner",
+    "headers": {"Authorization": "RemoteAuth <redacted>"},
+    "body": null
+  },
+  "response": {
+    "status": null,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"total_count": 0, "runners": []}
+  },
+  "websocket_messages": []
+}

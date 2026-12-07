@@ -1,0 +1,27 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Runner.Listener/Configuration/ConfigurationManager.cs:738-801",
+      "src/Runner.Listener/Configuration/CredentialManager.cs:70-77"
+    ]
+  },
+  "notes": "Registration token from a personal access token (--pat). The path is repos/{owner}/{repo}, orgs/{org} or enterprises/{enterprise}, followed by actions/runners/registration-token; the remove flow uses remove-token. The PAT is sent as HTTP basic auth with the user name github. The source accepts any success status.",
+  "request": {
+    "method": "POST",
+    "url": "https://api.github.com/repos/example-owner/example-repo/actions/runners/registration-token",
+    "headers": {
+      "Authorization": "basic <redacted>",
+      "Accept": "application/vnd.github.v3+json"
+    },
+    "body": null
+  },
+  "response": {
+    "status": null,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"token": "<redacted>", "expires_at": "2026-01-01T00:00:00Z"}
+  },
+  "websocket_messages": []
+}

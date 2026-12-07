@@ -1,0 +1,24 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:216-283",
+      "src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs"
+    ]
+  },
+  "notes": "Acknowledge of a job request that the broker no longer has. The acknowledge call can also return RunnerNotFound. The source does not name the status code.",
+  "request": {
+    "method": "POST",
+    "url": "https://broker.actions.githubusercontent.com/acknowledge?sessionId=00000000-0000-4000-8000-000000000002&status=Online&runnerVersion=example-version&os=Linux&architecture=X64",
+    "headers": {"Authorization": "Bearer <redacted>", "Content-Type": "application/json"},
+    "body": {"runnerRequestId": "example-request"}
+  },
+  "response": {
+    "status": null,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"source": "example-source", "errorKind": "AcknowledgeJobNotFound", "statusCode": 0, "errorMessage": "example message"}
+  },
+  "websocket_messages": []
+}

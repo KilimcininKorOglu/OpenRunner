@@ -1,0 +1,31 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Runner.Common/RunnerDotcomServer.cs:52-57",
+      "src/Runner.Common/RunnerDotcomServer.cs:179-225",
+      "src/Sdk/DTWebApi/WebApi/RunnerGroup.cs:15-97",
+      "src/Runner.Listener/Configuration/ConfigurationManager.cs:218-221"
+    ]
+  },
+  "notes": "Runner-admin path: list the runner groups of the entity. The entity URL is repos/{owner}/{repo}/actions, orgs/{org}/actions or enterprises/{enterprise}/actions. The source accepts any success status.",
+  "request": {
+    "method": "GET",
+    "url": "https://api.github.com/repos/example-owner/example-repo/actions/runner-groups",
+    "headers": {"Authorization": "RemoteAuth <redacted>"},
+    "body": null
+  },
+  "response": {
+    "status": null,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "total_count": 1,
+      "runner_groups": [
+        {"id": 1, "name": "Default", "default": true, "is_hosted": false}
+      ]
+    }
+  },
+  "websocket_messages": []
+}

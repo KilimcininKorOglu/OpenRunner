@@ -1,0 +1,24 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Runner.Common/RunnerDotcomServer.cs:106-110",
+      "src/Runner.Listener/Configuration/ConfigurationManager.cs:558-563"
+    ]
+  },
+  "notes": "Runner-admin removal with a remove token. The source accepts any success status and does not read a body, so the response status is null here.",
+  "request": {
+    "method": "DELETE",
+    "url": "https://api.github.com/repos/example-owner/example-repo/actions/runners/1",
+    "headers": {"Authorization": "RemoteAuth <redacted>"},
+    "body": null
+  },
+  "response": {
+    "status": null,
+    "headers": {},
+    "body": null
+  },
+  "websocket_messages": []
+}

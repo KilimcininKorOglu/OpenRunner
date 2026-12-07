@@ -1,0 +1,28 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Runner.Listener/MessageListener.cs:264-269",
+      "src/Sdk/DTWebApi/WebApi/BrokerMigrationMessage.cs:16-32"
+    ]
+  },
+  "notes": "Moves the runner to another broker base URL. The member has no explicit JSON name; the runner deserializes property names case-insensitively.",
+  "request": {
+    "method": "GET",
+    "url": "https://broker.actions.githubusercontent.com/message?sessionId=00000000-0000-4000-8000-000000000002&status=Online&runnerVersion=example-version&os=Linux&architecture=X64&disableUpdate=false",
+    "headers": {"Authorization": "Bearer <redacted>"},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "messageId": 1,
+      "messageType": "BrokerMigration",
+      "body": "{\"brokerBaseUrl\":\"https://example.com/\"}"
+    }
+  },
+  "websocket_messages": []
+}

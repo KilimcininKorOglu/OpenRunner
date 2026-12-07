@@ -1,0 +1,24 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Runner.Listener/Runner.cs:783-790",
+      "src/Sdk/DTPipelines/Pipelines/RunnerShutdownMessage.cs:9-35"
+    ]
+  },
+  "notes": "Shutdown request for hosted runners. The class is HostedRunnerShutdownMessage, but the message type string is RunnerShutdown.",
+  "request": {
+    "method": "GET",
+    "url": "https://broker.actions.githubusercontent.com/message?sessionId=00000000-0000-4000-8000-000000000002&status=Online&runnerVersion=example-version&os=Linux&architecture=X64&disableUpdate=false",
+    "headers": {"Authorization": "Bearer <redacted>"},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"messageId": 1, "messageType": "RunnerShutdown", "body": "{\"reason\":\"example reason\"}"}
+  },
+  "websocket_messages": []
+}

@@ -46,6 +46,15 @@ packages
 tar.gz
 openrunner-capture
 
+# Common words, a runner group name, a CLI flag and a workflow expression in the protocol document and source fixtures.
+Default
+jitconfig
+opened
+requests
+success
+actions-results
+cancelled()
+
 # Copyright holder in LICENSE-MIT, and common words of the license texts.
 KilimcininKorOglu
 contents

@@ -1,0 +1,28 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Runner.Listener/Runner.cs:796-800",
+      "src/Sdk/DTWebApi/WebApi/RunnerRefreshConfigMessage.cs:11-52"
+    ]
+  },
+  "notes": "Request to refresh a local configuration file. configType names the file.",
+  "request": {
+    "method": "GET",
+    "url": "https://broker.actions.githubusercontent.com/message?sessionId=00000000-0000-4000-8000-000000000002&status=Online&runnerVersion=example-version&os=Linux&architecture=X64&disableUpdate=false",
+    "headers": {"Authorization": "Bearer <redacted>"},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json"},
+    "body": {
+      "messageId": 1,
+      "messageType": "RunnerRefreshConfig",
+      "body": "{\"runnerQualifiedId\":\"example-runner\",\"configType\":\"example-config\",\"serviceType\":\"example-service\",\"configRefreshURL\":\"https://example.com/config\"}"
+    }
+  },
+  "websocket_messages": []
+}
