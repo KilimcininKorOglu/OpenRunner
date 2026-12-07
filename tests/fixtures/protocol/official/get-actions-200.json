@@ -1,0 +1,23 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://codeload.github.com/actions/example-3f8796a9c905/example-abfed9c91621/example-7256687e6543",
+    "headers": {
+      "Authorization": "Basic <redacted>",
+      "User-Agent": "OrchestrationId/acfe4fcc-d7bc-413f-80b7-5880032f2b3e.action.__default"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/x-gzip"
+    },
+    "body": "<redacted non-json body, 634915 chars>"
+  },
+  "websocket_messages": []
+}

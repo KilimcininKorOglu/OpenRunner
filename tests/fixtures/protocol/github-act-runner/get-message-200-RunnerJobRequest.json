@@ -1,0 +1,28 @@
+{
+  "source": {
+    "client": "github-act-runner",
+    "commit": "c934667526f602e5732e7072fcd53b36cf044e37"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://broker.actions.githubusercontent.com/message?disableUpdate=false&runnerVersion=3.0.0&sessionId=example-0b6b0ea8baf1&status=Online",
+    "headers": {
+      "Accept": "application/json",
+      "Authorization": "bearer <redacted>",
+      "User-Agent": "github-act-runner/v0.11.0"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "messageId": 1000000000000000000,
+      "messageType": "RunnerJobRequest",
+      "body": "{\"runner_request_id\":\"d71f771b-c1e5-4ddb-8a52-16e04a92f975\",\"run_service_url\":\"https://run-actions-2-azure-eastus.actions.githubusercontent.com/454/\",\"billing_owner_id\":\"example-df8445751fb1\",\"should_acknowledge\":true}"
+    }
+  },
+  "websocket_messages": []
+}

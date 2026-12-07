@@ -1,0 +1,27 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://broker.actions.githubusercontent.com/_ws/ping.sock",
+    "headers": {
+      "Connection": "Upgrade",
+      "Upgrade": "websocket",
+      "Sec-WebSocket-Version": "13",
+      "User-Agent": "OrchestrationId/dfb3bb70-1eec-48d7-8383-703a7f5bdd9b.basic.__default",
+      "Authorization": "Bearer <redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 101,
+    "headers": {
+      "connection": "Upgrade",
+      "upgrade": "websocket"
+    },
+    "body": null
+  },
+  "websocket_messages": []
+}

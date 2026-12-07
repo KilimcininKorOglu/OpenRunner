@@ -1,0 +1,26 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-bb3ad42266d7/example-94e7338de592",
+    "headers": {
+      "connection": "close",
+      "accept": "application/vnd.github.v3+json",
+      "user-agent": "actions_orchestration_id/0911511f-58b9-438d-8ba5-f841c8f1b8e7.action.__default",
+      "authorization": "bearer <redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 302,
+    "headers": {
+      "Content-Type": "text/html;charset=utf-8",
+      "connection": "close"
+    },
+    "body": null
+  },
+  "websocket_messages": []
+}

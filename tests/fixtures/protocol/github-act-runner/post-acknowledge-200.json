@@ -1,0 +1,24 @@
+{
+  "source": {
+    "client": "github-act-runner",
+    "commit": "c934667526f602e5732e7072fcd53b36cf044e37"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://broker.actions.githubusercontent.com/acknowledge?disableUpdate=false&runnerVersion=3.0.0&sessionId=example-0b6b0ea8baf1&status=Online",
+    "headers": {
+      "Authorization": "bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8",
+      "User-Agent": "github-act-runner/v0.11.0"
+    },
+    "body": {
+      "runnerRequestId": "d71f771b-c1e5-4ddb-8a52-16e04a92f975"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {},
+    "body": null
+  },
+  "websocket_messages": []
+}

@@ -1,0 +1,47 @@
+{
+  "source": {
+    "client": "github-act-runner",
+    "commit": "c934667526f602e5732e7072fcd53b36cf044e37"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://launch.actions.githubusercontent.com/actions/build/cc463eee-9b83-4d9d-87c3-189c232534fa/jobs/e5c0e96a-1b80-4cb1-8ef0-ab4dfc473f0c/runnerresolve/actions",
+    "headers": {
+      "Accept": "application/json",
+      "Authorization": "bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8",
+      "User-Agent": "github-act-runner/v0.11.0"
+    },
+    "body": {
+      "actions": [
+        {
+          "action": "example-c99eab948b33",
+          "version": "example-7256687e6543"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "actions": {
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1": {
+          "repository_id": 261081915,
+          "name": "example-c99eab948b33",
+          "resolved_name": "example-c99eab948b33",
+          "version": "example-7256687e6543",
+          "resolved_sha": "example-7256687e6543",
+          "tar_url": "https://codeload.github.com/actions/example-3f8796a9c905/example-abfed9c91621/example-7256687e6543",
+          "zip_url": "https://codeload.github.com/actions/example-3f8796a9c905/example-b4846b8d84a3/example-7256687e6543",
+          "authentication": null,
+          "package_details": null
+        }
+      },
+      "errors": {}
+    }
+  },
+  "websocket_messages": []
+}

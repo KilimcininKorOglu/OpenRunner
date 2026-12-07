@@ -1,0 +1,52 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/_apis/distributedtask/pools?poolType=Automation",
+    "headers": {
+      "Accept": "application/json; api-version=5.1-preview.1",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Authorization": "Bearer <redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "count": 2,
+      "value": [
+        {
+          "createdOn": "example-165f96b05ed5",
+          "autoSize": true,
+          "targetSize": null,
+          "agentCloudId": null,
+          "id": 4,
+          "scope": "8662c4ac-5c04-4f81-82fb-101bcbcef726",
+          "name": "example-7281fd9bd278",
+          "isHosted": false,
+          "isInternal": true,
+          "size": 2
+        },
+        {
+          "createdOn": "example-8863a199265e",
+          "autoSize": true,
+          "targetSize": 4,
+          "agentCloudId": 4,
+          "id": 3,
+          "scope": "8662c4ac-5c04-4f81-82fb-101bcbcef726",
+          "name": "example-18f13f476c7c",
+          "isHosted": true,
+          "isInternal": false,
+          "size": 4
+        }
+      ]
+    }
+  },
+  "websocket_messages": []
+}

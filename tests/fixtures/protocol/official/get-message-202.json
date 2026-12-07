@@ -1,0 +1,22 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://broker.actions.githubusercontent.com/message?sessionId=example-dbd223510821&status=Online&runnerVersion=2.338.2&os=Linux&architecture=ARM64&disableUpdate=false",
+    "headers": {
+      "Accept": "application/json",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Authorization": "Bearer <redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 202,
+    "headers": {},
+    "body": null
+  },
+  "websocket_messages": []
+}

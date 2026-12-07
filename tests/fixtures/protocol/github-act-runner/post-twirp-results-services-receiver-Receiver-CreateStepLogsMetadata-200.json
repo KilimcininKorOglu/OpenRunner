@@ -1,0 +1,30 @@
+{
+  "source": {
+    "client": "github-act-runner",
+    "commit": "c934667526f602e5732e7072fcd53b36cf044e37"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://results-receiver.actions.githubusercontent.com/twirp/results.services.receiver.Receiver/CreateStepLogsMetadata",
+    "headers": {
+      "Authorization": "bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8",
+      "User-Agent": "github-act-runner/v0.11.0"
+    },
+    "body": {
+      "workflow_run_backend_id": "ac1f18ba-eb1e-47fc-8d7e-91c8ff0c575b",
+      "workflow_job_run_backend_id": "d71f771b-c1e5-4ddb-8a52-16e04a92f975",
+      "step_backend_id": "4f62835e-ec74-4cce-87f2-4e991ea25311",
+      "uploaded_at": "example-caa41d80f64b",
+      "line_count": 8
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": null
+  },
+  "websocket_messages": []
+}

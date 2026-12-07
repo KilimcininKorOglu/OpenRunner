@@ -1,0 +1,177 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://results-receiver.actions.githubusercontent.com/_ws/ingest.sock",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Connection": "Upgrade",
+      "Upgrade": "websocket",
+      "Sec-WebSocket-Version": "13"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 101,
+    "headers": {
+      "connection": "Upgrade",
+      "upgrade": "websocket"
+    },
+    "body": null
+  },
+  "websocket_messages": [
+    {
+      "value": [
+        "example-baa41c9ef791",
+        "example-935a6057e058",
+        "example-7ccd91a39af5",
+        "example-9c38ed557e19",
+        "example-fb8cc38f5123",
+        "example-7a163664fcd0",
+        "example-8d1eaeec2f95",
+        "example-4426017f0176",
+        "example-d1c90de34587",
+        "example-d61ca95df6a3",
+        "example-83fa7d07716f",
+        "example-da97a6f86ff7",
+        "example-557a9fa434fb",
+        "example-5462650a899c",
+        "example-3c8c88491b9e",
+        "example-1cd814ffd060"
+      ],
+      "stepId": "2ceb786a-5759-4c71-8e79-88e236f6d145",
+      "startLine": 4,
+      "count": 16
+    },
+    {
+      "value": [
+        "example-fe2827a927b9",
+        "example-0624c7ce902f",
+        "example-d17bea4ba6b5",
+        "example-722ef02557d6",
+        "example-90f936498ca0",
+        "example-d1c90de34587",
+        "example-26c19d71f39e"
+      ],
+      "stepId": "c90c389a-fd6d-4da4-8f26-26ac697bde75",
+      "startLine": 4,
+      "count": 7
+    },
+    {
+      "value": [
+        "example-55d46835879a",
+        "example-99b59ef00432",
+        "example-d17bea4ba6b5",
+        "example-722ef02557d6",
+        "example-90f936498ca0",
+        "example-d1c90de34587",
+        "example-7f1c67f48468"
+      ],
+      "stepId": "40a6a292-48cd-42d0-84d4-b019c349ac3f",
+      "startLine": 4,
+      "count": 7
+    },
+    {
+      "value": [
+        "example-2fe8aba2f2f4",
+        "example-48d1d90a807a",
+        "example-4d41d03c96ab",
+        "example-d17bea4ba6b5",
+        "example-722ef02557d6",
+        "example-90f936498ca0",
+        "example-0c0799344ea4",
+        "example-d1c90de34587",
+        "example-ba2575cd8974",
+        "example-839fefc1f08e"
+      ],
+      "stepId": "13305945-e8b0-4bd0-8339-e96176843e9c",
+      "startLine": 4,
+      "count": 10
+    },
+    {
+      "value": [
+        "example-08195b1c52b4",
+        "example-d29b55ac63a7",
+        "example-0b2e3d0cb114",
+        "example-5cd0cbc25061",
+        "example-027170f55636",
+        "example-d17bea4ba6b5",
+        "example-722ef02557d6",
+        "example-90f936498ca0",
+        "example-d1c90de34587"
+      ],
+      "stepId": "8bd2d22e-8418-417a-855e-ec3ae007d122",
+      "startLine": 4,
+      "count": 9
+    },
+    {
+      "value": [
+        "example-1cb9a09be566",
+        "example-4a1ec869e2cd",
+        "example-4f4ad1d3f669",
+        "example-1dc9e6e1980d",
+        "example-d17bea4ba6b5",
+        "example-722ef02557d6",
+        "example-90f936498ca0",
+        "example-aa77033707fa",
+        "example-d1c90de34587",
+        "example-e0a329890da1",
+        "example-1e409171a1f3",
+        "example-17ea4f24c9c1"
+      ],
+      "stepId": "24fcd5ea-581b-4521-85aa-3ac7250a42d5",
+      "startLine": 4,
+      "count": 12
+    },
+    {
+      "value": [
+        "example-d3c7a143247d",
+        "example-2e2d257597c9",
+        "example-f052aab63db2",
+        "example-98b431e67535",
+        "example-c433e277e3fb",
+        "example-23e450aae678",
+        "example-d17bea4ba6b5",
+        "example-722ef02557d6",
+        "example-90f936498ca0",
+        "example-aa77033707fa",
+        "example-d1c90de34587",
+        "example-e09a02664571",
+        "example-79cc513de5e7",
+        "example-132f1ce25adb",
+        "example-4c4ff5609162",
+        "example-d1c90de34587"
+      ],
+      "stepId": "6e02d381-c7ee-423e-848d-67733bf4457e",
+      "startLine": 4,
+      "count": 16
+    },
+    {
+      "value": [
+        "example-1bac3fd9f970",
+        "example-38a8aff60e7f",
+        "example-d17bea4ba6b5",
+        "example-722ef02557d6",
+        "example-90f936498ca0",
+        "example-aa77033707fa",
+        "example-d1c90de34587",
+        "example-4f8c4fab1297"
+      ],
+      "stepId": "9a366d6b-2834-475c-8c86-d08249dccec9",
+      "startLine": 4,
+      "count": 8
+    },
+    {
+      "value": [
+        "example-a748a52b65f3"
+      ],
+      "stepId": "d8f38066-bda3-4ca2-831e-d964e793ac6f",
+      "startLine": 4,
+      "count": 1
+    }
+  ]
+}

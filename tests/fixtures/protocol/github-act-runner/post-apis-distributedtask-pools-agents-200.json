@@ -1,0 +1,129 @@
+{
+  "source": {
+    "client": "github-act-runner",
+    "commit": "c934667526f602e5732e7072fcd53b36cf044e37"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/_apis/distributedtask/pools/4/agents?api-version=6.0-preview.2",
+    "headers": {
+      "Accept": "application/json; api-version=6.0-preview.2",
+      "Authorization": "bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8; api-version=6.0-preview.2",
+      "User-Agent": "github-act-runner/v0.11.0"
+    },
+    "body": {
+      "Authorization": {
+        "PublicKey": {
+          "Exponent": "example-e5999b4457c0",
+          "Modulus": "example-fbfefbe06cec"
+        }
+      },
+      "Labels": [
+        {
+          "ID": 2,
+          "Name": "example-b4da404feecc",
+          "Type": "example-9b87c8cc1e5e"
+        },
+        {
+          "ID": 2,
+          "Name": "example-bfc53337ae81",
+          "Type": "example-9b87c8cc1e5e"
+        },
+        {
+          "ID": 2,
+          "Name": "example-fcc332947221",
+          "Type": "example-9b87c8cc1e5e"
+        },
+        {
+          "ID": 2,
+          "Name": "example-70f1306c21cf",
+          "Type": "example-3b31985e9a24"
+        }
+      ],
+      "MaxParallelism": 4,
+      "ID": 2,
+      "Name": "example-1e2f6797afd7",
+      "Version": "example-3c19189ed9fe",
+      "OSDescription": "example-b0b66e209161",
+      "ProvisioningState": "example-6f5815a1b605",
+      "CreatedOn": "example-3c4ec7c1e1c5",
+      "Properties": null
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "properties": {
+        "ServerUrl": {
+          "$type": "System.String",
+          "$value": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/"
+        },
+        "RequireFipsCryptography": {
+          "$type": "System.Boolean",
+          "$value": true
+        },
+        "ServerUrlV2": {
+          "$type": "System.String",
+          "$value": "https://broker.actions.githubusercontent.com/"
+        },
+        "UseV2Flow": {
+          "$type": "System.Boolean",
+          "$value": true
+        }
+      },
+      "labels": [
+        {
+          "type": "system",
+          "id": 4,
+          "name": "example-b4da404feecc"
+        },
+        {
+          "type": "system",
+          "id": 3,
+          "name": "example-bfc53337ae81"
+        },
+        {
+          "type": "system",
+          "id": 1,
+          "name": "example-fcc332947221"
+        },
+        {
+          "type": "user",
+          "id": 1,
+          "name": "example-70f1306c21cf"
+        }
+      ],
+      "maxParallelism": 1,
+      "currentParallelism": 0,
+      "createdOn": "example-16766ffcc154",
+      "authorization": {
+        "authorizationUrl": "https://tokenghub.actions.githubusercontent.com/_apis/oauth2/token/8662c4ac-5c04-4f81-82fb-101bcbcef726",
+        "clientId": "c5c67eff-a8ba-447d-8719-5f024d0596d0",
+        "publicKey": {
+          "exponent": "example-e5999b4457c0",
+          "modulus": "example-fbfefbe06cec"
+        }
+      },
+      "queueName": "example-1d09d691d5dc",
+      "id": 3,
+      "runnerGroupId": 4,
+      "name": "example-1e2f6797afd7",
+      "runnerGroupName": null,
+      "version": "example-3c19189ed9fe",
+      "osDescription": "example-b0b66e209161",
+      "enabled": true,
+      "ephemeral": false,
+      "status": "offline",
+      "isVirtual": false,
+      "isElastic": false,
+      "disableUpdate": false,
+      "owningTenant": null,
+      "provisioningState": "Provisioned"
+    }
+  },
+  "websocket_messages": []
+}

@@ -1,0 +1,27 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/_apis/distributedtask/pools/2/agents?agentName=example-3840f2384c08&includeCapabilities=False",
+    "headers": {
+      "Accept": "application/json; api-version=6.0-preview.2",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Authorization": "Bearer <redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "count": 0,
+      "value": []
+    }
+  },
+  "websocket_messages": []
+}

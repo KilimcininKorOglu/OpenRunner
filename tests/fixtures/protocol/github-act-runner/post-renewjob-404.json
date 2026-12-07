@@ -1,0 +1,32 @@
+{
+  "source": {
+    "client": "github-act-runner",
+    "commit": "c934667526f602e5732e7072fcd53b36cf044e37"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://run-actions-2-azure-eastus.actions.githubusercontent.com/810/renewjob",
+    "headers": {
+      "Accept": "application/json",
+      "Authorization": "bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8",
+      "User-Agent": "github-act-runner/v0.11.0"
+    },
+    "body": {
+      "planId": "008ff7d1-bcfb-420a-8249-9650928457ea",
+      "jobId": "ef9f0ca2-4965-4efe-86f0-fca328d47ce1"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "source": "example-83e014ee2290",
+      "statusCode": 404,
+      "errorMessage": "workflow instance not found"
+    }
+  },
+  "websocket_messages": []
+}

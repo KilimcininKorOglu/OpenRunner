@@ -1,0 +1,28 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://broker.actions.githubusercontent.com/message?sessionId=example-dbd223510821&status=Busy&runnerVersion=2.338.2&os=Linux&architecture=ARM64&disableUpdate=false",
+    "headers": {
+      "Accept": "application/json",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Authorization": "Bearer <redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "messageId": 1000000000000000000,
+      "messageType": "JobCancellation",
+      "body": "{\"jobId\":\"daa65814-b50f-49c4-8761-88e4b459003f\",\"timeout\":\"example-393bce20c395\"}"
+    }
+  },
+  "websocket_messages": []
+}

@@ -1,0 +1,23 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://api.github.com/zen",
+    "headers": {
+      "user-agent": "curl/7.76.1",
+      "accept": "*/*"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "text/plain;charset=utf-8"
+    },
+    "body": "<redacted non-json body, 26 chars>"
+  },
+  "websocket_messages": []
+}

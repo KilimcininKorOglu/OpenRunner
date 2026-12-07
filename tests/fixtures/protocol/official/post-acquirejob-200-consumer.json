@@ -1,0 +1,1117 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://run-actions-3-azure-eastus.actions.githubusercontent.com/934/acquirejob",
+    "headers": {
+      "Accept": "application/json",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "jobMessageId": "2ebb898c-2fe6-4438-88b8-58bb32b36d17",
+      "runnerOS": "example-7b5e6c73d7af",
+      "billingOwnerId": "example-df8445751fb1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "fileTable": [
+        "example-2f0c38ebe365"
+      ],
+      "mask": [
+        {
+          "type": "regex",
+          "value": "example-2663e11e369c"
+        },
+        {
+          "type": "regex",
+          "value": "example-a58e873df96c"
+        },
+        {
+          "type": "regex",
+          "value": "example-affd5877a4c5"
+        },
+        {
+          "type": "regex",
+          "value": "example-196253190993"
+        },
+        {
+          "type": "regex",
+          "value": "example-63db9d538ed6"
+        },
+        {
+          "type": "regex",
+          "value": "example-521a394cb98e"
+        },
+        {
+          "type": "regex",
+          "value": "example-6a0d647aac8f"
+        },
+        {
+          "type": "regex",
+          "value": "example-2c84f6cdc8cd"
+        },
+        {
+          "type": "regex",
+          "value": "example-b02ab2cdf86e"
+        },
+        {
+          "type": "regex",
+          "value": "example-4871f160551e"
+        },
+        {
+          "type": "regex",
+          "value": "example-38834129fe35"
+        },
+        {
+          "type": "regex",
+          "value": "example-0fdc42349754"
+        },
+        {
+          "type": "regex",
+          "value": "example-e6457c6f0157"
+        },
+        {
+          "type": "regex",
+          "value": "example-50ecac33967b"
+        },
+        {
+          "type": "regex",
+          "value": "example-3c0eacf2fb4f"
+        },
+        {
+          "type": "regex",
+          "value": "example-63cdd84bb9fe"
+        },
+        {
+          "type": "regex",
+          "value": "example-074006148d15"
+        },
+        {
+          "type": "regex",
+          "value": "example-b232f56609ca"
+        },
+        {
+          "type": "regex",
+          "value": "example-7cc669e751d5"
+        },
+        {
+          "type": "regex",
+          "value": "example-d68867398494"
+        },
+        {
+          "type": "regex",
+          "value": "example-1bcaf394f059"
+        },
+        {
+          "type": "regex",
+          "value": "example-1f35f5126848"
+        },
+        {
+          "type": "regex",
+          "value": "example-2bd4a93d80b1"
+        },
+        {
+          "type": "regex",
+          "value": "example-b309f2feef51"
+        }
+      ],
+      "steps": [
+        {
+          "type": "action",
+          "reference": {
+            "type": "script"
+          },
+          "id": "75cad837-e440-4ec5-8422-c9faeeb73b33",
+          "contextName": "example-a0e7e105eac3",
+          "name": "example-a0e7e105eac3",
+          "displayNameToken": {
+            "type": 0,
+            "file": 1,
+            "line": 22,
+            "col": 15,
+            "lit": "Read the needs context"
+          },
+          "condition": "example-5c98a8d2cb71",
+          "continueOnError": null,
+          "timeoutInMinutes": null,
+          "inputs": {
+            "type": 2,
+            "map": [
+              {
+                "Key": {
+                  "type": 0,
+                  "lit": "script"
+                },
+                "Value": {
+                  "type": 3,
+                  "file": 1,
+                  "line": 23,
+                  "col": 14,
+                  "expr": "format('echo \"producer said {0} with result {1}\"', needs.producer.outputs.value, needs.producer.result)"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "variables": {
+        "Actions.EnableHttpRedirects": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.AddWarningToNode12Action": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.AddWarningToNode16Action": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.AllowRunnerContainerHooks": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.DeprecateStepOutputCommands": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.DetailUntarFailure": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.EnableCompositeActions": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.EnableJobServerQueueTelemetry": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.EnhancedAnnotations": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.ForceGithubJavascriptActionsToNode16": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.ForceGithubJavascriptActionsToNode20": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.LogTemplateErrorsAsDebugMessages": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.MarkJobAsFailedOnWorkerCrash": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.NewActionMetadata": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.UploadStepSummary": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.UseActionArchiveCache": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "DistributedTask.UseWhich2": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "RunService.FixEmbeddedIssues": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions.runner.requirenode24": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions.runner.usenode24bydefault": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions.runner.warnonnode20": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_add_check_run_id_to_job_context": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_batch_action_resolution": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_cache_mode": {
+          "value": "example-b912c75d82dd"
+        },
+        "actions_container_action_runner_temp": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_display_helpful_actions_download_errors": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_runner_allow_artifacts_file": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_runner_compare_workflow_parser": {
+          "value": "example-2d6d207d2c27"
+        },
+        "actions_runner_deprecate_linux_arm32": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_runner_emit_composite_markers": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_runner_kill_linux_arm32": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_runner_node20_removal_date": {
+          "value": "example-3e68516118b9"
+        },
+        "actions_runner_node24_default_date": {
+          "value": "example-3c965e277784"
+        },
+        "actions_self_repository": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_service_container_command": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_set_orchestration_id_env_for_actions": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_skip_retry_complete_job_upon_known_errors": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "actions_snapshot_preflight_hosted_runner_check": {
+          "value": "example-2d6d207d2c27"
+        },
+        "actions_snapshot_preflight_image_gen_pool_check": {
+          "value": "example-2d6d207d2c27"
+        },
+        "actions_use_bearer_token_for_codeload": {
+          "value": "example-2d6d207d2c27"
+        },
+        "actions_uses_cache_service_v2": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "github_token": {
+          "value": "e30.eyJhdWQiOiJleGFtcGxlLWM5YmMzMzRmNmRmMSIsImN0eCI6ImV4YW1wbGUtNDZiNWYwZWY3YTVhIiwiZXhwIjoxNzk2NjcxMDk2LCJpYXQiOjcxNjg2MTI5MzUsImlzcyI6ImV4YW1wbGUtYzM0N2VkYTBjZWEyIiwianRpIjoiOTMwZWVlY2EtODE3MS00ZTQ2LThjYzEtNWU1OGExMjM4Njg4IiwidmVyIjoxfQ.<signature-removed>",
+          "isSecret": true
+        },
+        "system.from_run_service": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "system.github.job": {
+          "value": "example-0ae833265b23"
+        },
+        "system.github.launch_endpoint": {
+          "value": "https://launch.actions.githubusercontent.com"
+        },
+        "system.github.results_endpoint": {
+          "value": "https://results-receiver.actions.githubusercontent.com/"
+        },
+        "system.github.results_upload_with_sdk": {
+          "value": "example-54e2ce96a8b7"
+        },
+        "system.github.token": {
+          "value": "e30.eyJhdWQiOiJleGFtcGxlLWM5YmMzMzRmNmRmMSIsImN0eCI6ImV4YW1wbGUtNDZiNWYwZWY3YTVhIiwiZXhwIjoxNzk2NjcxMDk2LCJpYXQiOjcxNjg2MTI5MzUsImlzcyI6ImV4YW1wbGUtYzM0N2VkYTBjZWEyIiwianRpIjoiOTMwZWVlY2EtODE3MS00ZTQ2LThjYzEtNWU1OGExMjM4Njg4IiwidmVyIjoxfQ.<signature-removed>",
+          "isSecret": true
+        },
+        "system.github.token.permissions": {
+          "value": "{\"Contents\":\"example-8cd36d1b1516\",\"Metadata\":\"example-8cd36d1b1516\",\"Packages\":\"example-8cd36d1b1516\"}"
+        },
+        "system.orchestrationId": {
+          "value": "e30.e30.<signature-removed>"
+        },
+        "system.phaseDisplayName": {
+          "value": "example-0ae833265b23"
+        },
+        "system.runner.brokerwebsocketprobeurl": {
+          "value": "wss://broker.actions.githubusercontent.com/_ws/ping.sock"
+        },
+        "system.runner.lowdiskspacethreshold": {
+          "value": "example-dbc61c20b5d4"
+        },
+        "system.runnerEnvironment": {
+          "value": "example-b4da404feecc"
+        },
+        "system.runnerGroupName": {
+          "value": "example-7281fd9bd278"
+        }
+      },
+      "messageType": "RunnerJobRequest",
+      "plan": {
+        "planType": "example-6ff0b2891e02",
+        "version": 2,
+        "planId": "cceb8c09-3013-4faf-8d66-2cb99d47d09e",
+        "artifactUri": "example-32f0fff44c35",
+        "artifactLocation": "example-32f0fff44c35"
+      },
+      "timeline": {
+        "id": "cceb8c09-3013-4faf-8d66-2cb99d47d09e",
+        "changeId": 2,
+        "location": null
+      },
+      "jobId": "2ebb898c-2fe6-4438-88b8-58bb32b36d17",
+      "jobDisplayName": "consumer",
+      "jobName": "__default",
+      "requestId": 2,
+      "lockedUntil": "example-379ae5d73037",
+      "environmentVariables": [],
+      "defaults": [],
+      "jobOutputs": null,
+      "jobContainer": null,
+      "jobServiceContainers": null,
+      "resources": {
+        "endpoints": [
+          {
+            "data": {
+              "ServerId": "example-32f0fff44c35",
+              "ServerName": "example-32f0fff44c35",
+              "CacheServerUrl": "https://example.com/example-3e44d43635ee/",
+              "FeedStreamUrl": "wss://results-receiver.actions.githubusercontent.com/_ws/ingest.sock",
+              "ResultsServiceUrl": "https://results-receiver.actions.githubusercontent.com/",
+              "PipelinesServiceUrl": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/",
+              "GenerateIdTokenUrl": "example-32f0fff44c35",
+              "ConnectivityChecks": "[\"https://broker.actions.githubusercontent.com/health\",\"https://token.actions.githubusercontent.com/ready\",\"https://run.actions.githubusercontent.com/health\"]",
+              "ConnectivityAndDNSChecks": "example-32f0fff44c35"
+            },
+            "name": "example-2fc14cce17d2",
+            "url": "https://run-actions-3-azure-eastus.actions.githubusercontent.com/934/",
+            "authorization": {
+              "parameters": {
+                "AccessToken": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJJZGVudGl0eVR5cGVDbGFpbSI6ImV4YW1wbGUtYmFkOGQ1MDEyYmQ0IiwiYWMiOiJbe1wiU2NvcGVcIjpcImV4YW1wbGUtZjhmZDdiOWNhYjBiXCIsXCJQZXJtaXNzaW9uXCI6MX1dIiwiYWNzbCI6ImV4YW1wbGUtYjA3OTgzZTFmZGJmIiwiYXVkIjoiZXhhbXBsZS01OWNhNGI3MzY3NDYiLCJiaWxsaW5nX293bmVyX2lkIjoiZXhhbXBsZS1kZjg0NDU3NTFmYjEiLCJleHAiOjE3OTY2Njg2OTYsImh0dHA6Ly9zY2hlbWFzLm1pY3Jvc29mdC5jb20vd3MvMjAwOC8wNi9pZGVudGl0eS9jbGFpbXMvcHJpbWFyeXNpZCI6ImFlNzY1YTMwLWExNTgtNGNmYi04ZWViLTJlMGQ4YTQ3NjNlMCIsImh0dHA6Ly9zY2hlbWFzLnhtbHNvYXAub3JnL3dzLzIwMDUvMDUvaWRlbnRpdHkvY2xhaW1zL3NpZCI6ImFlNzY1YTMwLWExNTgtNGNmYi04ZWViLTJlMGQ4YTQ3NjNlMCIsImlhdCI6NzE2ODYxMjkzNSwiaXNzIjoiaHR0cHM6Ly90b2tlbi5hY3Rpb25zLmdpdGh1YnVzZXJjb250ZW50LmNvbSIsImpvYl9pZCI6IjJlYmI4OThjLTJmZTYtNDQzOC04OGI4LTU4YmIzMmIzNmQxNyIsImpvYl93b3JrZmxvd19yZWYiOiJleGFtcGxlLTAyNWJiZWZiZDI4OSIsImpvYl93b3JrZmxvd19zaGEiOiJleGFtcGxlLTk0ZTczMzhkZTU5MiIsIm5hbWVpZCI6ImFlNzY1YTMwLWExNTgtNGNmYi04ZWViLTJlMGQ4YTQ3NjNlMCIsIm5iZiI6MTc5NjY2NzE5Niwib3JjaF9pZCI6ImUzMC5lMzAuPHNpZ25hdHVyZS1yZW1vdmVkPiIsIm93bmVyX2lkIjoiZXhhbXBsZS1jMmU3ZjdkNTQyNjkiLCJwbGFuX2lkIjoiY2NlYjhjMDktMzAxMy00ZmFmLThkNjYtMmNiOTlkNDdkMDllIiwicmVwb3NpdG9yeV9pZCI6ImV4YW1wbGUtZDI0MTI2ZGMxZTFhIiwicmVwb3NpdG9yeV9vd25lcl9pZCI6ImV4YW1wbGUtNDY5NzRmYzMwZTAyIiwicmVwb3NpdG9yeV92aXNpYmlsaXR5IjoiZXhhbXBsZS03YjRmZTNhMzQzMDgiLCJydW5faWQiOiJleGFtcGxlLWI3NmU0MDE0MjQ1MCIsInJ1bl9udW1iZXIiOiJleGFtcGxlLTM0MjU0MjA0ZGE2MyIsInJ1bl90eXBlIjoiZXhhbXBsZS1mYzg4N2U4NGI3YzQiLCJydW5uZXJfaWQiOiJleGFtcGxlLTgzODk1YWYwYWUxNiIsInJ1bm5lcl90eXBlIjoiZXhhbXBsZS1iNGRhNDA0ZmVlY2MiLCJzY3AiOiJleGFtcGxlLTgxNWYyODk1MGM3MiIsInNoYSI6ImV4YW1wbGUtOTRlNzMzOGRlNTkyIiwidHJ1c3RfdGllciI6ImV4YW1wbGUtMzQyNTQyMDRkYTYzIn0.<signature-removed>"
+              },
+              "scheme": "OAuth"
+            },
+            "isShared": false,
+            "isReady": true
+          }
+        ]
+      },
+      "contextData": {
+        "github": {
+          "t": 2,
+          "d": [
+            {
+              "k": "ref",
+              "v": "example-f8fd7b9cab0b"
+            },
+            {
+              "k": "sha",
+              "v": "example-94e7338de592"
+            },
+            {
+              "k": "repository",
+              "v": "example-4de3a61bce0b"
+            },
+            {
+              "k": "repository_owner",
+              "v": "example-266ecf1499d1"
+            },
+            {
+              "k": "repository_owner_id",
+              "v": "example-46974fc30e02"
+            },
+            {
+              "k": "repositoryUrl",
+              "v": "example-6b1aa4253418"
+            },
+            {
+              "k": "run_id",
+              "v": "example-b76e40142450"
+            },
+            {
+              "k": "run_number",
+              "v": "example-34254204da63"
+            },
+            {
+              "k": "retention_days",
+              "v": "example-0e5cd0be5819"
+            },
+            {
+              "k": "run_attempt",
+              "v": "example-18c5e990faee"
+            },
+            {
+              "k": "artifact_cache_size_limit",
+              "v": "example-b07983e1fdbf"
+            },
+            {
+              "k": "repository_visibility",
+              "v": "example-7b4fe3a34308"
+            },
+            {
+              "k": "actor_id",
+              "v": "example-46974fc30e02"
+            },
+            {
+              "k": "actor",
+              "v": "example-266ecf1499d1"
+            },
+            {
+              "k": "workflow",
+              "v": "example-f51e7a909d72"
+            },
+            {
+              "k": "head_ref",
+              "v": "example-32f0fff44c35"
+            },
+            {
+              "k": "base_ref",
+              "v": "example-32f0fff44c35"
+            },
+            {
+              "k": "event_name",
+              "v": "example-369210558bdb"
+            },
+            {
+              "k": "server_url",
+              "v": "https://github.com"
+            },
+            {
+              "k": "api_url",
+              "v": "https://api.github.com"
+            },
+            {
+              "k": "graphql_url",
+              "v": "https://api.github.com/example-0087e91a3596"
+            },
+            {
+              "k": "ref_name",
+              "v": "example-162eeac15639"
+            },
+            {
+              "k": "ref_protected",
+              "v": false
+            },
+            {
+              "k": "ref_type",
+              "v": "example-aafce4010d74"
+            },
+            {
+              "k": "secret_source",
+              "v": "example-f6886e4727fd"
+            },
+            {
+              "k": "event",
+              "v": {
+                "t": 2,
+                "d": [
+                  {
+                    "k": "inputs",
+                    "v": null
+                  },
+                  {
+                    "k": "ref",
+                    "v": "example-f8fd7b9cab0b"
+                  },
+                  {
+                    "k": "repository",
+                    "v": {
+                      "t": 2,
+                      "d": [
+                        {
+                          "k": "id",
+                          "v": 4268175314
+                        },
+                        {
+                          "k": "node_id",
+                          "v": "example-c2e7f7d54269"
+                        },
+                        {
+                          "k": "name",
+                          "v": "example-a15ef8c03922"
+                        },
+                        {
+                          "k": "full_name",
+                          "v": "example-4de3a61bce0b"
+                        },
+                        {
+                          "k": "private",
+                          "v": true
+                        },
+                        {
+                          "k": "owner",
+                          "v": {
+                            "t": 2,
+                            "d": [
+                              {
+                                "k": "login",
+                                "v": "example-266ecf1499d1"
+                              },
+                              {
+                                "k": "id",
+                                "v": 206908164
+                              },
+                              {
+                                "k": "node_id",
+                                "v": "example-df8445751fb1"
+                              },
+                              {
+                                "k": "avatar_url",
+                                "v": "https://example.com/example-920ae9aa679a/206908164?v=example-10b569dcf7a8"
+                              },
+                              {
+                                "k": "gravatar_id",
+                                "v": "example-32f0fff44c35"
+                              },
+                              {
+                                "k": "url",
+                                "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1"
+                              },
+                              {
+                                "k": "html_url",
+                                "v": "https://github.com/example-266ecf1499d1"
+                              },
+                              {
+                                "k": "followers_url",
+                                "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-515a984e784e"
+                              },
+                              {
+                                "k": "following_url",
+                                "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-78310d37f601/example-5040a68cecea"
+                              },
+                              {
+                                "k": "gists_url",
+                                "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-b71c57f115ee/example-239f8a15a9b8"
+                              },
+                              {
+                                "k": "starred_url",
+                                "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-76a2f902b698/example-33fcf7012b4b/example-59a558a8910c"
+                              },
+                              {
+                                "k": "subscriptions_url",
+                                "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-e9eb23fed8d4"
+                              },
+                              {
+                                "k": "organizations_url",
+                                "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-2a1b5016f90c"
+                              },
+                              {
+                                "k": "repos_url",
+                                "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-46f0eae56331"
+                              },
+                              {
+                                "k": "events_url",
+                                "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-3539ebf782b5/example-1afd0a385e3f"
+                              },
+                              {
+                                "k": "received_events_url",
+                                "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-07ced263cff8"
+                              },
+                              {
+                                "k": "type",
+                                "v": "example-4f292e1bb0e8"
+                              },
+                              {
+                                "k": "user_view_type",
+                                "v": "example-1c8a13f8b767"
+                              },
+                              {
+                                "k": "site_admin",
+                                "v": false
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "k": "html_url",
+                          "v": "https://github.com/example-266ecf1499d1/example-a15ef8c03922"
+                        },
+                        {
+                          "k": "description",
+                          "v": "example-0dec09b68137"
+                        },
+                        {
+                          "k": "fork",
+                          "v": false
+                        },
+                        {
+                          "k": "url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922"
+                        },
+                        {
+                          "k": "forks_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-adba193579fa"
+                        },
+                        {
+                          "k": "keys_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-a1f151685b9e/example-7a77d3a780d8"
+                        },
+                        {
+                          "k": "collaborators_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-cf44aa45d08e/example-e2ae6e901935"
+                        },
+                        {
+                          "k": "teams_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-36b0cd222274"
+                        },
+                        {
+                          "k": "hooks_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-af5ef8f73193"
+                        },
+                        {
+                          "k": "issue_events_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-830e17d8a258/example-3539ebf782b5/example-5e3e62ce358e"
+                        },
+                        {
+                          "k": "events_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-3a12f3616faf"
+                        },
+                        {
+                          "k": "assignees_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-3d6ded72101d/example-dcf4e0ce2123"
+                        },
+                        {
+                          "k": "branches_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-fae77c70eb41/example-4f077aad6faf"
+                        },
+                        {
+                          "k": "tags_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-f0f8cf80d516"
+                        },
+                        {
+                          "k": "blobs_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-a2c5aafb629f/example-fa1fb988cc89/example-84996b8348d7"
+                        },
+                        {
+                          "k": "git_tags_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-a2c5aafb629f/example-fce29bb5e9f0/example-84996b8348d7"
+                        },
+                        {
+                          "k": "git_refs_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-a2c5aafb629f/example-268a929a8331/example-84996b8348d7"
+                        },
+                        {
+                          "k": "trees_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-a2c5aafb629f/example-f0567bf4246f/example-84996b8348d7"
+                        },
+                        {
+                          "k": "statuses_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-7acd8c35eacf/example-12b63bb6f70c"
+                        },
+                        {
+                          "k": "languages_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-db325769043d"
+                        },
+                        {
+                          "k": "stargazers_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-ec9df2998009"
+                        },
+                        {
+                          "k": "contributors_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-9c9f318c1d96"
+                        },
+                        {
+                          "k": "subscribers_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-d4eaface6212"
+                        },
+                        {
+                          "k": "subscription_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-c96850a88ccd"
+                        },
+                        {
+                          "k": "commits_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-5b49d3202197/example-84996b8348d7"
+                        },
+                        {
+                          "k": "git_commits_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-a2c5aafb629f/example-5b49d3202197/example-84996b8348d7"
+                        },
+                        {
+                          "k": "comments_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-92b993ea706f/example-5e3e62ce358e"
+                        },
+                        {
+                          "k": "issue_comment_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-830e17d8a258/example-92b993ea706f/example-5e3e62ce358e"
+                        },
+                        {
+                          "k": "contents_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-d7f20f0f7175/example-e8f957ca8652"
+                        },
+                        {
+                          "k": "compare_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-6131514ee5eb/example-61789f1bba28"
+                        },
+                        {
+                          "k": "merges_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-e0e0a9c55f05"
+                        },
+                        {
+                          "k": "archive_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-0e5e17fe0b03/example-f21a2bfd1493"
+                        },
+                        {
+                          "k": "downloads_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-bfdcb0f21636"
+                        },
+                        {
+                          "k": "issues_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-db89814b4a3a/example-5e3e62ce358e"
+                        },
+                        {
+                          "k": "pulls_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-8f5c8ad66bc4/example-5e3e62ce358e"
+                        },
+                        {
+                          "k": "milestones_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-aba478bf5f81/example-5e3e62ce358e"
+                        },
+                        {
+                          "k": "notifications_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-0f678c5ede74"
+                        },
+                        {
+                          "k": "labels_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-53a7f2d45f09/example-e2da8f1c56b9"
+                        },
+                        {
+                          "k": "releases_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-f9848d95d40d/example-e03ee84d5e56"
+                        },
+                        {
+                          "k": "deployments_url",
+                          "v": "https://api.github.com/example-46f0eae56331/example-266ecf1499d1/example-a15ef8c03922/example-6754fec0865b"
+                        },
+                        {
+                          "k": "created_at",
+                          "v": "example-bd4dcc051d7a"
+                        },
+                        {
+                          "k": "updated_at",
+                          "v": "example-bfbd68b31bf8"
+                        },
+                        {
+                          "k": "pushed_at",
+                          "v": "example-65a7770d2319"
+                        },
+                        {
+                          "k": "git_url",
+                          "v": "example-6b1aa4253418"
+                        },
+                        {
+                          "k": "ssh_url",
+                          "v": "user@example.com"
+                        },
+                        {
+                          "k": "clone_url",
+                          "v": "https://github.com/example-266ecf1499d1/example-59ddc7ad28d3"
+                        },
+                        {
+                          "k": "svn_url",
+                          "v": "https://github.com/example-266ecf1499d1/example-a15ef8c03922"
+                        },
+                        {
+                          "k": "homepage",
+                          "v": null
+                        },
+                        {
+                          "k": "size",
+                          "v": 2
+                        },
+                        {
+                          "k": "stargazers_count",
+                          "v": 2
+                        },
+                        {
+                          "k": "watchers_count",
+                          "v": 2
+                        },
+                        {
+                          "k": "language",
+                          "v": null
+                        },
+                        {
+                          "k": "has_issues",
+                          "v": true
+                        },
+                        {
+                          "k": "has_projects",
+                          "v": true
+                        },
+                        {
+                          "k": "has_downloads",
+                          "v": false
+                        },
+                        {
+                          "k": "has_wiki",
+                          "v": false
+                        },
+                        {
+                          "k": "has_pages",
+                          "v": false
+                        },
+                        {
+                          "k": "has_discussions",
+                          "v": false
+                        },
+                        {
+                          "k": "forks_count",
+                          "v": 2
+                        },
+                        {
+                          "k": "mirror_url",
+                          "v": null
+                        },
+                        {
+                          "k": "archived",
+                          "v": false
+                        },
+                        {
+                          "k": "disabled",
+                          "v": false
+                        },
+                        {
+                          "k": "open_issues_count",
+                          "v": 4
+                        },
+                        {
+                          "k": "license",
+                          "v": null
+                        },
+                        {
+                          "k": "allow_forking",
+                          "v": true
+                        },
+                        {
+                          "k": "is_template",
+                          "v": false
+                        },
+                        {
+                          "k": "web_commit_signoff_required",
+                          "v": false
+                        },
+                        {
+                          "k": "has_pull_requests",
+                          "v": true
+                        },
+                        {
+                          "k": "pull_request_creation_policy",
+                          "v": "example-826bc4c5ca45"
+                        },
+                        {
+                          "k": "topics",
+                          "v": {
+                            "t": 1,
+                            "a": []
+                          }
+                        },
+                        {
+                          "k": "visibility",
+                          "v": "example-7b4fe3a34308"
+                        },
+                        {
+                          "k": "forks",
+                          "v": 2
+                        },
+                        {
+                          "k": "open_issues",
+                          "v": 4
+                        },
+                        {
+                          "k": "watchers",
+                          "v": 2
+                        },
+                        {
+                          "k": "default_branch",
+                          "v": "example-162eeac15639"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "k": "sender",
+                    "v": {
+                      "t": 2,
+                      "d": [
+                        {
+                          "k": "login",
+                          "v": "example-266ecf1499d1"
+                        },
+                        {
+                          "k": "id",
+                          "v": 206908164
+                        },
+                        {
+                          "k": "node_id",
+                          "v": "example-df8445751fb1"
+                        },
+                        {
+                          "k": "avatar_url",
+                          "v": "https://example.com/example-920ae9aa679a/206908164?v=example-10b569dcf7a8"
+                        },
+                        {
+                          "k": "gravatar_id",
+                          "v": "example-32f0fff44c35"
+                        },
+                        {
+                          "k": "url",
+                          "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1"
+                        },
+                        {
+                          "k": "html_url",
+                          "v": "https://github.com/example-266ecf1499d1"
+                        },
+                        {
+                          "k": "followers_url",
+                          "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-515a984e784e"
+                        },
+                        {
+                          "k": "following_url",
+                          "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-78310d37f601/example-5040a68cecea"
+                        },
+                        {
+                          "k": "gists_url",
+                          "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-b71c57f115ee/example-239f8a15a9b8"
+                        },
+                        {
+                          "k": "starred_url",
+                          "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-76a2f902b698/example-33fcf7012b4b/example-59a558a8910c"
+                        },
+                        {
+                          "k": "subscriptions_url",
+                          "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-e9eb23fed8d4"
+                        },
+                        {
+                          "k": "organizations_url",
+                          "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-2a1b5016f90c"
+                        },
+                        {
+                          "k": "repos_url",
+                          "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-46f0eae56331"
+                        },
+                        {
+                          "k": "events_url",
+                          "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-3539ebf782b5/example-1afd0a385e3f"
+                        },
+                        {
+                          "k": "received_events_url",
+                          "v": "https://api.github.com/example-73286228510a/example-266ecf1499d1/example-07ced263cff8"
+                        },
+                        {
+                          "k": "type",
+                          "v": "example-4f292e1bb0e8"
+                        },
+                        {
+                          "k": "user_view_type",
+                          "v": "example-1c8a13f8b767"
+                        },
+                        {
+                          "k": "site_admin",
+                          "v": false
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "k": "workflow",
+                    "v": "example-2f0c38ebe365"
+                  }
+                ]
+              }
+            },
+            {
+              "k": "workflow_ref",
+              "v": "example-025bbefbd289"
+            },
+            {
+              "k": "workflow_sha",
+              "v": "example-94e7338de592"
+            },
+            {
+              "k": "repository_id",
+              "v": "example-d24126dc1e1a"
+            },
+            {
+              "k": "triggering_actor",
+              "v": "example-266ecf1499d1"
+            }
+          ]
+        },
+        "inputs": {
+          "t": 2,
+          "d": []
+        },
+        "job": {
+          "t": 2,
+          "d": [
+            {
+              "k": "check_run_id",
+              "v": 567106871867
+            },
+            {
+              "k": "workflow_ref",
+              "v": "example-025bbefbd289"
+            },
+            {
+              "k": "workflow_sha",
+              "v": "example-94e7338de592"
+            },
+            {
+              "k": "workflow_repository",
+              "v": "example-4de3a61bce0b"
+            },
+            {
+              "k": "workflow_file_path",
+              "v": "example-2f0c38ebe365"
+            }
+          ]
+        },
+        "matrix": null,
+        "needs": {
+          "t": 2,
+          "d": [
+            {
+              "k": "producer",
+              "v": {
+                "t": 2,
+                "d": [
+                  {
+                    "k": "result",
+                    "v": "example-c4b599545f99"
+                  },
+                  {
+                    "k": "outputs",
+                    "v": {
+                      "t": 2,
+                      "d": [
+                        {
+                          "k": "value",
+                          "v": "example-7a5feecf96b3"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "strategy": {
+          "t": 2,
+          "d": [
+            {
+              "k": "fail-fast",
+              "v": true
+            },
+            {
+              "k": "job-index",
+              "v": 2
+            },
+            {
+              "k": "job-total",
+              "v": 4
+            },
+            {
+              "k": "max-parallel",
+              "v": 4
+            }
+          ]
+        },
+        "vars": {
+          "t": 2,
+          "d": []
+        }
+      },
+      "snapshot": null,
+      "billingOwnerId": "example-df8445751fb1"
+    }
+  },
+  "websocket_messages": []
+}

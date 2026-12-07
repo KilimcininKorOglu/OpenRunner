@@ -1,0 +1,33 @@
+{
+  "source": {
+    "client": "github-act-runner",
+    "commit": "c934667526f602e5732e7072fcd53b36cf044e37"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://run-actions-2-azure-eastus.actions.githubusercontent.com/454/acquirejob",
+    "headers": {
+      "Accept": "application/octet-stream",
+      "Authorization": "bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8",
+      "User-Agent": "github-act-runner/v0.11.0"
+    },
+    "body": {
+      "streamId": "d71f771b-c1e5-4ddb-8a52-16e04a92f975",
+      "jobMessageId": "d71f771b-c1e5-4ddb-8a52-16e04a92f975",
+      "billingOwnerId": "example-df8445751fb1"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "source": "example-83e014ee2290",
+      "statusCode": 404,
+      "errorMessage": "job was canceled"
+    }
+  },
+  "websocket_messages": []
+}

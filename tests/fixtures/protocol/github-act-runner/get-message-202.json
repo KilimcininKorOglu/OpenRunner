@@ -1,0 +1,22 @@
+{
+  "source": {
+    "client": "github-act-runner",
+    "commit": "c934667526f602e5732e7072fcd53b36cf044e37"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://broker.actions.githubusercontent.com/message?disableUpdate=false&runnerVersion=3.0.0&sessionId=example-147902d5c123&status=Online",
+    "headers": {
+      "Accept": "application/json",
+      "Authorization": "bearer <redacted>",
+      "User-Agent": "github-act-runner/v0.11.0"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 202,
+    "headers": {},
+    "body": null
+  },
+  "websocket_messages": []
+}

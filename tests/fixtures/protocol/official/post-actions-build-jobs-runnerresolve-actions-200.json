@@ -1,0 +1,47 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://launch.actions.githubusercontent.com/actions/build/acfe4fcc-d7bc-413f-80b7-5880032f2b3e/jobs/6af768fd-4f3e-4224-8824-7fa128870921/runnerresolve/actions",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Accept": "application/json",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "actions": [
+        {
+          "action": "example-c99eab948b33",
+          "version": "example-7256687e6543"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "actions": {
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1": {
+          "repository_id": 261081915,
+          "name": "example-c99eab948b33",
+          "resolved_name": "example-c99eab948b33",
+          "version": "example-7256687e6543",
+          "resolved_sha": "example-7256687e6543",
+          "tar_url": "https://codeload.github.com/actions/example-3f8796a9c905/example-abfed9c91621/example-7256687e6543",
+          "zip_url": "https://codeload.github.com/actions/example-3f8796a9c905/example-b4846b8d84a3/example-7256687e6543",
+          "authentication": null,
+          "package_details": null
+        }
+      },
+      "errors": {}
+    }
+  },
+  "websocket_messages": []
+}

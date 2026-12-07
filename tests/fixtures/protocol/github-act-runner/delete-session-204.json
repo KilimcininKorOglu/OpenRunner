@@ -1,0 +1,21 @@
+{
+  "source": {
+    "client": "github-act-runner",
+    "commit": "c934667526f602e5732e7072fcd53b36cf044e37"
+  },
+  "request": {
+    "method": "DELETE",
+    "url": "https://broker.actions.githubusercontent.com/session",
+    "headers": {
+      "Authorization": "bearer <redacted>",
+      "User-Agent": "github-act-runner/v0.11.0"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 204,
+    "headers": {},
+    "body": null
+  },
+  "websocket_messages": []
+}

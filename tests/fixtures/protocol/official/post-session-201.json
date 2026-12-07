@@ -1,0 +1,44 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://broker.actions.githubusercontent.com/session",
+    "headers": {
+      "Accept": "application/json",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "sessionId": "b1a67c90-20ac-4b29-84fd-8f0ed5f5aadc",
+      "ownerName": "example-27392fb0866f",
+      "agent": {
+        "id": 1,
+        "name": "example-3840f2384c08",
+        "version": "example-fa0e49e4e882",
+        "osDescription": "example-c003b02a2de0",
+        "ephemeral": null,
+        "status": 0,
+        "provisioningState": null
+      },
+      "useFipsEncryption": false,
+      "brokerSession": true
+    }
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "sessionId": "dbd22351-0821-4840-8573-9afc5693f75d",
+      "ownerName": "example-27392fb0866f",
+      "assignmentQueued": false,
+      "brokerSession": true
+    }
+  },
+  "websocket_messages": []
+}

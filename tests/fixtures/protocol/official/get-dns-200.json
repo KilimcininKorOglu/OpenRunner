@@ -1,0 +1,22 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://api.github.com/_dns",
+    "headers": {
+      "User-Agent": "OrchestrationId/acfe4fcc-d7bc-413f-80b7-5880032f2b3e.action.__default"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "text/plain"
+    },
+    "body": "<redacted non-json body, 2 chars>"
+  },
+  "websocket_messages": []
+}

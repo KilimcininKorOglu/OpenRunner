@@ -1,0 +1,31 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://results-receiver.actions.githubusercontent.com/twirp/results.services.receiver.Receiver/GetJobLogsSignedBlobURL",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Accept": "application/json",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "workflow_job_run_backend_id": "9ef793fd-734d-4aff-87a3-ece64bf952a5",
+      "workflow_run_backend_id": "dfb3bb70-1eec-48d7-8383-703a7f5bdd9b"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "logs_url": "https://example.blob.core.windows.net/example-7510fcea6cfb/dfb3bb70-1eec-48d7-8383-703a7f5bdd9b/example-084184612482/example-384381681430/example-358374f9fd27/example-68a0d78a8969?se=example-871941ffc1e9&sig=example-2e40c761ba92&ske=example-496300c0982a&skoid=example-edae1cc01f05&sks=example-874ff63b0b92&skt=example-8bff93b10185&sktid=example-9684eef9c3a7&skv=example-347b6edb6287&sp=cw&spr=example-3299dbf8da18&sr=b&st=example-6739a9e50e86&sv=2025-11-05",
+      "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE"
+    }
+  },
+  "websocket_messages": []
+}

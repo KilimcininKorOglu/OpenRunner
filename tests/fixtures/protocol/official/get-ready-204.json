@@ -1,0 +1,20 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "GET",
+    "url": "https://token.actions.githubusercontent.com/ready",
+    "headers": {
+      "User-Agent": "OrchestrationId/dfb3bb70-1eec-48d7-8383-703a7f5bdd9b.basic.__default"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 204,
+    "headers": {},
+    "body": null
+  },
+  "websocket_messages": []
+}

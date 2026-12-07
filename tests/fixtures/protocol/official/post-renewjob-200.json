@@ -1,0 +1,30 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://run-actions-2-azure-eastus.actions.githubusercontent.com/986/renewjob",
+    "headers": {
+      "Accept": "application/json",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "planId": "dfb3bb70-1eec-48d7-8383-703a7f5bdd9b",
+      "jobId": "9ef793fd-734d-4aff-87a3-ece64bf952a5"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "lockedUntil": "example-02aff94fcc43"
+    }
+  },
+  "websocket_messages": []
+}

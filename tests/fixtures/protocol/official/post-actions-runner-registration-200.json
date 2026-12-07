@@ -1,0 +1,31 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://api.github.com/actions/runner-registration",
+    "headers": {
+      "Authorization": "RemoteAuth <redacted>",
+      "User-Agent": "GitHubActionsRunner-linux-arm64/2.338.2",
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "url": "https://github.com/example-266ecf1499d1/example-a15ef8c03922",
+      "runner_event": "register"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "token": "<jwt alg=RS256 claims=IdentityTypeClaim,aud,aui,billing_owner_id,exp,http://schemas.microsoft.com/ws/2008/06/identity/claims/primarysid,http://schemas.xmlsoap.org/ws/2005/05/identity/claims/sid,iss,nameid,nbf,owner_id,scp,sid>",
+      "token_schema": "OAuthAccessToken",
+      "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/"
+    }
+  },
+  "websocket_messages": []
+}

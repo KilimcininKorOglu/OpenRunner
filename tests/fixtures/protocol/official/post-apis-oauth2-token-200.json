@@ -1,0 +1,32 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://tokenghub.actions.githubusercontent.com/_apis/oauth2/token/8662c4ac-5c04-4f81-82fb-101bcbcef726",
+    "headers": {
+      "Accept": "application/json",
+      "User-Agent": "GitHubActionsRunner-linux-arm64/2.338.2",
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "body": {
+      "grant_type": "client_credentials",
+      "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      "client_assertion": "eyJ0eXAiOiJKV1QiLCJhbGciOiJQUzI1NiJ9.eyJzdWIiOiJhZWUxNjVmMi02MWI0LTQ0ZTAtODYyOS1mMjdiMzllMjNmMjgiLCJqdGkiOiJlMDg5NTkwOC05ZGMwLTRlNzQtODhiYi1iZDFmODM5YjJkNmYiLCJpc3MiOiJhZWUxNjVmMi02MWI0LTQ0ZTAtODYyOS1mMjdiMzllMjNmMjgiLCJhdWQiOiJodHRwczovL3Rva2VuZ2h1Yi5hY3Rpb25zLmdpdGh1YnVzZXJjb250ZW50LmNvbS9fYXBpcy9vYXV0aDIvdG9rZW4vODY2MmM0YWMtNWMwNC00ZjgxLTgyZmItMTAxYmNiY2VmNzI2IiwibmJmIjoxNzk2NjY3Mzk5LCJleHAiOjE3OTY2Njc2OTl9.<signature-removed>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "access_token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJuYW1laWQiOiJhZTc2NWEzMC1hMTU4LTRjZmItOGVlYi0yZTBkOGE0NzYzZTAiLCJzY3AiOiJleGFtcGxlLTMyM2E4MjBkYzRkYyIsIklkZW50aXR5VHlwZUNsYWltIjoiZXhhbXBsZS1iYWQ4ZDUwMTJiZDQiLCJodHRwOi8vc2NoZW1hcy54bWxzb2FwLm9yZy93cy8yMDA1LzA1L2lkZW50aXR5L2NsYWltcy9zaWQiOiIyZDE1YzljYy0xYTZlLTRlZTItOGVmMC01MjQzMTQ1M2Y2NGEiLCJodHRwOi8vc2NoZW1hcy5taWNyb3NvZnQuY29tL3dzLzIwMDgvMDYvaWRlbnRpdHkvY2xhaW1zL3ByaW1hcnlzaWQiOiJhZTc2NWEzMC1hMTU4LTRjZmItOGVlYi0yZTBkOGE0NzYzZTAiLCJhdWkiOiJlOTU2YjViZS01NzYyLTRlMzMtODI5NC1mOTFjMDk2YTI4OTQiLCJzaWQiOiJmY2ZiOTVmNC1kZDdlLTQxZmEtOGExYi00Mzc3OTAxY2NiZTIiLCJhcHBpZCI6ImFlZTE2NWYyLTYxYjQtNDRlMC04NjI5LWYyN2IzOWUyM2YyOCIsIm5hbWUiOiJleGFtcGxlLTczMWRlMGNjNWRkZiIsIm93bmVyX2lkIjoiZXhhbXBsZS1jMmU3ZjdkNTQyNjkiLCJiaWxsaW5nX293bmVyX2lkIjoiZXhhbXBsZS1kZjg0NDU3NTFmYjEiLCJsYWJlbHMiOiJbXCJleGFtcGxlLWI0ZGE0MDRmZWVjY1wiLFwiZXhhbXBsZS1mY2MzMzI5NDcyMjFcIixcImV4YW1wbGUtNzBmMTMwNmMyMWNmXCIsXCJleGFtcGxlLTdiNWU2YzczZDdhZlwiXSIsInJ1bm5lcl9ncm91cF9pZCI6ImV4YW1wbGUtMThjNWU5OTBmYWVlIiwicnVubmVyX2lkIjoiZXhhbXBsZS04Mzg5NWFmMGFlMTYiLCJydW5uZXJfbmFtZSI6ImV4YW1wbGUtMzg0MGYyMzg0YzA4IiwiaXNzIjoiZXhhbXBsZS04NTAzNzU2NGY1NmMiLCJhdWQiOiJleGFtcGxlLWQ2MzU5Nzk5ZjcxNSIsIm5iZiI6MTc5NjY2Njc5NCwiZXhwIjoxNzk2NjcwMzk0fQ.<signature-removed>",
+      "expires_in": 2999,
+      "token_type": "JWT"
+    }
+  },
+  "websocket_messages": []
+}

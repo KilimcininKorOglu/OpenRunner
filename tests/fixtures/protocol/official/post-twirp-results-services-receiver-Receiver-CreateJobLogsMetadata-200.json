@@ -1,0 +1,32 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://results-receiver.actions.githubusercontent.com/twirp/results.services.receiver.Receiver/CreateJobLogsMetadata",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Accept": "application/json",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "workflow_run_backend_id": "dfb3bb70-1eec-48d7-8383-703a7f5bdd9b",
+      "workflow_job_run_backend_id": "9ef793fd-734d-4aff-87a3-ece64bf952a5",
+      "uploaded_at": "example-905f1c1e543c",
+      "line_count": 86
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "ok": true
+    }
+  },
+  "websocket_messages": []
+}

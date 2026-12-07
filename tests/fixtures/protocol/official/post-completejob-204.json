@@ -1,0 +1,192 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://run-actions-2-azure-eastus.actions.githubusercontent.com/986/completejob",
+    "headers": {
+      "Accept": "application/json",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "planId": "dfb3bb70-1eec-48d7-8383-703a7f5bdd9b",
+      "jobId": "9ef793fd-734d-4aff-87a3-ece64bf952a5",
+      "conclusion": "succeeded",
+      "outputs": {},
+      "stepResults": [
+        {
+          "external_id": "2ceb786a-5759-4c71-8e79-88e236f6d145",
+          "number": 1,
+          "name": "example-acad71b0f84c",
+          "action_name": "example-e757687ffd07",
+          "type": "runner",
+          "status": "completed",
+          "conclusion": "succeeded",
+          "started_at": "example-6ed0c80e81f7",
+          "completed_at": "example-4b2799269512",
+          "annotations": []
+        },
+        {
+          "external_id": "c90c389a-fd6d-4da4-8f26-26ac697bde75",
+          "number": 2,
+          "name": "example-2b7f977244e6",
+          "action_name": "example-46e3dbbcefd1",
+          "type": "run",
+          "status": "completed",
+          "conclusion": "succeeded",
+          "started_at": "example-ca4f8582940a",
+          "completed_at": "example-dc4fbd088ca7",
+          "annotations": []
+        },
+        {
+          "external_id": "40a6a292-48cd-42d0-84d4-b019c349ac3f",
+          "number": 3,
+          "name": "example-d595b70d0e5b",
+          "action_name": "example-46e3dbbcefd1",
+          "type": "run",
+          "status": "completed",
+          "conclusion": "succeeded",
+          "started_at": "example-f9d0474566cd",
+          "completed_at": "example-77e525517b19",
+          "annotations": []
+        },
+        {
+          "external_id": "13305945-e8b0-4bd0-8339-e96176843e9c",
+          "number": 4,
+          "name": "example-08a0e26e9799",
+          "action_name": "example-46e3dbbcefd1",
+          "type": "run",
+          "status": "completed",
+          "conclusion": "succeeded",
+          "started_at": "example-4bf246231481",
+          "completed_at": "example-e27f792f107b",
+          "annotations": []
+        },
+        {
+          "external_id": "8bd2d22e-8418-417a-855e-ec3ae007d122",
+          "number": 5,
+          "name": "example-38514bbf3069",
+          "action_name": "example-46e3dbbcefd1",
+          "type": "run",
+          "status": "completed",
+          "conclusion": "succeeded",
+          "started_at": "example-1e79c28f648f",
+          "completed_at": "example-b5a9ca2148ce",
+          "annotations": []
+        },
+        {
+          "external_id": "24fcd5ea-581b-4521-85aa-3ac7250a42d5",
+          "number": 6,
+          "name": "example-9b2cff44fe27",
+          "action_name": "example-46e3dbbcefd1",
+          "type": "run",
+          "status": "completed",
+          "conclusion": "succeeded",
+          "started_at": "example-43e3357ecfee",
+          "completed_at": "example-9e98d1ab44ca",
+          "annotations": []
+        },
+        {
+          "external_id": "6e02d381-c7ee-423e-848d-67733bf4457e",
+          "number": 7,
+          "name": "example-6e9e22830139",
+          "action_name": "example-46e3dbbcefd1",
+          "type": "run",
+          "status": "completed",
+          "conclusion": "succeeded",
+          "started_at": "example-8197c7716bc1",
+          "completed_at": "example-9951a209a9ac",
+          "annotations": [
+            {
+              "level": "example-c12d75974591",
+              "message": "notice annotation",
+              "title": "example-70c1db0af3ec",
+              "startLine": 41,
+              "endLine": 41,
+              "stepNumber": 1
+            },
+            {
+              "level": "example-5ace42bdac86",
+              "message": "warning annotation",
+              "startLine": 63,
+              "endLine": 63,
+              "stepNumber": 1
+            }
+          ]
+        },
+        {
+          "external_id": "9a366d6b-2834-475c-8c86-d08249dccec9",
+          "number": 8,
+          "name": "example-506f4e47db6d",
+          "action_name": "example-46e3dbbcefd1",
+          "type": "run",
+          "status": "completed",
+          "conclusion": "succeeded",
+          "started_at": "example-fd80fade1859",
+          "completed_at": "example-426a5930cbc1",
+          "annotations": [
+            {
+              "level": "example-1734cb510b7f",
+              "message": "Process completed with exit code 3.",
+              "startLine": 5,
+              "endLine": 5,
+              "stepNumber": 5
+            }
+          ]
+        },
+        {
+          "external_id": "09780b89-efe3-4553-8b8c-429430438dd0",
+          "number": 9,
+          "name": "example-00a43eec02a5",
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "example-d6deb7350ae8",
+          "completed_at": "example-2b4fc62d3240",
+          "annotations": []
+        },
+        {
+          "external_id": "d8f38066-bda3-4ca2-831e-d964e793ac6f",
+          "number": 10,
+          "name": "example-a555af3f5c51",
+          "action_name": "example-ee2cd2616f28",
+          "type": "runner",
+          "status": "completed",
+          "conclusion": "succeeded",
+          "started_at": "example-37cdf0452ea9",
+          "completed_at": "example-a7dad40b6fb1",
+          "annotations": []
+        }
+      ],
+      "annotations": [],
+      "telemetry": [
+        {
+          "message": "https://broker.actions.githubusercontent.com/example-0dbeb2e2e0d9",
+          "type": "ConnectivityCheck"
+        },
+        {
+          "message": "https://token.actions.githubusercontent.com/example-7be5cd74bb41",
+          "type": "ConnectivityCheck"
+        },
+        {
+          "message": "https://run.actions.githubusercontent.com/example-0dbeb2e2e0d9",
+          "type": "ConnectivityCheck"
+        },
+        {
+          "message": "broker_websocket_telemetry:{\"connected\":true,\"connectCount\":1,\"lastCloseReason\":\"job_completed\",\"totalDurationMs\":715,\"errors\":[]}",
+          "type": "ConnectivityCheck"
+        }
+      ],
+      "billingOwnerId": "example-df8445751fb1"
+    }
+  },
+  "response": {
+    "status": 204,
+    "headers": {},
+    "body": null
+  },
+  "websocket_messages": []
+}

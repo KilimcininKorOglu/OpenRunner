@@ -1,0 +1,114 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "POST",
+    "url": "https://results-receiver.actions.githubusercontent.com/twirp/github.actions.results.api.v1.WorkflowStepUpdateService/WorkflowStepsUpdate",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Accept": "application/json",
+      "User-Agent": "VSServices/2.338.2.0",
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "steps": [
+        {
+          "external_id": "2ceb786a-5759-4c71-8e79-88e236f6d145",
+          "number": 1,
+          "name": "example-acad71b0f84c",
+          "status": 6,
+          "started_at": "example-3dab2c7b2494",
+          "completed_at": "example-6068f955b86c",
+          "conclusion": 2
+        },
+        {
+          "external_id": "c90c389a-fd6d-4da4-8f26-26ac697bde75",
+          "number": 2,
+          "name": "example-2b7f977244e6",
+          "status": 6,
+          "started_at": "example-a910fcd3ee04",
+          "completed_at": "example-a34ea2d52308",
+          "conclusion": 2
+        },
+        {
+          "external_id": "40a6a292-48cd-42d0-84d4-b019c349ac3f",
+          "number": 3,
+          "name": "example-d595b70d0e5b",
+          "status": 6,
+          "started_at": "example-a13c6fd1742f",
+          "completed_at": "example-a257571c0462",
+          "conclusion": 2
+        },
+        {
+          "external_id": "13305945-e8b0-4bd0-8339-e96176843e9c",
+          "number": 4,
+          "name": "example-08a0e26e9799",
+          "status": 6,
+          "started_at": "example-a257571c0462",
+          "completed_at": "example-62824e9b0db2",
+          "conclusion": 2
+        },
+        {
+          "external_id": "8bd2d22e-8418-417a-855e-ec3ae007d122",
+          "number": 5,
+          "name": "example-38514bbf3069",
+          "status": 6,
+          "started_at": "example-62824e9b0db2",
+          "completed_at": "example-99b710ab7d19",
+          "conclusion": 2
+        },
+        {
+          "external_id": "24fcd5ea-581b-4521-85aa-3ac7250a42d5",
+          "number": 6,
+          "name": "example-9b2cff44fe27",
+          "status": 6,
+          "started_at": "example-99b710ab7d19",
+          "completed_at": "example-1c0ef3dee838",
+          "conclusion": 2
+        },
+        {
+          "external_id": "6e02d381-c7ee-423e-848d-67733bf4457e",
+          "number": 7,
+          "name": "example-6e9e22830139",
+          "status": 3,
+          "started_at": "example-1c0ef3dee838",
+          "completed_at": null,
+          "conclusion": 0
+        },
+        {
+          "external_id": "9a366d6b-2834-475c-8c86-d08249dccec9",
+          "number": 8,
+          "name": "example-506f4e47db6d",
+          "status": 5,
+          "started_at": null,
+          "completed_at": null,
+          "conclusion": 0
+        },
+        {
+          "external_id": "09780b89-efe3-4553-8b8c-429430438dd0",
+          "number": 9,
+          "name": "example-00a43eec02a5",
+          "status": 5,
+          "started_at": null,
+          "completed_at": null,
+          "conclusion": 0
+        }
+      ],
+      "change_order": 1,
+      "workflow_job_run_backend_id": "9ef793fd-734d-4aff-87a3-ece64bf952a5",
+      "workflow_run_backend_id": "dfb3bb70-1eec-48d7-8383-703a7f5bdd9b"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "ok": true
+    }
+  },
+  "websocket_messages": []
+}
