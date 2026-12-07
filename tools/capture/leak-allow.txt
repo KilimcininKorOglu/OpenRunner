@@ -20,6 +20,7 @@ pull_request
 runner
 runtime
 secrets
+self-hosted
 statuses
 summary
 system
@@ -44,6 +45,11 @@ darwin
 packages
 tar.gz
 openrunner-capture
+
+# Copyright holder in LICENSE-MIT, and common words of the license texts.
+KilimcininKorOglu
+contents
+failure
 
 # Commit of the public actions/checkout release pinned in the capture workflows.
 3d3c42e5aac5ba805825da76410c181273ba90b1

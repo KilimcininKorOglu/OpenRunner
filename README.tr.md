@@ -1,0 +1,29 @@
+# OpenRunner
+
+[English](README.md)
+
+OpenRunner, GitHub Actions için Rust ile yazılmış açık kaynak bir self-hosted runner'dır.
+
+OpenRunner geliştirmenin ilk aşamasındadır. Henüz job çalıştıramaz.
+
+## Hedefler
+
+- Tek süreç, birçok repository, organization ve enterprise kaydına hizmet verir.
+- Runner job beklerken az bellek kullanır.
+- Her job yeni bir Docker container'ında çalışır. Job bitince container silinir.
+- x64 ve arm64 üzerinde Linux.
+- github.com.
+
+## Repository yapısı
+
+- `tests/fixtures/protocol/`: GitHub ile iki runner istemcisi arasında kaydedilmiş protokol trafiği. Her istek ve cevabı için bir JSON dosyası vardır. Secret'lar, hesap adları ve ID'ler sahte değerlerle değiştirilmiştir.
+- `tools/capture/`: kaydedilmiş trafiği temizleyip bu fixture'lara çeviren ve kaydedilmiş hiçbir değerin herkese açık bir dosyaya girmediğini kontrol eden araçlar. Ayrıntılar için [tools/capture/README.md](tools/capture/README.md) dosyasına bakın.
+
+## Lisans
+
+OpenRunner şu iki lisanstan biriyle lisanslanmıştır, seçim sizindir:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+Aksini açıkça belirtmediğiniz sürece, bu projeye eklenmek üzere gönderdiğiniz her katkı, Apache-2.0 lisansındaki tanıma göre, ek bir koşul olmadan yukarıdaki iki lisansla lisanslanır.
