@@ -1,0 +1,253 @@
+# Runner protocol
+
+[Türkçe](protocol.tr.md)
+
+This document describes the HTTP protocol between a self-hosted runner and github.com, in the order a runner uses it. OpenRunner implements the runner side of this protocol.
+
+## Sources
+
+Every statement has one of two labels:
+
+- **Measured**: seen in recorded traffic. The scrubbed exchanges are in [`tests/fixtures/protocol/official/`](../tests/fixtures/protocol/official/) (the official runner behind a proxy) and [`tests/fixtures/protocol/github-act-runner/`](../tests/fixtures/protocol/github-act-runner/). Secrets, names and ids in these files are fake values.
+- **Source**: read in the source code of the official runner and not seen in the recorded traffic. Exchanges in [`tests/fixtures/protocol/source/`](../tests/fixtures/protocol/source/) are written by hand from the source and carry `"measured": false`.
+
+Source links point to these commits:
+
+- actions/runner: `d1eb12d4b115c301201de27d667284e1a80f2ab5`
+- github-act-runner: `c934667526f602e5732e7072fcd53b36cf044e37`
+
+The tables link the official runner's exchanges. When github-act-runner made the same call, its exchange has the same file name in its own directory.
+
+Counts in this document (for example, how many messages arrived) come from the private recordings. The fixtures keep one exchange per request type and status.
+
+## Hosts
+
+| Host | Use |
+| --- | --- |
+| `api.github.com` | runner-registration, runner-admin registration, registration tokens |
+| `pipelines*.actions.githubusercontent.com` | pipelines registration path (tenant URL from runner-registration) |
+| `tokenghub.actions.githubusercontent.com` | OAuth access tokens |
+| `broker.actions.githubusercontent.com` | broker session and messages |
+| `run-actions-{n}-azure-{region}.actions.githubusercontent.com` | run service: acquire, renew and complete jobs |
+| `results-receiver.actions.githubusercontent.com` | step and job logs, step status, live log |
+| `*.blob.core.windows.net` | log upload through signed URLs |
+| `launch.actions.githubusercontent.com` | action resolution |
+
+## 1. Registration
+
+### 1.1 runner-registration
+
+The runner exchanges the registration token for a tenant URL and a token.
+
+- Request: `POST https://api.github.com/actions/runner-registration` with `Authorization: RemoteAuth <registration token>` and the JSON body `{url, runner_event}`. `runner_event` is `register` or `remove`. Source: [src/Runner.Listener/Configuration/ConfigurationManager.cs:825-886][cm-tenant].
+- Response: `{url, token_schema, token, use_v2_flow}`. The source maps `use_v2_flow` to `UseRunnerAdminFlow` ([src/Runner.Listener/Configuration/CredentialManager.cs:80-92][cred-auth]).
+- **Measured**: the response had `url`, `token_schema` (`OAuthAccessToken`) and `token`, and no `use_v2_flow`. Both clients therefore used the pipelines path. Fixtures: [official](../tests/fixtures/protocol/official/post-actions-runner-registration-200.json), [github-act-runner](../tests/fixtures/protocol/github-act-runner/post-actions-runner-registration-200.json).
+- The value of `use_v2_flow` selects the path: false or missing selects the pipelines path (1.2), true selects the runner-admin path (1.3). Source: [src/Runner.Listener/Configuration/ConfigurationManager.cs:152-157][cm-select].
+
+A registration token can come from a personal access token: `POST https://api.github.com/{repos/{owner}/{repo}|orgs/{org}|enterprises/{enterprise}}/actions/runners/registration-token` with HTTP basic auth (user `github`). The remove flow uses `remove-token`. **Source**: [src/Runner.Listener/Configuration/ConfigurationManager.cs:738-823][cm-pat], response `{token, expires_at}` ([src/Runner.Listener/Configuration/CredentialManager.cs:70-77][cred-token]). Fixture: [source/post-repos-actions-runners-registration-token.json](../tests/fixtures/protocol/source/post-repos-actions-runners-registration-token.json).
+
+### 1.2 Pipelines path (measured)
+
+All calls go to the tenant URL from 1.1 with `Authorization: Bearer <token from 1.1>`.
+
+| Step | Request | Response | Fixture |
+| --- | --- | --- | --- |
+| Connection check | `GET {tenant}/_apis/connectionData?connectOptions&lastChangeId&lastChangeId64` | 200, `{deploymentId, deploymentType, instanceId, locationServiceData}` | [official](../tests/fixtures/protocol/official/get-apis-connectionData-200.json) |
+| Runner groups | `GET {tenant}/_apis/distributedtask/pools?poolType=Automation` | 200, `{count, value}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-200.json) |
+| Existing runner | `GET {tenant}/_apis/distributedtask/pools/{pool}/agents?agentName&includeCapabilities` | 200, `{count, value}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200.json) |
+| Add runner | `POST {tenant}/_apis/distributedtask/pools/{pool}/agents` | 200, the agent | [official](../tests/fixtures/protocol/official/post-apis-distributedtask-pools-agents-200.json) |
+
+- Add runner request body: `labels, maxParallelism, createdOn, authorization.publicKey{exponent, modulus}, id, name, version, osDescription, ephemeral, disableUpdate, status, provisioningState`.
+- The runner creates a 2048-bit RSA key before registration ([src/Runner.Listener/Configuration/RSAFileKeyManager.cs:21-26][rsa]). The public part is sent in `authorization.publicKey`.
+- The response carries `authorization{authorizationUrl, clientId, publicKey}` and `properties`. **Measured** properties: `ServerUrl`, `ServerUrlV2`, `UseV2Flow` (true) and `RequireFipsCryptography` (true).
+- `ServerUrlV2` and `UseV2Flow` in `properties` turn on the broker for a runner registered through this path ([src/Runner.Listener/Configuration/ConfigurationManager.cs:426-438][cm-props]). `clientId`, `authorizationUrl` and `RequireFipsCryptography` become the OAuth credential ([src/Runner.Listener/Configuration/ConfigurationManager.cs:394-420][cm-cred]).
+- Source for the calls: [src/Runner.Listener/Configuration/ConfigurationManager.cs:218-273][cm-pools] and [src/Runner.Listener/Configuration/ConfigurationManager.cs:338-368][cm-add].
+
+### 1.3 Runner-admin path (source)
+
+All calls go to `api.github.com` with `Authorization: RemoteAuth <registration token>` ([src/Runner.Common/RunnerDotcomServer.cs:121][dot-auth]). The entity URL is `repos/{owner}/{repo}/actions`, `orgs/{org}/actions` or `enterprises/{enterprise}/actions` ([src/Runner.Common/RunnerDotcomServer.cs:179-225][dot-entity]).
+
+| Step | Request | Source | Fixture |
+| --- | --- | --- | --- |
+| Runner groups | `GET {entity}/runner-groups`, response `{total_count, runner_groups[{id, name, default, is_hosted}]}` | [src/Runner.Common/RunnerDotcomServer.cs:52-57][dot-groups] | [source](../tests/fixtures/protocol/source/get-actions-runner-groups.json) |
+| Existing runner | `GET {entity}/runners?name={name}`, response `{total_count, runners}` | [src/Runner.Common/RunnerDotcomServer.cs:45-50][dot-byname] | [source](../tests/fixtures/protocol/source/get-actions-runners-by-name.json) |
+| Add runner | `POST https://api.github.com/actions/runners/register`, body `{url, group_id, name, version, updates_disabled, ephemeral, labels, public_key}`; with `--replace` also `runner_id` and `replace` | [src/Runner.Common/RunnerDotcomServer.cs:69-104][dot-register] | [source](../tests/fixtures/protocol/source/post-actions-runners-register.json) |
+
+- `public_key` is the .NET RSA XML form of the public key ([src/Runner.Listener/Configuration/ConfigurationManager.cs:202-210][cm-key]).
+- The response is `{id, name, authorization{authorization_url, legacy_authorization_url, server_url, client_id}}` ([src/Sdk/DTWebApi/WebApi/Runner.cs:6-67][runner-contract]). The runner stores `server_url` as `ServerUrlV2` and turns on the broker ([src/Runner.Listener/Configuration/ConfigurationManager.cs:345-363][cm-admin]).
+
+### 1.4 JIT configuration (source)
+
+`--jitconfig` takes base64 of a JSON object. Each key is a file name and each value is the base64 file content. The runner decodes the object and writes each file ([src/Runner.Listener/Runner.cs:234-256][jit]). The files are `.runner`, `.credentials` and `.credentials_rsaparams`. Fixture with synthetic values: [source/jitconfig.json](../tests/fixtures/protocol/source/jitconfig.json).
+
+## 2. Access token
+
+The runner gets a short-lived access token with the OAuth client credentials grant and a signed JWT.
+
+- Request: `POST {authorizationUrl}` with the form fields `grant_type=client_credentials`, `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` and `client_assertion=<JWT>`. Field names: [src/Sdk/WebApi/WebApi/OAuth/VssOAuthConstants.cs:23-54][oauth-const].
+- **Measured** URL: `https://tokenghub.actions.githubusercontent.com/_apis/oauth2/token/{id}`.
+- JWT: **measured** header `{alg, typ}` and claims `aud, exp, iss, jti, nbf, sub`. The token lives five minutes ([src/Sdk/WebApi/WebApi/OAuth/VssOAuthJwtBearerAssertion.cs:137-147][jwt-life]).
+- Algorithm: the source signs with PS256 when `RequireFipsCryptography` is true and with RS256 otherwise ([src/Sdk/WebApi/WebApi/VssSigningCredentials.cs:93-188][signing]). **Measured**: `RequireFipsCryptography` was true and the JWT used PS256.
+- Response: `{access_token, expires_in, token_type}`. Fixture: [official](../tests/fixtures/protocol/official/post-apis-oauth2-token-200.json).
+
+## 3. Broker session
+
+All broker calls use `Authorization: Bearer <access token>` and the base URL `ServerUrlV2`.
+
+- Create: `POST {broker}/session`, body `{sessionId, ownerName, agent{id, name, version, osDescription, ephemeral, status, provisioningState}, useFipsEncryption, brokerSession}`. **Measured** response 201 `{sessionId, ownerName, assignmentQueued, brokerSession}`. Source: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:139-168][broker-session]. Fixture: [official](../tests/fixtures/protocol/official/post-session-201.json). **Measured** error: 401 without a body ([github-act-runner](../tests/fixtures/protocol/github-act-runner/post-session-401.json)).
+- Delete: `DELETE {broker}/session?sessionId={id}`, **measured** 204. Source: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:191-213][broker-delete]. Fixture: [official](../tests/fixtures/protocol/official/delete-session-204.json).
+- **Measured**: the official runner opened the websocket `wss://broker.actions.githubusercontent.com/_ws/ping.sock` (101) and no frames were sent. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ping-sock-101.json).
+
+## 4. Messages
+
+### 4.1 Poll
+
+`GET {broker}/message?sessionId&status&runnerVersion&os&architecture&disableUpdate` is a long poll ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:60-137][broker-message]).
+
+- `status` is `Online` while the runner is idle and `Busy` while it runs a job. **Measured** with the official runner: 14 polls with `Online` (11 returned a job request, 2 returned 202, 1 had no response) and 20 polls with `Busy` (8 returned a cancellation, 1 returned 202, 11 had no response).
+- 200: an envelope `{messageId, messageType, body}`. `body` is a JSON string. Fixture: [official](../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json).
+- 202: no message; the runner polls again. Fixture: [official](../tests/fixtures/protocol/official/get-message-202.json).
+- A poll can end without a response when the connection closes. Fixture: [official](../tests/fixtures/protocol/official/get-message-none.json).
+- **Measured**: message bodies were plain JSON, not encrypted.
+
+### 4.2 Message types
+
+The runner dispatches on `messageType` ([src/Runner.Listener/Runner.cs:607-821][dispatch]).
+
+| `messageType` | Body | Label | Fixture |
+| --- | --- | --- | --- |
+| `RunnerJobRequest` | `{billing_owner_id, run_service_url, runner_request_id, should_acknowledge}` ([src/Runner.Listener/RunnerJobRequestRef.cs:8-18][jobref]) | Measured | [official](../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json), [github-act-runner](../tests/fixtures/protocol/github-act-runner/get-message-200-RunnerJobRequest.json) |
+| `JobCancellation` | `{jobId, timeout}` ([src/Sdk/DTWebApi/WebApi/JobCancelMessage.cs:11-35][cancel]) | Measured | [official](../tests/fixtures/protocol/official/get-message-200-JobCancellation.json) |
+| `RunnerRefresh` | `{target_version, download_url, sha256_checksum, os}` ([src/Sdk/DTWebApi/WebApi/RunnerRefreshMessage.cs:12-41][refresh]) | Source | [source](../tests/fixtures/protocol/source/get-message-200-RunnerRefresh.json) |
+| `RunnerRefreshConfig` | `{runnerQualifiedId, configType, serviceType, configRefreshURL}` ([src/Sdk/DTWebApi/WebApi/RunnerRefreshConfigMessage.cs:11-52][refresh-config]) | Source | [source](../tests/fixtures/protocol/source/get-message-200-RunnerRefreshConfig.json) |
+| `BrokerMigration` | `{brokerBaseUrl}` ([src/Runner.Listener/MessageListener.cs:264-269][migration]) | Source | [source](../tests/fixtures/protocol/source/get-message-200-BrokerMigration.json) |
+| `ForceTokenRefresh` | not read ([src/Runner.Listener/Runner.cs:791-795][force-refresh]) | Source | [source](../tests/fixtures/protocol/source/get-message-200-ForceTokenRefresh.json) |
+| `RunnerShutdown` | `{reason}` ([src/Sdk/DTPipelines/Pipelines/RunnerShutdownMessage.cs:9-35][shutdown]) | Source | [source](../tests/fixtures/protocol/source/get-message-200-RunnerShutdown.json) |
+
+`RunnerJobRequest` is the job request of the run service ([src/Runner.Common/Util/MessageUtil.cs:8-11][msgutil]).
+
+### 4.3 Acknowledge
+
+When `should_acknowledge` is true, the runner acknowledges the job request before it acquires the job ([src/Runner.Listener/Runner.cs:690-712][ack-call]).
+
+- Request: `POST {broker}/acknowledge?sessionId&status&runnerVersion&os&architecture`, body `{runnerRequestId}`. Source: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:215-283][broker-ack].
+- **Measured**: every job request had `should_acknowledge` true, and every acknowledge returned 200. Fixture: [official](../tests/fixtures/protocol/official/post-acknowledge-200.json).
+
+### 4.4 Broker errors
+
+A failed poll or acknowledge can carry `{source, errorKind, statusCode, errorMessage}` ([src/Sdk/RSWebApi/Contracts/BrokerError.cs][broker-error], kinds in [src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs][broker-kinds]). The runner reads `errorKind` from any non-success response ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:117-133][broker-errors]).
+
+| `errorKind` | Runner action | Label | Fixture |
+| --- | --- | --- | --- |
+| `RunnerSessionInvalid` | session expired; create a new session | Measured, status 400 | [github-act-runner](../tests/fixtures/protocol/github-act-runner/get-message-400-RunnerSessionInvalid.json) |
+| `RunnerNotFound` | the registration is gone | Source | [source](../tests/fixtures/protocol/source/get-message-error-RunnerNotFound.json) |
+| `RunnerVersionTooOld` | access denied; the reported `runnerVersion` is too old | Source | [source](../tests/fixtures/protocol/source/get-message-error-RunnerVersionTooOld.json) |
+| `HostedRunnerDeprovisioned` | GitHub-hosted runners only | Source | [source](../tests/fixtures/protocol/source/get-message-error-HostedRunnerDeprovisioned.json) |
+| `AcknowledgeJobNotFound` | acknowledge only; the job request is gone | Source | [source](../tests/fixtures/protocol/source/post-acknowledge-error-AcknowledgeJobNotFound.json) |
+
+**Measured**: a poll with an expired token returned 401 without a body ([github-act-runner](../tests/fixtures/protocol/github-act-runner/get-message-401.json)).
+
+## 5. Job
+
+The run service base URL is `run_service_url` from the job request. All calls use `Authorization: Bearer <access token>`.
+
+| Call | Request body | Response | Source | Fixture |
+| --- | --- | --- | --- | --- |
+| `POST {run_service_url}/acquirejob` | `{jobMessageId, runnerOS, billingOwnerId}` | 200, the job message | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:70-121][rs-acquire] | [official](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json) |
+| `POST {run_service_url}/renewjob` | `{planId, jobId}` | 200, `{lockedUntil}` | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:184-229][rs-renew] | [official](../tests/fixtures/protocol/official/post-renewjob-200.json) |
+| `POST {run_service_url}/completejob` | `{planId, jobId, conclusion, outputs, stepResults, annotations, telemetry, billingOwnerId}` | 204 | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:123-182][rs-complete] | [official](../tests/fixtures/protocol/official/post-completejob-204.json) |
+
+- The job message has the top-level fields `billingOwnerId, contextData, defaults, environmentVariables, fileTable, jobContainer, jobDisplayName, jobId, jobName, jobOutputs, jobServiceContainers, lockedUntil, mask, messageType` and more. Fixtures for each recorded job: [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [secrets](../tests/fixtures/protocol/official/post-acquirejob-200-secrets.json), [producer](../tests/fixtures/protocol/official/post-acquirejob-200-producer.json), [consumer](../tests/fixtures/protocol/official/post-acquirejob-200-consumer.json), [container](../tests/fixtures/protocol/official/post-acquirejob-200-container.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [pull-request](../tests/fixtures/protocol/official/post-acquirejob-200-pull-request.json).
+- The runner renews the job every 60 seconds ([src/Runner.Listener/JobDispatcher.cs:748-852][renew-loop]). It does not start the job until the first renew succeeds ([src/Runner.Listener/JobDispatcher.cs:380-414][renew-first]).
+- **Measured** errors with github-act-runner: acquirejob 404 `job was canceled` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-404.json)), acquirejob 409 `job assignment is invalid: MissingKey` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-409.json)), renewjob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-renewjob-404.json)), completejob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-completejob-404.json)). The official runner had none of these errors.
+- **Measured** with github-act-runner: the broker sent two `RunnerJobRequest` messages for the same job, one while the runner polled with `Online` and one with `Busy`. The acquirejob call for the second message returned 409 or 404. The official runner received one job request per job.
+- **Measured**: before a job with an action, the official runner resolved the action with `POST https://launch.actions.githubusercontent.com/actions/build/{plan}/jobs/{job}/runnerresolve/actions`, body `{actions}`, response `{actions, errors}`. Fixture: [official](../tests/fixtures/protocol/official/post-actions-build-jobs-runnerresolve-actions-200.json).
+
+## 6. Logs and step status
+
+The results service is a Twirp API on `results-receiver.actions.githubusercontent.com`. Paths: [src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:615-623][results-paths]. All calls are `POST` with `Authorization: Bearer <token>`. The token is the `AccessToken` of the system connection in the job message ([src/Runner.Common/JobServerQueue.cs:125-138][results-token]).
+
+| Method | Request body | Response | Fixture |
+| --- | --- | --- | --- |
+| `github.actions.results.api.v1.WorkflowStepUpdateService/WorkflowStepsUpdate` | `{steps[{external_id, number, name, status, started_at, completed_at, conclusion}], change_order, workflow_job_run_backend_id, workflow_run_backend_id}` | `{ok}` | [official](../tests/fixtures/protocol/official/post-twirp-github-actions-results-api-v1-WorkflowStepUpdateService-WorkflowStepsUpdate-200.json) |
+| `results.services.receiver.Receiver/GetStepLogsSignedBlobURL` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id}` | `{logs_url, soft_size_limit, blob_storage_type}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-GetStepLogsSignedBlobURL-200.json) |
+| `results.services.receiver.Receiver/CreateStepLogsMetadata` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id, uploaded_at, line_count}` | `{ok}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-CreateStepLogsMetadata-200.json) |
+| `results.services.receiver.Receiver/GetJobLogsSignedBlobURL` | `{workflow_run_backend_id, workflow_job_run_backend_id}` | `{logs_url, blob_storage_type}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-GetJobLogsSignedBlobURL-200.json) |
+| `results.services.receiver.Receiver/CreateJobLogsMetadata` | `{workflow_run_backend_id, workflow_job_run_backend_id, uploaded_at, line_count}` | `{ok}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-CreateJobLogsMetadata-200.json) |
+| `results.services.receiver.Receiver/GetStepSummarySignedBlobURL` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id}` | `{summary_url, soft_size_limit, blob_storage_type}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-GetStepSummarySignedBlobURL-200.json) |
+| `results.services.receiver.Receiver/CreateStepSummaryMetadata` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id, uploaded_at, size}` | `{ok}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-CreateStepSummaryMetadata-200.json) |
+
+- Upload: the runner sends the log or summary with `PUT {signed URL}` and the header `x-ms-blob-type: BlockBlob`. **Measured** response 201. Fixture: [official](../tests/fixtures/protocol/official/put-root-201.json).
+- Live log: the job message names a feed URL (`FeedStreamUrl`, [src/Runner.Common/JobServerQueue.cs:132][feed]). **Measured**: the official runner opened `wss://results-receiver.actions.githubusercontent.com/_ws/ingest.sock` (101) and sent text frames `{value, stepId, startLine, count}`, where `value` is a list of log lines. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ingest-sock-101.json).
+
+## 7. Cancellation
+
+- **Measured**: for each of two cancelled jobs, the broker sent four `JobCancellation` messages while the runner polled with `Busy`. The body is `{jobId, timeout}`. Fixture: [official](../tests/fixtures/protocol/official/get-message-200-JobCancellation.json).
+- **Measured**: the running step was cancelled, a step with `if: cancelled()` ran, and the session stayed valid.
+
+## 8. Removal
+
+- Pipelines path (**measured**): runner-registration with `runner_event=remove` (1.1), then `DELETE {tenant}/_apis/distributedtask/pools/{pool}/agents/{id}`, response 204. Fixture: [official](../tests/fixtures/protocol/official/delete-apis-distributedtask-pools-agents-204.json).
+- Runner-admin path (**source**): `DELETE {entity}/runners/{id}` with a remove token ([src/Runner.Common/RunnerDotcomServer.cs:106-110][dot-delete], [src/Runner.Listener/Configuration/ConfigurationManager.cs:558-563][cm-remove]). Fixture: [source](../tests/fixtures/protocol/source/delete-actions-runners.json).
+
+## Other recorded traffic
+
+The official runner also made these requests. This document does not use them.
+
+| Request | Fixture |
+| --- | --- |
+| `GET https://api.github.com/_dns` | [official](../tests/fixtures/protocol/official/get-dns-200.json) |
+| `GET https://api.github.com/zen` | [official](../tests/fixtures/protocol/official/get-zen-200.json) |
+| `GET https://broker.actions.githubusercontent.com/health` | [official](../tests/fixtures/protocol/official/get-health-200.json) |
+| `GET https://token.actions.githubusercontent.com/ready` | [official](../tests/fixtures/protocol/official/get-ready-204.json) |
+| Action download: a 302 from `api.github.com` to `codeload.github.com` | [302](../tests/fixtures/protocol/official/get-root-302.json), [200](../tests/fixtures/protocol/official/get-root-200.json), [archive](../tests/fixtures/protocol/official/get-actions-200.json) |
+
+[cm-tenant]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L825-L886
+[cred-auth]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/CredentialManager.cs#L80-L92
+[cm-select]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L152-L157
+[cm-pat]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L738-L823
+[cred-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/CredentialManager.cs#L70-L77
+[rsa]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/RSAFileKeyManager.cs#L21-L26
+[cm-props]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L426-L438
+[cm-cred]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L394-L420
+[cm-pools]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L218-L273
+[cm-add]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L338-L368
+[dot-auth]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L121
+[dot-entity]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L179-L225
+[dot-groups]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L52-L57
+[dot-byname]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L45-L50
+[dot-register]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L69-L104
+[cm-key]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L202-L210
+[runner-contract]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTWebApi/WebApi/Runner.cs#L6-L67
+[cm-admin]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L345-L363
+[jit]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L234-L256
+[oauth-const]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/OAuth/VssOAuthConstants.cs#L23-L54
+[jwt-life]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/OAuth/VssOAuthJwtBearerAssertion.cs#L137-L147
+[signing]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssSigningCredentials.cs#L93-L188
+[broker-session]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L139-L168
+[broker-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L191-L213
+[broker-message]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L60-L137
+[dispatch]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L607-L821
+[jobref]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/RunnerJobRequestRef.cs#L8-L18
+[cancel]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTWebApi/WebApi/JobCancelMessage.cs#L11-L35
+[refresh]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTWebApi/WebApi/RunnerRefreshMessage.cs#L12-L41
+[refresh-config]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTWebApi/WebApi/RunnerRefreshConfigMessage.cs#L11-L52
+[migration]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/MessageListener.cs#L264-L269
+[force-refresh]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L791-L795
+[shutdown]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTPipelines/Pipelines/RunnerShutdownMessage.cs#L9-L35
+[msgutil]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/Util/MessageUtil.cs#L8-L11
+[ack-call]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L690-L712
+[broker-ack]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L215-L283
+[broker-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerError.cs
+[broker-kinds]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs
+[broker-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L117-L133
+[rs-acquire]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L70-L121
+[rs-renew]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L184-L229
+[rs-complete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L123-L182
+[renew-loop]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L748-L852
+[renew-first]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L380-L414
+[results-paths]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L615-L623
+[feed]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L132
+[results-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L125-L138
+[dot-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L106-L110
+[cm-remove]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L558-L563

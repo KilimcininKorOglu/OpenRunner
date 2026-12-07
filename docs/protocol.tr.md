@@ -1,0 +1,253 @@
+# Runner protokolü
+
+[English](protocol.md)
+
+Bu doküman, bir self-hosted runner ile github.com arasındaki HTTP protokolünü runner'ın kullandığı sırayla anlatır. OpenRunner bu protokolün runner tarafını uygular.
+
+## Kaynaklar
+
+Her bilgi iki etiketten birini taşır:
+
+- **Ölçüldü**: kaydedilmiş trafikte görüldü. Temizlenmiş istek ve cevaplar [`tests/fixtures/protocol/official/`](../tests/fixtures/protocol/official/) (proxy arkasındaki resmi runner) ve [`tests/fixtures/protocol/github-act-runner/`](../tests/fixtures/protocol/github-act-runner/) dizinlerindedir. Bu dosyalardaki secret'lar, adlar ve ID'ler sahte değerlerdir.
+- **Kaynak**: resmi runner'ın kaynak kodunda okundu, kaydedilmiş trafikte görülmedi. [`tests/fixtures/protocol/source/`](../tests/fixtures/protocol/source/) dizinindeki dosyalar kaynak koddan elle yazıldı ve `"measured": false` alanını taşır.
+
+Kaynak bağlantıları şu commit'leri gösterir:
+
+- actions/runner: `d1eb12d4b115c301201de27d667284e1a80f2ab5`
+- github-act-runner: `c934667526f602e5732e7072fcd53b36cf044e37`
+
+Tablolar resmi runner'ın kayıtlarına bağlanır. github-act-runner aynı çağrıyı yaptıysa, onun kaydı kendi dizininde aynı dosya adını taşır.
+
+Bu dokümandaki sayılar (örneğin kaç mesaj geldiği) özel kayıtlardan gelir. Fixture'lar her istek türü ve durum kodu için bir kayıt tutar.
+
+## Host'lar
+
+| Host | Kullanım |
+| --- | --- |
+| `api.github.com` | runner-registration, runner-admin kaydı, registration token'ları |
+| `pipelines*.actions.githubusercontent.com` | pipelines kayıt yolu (tenant URL'si runner-registration cevabından gelir) |
+| `tokenghub.actions.githubusercontent.com` | OAuth access token'ları |
+| `broker.actions.githubusercontent.com` | broker session'ı ve mesajlar |
+| `run-actions-{n}-azure-{region}.actions.githubusercontent.com` | run service: job alma, yenileme ve tamamlama |
+| `results-receiver.actions.githubusercontent.com` | adım ve job log'ları, adım durumu, canlı log |
+| `*.blob.core.windows.net` | signed URL ile log yükleme |
+| `launch.actions.githubusercontent.com` | action çözümleme |
+
+## 1. Kayıt
+
+### 1.1 runner-registration
+
+Runner, registration token'ı bir tenant URL'si ve bir token ile değiştirir.
+
+- İstek: `POST https://api.github.com/actions/runner-registration`, `Authorization: RemoteAuth <registration token>` header'ı ve `{url, runner_event}` JSON gövdesi ile. `runner_event` değeri `register` veya `remove` olur. Kaynak: [src/Runner.Listener/Configuration/ConfigurationManager.cs:825-886][cm-tenant].
+- Cevap: `{url, token_schema, token, use_v2_flow}`. Kaynak kod `use_v2_flow` alanını `UseRunnerAdminFlow` özelliğine bağlar ([src/Runner.Listener/Configuration/CredentialManager.cs:80-92][cred-auth]).
+- **Ölçüldü**: cevapta `url`, `token_schema` (`OAuthAccessToken`) ve `token` vardı, `use_v2_flow` yoktu. Bu yüzden iki istemci de pipelines yolunu kullandı. Fixture'lar: [official](../tests/fixtures/protocol/official/post-actions-runner-registration-200.json), [github-act-runner](../tests/fixtures/protocol/github-act-runner/post-actions-runner-registration-200.json).
+- Yolu `use_v2_flow` değeri seçer: false veya alan yoksa pipelines yolu (1.2), true ise runner-admin yolu (1.3). Kaynak: [src/Runner.Listener/Configuration/ConfigurationManager.cs:152-157][cm-select].
+
+Registration token bir personal access token ile de alınabilir: `POST https://api.github.com/{repos/{owner}/{repo}|orgs/{org}|enterprises/{enterprise}}/actions/runners/registration-token`, HTTP basic auth ile (kullanıcı adı `github`). Kayıt silme akışı `remove-token` kullanır. **Kaynak**: [src/Runner.Listener/Configuration/ConfigurationManager.cs:738-823][cm-pat], cevap `{token, expires_at}` ([src/Runner.Listener/Configuration/CredentialManager.cs:70-77][cred-token]). Fixture: [source/post-repos-actions-runners-registration-token.json](../tests/fixtures/protocol/source/post-repos-actions-runners-registration-token.json).
+
+### 1.2 Pipelines yolu (ölçüldü)
+
+Bütün çağrılar 1.1'deki tenant URL'sine `Authorization: Bearer <1.1'deki token>` ile gider.
+
+| Adım | İstek | Cevap | Fixture |
+| --- | --- | --- | --- |
+| Bağlantı kontrolü | `GET {tenant}/_apis/connectionData?connectOptions&lastChangeId&lastChangeId64` | 200, `{deploymentId, deploymentType, instanceId, locationServiceData}` | [official](../tests/fixtures/protocol/official/get-apis-connectionData-200.json) |
+| Runner grupları | `GET {tenant}/_apis/distributedtask/pools?poolType=Automation` | 200, `{count, value}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-200.json) |
+| Mevcut runner | `GET {tenant}/_apis/distributedtask/pools/{pool}/agents?agentName&includeCapabilities` | 200, `{count, value}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200.json) |
+| Runner ekleme | `POST {tenant}/_apis/distributedtask/pools/{pool}/agents` | 200, agent | [official](../tests/fixtures/protocol/official/post-apis-distributedtask-pools-agents-200.json) |
+
+- Runner ekleme isteğinin gövdesi: `labels, maxParallelism, createdOn, authorization.publicKey{exponent, modulus}, id, name, version, osDescription, ephemeral, disableUpdate, status, provisioningState`.
+- Runner kayıttan önce 2048 bitlik bir RSA key üretir ([src/Runner.Listener/Configuration/RSAFileKeyManager.cs:21-26][rsa]). Public kısmı `authorization.publicKey` alanında gönderilir.
+- Cevap `authorization{authorizationUrl, clientId, publicKey}` ve `properties` alanlarını taşır. **Ölçülen** property'ler: `ServerUrl`, `ServerUrlV2`, `UseV2Flow` (true) ve `RequireFipsCryptography` (true).
+- `properties` içindeki `ServerUrlV2` ve `UseV2Flow`, bu yoldan kaydedilen runner için broker'ı açar ([src/Runner.Listener/Configuration/ConfigurationManager.cs:426-438][cm-props]). `clientId`, `authorizationUrl` ve `RequireFipsCryptography` OAuth credential'ı olur ([src/Runner.Listener/Configuration/ConfigurationManager.cs:394-420][cm-cred]).
+- Çağrıların kaynağı: [src/Runner.Listener/Configuration/ConfigurationManager.cs:218-273][cm-pools] ve [src/Runner.Listener/Configuration/ConfigurationManager.cs:338-368][cm-add].
+
+### 1.3 Runner-admin yolu (kaynak)
+
+Bütün çağrılar `api.github.com` adresine `Authorization: RemoteAuth <registration token>` ile gider ([src/Runner.Common/RunnerDotcomServer.cs:121][dot-auth]). Entity URL'si `repos/{owner}/{repo}/actions`, `orgs/{org}/actions` veya `enterprises/{enterprise}/actions` olur ([src/Runner.Common/RunnerDotcomServer.cs:179-225][dot-entity]).
+
+| Adım | İstek | Kaynak | Fixture |
+| --- | --- | --- | --- |
+| Runner grupları | `GET {entity}/runner-groups`, cevap `{total_count, runner_groups[{id, name, default, is_hosted}]}` | [src/Runner.Common/RunnerDotcomServer.cs:52-57][dot-groups] | [source](../tests/fixtures/protocol/source/get-actions-runner-groups.json) |
+| Mevcut runner | `GET {entity}/runners?name={name}`, cevap `{total_count, runners}` | [src/Runner.Common/RunnerDotcomServer.cs:45-50][dot-byname] | [source](../tests/fixtures/protocol/source/get-actions-runners-by-name.json) |
+| Runner ekleme | `POST https://api.github.com/actions/runners/register`, gövde `{url, group_id, name, version, updates_disabled, ephemeral, labels, public_key}`; `--replace` ile ayrıca `runner_id` ve `replace` | [src/Runner.Common/RunnerDotcomServer.cs:69-104][dot-register] | [source](../tests/fixtures/protocol/source/post-actions-runners-register.json) |
+
+- `public_key`, public key'in .NET RSA XML biçimidir ([src/Runner.Listener/Configuration/ConfigurationManager.cs:202-210][cm-key]).
+- Cevap `{id, name, authorization{authorization_url, legacy_authorization_url, server_url, client_id}}` biçimindedir ([src/Sdk/DTWebApi/WebApi/Runner.cs:6-67][runner-contract]). Runner `server_url` değerini `ServerUrlV2` olarak saklar ve broker'ı açar ([src/Runner.Listener/Configuration/ConfigurationManager.cs:345-363][cm-admin]).
+
+### 1.4 JIT yapılandırması (kaynak)
+
+`--jitconfig`, bir JSON nesnesinin base64 biçimini alır. Her key bir dosya adıdır, her değer dosya içeriğinin base64 biçimidir. Runner nesneyi çözer ve her dosyayı yazar ([src/Runner.Listener/Runner.cs:234-256][jit]). Dosyalar `.runner`, `.credentials` ve `.credentials_rsaparams` olur. Sentetik değerli fixture: [source/jitconfig.json](../tests/fixtures/protocol/source/jitconfig.json).
+
+## 2. Access token
+
+Runner, OAuth client credentials grant ve imzalı bir JWT ile kısa ömürlü bir access token alır.
+
+- İstek: `POST {authorizationUrl}`, form alanları `grant_type=client_credentials`, `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` ve `client_assertion=<JWT>`. Alan adları: [src/Sdk/WebApi/WebApi/OAuth/VssOAuthConstants.cs:23-54][oauth-const].
+- **Ölçülen** URL: `https://tokenghub.actions.githubusercontent.com/_apis/oauth2/token/{id}`.
+- JWT: **ölçülen** header `{alg, typ}`, claim'ler `aud, exp, iss, jti, nbf, sub`. Token beş dakika geçerlidir ([src/Sdk/WebApi/WebApi/OAuth/VssOAuthJwtBearerAssertion.cs:137-147][jwt-life]).
+- Algoritma: kaynak kod `RequireFipsCryptography` true ise PS256, değilse RS256 ile imzalar ([src/Sdk/WebApi/WebApi/VssSigningCredentials.cs:93-188][signing]). **Ölçüldü**: `RequireFipsCryptography` true idi ve JWT PS256 kullandı.
+- Cevap: `{access_token, expires_in, token_type}`. Fixture: [official](../tests/fixtures/protocol/official/post-apis-oauth2-token-200.json).
+
+## 3. Broker session'ı
+
+Bütün broker çağrıları `Authorization: Bearer <access token>` ve `ServerUrlV2` temel adresini kullanır.
+
+- Açma: `POST {broker}/session`, gövde `{sessionId, ownerName, agent{id, name, version, osDescription, ephemeral, status, provisioningState}, useFipsEncryption, brokerSession}`. **Ölçülen** cevap 201 `{sessionId, ownerName, assignmentQueued, brokerSession}`. Kaynak: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:139-168][broker-session]. Fixture: [official](../tests/fixtures/protocol/official/post-session-201.json). **Ölçülen** hata: gövdesiz 401 ([github-act-runner](../tests/fixtures/protocol/github-act-runner/post-session-401.json)).
+- Kapatma: `DELETE {broker}/session?sessionId={id}`, **ölçülen** 204. Kaynak: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:191-213][broker-delete]. Fixture: [official](../tests/fixtures/protocol/official/delete-session-204.json).
+- **Ölçüldü**: resmi runner `wss://broker.actions.githubusercontent.com/_ws/ping.sock` websocket'ini açtı (101) ve hiç frame gönderilmedi. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ping-sock-101.json).
+
+## 4. Mesajlar
+
+### 4.1 Mesaj bekleme
+
+`GET {broker}/message?sessionId&status&runnerVersion&os&architecture&disableUpdate` bir long poll çağrısıdır ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:60-137][broker-message]).
+
+- Runner boştayken `status` değeri `Online`, job çalıştırırken `Busy` olur. Resmi runner ile **ölçüldü**: `Online` ile 14 çağrı (11'i job isteği döndürdü, 2'si 202 döndürdü, 1'inin cevabı yoktu) ve `Busy` ile 20 çağrı (8'i iptal mesajı döndürdü, 1'i 202 döndürdü, 11'inin cevabı yoktu).
+- 200: `{messageId, messageType, body}` zarfı. `body` bir JSON string'idir. Fixture: [official](../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json).
+- 202: mesaj yok; runner tekrar sorar. Fixture: [official](../tests/fixtures/protocol/official/get-message-202.json).
+- Bağlantı kapanırsa çağrı cevapsız bitebilir. Fixture: [official](../tests/fixtures/protocol/official/get-message-none.json).
+- **Ölçüldü**: mesaj gövdeleri şifresiz düz JSON idi.
+
+### 4.2 Mesaj türleri
+
+Runner işi `messageType` değerine göre yönlendirir ([src/Runner.Listener/Runner.cs:607-821][dispatch]).
+
+| `messageType` | Gövde | Etiket | Fixture |
+| --- | --- | --- | --- |
+| `RunnerJobRequest` | `{billing_owner_id, run_service_url, runner_request_id, should_acknowledge}` ([src/Runner.Listener/RunnerJobRequestRef.cs:8-18][jobref]) | Ölçüldü | [official](../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json), [github-act-runner](../tests/fixtures/protocol/github-act-runner/get-message-200-RunnerJobRequest.json) |
+| `JobCancellation` | `{jobId, timeout}` ([src/Sdk/DTWebApi/WebApi/JobCancelMessage.cs:11-35][cancel]) | Ölçüldü | [official](../tests/fixtures/protocol/official/get-message-200-JobCancellation.json) |
+| `RunnerRefresh` | `{target_version, download_url, sha256_checksum, os}` ([src/Sdk/DTWebApi/WebApi/RunnerRefreshMessage.cs:12-41][refresh]) | Kaynak | [source](../tests/fixtures/protocol/source/get-message-200-RunnerRefresh.json) |
+| `RunnerRefreshConfig` | `{runnerQualifiedId, configType, serviceType, configRefreshURL}` ([src/Sdk/DTWebApi/WebApi/RunnerRefreshConfigMessage.cs:11-52][refresh-config]) | Kaynak | [source](../tests/fixtures/protocol/source/get-message-200-RunnerRefreshConfig.json) |
+| `BrokerMigration` | `{brokerBaseUrl}` ([src/Runner.Listener/MessageListener.cs:264-269][migration]) | Kaynak | [source](../tests/fixtures/protocol/source/get-message-200-BrokerMigration.json) |
+| `ForceTokenRefresh` | okunmaz ([src/Runner.Listener/Runner.cs:791-795][force-refresh]) | Kaynak | [source](../tests/fixtures/protocol/source/get-message-200-ForceTokenRefresh.json) |
+| `RunnerShutdown` | `{reason}` ([src/Sdk/DTPipelines/Pipelines/RunnerShutdownMessage.cs:9-35][shutdown]) | Kaynak | [source](../tests/fixtures/protocol/source/get-message-200-RunnerShutdown.json) |
+
+`RunnerJobRequest`, run service'in job isteğidir ([src/Runner.Common/Util/MessageUtil.cs:8-11][msgutil]).
+
+### 4.3 Acknowledge
+
+`should_acknowledge` true ise runner, job'ı almadan önce job isteğini acknowledge eder ([src/Runner.Listener/Runner.cs:690-712][ack-call]).
+
+- İstek: `POST {broker}/acknowledge?sessionId&status&runnerVersion&os&architecture`, gövde `{runnerRequestId}`. Kaynak: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:215-283][broker-ack].
+- **Ölçüldü**: her job isteğinde `should_acknowledge` true idi ve her acknowledge 200 döndürdü. Fixture: [official](../tests/fixtures/protocol/official/post-acknowledge-200.json).
+
+### 4.4 Broker hataları
+
+Başarısız bir mesaj bekleme veya acknowledge çağrısı `{source, errorKind, statusCode, errorMessage}` gövdesi taşıyabilir ([src/Sdk/RSWebApi/Contracts/BrokerError.cs][broker-error], türler [src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs][broker-kinds] dosyasında). Runner `errorKind` değerini başarısız her cevaptan okur ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:117-133][broker-errors]).
+
+| `errorKind` | Runner'ın yaptığı | Etiket | Fixture |
+| --- | --- | --- | --- |
+| `RunnerSessionInvalid` | session'ın süresi doldu; yeni session açılır | Ölçüldü, durum 400 | [github-act-runner](../tests/fixtures/protocol/github-act-runner/get-message-400-RunnerSessionInvalid.json) |
+| `RunnerNotFound` | kayıt silinmiş | Kaynak | [source](../tests/fixtures/protocol/source/get-message-error-RunnerNotFound.json) |
+| `RunnerVersionTooOld` | erişim reddedilir; bildirilen `runnerVersion` çok eski | Kaynak | [source](../tests/fixtures/protocol/source/get-message-error-RunnerVersionTooOld.json) |
+| `HostedRunnerDeprovisioned` | yalnızca GitHub'ın kendi runner'ları | Kaynak | [source](../tests/fixtures/protocol/source/get-message-error-HostedRunnerDeprovisioned.json) |
+| `AcknowledgeJobNotFound` | yalnızca acknowledge; job isteği artık yok | Kaynak | [source](../tests/fixtures/protocol/source/post-acknowledge-error-AcknowledgeJobNotFound.json) |
+
+**Ölçüldü**: süresi dolmuş token ile yapılan mesaj bekleme çağrısı gövdesiz 401 döndürdü ([github-act-runner](../tests/fixtures/protocol/github-act-runner/get-message-401.json)).
+
+## 5. Job
+
+Run service'in temel adresi job isteğindeki `run_service_url` değeridir. Bütün çağrılar `Authorization: Bearer <access token>` kullanır.
+
+| Çağrı | İstek gövdesi | Cevap | Kaynak | Fixture |
+| --- | --- | --- | --- | --- |
+| `POST {run_service_url}/acquirejob` | `{jobMessageId, runnerOS, billingOwnerId}` | 200, job mesajı | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:70-121][rs-acquire] | [official](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json) |
+| `POST {run_service_url}/renewjob` | `{planId, jobId}` | 200, `{lockedUntil}` | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:184-229][rs-renew] | [official](../tests/fixtures/protocol/official/post-renewjob-200.json) |
+| `POST {run_service_url}/completejob` | `{planId, jobId, conclusion, outputs, stepResults, annotations, telemetry, billingOwnerId}` | 204 | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:123-182][rs-complete] | [official](../tests/fixtures/protocol/official/post-completejob-204.json) |
+
+- Job mesajının üst düzey alanları arasında `billingOwnerId, contextData, defaults, environmentVariables, fileTable, jobContainer, jobDisplayName, jobId, jobName, jobOutputs, jobServiceContainers, lockedUntil, mask, messageType` bulunur. Kaydedilen her job için fixture: [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [secrets](../tests/fixtures/protocol/official/post-acquirejob-200-secrets.json), [producer](../tests/fixtures/protocol/official/post-acquirejob-200-producer.json), [consumer](../tests/fixtures/protocol/official/post-acquirejob-200-consumer.json), [container](../tests/fixtures/protocol/official/post-acquirejob-200-container.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [pull-request](../tests/fixtures/protocol/official/post-acquirejob-200-pull-request.json).
+- Runner job'ı 60 saniyede bir yeniler ([src/Runner.Listener/JobDispatcher.cs:748-852][renew-loop]). İlk yenileme başarılı olmadan job'ı başlatmaz ([src/Runner.Listener/JobDispatcher.cs:380-414][renew-first]).
+- github-act-runner ile **ölçülen** hatalar: acquirejob 404 `job was canceled` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-404.json)), acquirejob 409 `job assignment is invalid: MissingKey` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-409.json)), renewjob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-renewjob-404.json)), completejob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-completejob-404.json)). Resmi runner bu hataların hiçbirini almadı.
+- github-act-runner ile **ölçüldü**: broker aynı job için iki `RunnerJobRequest` mesajı gönderdi. Biri runner `Online` ile beklerken, öteki `Busy` ile beklerken geldi. İkinci mesajın acquirejob çağrısı 409 veya 404 döndürdü. Resmi runner her job için tek job isteği aldı.
+- **Ölçüldü**: action kullanan bir job'dan önce resmi runner action'ı `POST https://launch.actions.githubusercontent.com/actions/build/{plan}/jobs/{job}/runnerresolve/actions` ile çözdü. Gövde `{actions}`, cevap `{actions, errors}`. Fixture: [official](../tests/fixtures/protocol/official/post-actions-build-jobs-runnerresolve-actions-200.json).
+
+## 6. Log'lar ve adım durumu
+
+Results service, `results-receiver.actions.githubusercontent.com` üzerindeki bir Twirp API'sidir. Yollar: [src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:615-623][results-paths]. Bütün çağrılar `Authorization: Bearer <token>` ile yapılan `POST` çağrılarıdır. Token, job mesajındaki system connection'ın `AccessToken` değeridir ([src/Runner.Common/JobServerQueue.cs:125-138][results-token]).
+
+| Metot | İstek gövdesi | Cevap | Fixture |
+| --- | --- | --- | --- |
+| `github.actions.results.api.v1.WorkflowStepUpdateService/WorkflowStepsUpdate` | `{steps[{external_id, number, name, status, started_at, completed_at, conclusion}], change_order, workflow_job_run_backend_id, workflow_run_backend_id}` | `{ok}` | [official](../tests/fixtures/protocol/official/post-twirp-github-actions-results-api-v1-WorkflowStepUpdateService-WorkflowStepsUpdate-200.json) |
+| `results.services.receiver.Receiver/GetStepLogsSignedBlobURL` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id}` | `{logs_url, soft_size_limit, blob_storage_type}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-GetStepLogsSignedBlobURL-200.json) |
+| `results.services.receiver.Receiver/CreateStepLogsMetadata` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id, uploaded_at, line_count}` | `{ok}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-CreateStepLogsMetadata-200.json) |
+| `results.services.receiver.Receiver/GetJobLogsSignedBlobURL` | `{workflow_run_backend_id, workflow_job_run_backend_id}` | `{logs_url, blob_storage_type}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-GetJobLogsSignedBlobURL-200.json) |
+| `results.services.receiver.Receiver/CreateJobLogsMetadata` | `{workflow_run_backend_id, workflow_job_run_backend_id, uploaded_at, line_count}` | `{ok}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-CreateJobLogsMetadata-200.json) |
+| `results.services.receiver.Receiver/GetStepSummarySignedBlobURL` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id}` | `{summary_url, soft_size_limit, blob_storage_type}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-GetStepSummarySignedBlobURL-200.json) |
+| `results.services.receiver.Receiver/CreateStepSummaryMetadata` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id, uploaded_at, size}` | `{ok}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-CreateStepSummaryMetadata-200.json) |
+
+- Yükleme: runner log'u veya özeti `PUT {signed URL}` ve `x-ms-blob-type: BlockBlob` header'ı ile gönderir. **Ölçülen** cevap 201. Fixture: [official](../tests/fixtures/protocol/official/put-root-201.json).
+- Canlı log: job mesajı bir feed URL'si verir (`FeedStreamUrl`, [src/Runner.Common/JobServerQueue.cs:132][feed]). **Ölçüldü**: resmi runner `wss://results-receiver.actions.githubusercontent.com/_ws/ingest.sock` websocket'ini açtı (101) ve `{value, stepId, startLine, count}` biçiminde text frame'ler gönderdi. `value` log satırlarının listesidir. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ingest-sock-101.json).
+
+## 7. İptal
+
+- **Ölçüldü**: iptal edilen iki job'ın her biri için broker, runner `Busy` ile beklerken dört `JobCancellation` mesajı gönderdi. Gövde `{jobId, timeout}` biçimindedir. Fixture: [official](../tests/fixtures/protocol/official/get-message-200-JobCancellation.json).
+- **Ölçüldü**: çalışan adım iptal edildi, `if: cancelled()` koşullu adım çalıştı ve session geçerli kaldı.
+
+## 8. Kaydı silme
+
+- Pipelines yolu (**ölçüldü**): `runner_event=remove` ile runner-registration (1.1), ardından `DELETE {tenant}/_apis/distributedtask/pools/{pool}/agents/{id}`, cevap 204. Fixture: [official](../tests/fixtures/protocol/official/delete-apis-distributedtask-pools-agents-204.json).
+- Runner-admin yolu (**kaynak**): remove token ile `DELETE {entity}/runners/{id}` ([src/Runner.Common/RunnerDotcomServer.cs:106-110][dot-delete], [src/Runner.Listener/Configuration/ConfigurationManager.cs:558-563][cm-remove]). Fixture: [source](../tests/fixtures/protocol/source/delete-actions-runners.json).
+
+## Kaydedilen öteki trafik
+
+Resmi runner şu istekleri de yaptı. Bu doküman onları kullanmaz.
+
+| İstek | Fixture |
+| --- | --- |
+| `GET https://api.github.com/_dns` | [official](../tests/fixtures/protocol/official/get-dns-200.json) |
+| `GET https://api.github.com/zen` | [official](../tests/fixtures/protocol/official/get-zen-200.json) |
+| `GET https://broker.actions.githubusercontent.com/health` | [official](../tests/fixtures/protocol/official/get-health-200.json) |
+| `GET https://token.actions.githubusercontent.com/ready` | [official](../tests/fixtures/protocol/official/get-ready-204.json) |
+| Action indirme: `api.github.com` adresinden `codeload.github.com` adresine 302 | [302](../tests/fixtures/protocol/official/get-root-302.json), [200](../tests/fixtures/protocol/official/get-root-200.json), [arşiv](../tests/fixtures/protocol/official/get-actions-200.json) |
+
+[cm-tenant]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L825-L886
+[cred-auth]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/CredentialManager.cs#L80-L92
+[cm-select]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L152-L157
+[cm-pat]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L738-L823
+[cred-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/CredentialManager.cs#L70-L77
+[rsa]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/RSAFileKeyManager.cs#L21-L26
+[cm-props]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L426-L438
+[cm-cred]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L394-L420
+[cm-pools]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L218-L273
+[cm-add]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L338-L368
+[dot-auth]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L121
+[dot-entity]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L179-L225
+[dot-groups]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L52-L57
+[dot-byname]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L45-L50
+[dot-register]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L69-L104
+[cm-key]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L202-L210
+[runner-contract]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTWebApi/WebApi/Runner.cs#L6-L67
+[cm-admin]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L345-L363
+[jit]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L234-L256
+[oauth-const]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/OAuth/VssOAuthConstants.cs#L23-L54
+[jwt-life]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/OAuth/VssOAuthJwtBearerAssertion.cs#L137-L147
+[signing]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssSigningCredentials.cs#L93-L188
+[broker-session]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L139-L168
+[broker-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L191-L213
+[broker-message]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L60-L137
+[dispatch]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L607-L821
+[jobref]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/RunnerJobRequestRef.cs#L8-L18
+[cancel]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTWebApi/WebApi/JobCancelMessage.cs#L11-L35
+[refresh]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTWebApi/WebApi/RunnerRefreshMessage.cs#L12-L41
+[refresh-config]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTWebApi/WebApi/RunnerRefreshConfigMessage.cs#L11-L52
+[migration]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/MessageListener.cs#L264-L269
+[force-refresh]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L791-L795
+[shutdown]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTPipelines/Pipelines/RunnerShutdownMessage.cs#L9-L35
+[msgutil]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/Util/MessageUtil.cs#L8-L11
+[ack-call]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L690-L712
+[broker-ack]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L215-L283
+[broker-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerError.cs
+[broker-kinds]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs
+[broker-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L117-L133
+[rs-acquire]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L70-L121
+[rs-renew]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L184-L229
+[rs-complete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L123-L182
+[renew-loop]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L748-L852
+[renew-first]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L380-L414
+[results-paths]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L615-L623
+[feed]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L132
+[results-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L125-L138
+[dot-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L106-L110
+[cm-remove]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L558-L563
