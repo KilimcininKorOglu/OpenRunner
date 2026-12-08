@@ -161,13 +161,17 @@ Başarısız bir mesaj bekleme veya acknowledge çağrısı `{source, errorKind,
 
 ## 5. Job
 
-Run service'in temel adresi job isteğindeki `run_service_url` değeridir. Bütün çağrılar `Authorization: Bearer <access token>` kullanır.
+Runner job'ı, job isteğindeki `run_service_url` adresinden `Authorization: Bearer <access token>` ile alır. Yenileme ve tamamlama çağrıları job mesajındaki `SystemVssConnection` endpoint'inin URL'sine gider. Bearer token olarak bu endpoint'in `AccessToken` parametresi kullanılır ([src/Runner.Listener/JobDispatcher.cs:1244-1250][job-connection]). Kaydedilen job'da iki URL aynıdır.
 
 | Çağrı | İstek gövdesi | Cevap | Kaynak | Fixture |
 | --- | --- | --- | --- | --- |
 | `POST {run_service_url}/acquirejob` | `{jobMessageId, runnerOS, billingOwnerId}` | 200, job mesajı | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:70-121][rs-acquire] | [official](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json) |
-| `POST {run_service_url}/renewjob` | `{planId, jobId}` | 200, `{lockedUntil}` | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:184-229][rs-renew] | [official](../tests/fixtures/protocol/official/post-renewjob-200.json) |
-| `POST {run_service_url}/completejob` | `{planId, jobId, conclusion, outputs, stepResults, annotations, telemetry, billingOwnerId}` | 204 | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:123-182][rs-complete] | [official](../tests/fixtures/protocol/official/post-completejob-204.json) |
+| `POST {job url}/renewjob` | `{planId, jobId}` | 200, `{lockedUntil}` | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:184-229][rs-renew] | [official](../tests/fixtures/protocol/official/post-renewjob-200.json) |
+| `POST {job url}/completejob` | `{planId, jobId, conclusion, outputs, stepResults, annotations, telemetry, billingOwnerId}` | 204 | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:123-182][rs-complete] | [official](../tests/fixtures/protocol/official/post-completejob-204.json) |
+
+- **Kaynak**: hata gövdesi, hatayı yalnız `source` alanı `actions-run-service` olduğunda adlandırır. Hata bu durumda HTTP durumundan değil, `statusCode` alanından okunur ([src/Sdk/RSWebApi/RunServiceHttpClient.cs:237-258][rs-error]). acquirejob 404, 409 ve 422'yi okur. renewjob ve completejob 404'ü okur.
+- **Kaynak**: her çağrı `RetryRequest` ile gider: en çok 5 deneme, aralarında 5-15 saniye. acquirejob 404, 409 veya 422'den sonra tekrarlanmaz. renewjob 404'ten sonra, completejob 401 veya 404'ten sonra tekrarlanmaz ([src/Runner.Common/RunServer.cs:63-102][run-server]).
+- **Kaynak**: worker başlayamazsa runner job'ı `conclusion` `failed` ile tamamlar. Outputs ve step results null olur, issue'dan üretilen tek bir annotation gönderilir ([src/Runner.Listener/JobDispatcher.cs:1208-1226][force-fail]). `CompleteJobRequest` null alanları yazmaz. Json.NET enum adlarını camel case yazar; kaydedilen `"conclusion":"succeeded"` bunu gösterir.
 
 - Job mesajının üst düzey alanları arasında `billingOwnerId, contextData, defaults, environmentVariables, fileTable, jobContainer, jobDisplayName, jobId, jobName, jobOutputs, jobServiceContainers, lockedUntil, mask, messageType` bulunur. Kaydedilen her job için fixture: [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [secrets](../tests/fixtures/protocol/official/post-acquirejob-200-secrets.json), [producer](../tests/fixtures/protocol/official/post-acquirejob-200-producer.json), [consumer](../tests/fixtures/protocol/official/post-acquirejob-200-consumer.json), [container](../tests/fixtures/protocol/official/post-acquirejob-200-container.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [pull-request](../tests/fixtures/protocol/official/post-acquirejob-200-pull-request.json).
 - Runner job'ı 60 saniyede bir yeniler ([src/Runner.Listener/JobDispatcher.cs:748-852][renew-loop]). İlk yenileme başarılı olmadan job'ı başlatmaz ([src/Runner.Listener/JobDispatcher.cs:380-414][renew-first]).
@@ -275,6 +279,10 @@ Resmi runner şu istekleri de yaptı. Bu doküman onları kullanmaz.
 [rs-complete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L123-L182
 [renew-loop]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L748-L852
 [renew-first]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L380-L414
+[job-connection]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1244-L1250
+[rs-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L237-L258
+[run-server]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunServer.cs#L63-L102
+[force-fail]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1208-L1226
 [results-paths]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L615-L623
 [feed]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L132
 [results-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L125-L138

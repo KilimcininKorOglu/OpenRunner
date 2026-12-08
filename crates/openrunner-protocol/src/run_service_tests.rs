@@ -1,0 +1,407 @@
+use std::cell::RefCell;
+
+use openrunner_testkit::TlsMock;
+use serde_json::{Value, json};
+use wiremock::matchers::{body_json, header, method, path};
+use wiremock::{Mock, ResponseTemplate};
+
+use super::*;
+
+const ACQUIRE: &str =
+    include_str!("../../../tests/fixtures/protocol/official/post-acquirejob-200-basic.json");
+const ACQUIRE_404: &str =
+    include_str!("../../../tests/fixtures/protocol/github-act-runner/post-acquirejob-404.json");
+const ACQUIRE_409: &str =
+    include_str!("../../../tests/fixtures/protocol/github-act-runner/post-acquirejob-409.json");
+const RENEW: &str =
+    include_str!("../../../tests/fixtures/protocol/official/post-renewjob-200.json");
+const RENEW_404: &str =
+    include_str!("../../../tests/fixtures/protocol/github-act-runner/post-renewjob-404.json");
+const COMPLETE: &str =
+    include_str!("../../../tests/fixtures/protocol/official/post-completejob-204.json");
+const COMPLETE_404: &str =
+    include_str!("../../../tests/fixtures/protocol/github-act-runner/post-completejob-404.json");
+
+/// A value planted in the job message; no error or `Debug` text may hold it.
+const PLANTED: &str = "planted-secret-value";
+
+fn fixture(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+fn recorded_status(recorded: &Value) -> u16 {
+    u16::try_from(recorded["response"]["status"].as_u64().unwrap()).unwrap()
+}
+
+fn token() -> Secret {
+    Secret::new("access-token".to_owned())
+}
+
+fn answer(status: u16, body: &Value) -> ResponseTemplate {
+    ResponseTemplate::new(status).set_body_raw(body.to_string(), "application/json")
+}
+
+/// The recorded job message, with the `SystemVssConnection` endpoint the
+/// scrubber renamed restored and pointed at `job_url`.
+fn job_message(job_url: &str) -> Value {
+    let mut body = fixture(ACQUIRE)["response"]["body"].clone();
+    body["variables"]["planted"] = json!({ "value": PLANTED, "isSecret": true });
+    body["resources"]["endpoints"] = json!([{
+        "name": "SystemVssConnection",
+        "url": job_url,
+        "authorization": { "scheme": "OAuth", "parameters": { "AccessToken": "job-token" } }
+    }]);
+    body
+}
+
+fn recorded_job(recorded: &Value) -> JobRequest<'_> {
+    let sent = &recorded["request"]["body"];
+    JobRequest {
+        runner_request_id: sent["jobMessageId"].as_str().unwrap(),
+        runner_os: sent["runnerOS"].as_str().unwrap(),
+        billing_owner_id: sent["billingOwnerId"].as_str(),
+    }
+}
+
+async fn acquire_answering(
+    template: ResponseTemplate,
+    times: u64,
+) -> (Result<AcquiredJob, RunServiceError>, Vec<Duration>) {
+    let tls = TlsMock::start().await;
+    Mock::given(method("POST"))
+        .and(path("/acquirejob"))
+        .respond_with(template)
+        .expect(times)
+        .mount(tls.server())
+        .await;
+    let recorded = fixture(ACQUIRE);
+    let waits = RefCell::new(Vec::new());
+    let result = RunService::new(&tls.url("/"))
+        .unwrap()
+        .acquire_job(
+            &tls.trusting_client(),
+            &token(),
+            &recorded_job(&recorded),
+            |wait| {
+                waits.borrow_mut().push(wait);
+                Duration::ZERO
+            },
+        )
+        .await;
+    (result, waits.into_inner())
+}
+
+async fn job_call(
+    tls: &TlsMock,
+    call: &str,
+    template: ResponseTemplate,
+    times: u64,
+) -> Result<(), RunServiceError> {
+    Mock::given(method("POST"))
+        .and(path(format!("/{call}")))
+        .respond_with(template)
+        .expect(times)
+        .mount(tls.server())
+        .await;
+    call_job(tls, call).await
+}
+
+/// Renews (`renewjob`) or completes the recorded job with job-token.
+async fn call_job(tls: &TlsMock, call: &str) -> Result<(), RunServiceError> {
+    let service = RunService::new(&tls.url("/")).unwrap();
+    let client = tls.trusting_client();
+    let job = Secret::new("job-token".to_owned());
+    let plan_id = "dfb3bb70-1eec-48d7-8383-703a7f5bdd9b";
+    let job_id = "9ef793fd-734d-4aff-87a3-ece64bf952a5";
+    let no_wait = |_| Duration::ZERO;
+    if call == "renewjob" {
+        return service
+            .renew_job(&client, &job, plan_id, job_id, no_wait)
+            .await;
+    }
+    let annotations = [Annotation {
+        level: AnnotationLevel::Failure,
+        message: "message",
+    }];
+    let completion = Completion {
+        plan_id,
+        job_id,
+        conclusion: Conclusion::Failed,
+        annotations: &annotations,
+        billing_owner_id: None,
+    };
+    service
+        .complete_job(&client, &job, &completion, no_wait)
+        .await
+}
+
+// Acquire (RunServiceHttpClient.GetJobMessageAsync, recorded post-acquirejob-200).
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_acquire_request_matches_the_recorded_one() {
+    let recorded = fixture(ACQUIRE);
+    let tls = TlsMock::start().await;
+    Mock::given(method("POST"))
+        .and(path("/acquirejob"))
+        .and(header("Authorization", "Bearer access-token"))
+        .and(header("Content-Type", "application/json; charset=utf-8"))
+        .and(body_json(&recorded["request"]["body"]))
+        .respond_with(answer(200, &job_message("https://job.example.com/986/")))
+        .expect(1)
+        .mount(tls.server())
+        .await;
+    let job = RunService::new(&tls.url("/"))
+        .unwrap()
+        .acquire_job(
+            &tls.trusting_client(),
+            &token(),
+            &recorded_job(&recorded),
+            |_| Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    let sent = &recorded["response"]["body"];
+    assert_eq!(job.plan_id, sent["plan"]["planId"].as_str().unwrap());
+    assert_eq!(job.job_id, sent["jobId"].as_str().unwrap());
+    assert_eq!(job.display_name, sent["jobDisplayName"].as_str().unwrap());
+    assert_eq!(
+        job.billing_owner_id.as_deref(),
+        sent["billingOwnerId"].as_str()
+    );
+    assert_eq!(job.connection.token.expose(), "job-token");
+    assert_eq!(
+        job.connection.service.base.as_str(),
+        "https://job.example.com/986/"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn acquire_404_409_and_422_from_the_run_service_are_sent_once() {
+    let unprocessable =
+        json!({ "source": "actions-run-service", "statusCode": 422, "errorMessage": "x" });
+    for (status, body) in [
+        (404, fixture(ACQUIRE_404)["response"]["body"].clone()),
+        (409, fixture(ACQUIRE_409)["response"]["body"].clone()),
+        (422, unprocessable),
+    ] {
+        let (result, waits) = acquire_answering(answer(status, &body), 1).await;
+        let error = result.unwrap_err();
+        let expected = match status {
+            404 => matches!(error, RunServiceError::JobNotFound { .. }),
+            409 => matches!(error, RunServiceError::JobAlreadyAcquired { .. }),
+            _ => matches!(error, RunServiceError::JobUnprocessable { .. }),
+        };
+        assert!(expected, "{status}: {error:?}");
+        assert_eq!(waits.len(), 0);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_same_status_from_another_source_is_sent_five_times() {
+    let body = json!({ "source": "another-service", "statusCode": 404, "errorMessage": "x" });
+    let (result, waits) = acquire_answering(answer(404, &body), 5).await;
+    assert!(matches!(
+        result,
+        Err(RunServiceError::Http(HttpError::Status { .. }))
+    ));
+    assert_eq!(waits.len(), 4);
+    assert!(
+        waits
+            .iter()
+            .all(|wait| (Duration::from_secs(5)..Duration::from_secs(15)).contains(wait))
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_401_on_acquire_is_left_to_the_caller() {
+    let body = fixture(ACQUIRE_404)["response"]["body"].clone();
+    let (result, _) = acquire_answering(answer(401, &body), 1).await;
+    assert!(matches!(result, Err(RunServiceError::Unauthorized { .. })));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_message_without_valid_ids_or_connection_is_refused_once() {
+    let mut cases = Vec::new();
+    for (pointer, value) in [
+        ("/plan/planId", json!("not-a-guid")),
+        (
+            "/plan/planId",
+            json!("00000000-0000-0000-0000-000000000000"),
+        ),
+        ("/jobId", Value::Null),
+        ("/resources/endpoints/0/name", json!("OtherConnection")),
+        (
+            "/resources/endpoints/0/url",
+            json!("http://job.example.com/"),
+        ),
+        (
+            "/resources/endpoints/0/authorization/scheme",
+            json!("Token"),
+        ),
+        ("/resources/endpoints/0/authorization/parameters", json!({})),
+    ] {
+        let mut body = job_message("https://job.example.com/");
+        *body.pointer_mut(pointer).unwrap() = value;
+        cases.push(body);
+    }
+    for body in cases {
+        let (result, waits) = acquire_answering(answer(200, &body), 1).await;
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error, RunServiceError::Invalid { .. }),
+            "{error:?}"
+        );
+        assert_eq!(waits.len(), 0);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn no_error_or_debug_text_holds_a_value_of_the_job_message() {
+    let mut wrong_type = job_message("https://job.example.com/");
+    wrong_type["resources"]["endpoints"][0]["authorization"]["parameters"] = json!(PLANTED);
+    let mut no_plan = job_message("https://job.example.com/");
+    no_plan["plan"]["planId"] = json!(PLANTED);
+    for body in [wrong_type, no_plan] {
+        let (result, _) = acquire_answering(answer(200, &body), 1).await;
+        let error = result.unwrap_err();
+        assert!(!error.to_string().contains(PLANTED), "{error}");
+        assert!(!format!("{error:?}").contains(PLANTED), "{error:?}");
+    }
+    let (result, _) =
+        acquire_answering(answer(200, &job_message("https://job.example.com/")), 1).await;
+    let job = result.unwrap();
+    assert!(!format!("{job:?}").contains("job-token"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_message_larger_than_other_answers_is_read() {
+    let mut body = job_message("https://job.example.com/");
+    body["variables"]["large"] = json!({ "value": "a".repeat(http::MAX_BODY_BYTES) });
+    let (result, _) = acquire_answering(answer(200, &body), 1).await;
+    assert!(result.is_ok());
+}
+
+// Renew (RunServiceHttpClient.RenewJobAsync, recorded post-renewjob-200).
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_renew_request_matches_the_recorded_one() {
+    let recorded = fixture(RENEW);
+    let tls = TlsMock::start().await;
+    Mock::given(method("POST"))
+        .and(path("/renewjob"))
+        .and(header("Authorization", "Bearer job-token"))
+        .and(body_json(&recorded["request"]["body"]))
+        .respond_with(answer(200, &recorded["response"]["body"]))
+        .expect(1)
+        .mount(tls.server())
+        .await;
+    let sent = &recorded["request"]["body"];
+    RunService::new(&tls.url("/"))
+        .unwrap()
+        .renew_job(
+            &tls.trusting_client(),
+            &Secret::new("job-token".to_owned()),
+            sent["planId"].as_str().unwrap(),
+            sent["jobId"].as_str().unwrap(),
+            |_| Duration::ZERO,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn renew_404_from_the_run_service_is_sent_once_and_a_500_five_times() {
+    let tls = TlsMock::start().await;
+    let body = fixture(RENEW_404)["response"]["body"].clone();
+    let error = job_call(&tls, "renewjob", answer(404, &body), 1)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, RunServiceError::JobNotFound { .. }),
+        "{error:?}"
+    );
+    let tls = TlsMock::start().await;
+    let error = job_call(&tls, "renewjob", ResponseTemplate::new(500), 5)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, RunServiceError::Http(HttpError::Status { .. })),
+        "{error:?}"
+    );
+    let tls = TlsMock::start().await;
+    let error = job_call(&tls, "renewjob", ResponseTemplate::new(401), 5)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, RunServiceError::Unauthorized { .. }),
+        "{error:?}"
+    );
+}
+
+// Complete (RunServiceHttpClient.CompleteJobAsync, as ForceFailJob fills it).
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_job_is_completed_with_one_annotation_and_no_null_members() {
+    let recorded = fixture(COMPLETE);
+    let tls = TlsMock::start().await;
+    // CompleteJobRequest leaves null members out (EmitDefaultValue = false);
+    // the conclusion is written like the recorded "succeeded".
+    let expected = json!({
+        "planId": "dfb3bb70-1eec-48d7-8383-703a7f5bdd9b",
+        "jobId": "9ef793fd-734d-4aff-87a3-ece64bf952a5",
+        "conclusion": "failed",
+        "annotations": [{ "level": "failure", "message": "message" }]
+    });
+    assert_eq!(recorded["request"]["body"]["conclusion"], "succeeded");
+    Mock::given(method("POST"))
+        .and(path("/completejob"))
+        .and(header("Authorization", "Bearer job-token"))
+        .and(body_json(&expected))
+        .respond_with(ResponseTemplate::new(recorded_status(&recorded)))
+        .expect(1)
+        .mount(tls.server())
+        .await;
+    call_job(&tls, "completejob").await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn complete_401_and_404_are_sent_once_and_a_404_without_body_five_times() {
+    let tls = TlsMock::start().await;
+    let error = job_call(&tls, "completejob", ResponseTemplate::new(401), 1)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, RunServiceError::Unauthorized { .. }),
+        "{error:?}"
+    );
+    let tls = TlsMock::start().await;
+    let body = fixture(RENEW_404)["response"]["body"].clone();
+    let error = job_call(&tls, "completejob", answer(404, &body), 1)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, RunServiceError::JobNotFound { .. }),
+        "{error:?}"
+    );
+    let tls = TlsMock::start().await;
+    let status = recorded_status(&fixture(COMPLETE_404));
+    let error = job_call(&tls, "completejob", ResponseTemplate::new(status), 5)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, RunServiceError::Http(HttpError::Status { .. })),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_run_service_url_that_is_not_https_is_refused() {
+    assert!(matches!(
+        RunService::new("http://run.example.com/"),
+        Err(RunServiceError::NotHttps(_))
+    ));
+    assert!(matches!(
+        RunService::new("not a url"),
+        Err(RunServiceError::NotHttps(_))
+    ));
+}

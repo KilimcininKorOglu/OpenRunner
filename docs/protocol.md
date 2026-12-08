@@ -161,13 +161,17 @@ A failed poll or acknowledge can carry `{source, errorKind, statusCode, errorMes
 
 ## 5. Job
 
-The run service base URL is `run_service_url` from the job request. All calls use `Authorization: Bearer <access token>`.
+The runner acquires the job at `run_service_url` from the job request, with `Authorization: Bearer <access token>`. Renew and complete go to the URL of the job message's `SystemVssConnection` endpoint, with the `AccessToken` parameter of that endpoint as the bearer token ([src/Runner.Listener/JobDispatcher.cs:1244-1250][job-connection]). In the recorded job both URLs are the same.
 
 | Call | Request body | Response | Source | Fixture |
 | --- | --- | --- | --- | --- |
 | `POST {run_service_url}/acquirejob` | `{jobMessageId, runnerOS, billingOwnerId}` | 200, the job message | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:70-121][rs-acquire] | [official](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json) |
-| `POST {run_service_url}/renewjob` | `{planId, jobId}` | 200, `{lockedUntil}` | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:184-229][rs-renew] | [official](../tests/fixtures/protocol/official/post-renewjob-200.json) |
-| `POST {run_service_url}/completejob` | `{planId, jobId, conclusion, outputs, stepResults, annotations, telemetry, billingOwnerId}` | 204 | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:123-182][rs-complete] | [official](../tests/fixtures/protocol/official/post-completejob-204.json) |
+| `POST {job url}/renewjob` | `{planId, jobId}` | 200, `{lockedUntil}` | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:184-229][rs-renew] | [official](../tests/fixtures/protocol/official/post-renewjob-200.json) |
+| `POST {job url}/completejob` | `{planId, jobId, conclusion, outputs, stepResults, annotations, telemetry, billingOwnerId}` | 204 | [src/Sdk/RSWebApi/RunServiceHttpClient.cs:123-182][rs-complete] | [official](../tests/fixtures/protocol/official/post-completejob-204.json) |
+
+- **Source**: an error body names its error only when `source` is `actions-run-service`; the error is then read from `statusCode`, not from the HTTP status ([src/Sdk/RSWebApi/RunServiceHttpClient.cs:237-258][rs-error]). acquirejob reads 404, 409 and 422; renewjob and completejob read 404.
+- **Source**: every call goes through `RetryRequest` (5 attempts, 5 to 15 seconds apart). acquirejob is not retried after 404, 409 or 422, renewjob after 404, completejob after 401 or 404 ([src/Runner.Common/RunServer.cs:63-102][run-server]).
+- **Source**: when the worker cannot start, the runner completes the job with `conclusion` `failed`, null outputs and step results, and one annotation built from the issue ([src/Runner.Listener/JobDispatcher.cs:1208-1226][force-fail]). `CompleteJobRequest` leaves null members out, and Json.NET writes enum names in camel case, as the recorded `"conclusion":"succeeded"` shows.
 
 - The job message has the top-level fields `billingOwnerId, contextData, defaults, environmentVariables, fileTable, jobContainer, jobDisplayName, jobId, jobName, jobOutputs, jobServiceContainers, lockedUntil, mask, messageType` and more. Fixtures for each recorded job: [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [secrets](../tests/fixtures/protocol/official/post-acquirejob-200-secrets.json), [producer](../tests/fixtures/protocol/official/post-acquirejob-200-producer.json), [consumer](../tests/fixtures/protocol/official/post-acquirejob-200-consumer.json), [container](../tests/fixtures/protocol/official/post-acquirejob-200-container.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [pull-request](../tests/fixtures/protocol/official/post-acquirejob-200-pull-request.json).
 - The runner renews the job every 60 seconds ([src/Runner.Listener/JobDispatcher.cs:748-852][renew-loop]). It does not start the job until the first renew succeeds ([src/Runner.Listener/JobDispatcher.cs:380-414][renew-first]).
@@ -275,6 +279,10 @@ The official runner also made these requests. This document does not use them.
 [rs-complete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L123-L182
 [renew-loop]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L748-L852
 [renew-first]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L380-L414
+[job-connection]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1244-L1250
+[rs-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L237-L258
+[run-server]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunServer.cs#L63-L102
+[force-fail]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1208-L1226
 [results-paths]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L615-L623
 [feed]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L132
 [results-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L125-L138

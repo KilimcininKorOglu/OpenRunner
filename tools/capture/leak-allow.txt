@@ -9,6 +9,7 @@ capture
 checkout
 comments
 commits
+complete_job
 container
 labels
 notice
@@ -24,6 +25,7 @@ self-hosted
 statuses
 summary
 system
+SystemVssConnection
 visibility
 warning
 Actions

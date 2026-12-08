@@ -13,6 +13,7 @@ pub mod key;
 pub mod oauth;
 pub mod pipelines;
 pub mod retry;
+pub mod run_service;
 pub mod runner_admin;
 pub mod vss;
 
