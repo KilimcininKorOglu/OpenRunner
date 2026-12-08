@@ -95,7 +95,7 @@ where
 {
     let name = message.message_type.as_str();
     match kind_of(name) {
-        Kind::JobRequest => return Ok(run_job(listener, &message.body, throttle).await?),
+        Kind::JobRequest => return run_job(listener, &message.body, throttle).await,
         Kind::Shutdown => return Ok(Next::Shutdown),
         Kind::TokenRefresh => listener.refresh_token()?,
         // No job runs while a message is read, so nothing is cancelled.
@@ -156,7 +156,7 @@ async fn run_job<O, P>(
     listener: &mut Listener<O, P>,
     body: &str,
     throttle: &mut AcquireThrottle,
-) -> io::Result<Next>
+) -> Result<Next, Ended>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
@@ -234,12 +234,13 @@ where
     Ok(None)
 }
 
-/// Acquires the job; `None` after the job was skipped.
+/// Acquires the job; `None` after the job was skipped. Credentials that
+/// cannot be read stop the loop (`Runner.cs:726-728` is outside the catch).
 async fn acquire<O, P>(
     listener: &mut Listener<O, P>,
     job: &JobRef,
     throttle: &mut AcquireThrottle,
-) -> io::Result<Option<AcquiredJob>>
+) -> Result<Option<AcquiredJob>, Ended>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
@@ -248,14 +249,18 @@ where
     let url = job.run_service_url.as_deref().unwrap_or_default();
     let service = match RunService::new(url) {
         Ok(service) => service,
-        Err(error) => return skip(listener, &error.to_string()),
+        Err(error) => return Ok(skip(listener, &error.to_string())?),
     };
     let request = JobRequest {
         runner_request_id: id,
         runner_os: "Linux",
         billing_owner_id: job.billing_owner_id.as_deref(),
     };
-    match listener.acquire_job(&service, &request).await {
+    match listener
+        .acquire_job(&service, &request)
+        .await
+        .map_err(Ended::Files)?
+    {
         Ok(acquired) => {
             throttle.acquired();
             Ok(Some(acquired))
@@ -275,7 +280,7 @@ where
             }
             Ok(None)
         }
-        Err(error) => skip(listener, &error.to_string()),
+        Err(error) => Ok(skip(listener, &error.to_string())?),
     }
 }
 

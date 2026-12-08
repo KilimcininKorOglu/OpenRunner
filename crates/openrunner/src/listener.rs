@@ -444,12 +444,16 @@ where
     /// one, else `.credentials` (`CredentialManager.cs:43-58`); the next call
     /// gets a new token.
     fn reload_credentials(&mut self) -> Result<(), RegistrationError> {
-        self.tokens.credentials = self
-            .store
-            .migrated_credentials()?
-            .unwrap_or_else(|| self.credentials.clone());
+        self.tokens.credentials = self.load_credentials()?;
         self.tokens.reset();
         Ok(())
+    }
+
+    fn load_credentials(&self) -> Result<OAuthCredentials, RegistrationError> {
+        Ok(self
+            .store
+            .migrated_credentials()?
+            .unwrap_or_else(|| self.credentials.clone()))
     }
 
     fn opened(&mut self, session: String, failing: bool) -> Result<(), Ended> {
@@ -686,22 +690,31 @@ where
         .await
     }
 
-    /// Acquires the job with the runner's access token, which a 401 renews
-    /// like every listener call.
+    /// Acquires the job with credentials loaded anew and so with a new
+    /// access token (`Runner.cs:724-731`; measured: a token request before
+    /// every `acquirejob`). A 401 renews it like every listener call.
     ///
     /// # Errors
     ///
-    /// Fails when the run service does not hand out the job.
+    /// The outer error: the credentials cannot be read, which stops the
+    /// message loop. The inner one: the run service does not hand out the
+    /// job.
     pub async fn acquire_job(
         &mut self,
         service: &RunService,
         job: &JobRequest<'_>,
-    ) -> Result<AcquiredJob, CallError> {
+    ) -> Result<Result<AcquiredJob, CallError>, RegistrationError> {
+        let mut tokens = Tokens {
+            client: self.client.clone(),
+            key: Arc::clone(&self.tokens.key),
+            credentials: self.load_credentials()?,
+            cached: None,
+        };
         let (client, pause) = (&self.client, self.pause);
-        authorized(&mut self.tokens, pause, async |token| {
+        Ok(authorized(&mut tokens, pause, async |token| {
             service.acquire_job(client, token, job, pause).await
         })
-        .await
+        .await)
     }
 
     /// Sends `call` to the runner server with the runner's access token,

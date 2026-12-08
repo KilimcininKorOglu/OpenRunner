@@ -3,9 +3,10 @@ use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
 use super::*;
+use crate::config_store::ConfigStore;
 use crate::listener::tests::{
-    Run, SESSION_A, fixture_body, json_answer, mount, query, requests, session_answer,
-    token_answer, with_listener,
+    Run, SESSION_A, fixture_body, json_answer, mount, query, registration, requests,
+    session_answer, token_answer, with_listener, with_listener_for,
 };
 
 const JOB_REQUEST: &str =
@@ -334,8 +335,8 @@ async fn a_refused_completion_asks_for_no_new_token() {
     .await;
     let (_, run) = handle_all(&tls, &[job_request(&tls)]).await;
     // The job token is not the runner's: no token request follows the
-    // session's, and CompleteJobAsync does not retry 401.
-    assert_eq!(requests(&tls, "POST", "/token").await.len(), 1);
+    // session's and the acquire's, and CompleteJobAsync does not retry 401.
+    assert_eq!(requests(&tls, "POST", "/token").await.len(), 2);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
     assert!(
         run.lines
@@ -365,10 +366,84 @@ async fn a_refused_acquire_token_is_renewed_once() {
     .await;
     run_service(&tls, "basic").await;
     handle_all(&tls, &[job_request(&tls)]).await;
-    // The session token, then a new one after the 401 (RawHttpMessageHandler).
-    assert_eq!(requests(&tls, "POST", "/token").await.len(), 2);
+    // The session token, the acquire's, then a new one after the 401
+    // (RawHttpMessageHandler).
+    assert_eq!(requests(&tls, "POST", "/token").await.len(), 3);
     assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 2);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+}
+
+/// The paths of the token, session, acknowledge and acquire requests, in
+/// the order they came.
+async fn token_order(tls: &TlsMock) -> Vec<String> {
+    let kept = ["/token", "/session", "/acknowledge", "/run/acquirejob"];
+    tls.server()
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|request| request.url.path().to_owned())
+        .filter(|path| kept.contains(&path.as_str()))
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_acquire_asks_for_a_new_token() {
+    // Runner.cs:726-731 loads the credentials for each acquire; the
+    // recorded official runner sent a token request before each of its
+    // eleven acquirejob calls.
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    run_service(&tls, "basic").await;
+    let (nexts, _) = handle_all(&tls, &[job_request(&tls), job_request(&tls)]).await;
+    assert_eq!(nexts, [Next::Listen, Next::Listen]);
+    let job = ["/acknowledge", "/token", "/run/acquirejob"];
+    let expected: Vec<&str> = ["/token", "/session"]
+        .into_iter()
+        .chain(job)
+        .chain(job)
+        .collect();
+    assert_eq!(token_order(&tls).await, expected);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn credentials_that_cannot_be_read_at_the_acquire_stop_the_loop() {
+    // LoadCredentials at Runner.cs:726-728 throws outside the acquire's
+    // catch, out of the message loop.
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    run_service(&tls, "basic").await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::Dir(dir.path().to_path_buf());
+    let message = job_request(&tls);
+    let (handled, _) =
+        with_listener_for(&tls, &registration(&tls, false), store, async |listener| {
+            listener.open().await.unwrap();
+            let file = dir.path().join(".credentials_migrated");
+            std::fs::write(&file, "{").unwrap();
+            let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+            std::fs::set_permissions(&file, private).unwrap();
+            handle(listener, &message, &mut AcquireThrottle::default()).await
+        })
+        .await;
+    assert!(matches!(handled, Err(Ended::Files(_))), "{handled:?}");
+    assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 0);
 }
 
 #[tokio::test(flavor = "current_thread")]
