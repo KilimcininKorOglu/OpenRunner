@@ -66,6 +66,19 @@ async fn a_plain_http_url_is_refused_before_any_request() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_refused_certificate_is_named_in_the_error() {
+    // The client does not trust the test certificate, like a proxy whose CA
+    // is not in the system store.
+    let tls = mock(200, b"ok".to_vec()).await;
+    let client = client_builder().build().unwrap();
+    let url = tls.url("/item");
+    let source = client.get(&url).send().await.unwrap_err();
+    let text = HttpError::Transport { url, source }.to_string();
+    // rustls writes "invalid peer certificate: {err}" (error.rs).
+    assert!(text.contains("invalid peer certificate"), "{text}");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_redirect_is_not_followed() {
     // VssHttpRequestSettings sets AllowAutoRedirect to false.
     let tls = TlsMock::start().await;

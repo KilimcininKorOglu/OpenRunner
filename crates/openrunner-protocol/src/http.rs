@@ -18,7 +18,7 @@ pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 pub enum HttpError {
     #[error("the HTTP client could not be built: {0}")]
     Build(#[source] reqwest::Error),
-    #[error("the request to {url} failed: {source}")]
+    #[error("the request to {url} failed: {}", causes(source))]
     Transport {
         url: String,
         #[source]
@@ -34,6 +34,23 @@ pub enum HttpError {
     },
     #[error("the answer from {url} is larger than {limit} bytes")]
     TooLarge { url: String, limit: usize },
+}
+
+/// `error` and each error under it. reqwest's own text is only "error
+/// sending request"; the reason, such as a refused certificate or proxy, is
+/// in the errors under it.
+fn causes(error: &reqwest::Error) -> String {
+    let mut text = error.to_string();
+    let mut next = std::error::Error::source(error);
+    while let Some(cause) = next {
+        let part = cause.to_string();
+        if !text.ends_with(&part) {
+            text.push_str(": ");
+            text.push_str(&part);
+        }
+        next = cause.source();
+    }
+    text
 }
 
 /// The builder for the client, with the request policy applied. Tests add
