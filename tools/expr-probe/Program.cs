@@ -16,12 +16,41 @@ using Newtonsoft.Json.Linq;
 //
 //   Test <context.json> <cases.tsv> [maxMemory]
 //   Test tokens <tokens.tsv>
+//   Test encode|mask <file>                        see MaskProbe.cs
+//   Test words                                     the word characters of \b
+//   Test ampersand                                 the code points that change IndexOf("&+")
+//   Test search-corpus <ranges> full|sample <count>  IndexOf and LastIndexOf results
 //
 // A case line is "<job status>\t<expression as a JSON string>".
 public static class Program
 {
     public static int Main(string[] args)
     {
+        if (args[0] == "encode")
+        {
+            MaskProbe.Encode(args[1]);
+            return 0;
+        }
+        if (args[0] == "search-corpus")
+        {
+            MaskProbe.SearchCorpus(args[1], args[2], int.Parse(args[3], CultureInfo.InvariantCulture));
+            return 0;
+        }
+        if (args[0] == "ampersand")
+        {
+            MaskProbe.AmpersandSearch();
+            return 0;
+        }
+        if (args[0] == "words")
+        {
+            MaskProbe.WordCharacters();
+            return 0;
+        }
+        if (args[0] == "mask")
+        {
+            MaskProbe.Mask(args[1]);
+            return 0;
+        }
         if (args[0] == "tokens")
         {
             foreach (var line in File.ReadAllLines(args[1]).Where(x => x.Length > 0))

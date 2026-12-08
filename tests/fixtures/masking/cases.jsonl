@@ -1,0 +1,101 @@
+{"values":["s3cret"],"inputs":["the s3cret is here","s3cret","","no match","s3crets3cret","s3cres3cret","S3CRET","xs3cretx s3cret"]}
+{"values":["abc","bcd"],"inputs":["xabcdx","abcbcd","abc bcd","abcabc","ab cd"]}
+{"values":["aa"],"inputs":["aaa","aaaa","a a"]}
+{"values":["user:password"],"encode":["user:password","xuser:password","xxuser:password","xxxuser:password","user:passwordx"],"inputs":["Authorization: Basic dXNlcjpwYXNzd29yZA=="]}
+{"values":["it's \"quoted\" <x&y> a b/c"],"encode":["it's \"quoted\" <x&y> a b/c"]}
+{"values":["line\u2028sep\u0001"],"encode":["line\u2028sep\u0001"]}
+{"values":["\"12345678\""],"inputs":["12345678","\"12345678\""]}
+{"values":["\"123456\""],"inputs":["123456","\"123456\""]}
+{"values":["secretpart1&secretpart2&secretpart3"],"inputs":["secretpart1&secretpart2&","secretpart3","secretpart1&secret"]}
+{"values":["secretpart1&+secretpart2&secretpart3"],"inputs":["secretpart1&+","ecretpart2&secretpart3","s"]}
+{"values":["",""],"inputs":["","abc"]}
+{"variables":[" line1\r\nline2 \n\n  line3  "],"inputs":["line1","line2","x line3 y"," line1\r\nline2 \n\n  line3  ","line1\r\nline2 \n\n  line3"]}
+{"variables":["   "],"inputs":["   ","a b"]}
+{"variables":["\tone two\t"],"inputs":["one two","one","\tone two\t"]}
+{"variables":["\u00a0nbsp\u00a0","\u3000ideo\u3000"],"inputs":["\u00a0nbsp\u00a0 nbsp","\u3000ideo\u3000 ideo"]}
+{"regexes":["ab+c"],"inputs":["xabbbcx abc ac","ab+c"]}
+{"regexes":["x*"],"inputs":["ab","","xx"]}
+{"regexes":["^tok"],"inputs":["tok tok","atok"]}
+{"regexes":["a.c"],"inputs":["abc a\nc a.c"]}
+{"regexes":["\\d+"],"inputs":["a\u0661\u0662b 12"]}
+{"regexes":["\\bword\\b"],"inputs":["word words sword word"]}
+{"regexes":["aba"],"inputs":["ababa","abaaba"]}
+{"regexes":["("],"inputs":["("]}
+{"regexes":["example-0123456789ab"],"inputs":["token example-0123456789ab end","\"example-0123456789ab\""]}
+{"values":["\ud801\udc00ab"],"inputs":["x\ud801\udc00aby","\ud801\udc00a"]}
+{"values":["\u00e9t\u00e9"],"inputs":["\u00e9t\u00e9","e\u0301te\u0301","%C3%A9t%C3%A9"]}
+{"values":["one","two","three"],"inputs":["one two three","onetwothree","twone"]}
+{"values":["abc"],"regexes":["b"],"inputs":["abc","xbx"]}
+{"variables":["\u001csecretA\u001c"],"inputs":["secretA","\u001csecretA\u001c"]}
+{"variables":["\u001fsecretB\u001f"],"inputs":["secretB","\u001fsecretB\u001f"]}
+{"variables":["\u0085secretC\u0085"],"inputs":["secretC","\u0085secretC\u0085"]}
+{"variables":["\u180esecretD\u180e"],"inputs":["secretD","\u180esecretD\u180e"]}
+{"variables":["\u200bsecretE\u200b"],"inputs":["secretE","\u200bsecretE\u200b"]}
+{"variables":["\ufeffsecretF\ufeff"],"inputs":["secretF","\ufeffsecretF\ufeff"]}
+{"variables":["\u1680secretG\u2028"],"inputs":["secretG","\u1680secretG\u2028"]}
+{"variables":["x\n\u2029secretH\u205f\r\ny"],"inputs":["secretH","\u2029secretH\u205f"]}
+{"variables":["x\n\u001csecretI\u001d\ny"],"inputs":["secretI","\u001csecretI\u001d"]}
+{"commands":[" cmd1 \n cmd2 "],"inputs":[" cmd1 \n cmd2 ","cmd1","cmd2"," cmd1 "]}
+{"commands":["   ","\u0085"],"inputs":["   ","\u0085"]}
+{"commands":["\u001c"],"inputs":["\u001c","a\u001cb"]}
+{"regexes":["tok$"],"inputs":["tok\n","tok","tok\nx","tok\r\n"]}
+{"regexes":["\\<"],"inputs":["a<b word"]}
+{"regexes":["a{"],"inputs":["a{ a"]}
+{"regexes":["a{,2}"],"inputs":["a{,2} aa"]}
+{"regexes":["[a-z-[aeiou]]"],"inputs":["bad -[x]"]}
+{"regexes":["(?=x)x"],"inputs":["axb"]}
+{"regexes":["(a)\\1"],"inputs":["aab"]}
+{"regexes":["a\\Z"],"inputs":["a\n","ba"]}
+{"regexes":["\\w+"],"inputs":["ab_\u00e9\u0661 \u200c"]}
+{"regexes":["\\s"],"inputs":["a\u0085b\u00a0c\u001cd"]}
+{"regexes":["(?i)k"],"inputs":["\u212a k K"]}
+{"regexes":["x*"],"inputs":["a\ud83d\ude00b"]}
+{"regexes":["."],"inputs":["\ud83d\ude00"]}
+{"regexes":["\\ud83d"],"inputs":["a\ud83d\ude00"]}
+{"regexes":["[^a]"],"inputs":["a\ud83d\ude00a"]}
+{"regexes":["\\p{L}+"],"inputs":["ab\u00e9 1"]}
+{"regexes":["\\x41\\u0042"],"inputs":["AB"]}
+{"regexes":["a#b"],"inputs":["a#b"]}
+{"regexes":["(?x)a b"],"inputs":["ab a b"]}
+{"regexes":["a\\_b"],"inputs":["a_b"]}
+{"regexes":["\\btok\\b"],"inputs":["\u2167tok","tok\u2167","\u3007tok","\u0903tok","tok\u0903","\u20ddtok","\u24b6tok","tok\u24b6","\u200ctok","tok\u200d","\ua7dbtok","\u0345tok","\u00aatok","\u00b2tok","\u0661tok","_tok","\u203ftok","\ud801\udc00tok","\u2028tok","\ud83d\ude00tok"]}
+{"regexes":["\\Btok"],"inputs":["xtok","\u2167tok"," tok"]}
+{"regexes":["[\\d]+"],"inputs":["1\u0661\uff11\u2167\u00b2 \ud835\udfce"]}
+{"regexes":["\\s+"],"inputs":["a\u180eb\u200bc\ufeffd\u2028e\u1680f\u205fg\u0009h\u000bi\u000cj\u001ck\u001dl\u0085m"]}
+{"regexes":["[\\s]"],"inputs":["a\u0085b\u00a0c\u001cd\u2029e"]}
+{"regexes":["\\S+"],"inputs":["ab\u0085cd\u180eef"]}
+{"regexes":["\\D+"],"inputs":["ab1\u0661cd"]}
+{"regexes":["(?i:s)"],"inputs":["\u017f","S","s"]}
+{"regexes":["(?i:k)"],"inputs":["\u212a","K"]}
+{"regexes":["(?i:ss)"],"inputs":["\u00df","\u1e9e","SS"]}
+{"regexes":["(?i:i)"],"inputs":["\u0130","\u0131","I"]}
+{"regexes":["(?i:abc)"],"inputs":["ABC","aBc"]}
+{"regexes":["(?i:\u00e5)"],"inputs":["\u212b","\u00c5"]}
+{"regexes":["(?i:\u03c3)"],"inputs":["\u03c2","\u03a3"]}
+{"regexes":["(?i:[a-z]+)"],"inputs":["ABC\u212a\u017f"]}
+{"regexes":["[a-z0-9-_~.]+"],"inputs":["a-b_c~d.e","@","Z","^","[","9:"]}
+{"regexes":["[a-]+"],"inputs":["a-b"]}
+{"regexes":["[-a]+"],"inputs":["a-b"]}
+{"regexes":["[\\w+-.]+"],"inputs":["a,b+c-d.e/f"]}
+{"regexes":["[A-Za-z\\-._~\\!$&'()*+,;=%]+"],"inputs":["a!b$c&d'e(f)g*h+i,j;k=l%m@n"]}
+{"regexes":["[a&&b]"],"inputs":["a&b"]}
+{"regexes":["[a--b]"],"inputs":["a-b"]}
+{"regexes":["[a~~b]"],"inputs":["a~b"]}
+{"regexes":["[[:alpha:]]"],"inputs":["a:[]"]}
+{"regexes":["(?:^|[^a-z])tok"],"inputs":["tok","xtok"," tok","x tok"]}
+{"regexes":["a?b"],"inputs":["ab b"]}
+{"regexes":["a{2}b{1,}c{1,2}"],"inputs":["aabcc aabbbccc"]}
+{"regexes":["a+?b"],"inputs":["aaab"]}
+{"regexes":["a|ab"],"inputs":["ab"]}
+{"regexes":["\\p{Lu}+\\p{N}"],"inputs":["AB\u2167 AB1"]}
+{"regexes":["\\t\\n\\r"],"inputs":["\t\n\r"]}
+{"regexes":["\\/\\:"],"inputs":["/:"]}
+{"regexes":["\\x{41}"],"inputs":["A","x{41}"]}
+{"regexes":["(?<n>a)"],"inputs":["a"]}
+{"regexes":["(?P<n>a)"],"inputs":["a"]}
+{"regexes":["(?m)^b"],"inputs":["a\nb"]}
+{"regexes":["(?s)a.b"],"inputs":["a\nb"]}
+{"regexes":["\\Atok"],"inputs":["tok tok"]}
+{"regexes":["tok\\z"],"inputs":["tok tok","tok\n"]}
+{"regexes":["\\141"],"inputs":["a","\\141"]}
+{"regexes":["()a"],"inputs":["a"]}

@@ -1,0 +1,101 @@
+{"case":{"values":["s3cret"],"inputs":["the s3cret is here","s3cret","","no match","s3crets3cret","s3cres3cret","S3CRET","xs3cretx s3cret"]},"inputs":["the s3cret is here","s3cret","","no match","s3crets3cret","s3cres3cret","S3CRET","xs3cretx s3cret"],"masked":["the *** is here","***","","no match","***","s3cre***","S3CRET","x***x ***"]}
+{"case":{"values":["abc","bcd"],"inputs":["xabcdx","abcbcd","abc bcd","abcabc","ab cd"]},"inputs":["xabcdx","abcbcd","abc bcd","abcabc","ab cd"],"masked":["x***x","***","*** ***","***","ab cd"]}
+{"case":{"values":["aa"],"inputs":["aaa","aaaa","a a"]},"inputs":["aaa","aaaa","a a"],"masked":["***","***","a a"]}
+{"case":{"values":["user:password"],"encode":["user:password","xuser:password","xxuser:password","xxxuser:password","user:passwordx"],"inputs":["Authorization: Basic dXNlcjpwYXNzd29yZA=="]},"inputs":["Authorization: Basic dXNlcjpwYXNzd29yZA==","<dXNlcjpwYXNzd29yZA==>","<c2VyOnBhc3N3b3Jk>","<ZXI6cGFzc3dvcmQ=>","<user:password>","<user:password>","<user:password>","<user%3Apassword>","<user:password>","<>","<>","<>","<eHVzZXI6cGFzc3dvcmQ=>","<dXNlcjpwYXNzd29yZA==>","<c2VyOnBhc3N3b3Jk>","<xuser:password>","<xuser:password>","<xuser:password>","<xuser%3Apassword>","<xuser:password>","<>","<>","<>","<eHh1c2VyOnBhc3N3b3Jk>","<eHVzZXI6cGFzc3dvcmQ=>","<dXNlcjpwYXNzd29yZA==>","<xxuser:password>","<xxuser:password>","<xxuser:password>","<xxuser%3Apassword>","<xxuser:password>","<>","<>","<>","<eHh4dXNlcjpwYXNzd29yZA==>","<eHh1c2VyOnBhc3N3b3Jk>","<eHVzZXI6cGFzc3dvcmQ=>","<xxxuser:password>","<xxxuser:password>","<xxxuser:password>","<xxxuser%3Apassword>","<xxxuser:password>","<>","<>","<>","<dXNlcjpwYXNzd29yZHg=>","<c2VyOnBhc3N3b3JkeA==>","<ZXI6cGFzc3dvcmR4>","<user:passwordx>","<user:passwordx>","<user:passwordx>","<user%3Apasswordx>","<user:passwordx>","<>","<>","<>"],"masked":["Authorization: Basic ***","<***>","<***>","<***>","<***>","<***>","<***>","<***>","<***>","<>","<>","<>","<eHVz***>","<***>","<***>","<x***>","<x***>","<x***>","<x***>","<x***>","<>","<>","<>","<eHh1***>","<eHVz***>","<***>","<xx***>","<xx***>","<xx***>","<xx***>","<xx***>","<>","<>","<>","<eHh4***>","<eHh1***>","<eHVz***>","<xxx***>","<xxx***>","<xxx***>","<xxx***>","<xxx***>","<>","<>","<>","<dXNlcjpwYXNzd29yZHg=>","<***eA==>","<ZXI6cGFzc3dvcmR4>","<***x>","<***x>","<***x>","<***x>","<***x>","<>","<>","<>"]}
+{"case":{"values":["it's \"quoted\" <x&y> a b/c"],"encode":["it's \"quoted\" <x&y> a b/c"]},"inputs":["<aXQncyAicXVvdGVkIiA8eCZ5PiBhIGIvYw==>","<dCdzICJxdW90ZWQiIDx4Jnk+IGEgYi9j>","<J3MgInF1b3RlZCIgPHgmeT4gYSBiL2M=>","<it's \\\"quoted\\\" <x&y> a b/c>","<it''s \"quoted\" <x&y> a b/c>","<it's \\\"quoted\\\" <x&y> a b/c>","<it%27s%20%22quoted%22%20%3Cx%26y%3E%20a%20b%2Fc>","<it&apos;s &quot;quoted&quot; &lt;x&amp;y&gt; a b/c>","<>","<it's \"quoted\" <x&>","<y> a b/c>"],"masked":["<***>","<***>","<***>","<***>","<***>","<***>","<***>","<***>","<>","<***>","<***>"]}
+{"case":{"values":["line\u2028sep\u0001"],"encode":["line\u2028sep\u0001"]},"inputs":["<bGluZeKAqHNlcAE=>","<aW5l4oCoc2VwAQ==>","<bmXigKhzZXAB>","<line\u2028sep\u0001>","<line\u2028sep\u0001>","<line\\u2028sep\\u0001>","<line%E2%80%A8sep%01>","<line\u2028sep\u0001>","<>","<>","<>"],"masked":["<***>","<***>","<***>","<***>","<***>","<***>","<***>","<***>","<>","<>","<>"]}
+{"case":{"values":["\"12345678\""],"inputs":["12345678","\"12345678\""]},"inputs":["12345678","\"12345678\""],"masked":["***","***"]}
+{"case":{"values":["\"123456\""],"inputs":["123456","\"123456\""]},"inputs":["123456","\"123456\""],"masked":["123456","***"]}
+{"case":{"values":["secretpart1&secretpart2&secretpart3"],"inputs":["secretpart1&secretpart2&","secretpart3","secretpart1&secret"]},"inputs":["secretpart1&secretpart2&","secretpart3","secretpart1&secret"],"masked":["***","***","secretpart1&secret"]}
+{"case":{"values":["secretpart1&+secretpart2&secretpart3"],"inputs":["secretpart1&+","ecretpart2&secretpart3","s"]},"inputs":["secretpart1&+","ecretpart2&secretpart3","s"],"masked":["***","***","s"]}
+{"case":{"values":["",""],"inputs":["","abc"]},"inputs":["","abc"],"masked":["","abc"]}
+{"case":{"variables":[" line1\r\nline2 \n\n  line3  "],"inputs":["line1","line2","x line3 y"," line1\r\nline2 \n\n  line3  ","line1\r\nline2 \n\n  line3"]},"inputs":["line1","line2","x line3 y"," line1\r\nline2 \n\n  line3  ","line1\r\nline2 \n\n  line3"],"masked":["***","***","x *** y"," ***  ","***"]}
+{"case":{"variables":["   "],"inputs":["   ","a b"]},"inputs":["   ","a b"],"masked":["   ","a b"]}
+{"case":{"variables":["\tone two\t"],"inputs":["one two","one","\tone two\t"]},"inputs":["one two","one","\tone two\t"],"masked":["***","one","\t***\t"]}
+{"case":{"variables":["\u00a0nbsp\u00a0","\u3000ideo\u3000"],"inputs":["\u00a0nbsp\u00a0 nbsp","\u3000ideo\u3000 ideo"]},"inputs":["\u00a0nbsp\u00a0 nbsp","\u3000ideo\u3000 ideo"],"masked":["\u00a0***\u00a0 ***","\u3000***\u3000 ***"]}
+{"case":{"regexes":["ab+c"],"inputs":["xabbbcx abc ac","ab+c"]},"inputs":["xabbbcx abc ac","ab+c"],"masked":["x***x *** ac","***"]}
+{"case":{"regexes":["x*"],"inputs":["ab","","xx"]},"inputs":["ab","","xx"],"masked":["***a***b","","***"]}
+{"case":{"regexes":["^tok"],"inputs":["tok tok","atok"]},"inputs":["tok tok","atok"],"masked":["*** tok","atok"]}
+{"case":{"regexes":["a.c"],"inputs":["abc a\nc a.c"]},"inputs":["abc a\nc a.c"],"masked":["*** a\nc ***"]}
+{"case":{"regexes":["\\d+"],"inputs":["a\u0661\u0662b 12"]},"inputs":["a\u0661\u0662b 12"],"masked":["a***b ***"]}
+{"case":{"regexes":["\\bword\\b"],"inputs":["word words sword word"]},"inputs":["word words sword word"],"masked":["*** words sword ***"]}
+{"case":{"regexes":["aba"],"inputs":["ababa","abaaba"]},"inputs":["ababa","abaaba"],"masked":["***","***"]}
+{"case":{"regexes":["("],"inputs":["("]},"error":"RegexParseException"}
+{"case":{"regexes":["example-0123456789ab"],"inputs":["token example-0123456789ab end","\"example-0123456789ab\""]},"inputs":["token example-0123456789ab end","\"example-0123456789ab\""],"masked":["token *** end","\"***\""]}
+{"case":{"values":["\ud801\udc00ab"],"inputs":["x\ud801\udc00aby","\ud801\udc00a"]},"inputs":["x\ud801\udc00aby","\ud801\udc00a"],"masked":["x***y","\ud801\udc00a"]}
+{"case":{"values":["\u00e9t\u00e9"],"inputs":["\u00e9t\u00e9","e\u0301te\u0301","%C3%A9t%C3%A9"]},"inputs":["\u00e9t\u00e9","e\u0301te\u0301","%C3%A9t%C3%A9"],"masked":["***","e\u0301te\u0301","***"]}
+{"case":{"values":["one","two","three"],"inputs":["one two three","onetwothree","twone"]},"inputs":["one two three","onetwothree","twone"],"masked":["*** *** ***","***","***"]}
+{"case":{"values":["abc"],"regexes":["b"],"inputs":["abc","xbx"]},"inputs":["abc","xbx"],"masked":["***","x***x"]}
+{"case":{"variables":["\u001csecretA\u001c"],"inputs":["secretA","\u001csecretA\u001c"]},"inputs":["secretA","\u001csecretA\u001c"],"masked":["secretA","***"]}
+{"case":{"variables":["\u001fsecretB\u001f"],"inputs":["secretB","\u001fsecretB\u001f"]},"inputs":["secretB","\u001fsecretB\u001f"],"masked":["secretB","***"]}
+{"case":{"variables":["\u0085secretC\u0085"],"inputs":["secretC","\u0085secretC\u0085"]},"inputs":["secretC","\u0085secretC\u0085"],"masked":["***","\u0085***\u0085"]}
+{"case":{"variables":["\u180esecretD\u180e"],"inputs":["secretD","\u180esecretD\u180e"]},"inputs":["secretD","\u180esecretD\u180e"],"masked":["secretD","***"]}
+{"case":{"variables":["\u200bsecretE\u200b"],"inputs":["secretE","\u200bsecretE\u200b"]},"inputs":["secretE","\u200bsecretE\u200b"],"masked":["secretE","***"]}
+{"case":{"variables":["\ufeffsecretF\ufeff"],"inputs":["secretF","\ufeffsecretF\ufeff"]},"inputs":["secretF","\ufeffsecretF\ufeff"],"masked":["secretF","***"]}
+{"case":{"variables":["\u1680secretG\u2028"],"inputs":["secretG","\u1680secretG\u2028"]},"inputs":["secretG","\u1680secretG\u2028"],"masked":["***","\u1680***\u2028"]}
+{"case":{"variables":["x\n\u2029secretH\u205f\r\ny"],"inputs":["secretH","\u2029secretH\u205f"]},"inputs":["secretH","\u2029secretH\u205f"],"masked":["***","\u2029***\u205f"]}
+{"case":{"variables":["x\n\u001csecretI\u001d\ny"],"inputs":["secretI","\u001csecretI\u001d"]},"inputs":["secretI","\u001csecretI\u001d"],"masked":["secretI","***"]}
+{"case":{"commands":[" cmd1 \n cmd2 "],"inputs":[" cmd1 \n cmd2 ","cmd1","cmd2"," cmd1 "]},"inputs":[" cmd1 \n cmd2 ","cmd1","cmd2"," cmd1 "],"masked":["***","***","***"," *** "]}
+{"case":{"commands":["   ","\u0085"],"inputs":["   ","\u0085"]},"inputs":["   ","\u0085"],"masked":["   ","\u0085"]}
+{"case":{"commands":["\u001c"],"inputs":["\u001c","a\u001cb"]},"inputs":["\u001c","a\u001cb"],"masked":["***","a***b"]}
+{"case":{"regexes":["tok$"],"inputs":["tok\n","tok","tok\nx","tok\r\n"]},"inputs":["tok\n","tok","tok\nx","tok\r\n"],"masked":["***\n","***","tok\nx","tok\r\n"]}
+{"case":{"regexes":["\\<"],"inputs":["a<b word"]},"inputs":["a<b word"],"masked":["a***b word"]}
+{"case":{"regexes":["a{"],"inputs":["a{ a"]},"inputs":["a{ a"],"masked":["*** a"]}
+{"case":{"regexes":["a{,2}"],"inputs":["a{,2} aa"]},"inputs":["a{,2} aa"],"masked":["*** aa"]}
+{"case":{"regexes":["[a-z-[aeiou]]"],"inputs":["bad -[x]"]},"inputs":["bad -[x]"],"masked":["***a*** -[***]"]}
+{"case":{"regexes":["(?=x)x"],"inputs":["axb"]},"inputs":["axb"],"masked":["a***b"]}
+{"case":{"regexes":["(a)\\1"],"inputs":["aab"]},"inputs":["aab"],"masked":["***b"]}
+{"case":{"regexes":["a\\Z"],"inputs":["a\n","ba"]},"inputs":["a\n","ba"],"masked":["***\n","b***"]}
+{"case":{"regexes":["\\w+"],"inputs":["ab_\u00e9\u0661 \u200c"]},"inputs":["ab_\u00e9\u0661 \u200c"],"masked":["*** \u200c"]}
+{"case":{"regexes":["\\s"],"inputs":["a\u0085b\u00a0c\u001cd"]},"inputs":["a\u0085b\u00a0c\u001cd"],"masked":["a***b***c\u001cd"]}
+{"case":{"regexes":["(?i)k"],"inputs":["\u212a k K"]},"inputs":["\u212a k K"],"masked":["*** *** ***"]}
+{"case":{"regexes":["x*"],"inputs":["a\ud83d\ude00b"]},"inputs":["a\ud83d\ude00b"],"masked":["***a***\ud83d***\ude00***b"]}
+{"case":{"regexes":["."],"inputs":["\ud83d\ude00"]},"inputs":["\ud83d\ude00"],"masked":["***"]}
+{"case":{"regexes":["\\ud83d"],"inputs":["a\ud83d\ude00"]},"inputs":["a\ud83d\ude00"],"masked":["a***\ude00"]}
+{"case":{"regexes":["[^a]"],"inputs":["a\ud83d\ude00a"]},"inputs":["a\ud83d\ude00a"],"masked":["a***a"]}
+{"case":{"regexes":["\\p{L}+"],"inputs":["ab\u00e9 1"]},"inputs":["ab\u00e9 1"],"masked":["*** 1"]}
+{"case":{"regexes":["\\x41\\u0042"],"inputs":["AB"]},"inputs":["AB"],"masked":["***"]}
+{"case":{"regexes":["a#b"],"inputs":["a#b"]},"inputs":["a#b"],"masked":["***"]}
+{"case":{"regexes":["(?x)a b"],"inputs":["ab a b"]},"inputs":["ab a b"],"masked":["*** a b"]}
+{"case":{"regexes":["a\\_b"],"inputs":["a_b"]},"error":"RegexParseException"}
+{"case":{"regexes":["\\btok\\b"],"inputs":["\u2167tok","tok\u2167","\u3007tok","\u0903tok","tok\u0903","\u20ddtok","\u24b6tok","tok\u24b6","\u200ctok","tok\u200d","\ua7dbtok","\u0345tok","\u00aatok","\u00b2tok","\u0661tok","_tok","\u203ftok","\ud801\udc00tok","\u2028tok","\ud83d\ude00tok"]},"inputs":["\u2167tok","tok\u2167","\u3007tok","\u0903tok","tok\u0903","\u20ddtok","\u24b6tok","tok\u24b6","\u200ctok","tok\u200d","\ua7dbtok","\u0345tok","\u00aatok","\u00b2tok","\u0661tok","_tok","\u203ftok","\ud801\udc00tok","\u2028tok","\ud83d\ude00tok"],"masked":["\u2167***","***\u2167","\u3007***","\u0903***","***\u0903","\u20dd***","\u24b6***","***\u24b6","\u200ctok","tok\u200d","\ua7db***","\u0345tok","\u00aatok","\u00b2***","\u0661tok","_tok","\u203ftok","\ud801\udc00***","\u2028***","\ud83d\ude00***"]}
+{"case":{"regexes":["\\Btok"],"inputs":["xtok","\u2167tok"," tok"]},"inputs":["xtok","\u2167tok"," tok"],"masked":["x***","\u2167tok"," tok"]}
+{"case":{"regexes":["[\\d]+"],"inputs":["1\u0661\uff11\u2167\u00b2 \ud835\udfce"]},"inputs":["1\u0661\uff11\u2167\u00b2 \ud835\udfce"],"masked":["***\u2167\u00b2 \ud835\udfce"]}
+{"case":{"regexes":["\\s+"],"inputs":["a\u180eb\u200bc\ufeffd\u2028e\u1680f\u205fg\th\u000bi\fj\u001ck\u001dl\u0085m"]},"inputs":["a\u180eb\u200bc\ufeffd\u2028e\u1680f\u205fg\th\u000bi\fj\u001ck\u001dl\u0085m"],"masked":["a\u180eb\u200bc\ufeffd***e***f***g***h***i***j\u001ck\u001dl***m"]}
+{"case":{"regexes":["[\\s]"],"inputs":["a\u0085b\u00a0c\u001cd\u2029e"]},"inputs":["a\u0085b\u00a0c\u001cd\u2029e"],"masked":["a***b***c\u001cd***e"]}
+{"case":{"regexes":["\\S+"],"inputs":["ab\u0085cd\u180eef"]},"inputs":["ab\u0085cd\u180eef"],"masked":["***\u0085***"]}
+{"case":{"regexes":["\\D+"],"inputs":["ab1\u0661cd"]},"inputs":["ab1\u0661cd"],"masked":["***1\u0661***"]}
+{"case":{"regexes":["(?i:s)"],"inputs":["\u017f","S","s"]},"inputs":["\u017f","S","s"],"masked":["\u017f","***","***"]}
+{"case":{"regexes":["(?i:k)"],"inputs":["\u212a","K"]},"inputs":["\u212a","K"],"masked":["***","***"]}
+{"case":{"regexes":["(?i:ss)"],"inputs":["\u00df","\u1e9e","SS"]},"inputs":["\u00df","\u1e9e","SS"],"masked":["\u00df","\u1e9e","***"]}
+{"case":{"regexes":["(?i:i)"],"inputs":["\u0130","\u0131","I"]},"inputs":["\u0130","\u0131","I"],"masked":["\u0130","\u0131","***"]}
+{"case":{"regexes":["(?i:abc)"],"inputs":["ABC","aBc"]},"inputs":["ABC","aBc"],"masked":["***","***"]}
+{"case":{"regexes":["(?i:\u00e5)"],"inputs":["\u212b","\u00c5"]},"inputs":["\u212b","\u00c5"],"masked":["***","***"]}
+{"case":{"regexes":["(?i:\u03c3)"],"inputs":["\u03c2","\u03a3"]},"inputs":["\u03c2","\u03a3"],"masked":["\u03c2","***"]}
+{"case":{"regexes":["(?i:[a-z]+)"],"inputs":["ABC\u212a\u017f"]},"inputs":["ABC\u212a\u017f"],"masked":["***\u017f"]}
+{"case":{"regexes":["[a-z0-9-_~.]+"],"inputs":["a-b_c~d.e","@","Z","^","[","9:"]},"inputs":["a-b_c~d.e","@","Z","^","[","9:"],"masked":["***","@","Z","^","[","***:"]}
+{"case":{"regexes":["[a-]+"],"inputs":["a-b"]},"inputs":["a-b"],"masked":["***b"]}
+{"case":{"regexes":["[-a]+"],"inputs":["a-b"]},"inputs":["a-b"],"masked":["***b"]}
+{"case":{"regexes":["[\\w+-.]+"],"inputs":["a,b+c-d.e/f"]},"inputs":["a,b+c-d.e/f"],"masked":["***/***"]}
+{"case":{"regexes":["[A-Za-z\\-._~\\!$&'()*+,;=%]+"],"inputs":["a!b$c&d'e(f)g*h+i,j;k=l%m@n"]},"inputs":["a!b$c&d'e(f)g*h+i,j;k=l%m@n"],"masked":["***@***"]}
+{"case":{"regexes":["[a&&b]"],"inputs":["a&b"]},"inputs":["a&b"],"masked":["***"]}
+{"case":{"regexes":["[a--b]"],"inputs":["a-b"]},"error":"RegexParseException"}
+{"case":{"regexes":["[a~~b]"],"inputs":["a~b"]},"inputs":["a~b"],"masked":["***"]}
+{"case":{"regexes":["[[:alpha:]]"],"inputs":["a:[]"]},"inputs":["a:[]"],"masked":["a:***"]}
+{"case":{"regexes":["(?:^|[^a-z])tok"],"inputs":["tok","xtok"," tok","x tok"]},"inputs":["tok","xtok"," tok","x tok"],"masked":["***","xtok","***","x***"]}
+{"case":{"regexes":["a?b"],"inputs":["ab b"]},"inputs":["ab b"],"masked":["*** ***"]}
+{"case":{"regexes":["a{2}b{1,}c{1,2}"],"inputs":["aabcc aabbbccc"]},"inputs":["aabcc aabbbccc"],"masked":["*** ***c"]}
+{"case":{"regexes":["a+?b"],"inputs":["aaab"]},"inputs":["aaab"],"masked":["***"]}
+{"case":{"regexes":["a|ab"],"inputs":["ab"]},"inputs":["ab"],"masked":["***b"]}
+{"case":{"regexes":["\\p{Lu}+\\p{N}"],"inputs":["AB\u2167 AB1"]},"inputs":["AB\u2167 AB1"],"masked":["*** ***"]}
+{"case":{"regexes":["\\t\\n\\r"],"inputs":["\t\n\r"]},"inputs":["\t\n\r"],"masked":["***"]}
+{"case":{"regexes":["\\/\\:"],"inputs":["/:"]},"inputs":["/:"],"masked":["***"]}
+{"case":{"regexes":["\\x{41}"],"inputs":["A","x{41}"]},"error":"RegexParseException"}
+{"case":{"regexes":["(?<n>a)"],"inputs":["a"]},"inputs":["a"],"masked":["***"]}
+{"case":{"regexes":["(?P<n>a)"],"inputs":["a"]},"error":"RegexParseException"}
+{"case":{"regexes":["(?m)^b"],"inputs":["a\nb"]},"inputs":["a\nb"],"masked":["a\n***"]}
+{"case":{"regexes":["(?s)a.b"],"inputs":["a\nb"]},"inputs":["a\nb"],"masked":["***"]}
+{"case":{"regexes":["\\Atok"],"inputs":["tok tok"]},"inputs":["tok tok"],"masked":["*** tok"]}
+{"case":{"regexes":["tok\\z"],"inputs":["tok tok","tok\n"]},"inputs":["tok tok","tok\n"],"masked":["tok ***","tok\n"]}
+{"case":{"regexes":["\\141"],"inputs":["a","\\141"]},"inputs":["a","\\141"],"masked":["***","***"]}
+{"case":{"regexes":["()a"],"inputs":["a"]},"inputs":["a"],"masked":["***"]}

@@ -1,9 +1,15 @@
-# Expression probe
+# Expression and masking probe
 
-The probe evaluates expressions with the expression library of actions/runner (`src/Sdk/DTExpressions2`) and writes the real results to `tests/fixtures/expressions/`. The `openrunner-expr` tests compare every result with OpenRunner. The actions/runner commit is in `.github/upstream-runner.sha`.
+The probe runs cases through the `Sdk` library of actions/runner and writes the real results as fixtures:
+
+- expressions (`src/Sdk/DTExpressions2`) to `tests/fixtures/expressions/`; the `openrunner-expr` tests compare every result with OpenRunner;
+- secret masking (`src/Sdk/DTLogging/Logging`: `SecretMasker`, `ValueEncoders`) to `tests/fixtures/masking/`.
+
+The actions/runner commit is in `.github/upstream-runner.sha`.
 
 ## Files
 
+- `MaskProbe.cs`: the masking modes (`encode`, `mask`, `words`, `ampersand`, `search-corpus`).
 - `Program.cs`: reads a context and a case file and prints one JSON line per case. `ContextValue` and `Status` are ports of the runner's `ContextValueNode` and status functions; each cites its source file.
 - `Probe.csproj`: the .NET project. Its assembly name is `Test`, because the Sdk project gives `InternalsVisibleTo("Test")` and `ParseException.Kind` is internal. It targets the .NET release of the runner.
 - `run.sh`: builds the probe in the .NET SDK container that the script names by digest, and writes the result files.
@@ -23,6 +29,19 @@ A case line is `<job status>\t<expression as a JSON string>`. A token line is `<
 
 The typed cases run in order on one context object, so a dictionary keeps the lookup index that its first lookup built.
 
+In `tests/fixtures/masking/` (`MaskProbe.cs`):
+
+| Input | Results | What it holds |
+| --- | --- | --- |
+| `encode-values.jsonl` | `encode-results.jsonl` | each value through the eleven value encoders the runner adds (`HostContext.cs`) |
+| `cases.jsonl` | `results.jsonl` | masked text for secret variables, regex hints, values and `add-mask` data, added as `Worker.cs` and `ActionCommandManager.cs` add them; `error` when the runner refuses a regex |
+| none | `word-characters.txt` | the UTF-16 code units the .NET regex engine counts as word characters for `\b` |
+| none | `ampersand-search.txt` | code points that change the culture-sensitive `IndexOf("&+")` of the PowerShell encoders, with the culture name |
+| `ampersand-search.txt` | `search-corpus.tsv` | a seeded sample of strings with their `IndexOf("&+")` and `LastIndexOf("&")` results |
+| none | `icu-version.txt` | the ICU package the container's .NET used |
+
+Results escape every non-ASCII character, so a lone surrogate that the .NET engine produces stays visible.
+
 `tests/fixtures/unicode/simple-uppercase.txt` holds the simple uppercase mappings of the Unicode data that the runner's .NET release and its ICU library use. Its header names the source file.
 
 ## Run
@@ -35,4 +54,4 @@ git -C ../actions-runner checkout "$(cat .github/upstream-runner.sha)"
 orb -m openrunner-arm64 sh tools/expr-probe/run.sh ../actions-runner
 ```
 
-Check the changed result lines with `git diff tests/fixtures/expressions`.
+Check the changed result lines with `git diff tests/fixtures/expressions tests/fixtures/masking`.

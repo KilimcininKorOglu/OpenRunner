@@ -1,5 +1,6 @@
 #!/bin/sh
-# Records the expression fixtures with the actions/runner Expressions2 library.
+# Records the expression and masking fixtures with the actions/runner Sdk
+# library (Expressions2, SecretMasker, ValueEncoders).
 # Usage: tools/expr-probe/run.sh RUNNER_CHECKOUT
 # Run it where docker runs Linux containers; the paths must be visible to docker.
 set -eu
@@ -7,20 +8,29 @@ set -eu
 runner=$(cd "$1" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 fixtures=$(cd "$here/../../tests/fixtures/expressions" && pwd)
+masking=$(cd "$here/../../tests/fixtures/masking" && pwd)
 image=mcr.microsoft.com/dotnet/sdk:8.0@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5
 
 docker run --rm \
     -v "$runner/src:/runner:ro" \
     -v "$here:/probe:ro" \
     -v "$fixtures:/fixtures" \
+    -v "$masking:/masking" \
     "$image" sh -ec '
         mkdir -p /tmp/runner /tmp/probe
         cp -R /runner/Sdk /runner/Directory.Build.props /tmp/runner/
-        cp /probe/Program.cs /probe/Probe.csproj /tmp/probe/
+        cp /probe/Program.cs /probe/MaskProbe.cs /probe/Probe.csproj /tmp/probe/
         dotnet build -c Release -o /tmp/out /tmp/probe/Probe.csproj > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
         cd /fixtures
         dotnet /tmp/out/Test.dll context.json cases.tsv > results.jsonl
         dotnet /tmp/out/Test.dll context.json memory-cases.tsv 100 > memory-results.jsonl
         dotnet /tmp/out/Test.dll context.typed.json typed-cases.tsv 0 > typed-results.jsonl
         dotnet /tmp/out/Test.dll tokens tokens.tsv > tokens-results.jsonl
+        cd /masking
+        dotnet /tmp/out/Test.dll encode encode-values.jsonl > encode-results.jsonl
+        dotnet /tmp/out/Test.dll mask cases.jsonl > results.jsonl
+        dotnet /tmp/out/Test.dll words > word-characters.txt
+        dotnet /tmp/out/Test.dll ampersand > ampersand-search.txt
+        dotnet /tmp/out/Test.dll search-corpus ampersand-search.txt sample 10000 > search-corpus.tsv
+        dpkg-query -W -f "\${Package} \${Version}\n" "libicu[0-9]*" > icu-version.txt
     '
