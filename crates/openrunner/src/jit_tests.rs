@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
 
+use openrunner_protocol::config_refresh::ConfigType;
+
 use super::*;
 use crate::files::FileError;
 use crate::registration::{OAuthCredentials, RegistrationDir, RsaParameters};
@@ -158,6 +160,24 @@ fn a_decoded_registration_saves_and_loads_unchanged() {
     let data = &serde_json::from_str::<Value>(&text).unwrap()["data"];
     assert_eq!(data["enableAuthMigrationByDefault"], "true");
     assert_eq!(data["authorizationUrlV2"], AUTH_URL_V2);
+}
+
+#[test]
+fn the_decoded_files_stay_in_memory_for_a_config_refresh() {
+    // The updater sends .runner and .credentials as File.ReadAllText reads
+    // them, so without the byte order mark (RunnerConfigUpdater.cs:81-83,
+    // 136-138); a JIT registration has no directory for them.
+    let (_, store) = decode_with_store(&encode_owned(&valid_files())).unwrap();
+    assert_eq!(store.dir(), None);
+    let runner = jit_runner();
+    assert_eq!(
+        store.original_text(ConfigType::Runner).unwrap(),
+        runner.strip_prefix('\u{feff}').unwrap()
+    );
+    assert_eq!(
+        store.original_text(ConfigType::Credentials).unwrap(),
+        credentials()
+    );
 }
 
 #[test]

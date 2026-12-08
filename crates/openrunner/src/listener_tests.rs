@@ -53,6 +53,11 @@ pub(crate) fn registration(tls: &TlsMock, skip_session_recover: bool) -> Registr
     }
 }
 
+/// The store of a listener whose test sends no config refresh.
+pub(crate) fn no_files() -> ConfigStore {
+    ConfigStore::memory(String::new(), String::new())
+}
+
 pub(crate) fn identity() -> Identity {
     Identity {
         owner_name: "host (PID: 1)".to_owned(),
@@ -104,6 +109,17 @@ pub(crate) async fn with_listener<T>(
     skip_session_recover: bool,
     body: impl AsyncFnOnce(&mut Listener<Lines, &dyn Fn(Duration) -> Duration>) -> T,
 ) -> (T, Run) {
+    let registration = registration(tls, skip_session_recover);
+    with_listener_for(tls, &registration, no_files(), body).await
+}
+
+/// [`with_listener`] for `registration`, whose files `store` holds.
+pub(crate) async fn with_listener_for<T>(
+    tls: &TlsMock,
+    registration: &Registration,
+    store: ConfigStore,
+    body: impl AsyncFnOnce(&mut Listener<Lines, &dyn Fn(Duration) -> Duration>) -> T,
+) -> (T, Run) {
     let client = tls.trusting_client();
     let lines = Lines::default();
     let waits = RefCell::new(Vec::new());
@@ -112,9 +128,15 @@ pub(crate) async fn with_listener<T>(
         Duration::ZERO
     };
     let pause: &dyn Fn(Duration) -> Duration = &record;
-    let registration = registration(tls, skip_session_recover);
-    let mut listener =
-        Listener::new(client, &registration, identity(), lines.clone(), pause).unwrap();
+    let mut listener = Listener::new(
+        client,
+        registration,
+        store,
+        identity(),
+        lines.clone(),
+        pause,
+    )
+    .unwrap();
     // A listener that retries forever fails the test instead of hanging it.
     let value = tokio::time::timeout(TEST_LIMIT, body(&mut listener))
         .await
@@ -535,6 +557,7 @@ async fn a_registration_without_an_https_broker_is_refused() {
     let error = Listener::new(
         client.clone(),
         &registration,
+        no_files(),
         identity(),
         Lines::default(),
         |w| w,
@@ -543,9 +566,16 @@ async fn a_registration_without_an_https_broker_is_refused() {
     .unwrap();
     assert!(matches!(error, SetupError::NoBroker), "{error:?}");
     registration.settings.server_url_v2 = Some("http://broker.example.com/".to_owned());
-    let error = Listener::new(client, &registration, identity(), Lines::default(), |w| w)
-        .err()
-        .unwrap();
+    let error = Listener::new(
+        client,
+        &registration,
+        no_files(),
+        identity(),
+        Lines::default(),
+        |w| w,
+    )
+    .err()
+    .unwrap();
     assert!(
         matches!(error, SetupError::Broker(BrokerError::NotHttps(_))),
         "{error:?}"

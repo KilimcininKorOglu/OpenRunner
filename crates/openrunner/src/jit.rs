@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
+use crate::config_store::ConfigStore;
 use crate::files::{self, MAX_FILE_BYTES};
 use crate::registration::{
     self, CREDENTIALS_FILE, Members, RSA_PARAMS_FILE, RUNNER_FILE, Registration, RegistrationError,
@@ -46,6 +47,16 @@ pub const MAX_JIT_CONFIG_BYTES: u64 = base64_len(3 * base64_len(MAX_FILE_BYTES) 
 /// [`MAX_FILE_BYTES`] or not UTF-8, or a file fails the checks that
 /// [`registration::RegistrationDir::load`] makes.
 pub fn decode(value: &str) -> Result<Registration, RegistrationError> {
+    decode_with_store(value).map(|(registration, _)| registration)
+}
+
+/// [`decode`], with the text of `.runner` and `.credentials` kept in memory
+/// for a config refresh.
+///
+/// # Errors
+///
+/// Fails as [`decode`] does.
+pub fn decode_with_store(value: &str) -> Result<(Registration, ConfigStore), RegistrationError> {
     let label = Path::new(LABEL);
     if value.len() as u64 > MAX_JIT_CONFIG_BYTES {
         return Err(registration::invalid(
@@ -58,7 +69,17 @@ pub fn decode(value: &str) -> Result<Registration, RegistrationError> {
     let members: Members<String> =
         serde_json::from_str(&json).map_err(|source| registration::json_error(label, source))?;
     let mut contents = file_map(label, members)?;
-    Registration::read_with(|name| file_text(label, name, contents.remove(name)))
+    let (mut runner, mut credentials) = (String::new(), String::new());
+    let registration = Registration::read_with(|name| {
+        let (path, text) = file_text(label, name, contents.remove(name))?;
+        match name {
+            RUNNER_FILE => runner.clone_from(&text),
+            CREDENTIALS_FILE => credentials.clone_from(&text),
+            _ => {}
+        }
+        Ok((path, text))
+    })?;
+    Ok((registration, ConfigStore::memory(runner, credentials)))
 }
 
 /// The members keyed by file name. Keys match with case, as the file names
@@ -96,7 +117,7 @@ fn file_text(
 
 /// `Convert.FromBase64String`: padding is required and the white space
 /// characters space, tab, carriage return and line feed are ignored.
-fn base64_bytes(path: &Path, value: &str) -> Result<Vec<u8>, RegistrationError> {
+pub(crate) fn base64_bytes(path: &Path, value: &str) -> Result<Vec<u8>, RegistrationError> {
     let compact: String = value
         .chars()
         .filter(|c| !matches!(c, ' ' | '\t' | '\r' | '\n'))

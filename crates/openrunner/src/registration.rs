@@ -499,7 +499,10 @@ impl CredentialData {
     }
 }
 
-fn credentials_from_text(path: &Path, text: &str) -> Result<OAuthCredentials, RegistrationError> {
+pub(crate) fn credentials_from_text(
+    path: &Path,
+    text: &str,
+) -> Result<OAuthCredentials, RegistrationError> {
     let (scheme, data) = credential_members(path, text)?;
     let Some(CredentialMember::Text(scheme)) = scheme else {
         return Err(invalid(path, "scheme is missing"));
@@ -525,6 +528,32 @@ pub(crate) fn migrated_credentials_from_text(
         _ => return Ok(None),
     }
     credentials_from_data(path, data).map(Some)
+}
+
+/// The scheme of a credentials file as written, or `None` when it is
+/// missing or null (`CredentialData.Scheme`).
+pub(crate) fn credential_scheme(
+    path: &Path,
+    text: &str,
+) -> Result<Option<String>, RegistrationError> {
+    match credential_members(path, text)?.0 {
+        Some(CredentialMember::Text(scheme)) => Ok(Some(scheme)),
+        Some(CredentialMember::Object(_)) => Err(invalid(path, "scheme is not text")),
+        Some(CredentialMember::Null(())) | None => Ok(None),
+    }
+}
+
+/// Whether `data` holds `key` in any case, even with an empty value
+/// (`Data.ContainsKey` on an `OrdinalIgnoreCase` dictionary).
+pub(crate) fn credential_data_has(
+    path: &Path,
+    text: &str,
+    key: &str,
+) -> Result<bool, RegistrationError> {
+    match credential_members(path, text)?.1 {
+        Some(CredentialMember::Object(data)) => Ok(CredentialData::new(path, data)?.contains(key)),
+        _ => Ok(false),
+    }
 }
 
 /// The `scheme` and `data` members of a credentials file.

@@ -85,6 +85,15 @@ impl ConfigStore {
         })
     }
 
+    /// The registration directory; a JIT registration has none.
+    #[must_use]
+    pub fn dir(&self) -> Option<&Path> {
+        match self {
+            Self::Dir(dir) => Some(dir),
+            Self::Memory(_) => None,
+        }
+    }
+
     /// The text of `.runner` or `.credentials`, which a config refresh sends
     /// (`RunnerConfigUpdater.cs:81-83, 136-138`); a byte order mark is dropped,
     /// as `File.ReadAllText` drops it.

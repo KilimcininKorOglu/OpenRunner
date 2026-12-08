@@ -475,34 +475,30 @@ async fn a_token_refresh_request_gets_a_new_token_for_the_next_call() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_config_refresh_request_names_the_config_and_service_type() {
-    // Runner.cs:799 traces the config type; RunnerRefreshConfigMessage.cs
-    // names the members, which Json.NET matches without case.
+async fn a_config_refresh_request_goes_to_the_config_updater() {
+    // Runner.cs:796-800: the type compares with case, the message goes to
+    // the updater and the loop listens on. The updater has its own tests.
     let tls = TlsMock::start().await;
     session_and_token(&tls).await;
     let fixture = message(fixture_body(REFRESH_CONFIG));
-    let other_case = message(json!({
-        "messageId": 3,
-        "messageType": "RunnerRefreshConfig",
-        "body": json!({ "CONFIGTYPE": "runner\n", "ServiceType": "pipelines" }).to_string()
-    }));
     let not_json = message(json!({ "messageType": "RunnerRefreshConfig", "body": "[1]" }));
-    let (nexts, run) = handle_all(&tls, &[fixture, other_case, not_json]).await;
+    let other_case =
+        message(json!({ "messageId": 4, "messageType": "runnerRefreshConfig", "body": "{}" }));
+    let (nexts, run) = handle_all(&tls, &[fixture, not_json, other_case]).await;
     assert_eq!(nexts, [Next::Listen, Next::Listen, Next::Listen]);
-    assert!(run.lines.has(
-        "Received RunnerRefreshConfigMessage for 'example-config' config file, service type 'example-service'"
-    ));
     assert!(
         run.lines
-            .has("for 'runner\\n' config file, service type 'pipelines'")
+            .has("Received RunnerRefreshConfigMessage for 'example-config' config file")
     );
     assert!(
         run.lines.has(
             "error: Cannot read the RunnerRefreshConfig message: its body is not a JSON object."
         )
     );
-    // The message never makes the runner fetch its refresh URL.
-    assert_eq!(tls.server().received_requests().await.unwrap().len(), 2);
+    assert!(
+        run.lines
+            .has("error: Received message 4 with unsupported message type runnerRefreshConfig.")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use tokio::task::LocalSet;
 
 use crate::command::Terminal;
+use crate::config_store::ConfigStore;
 use crate::job::{self, Next};
 use crate::listener::{Ended, Identity, Listener, Output};
 use crate::registration::{Registration, RegistrationError};
@@ -42,8 +43,8 @@ pub const HANDLE_LIMIT: Duration = Duration::from_secs(30);
 pub struct Served {
     pub name: String,
     pub registration: Result<Registration, RegistrationError>,
-    /// The directory of its files; a JIT config has none.
-    pub dir: Option<PathBuf>,
+    /// Where its files live: a directory, or memory for a JIT config.
+    pub store: ConfigStore,
 }
 
 /// The lines of one registration on the shared terminal, each with the
@@ -100,7 +101,7 @@ where
     for Served {
         name,
         registration,
-        dir,
+        store,
     } in served
     {
         let named = |name| Named {
@@ -115,6 +116,7 @@ where
                 Listener::new(
                     client.clone(),
                     &registration,
+                    store,
                     identity.clone(),
                     output,
                     pause,
@@ -122,7 +124,7 @@ where
                 .map_err(|error| error.to_string())
             });
         let task = match listener {
-            Ok(listener) => local.spawn_local(serve(listener, dir, shutdown.clone())),
+            Ok(listener) => local.spawn_local(serve(listener, shutdown.clone())),
             Err(reason) => local.spawn_local(async move { refuse(&mut setup_output, &reason) }),
         };
         tasks.push(task);
@@ -152,13 +154,10 @@ fn refuse<O: Output>(output: &mut O, reason: &str) -> u8 {
 }
 
 /// Listens until the listener stops or `shutdown` turns true, then deletes
-/// the session and, when the stop calls for it, the files in `dir`, as the
-/// `finally` of `Runner.RunAsync` does (`Runner.cs:852-881`).
-pub async fn serve<O, P>(
-    mut listener: Listener<O, P>,
-    dir: Option<PathBuf>,
-    mut shutdown: watch::Receiver<bool>,
-) -> u8
+/// the session and, when the stop calls for it, the files in the
+/// registration directory, as the `finally` of `Runner.RunAsync` does
+/// (`Runner.cs:852-881`).
+pub async fn serve<O, P>(mut listener: Listener<O, P>, mut shutdown: watch::Receiver<bool>) -> u8
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
@@ -173,6 +172,7 @@ where
         code = TERMINATED_ERROR;
     }
     let deletes = ended.as_ref().is_some_and(Ended::deletes_local_config);
+    let dir = listener.store().dir().map(Path::to_path_buf);
     if let Some(dir) = dir.filter(|_| deletes)
         && !clean_up(listener.output(), &dir)
     {

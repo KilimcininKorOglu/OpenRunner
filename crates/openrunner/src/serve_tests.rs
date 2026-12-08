@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use openrunner_protocol::broker::Message;
 use openrunner_testkit::TlsMock;
 use serde_json::{Value, json};
@@ -8,7 +10,7 @@ use super::*;
 use crate::job::tests::{job_message, job_request, renewed};
 use crate::listener::tests::{
     Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, identity, json_answer,
-    mount, query, registration, requests, session_answer, token_answer,
+    mount, no_files, query, registration, requests, session_answer, token_answer,
 };
 use crate::registration::{
     CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, RegistrationDir, invalid,
@@ -44,9 +46,11 @@ async fn serve_from(
     let lines = Lines::default();
     let mut registration = registration(tls, false);
     registration.settings.options.ephemeral = ephemeral;
+    let store = dir.map_or_else(no_files, |dir| ConfigStore::Dir(dir.to_path_buf()));
     let listener = Listener::new(
         tls.trusting_client(),
         &registration,
+        store,
         identity(),
         lines.clone(),
         no_wait as fn(Duration) -> Duration,
@@ -54,7 +58,7 @@ async fn serve_from(
     .unwrap();
     let (sender, shutdown) = watch::channel(false);
     let both = async {
-        let serving = serve(listener, dir.map(Path::to_path_buf), shutdown);
+        let serving = serve(listener, shutdown);
         tokio::pin!(serving);
         tokio::select! {
             code = &mut serving => code,
@@ -520,17 +524,17 @@ async fn one_broken_registration_fails_the_process_and_the_others_run_on() {
         Served {
             name: "first".to_owned(),
             registration: Ok(broken),
-            dir: None,
+            store: no_files(),
         },
         Served {
             name: "second".to_owned(),
             registration: Err(unreadable),
-            dir: None,
+            store: no_files(),
         },
         Served {
             name: "third".to_owned(),
             registration: Ok(registration(&tls, false)),
-            dir: None,
+            store: no_files(),
         },
     ];
     let (code, shown) = serve_many(&tls, served, async |sender| {
@@ -561,7 +565,7 @@ fn prefixed(tls: &TlsMock, name: &str) -> Served {
     Served {
         name: name.to_owned(),
         registration: Ok(registration),
-        dir: None,
+        store: no_files(),
     }
 }
 
@@ -663,7 +667,7 @@ async fn the_exit_code_is_that_of_the_first_failed_registration_in_order() {
         Served {
             name: "b".to_owned(),
             registration: Err(unreadable),
-            dir: None,
+            store: no_files(),
         },
     ];
     // `b` fails at once, `a` only after its session conflicts.

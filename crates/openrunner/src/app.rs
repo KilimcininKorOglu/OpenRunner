@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use crate::cli::{self, CommandLine, NotText};
 use crate::command::{CommandSettings, Terminal};
 use crate::config::{Config, ConfigError};
+use crate::config_store::ConfigStore;
 use crate::configure::{Configure, ConfigureError};
 use crate::host::{self, HostError};
 use crate::jit;
@@ -310,11 +311,11 @@ fn to_serve(
     let Some(value) = jit_config else {
         return Ok(Ok(load_registrations(store)?));
     };
-    Ok(jit::decode(value).map(|registration| {
+    Ok(jit::decode_with_store(value).map(|(registration, store)| {
         vec![Served {
             name: registration.settings.agent_name.clone(),
             registration: Ok(registration),
-            dir: None,
+            store,
         }]
     }))
 }
@@ -329,7 +330,7 @@ fn load_registrations(store: &Registrations) -> Result<Vec<Served>, AppError> {
         served.push(Served {
             name,
             registration,
-            dir: Some(dir),
+            store: ConfigStore::Dir(dir),
         });
     }
     Ok(served)

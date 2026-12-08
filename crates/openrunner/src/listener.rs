@@ -11,14 +11,17 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use openrunner_protocol::broker::{Agent, Broker, BrokerError, ErrorKind, Message, Report, Status};
-use openrunner_protocol::github::Secret;
+use openrunner_protocol::github::{RequestError, Secret, Tenant};
+use openrunner_protocol::http::HttpError;
 use openrunner_protocol::jwt::{self, AssertionError};
 use openrunner_protocol::key::{KeyError, RunnerKey, SigningAlgorithm};
 use openrunner_protocol::oauth::{self, TokenError};
+use openrunner_protocol::pipelines::Pipelines;
 use openrunner_protocol::run_service::{AcquiredJob, JobRequest, RunService, RunServiceError};
-use reqwest::Client;
+use reqwest::{Client, StatusCode, Url};
 
-use crate::registration::{OAuthCredentials, Registration};
+use crate::config_store::ConfigStore;
+use crate::registration::{OAuthCredentials, Registration, RunnerSettings};
 use crate::retries::{
     PollRetries, PollStep, SESSION_RETRY_WAIT, SessionFailure, SessionRetries, SessionStep,
 };
@@ -63,6 +66,13 @@ pub enum CallError {
     Broker(#[from] BrokerError),
     #[error(transparent)]
     RunService(#[from] RunServiceError),
+    #[error(transparent)]
+    Pipelines(#[from] RequestError),
+    /// The runner server connection is opened only for a `ServerUrl` other
+    /// than `ServerUrlV2` (`BrokerMessageListener.cs:126-131`); without it
+    /// every call throws (`RunnerServer.cs:185-194`).
+    #[error("the runner has no pipelines connection: ServerUrl is empty or equals ServerUrlV2")]
+    NoPipelines,
     #[error("cannot sign the token request: {0}")]
     Sign(#[from] AssertionError),
     #[error("the signing task failed: {0}")]
@@ -79,6 +89,8 @@ pub enum SetupError {
     Broker(#[from] BrokerError),
     #[error(transparent)]
     Key(#[from] KeyError),
+    #[error("ServerUrl is not a URL: {0}")]
+    ServerUrl(#[from] url::ParseError),
 }
 
 /// Why a listener stopped.
@@ -138,6 +150,18 @@ impl Refusal for BrokerError {
 impl Refusal for RunServiceError {
     fn is_unauthorized(&self) -> bool {
         matches!(self, Self::Unauthorized { .. })
+    }
+}
+
+/// A pipelines call refused with 401 gets a new token. `VssHttpMessageHandler`
+/// asks for up to three (`VssHttpMessageHandler.cs:176-310`); one is asked
+/// here, as for every other call of the listener.
+impl Refusal for RequestError {
+    fn is_unauthorized(&self) -> bool {
+        matches!(
+            self,
+            Self::Http(HttpError::Status { status, .. }) if *status == StatusCode::UNAUTHORIZED
+        )
     }
 }
 
@@ -212,7 +236,10 @@ where
 pub struct Listener<O, P> {
     client: Client,
     broker: Broker,
+    /// The runner server (`ServerUrl`), when the settings give one.
+    pipelines_url: Option<Url>,
     tokens: Tokens,
+    store: ConfigStore,
     agent: Agent,
     identity: Identity,
     disable_update: bool,
@@ -230,13 +257,16 @@ where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
+    /// A listener for `registration`, whose files `store` holds.
+    ///
     /// # Errors
     ///
-    /// Fails when the registration has no https `ServerUrlV2` or its key
-    /// cannot be read.
+    /// Fails when the registration has no https `ServerUrlV2`, its
+    /// `ServerUrl` is not a URL, or its key cannot be read.
     pub fn new(
         client: Client,
         registration: &Registration,
+        store: ConfigStore,
         identity: Identity,
         output: O,
         pause: P,
@@ -251,12 +281,14 @@ where
         Ok(Self {
             client: client.clone(),
             broker: Broker::new(server_url_v2)?,
+            pipelines_url: pipelines_url(settings)?,
             tokens: Tokens {
                 client,
                 key: Arc::new(key),
                 credentials: registration.credentials.clone(),
                 cached: None,
             },
+            store,
             agent: Agent {
                 id: settings.agent_id,
                 name: settings.agent_name.clone(),
@@ -514,6 +546,36 @@ where
         .await
     }
 
+    /// Sends `call` to the runner server with the runner's access token,
+    /// which a 401 renews like every listener call.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a runner server, and when the call fails.
+    pub async fn pipelines<T>(
+        &mut self,
+        call: impl AsyncFn(&Pipelines, &Client) -> Result<T, RequestError>,
+    ) -> Result<T, CallError> {
+        let Some(url) = &self.pipelines_url else {
+            return Err(CallError::NoPipelines);
+        };
+        let client = &self.client;
+        authorized(&mut self.tokens, self.pause, async |token| {
+            let tenant = Tenant {
+                url: url.clone(),
+                token: token.clone(),
+                use_runner_admin_flow: false,
+            };
+            call(&Pipelines::new(&tenant), client).await
+        })
+        .await
+    }
+
+    /// The files of the registration.
+    pub fn store(&mut self) -> &mut ConfigStore {
+        &mut self.store
+    }
+
     /// `ForceTokenRefresh`: the next call gets a new access token
     /// (`RefreshListenerTokenAsync`).
     pub fn refresh_token(&mut self) {
@@ -555,6 +617,19 @@ where
     pub fn output(&mut self) -> &mut O {
         &mut self.output
     }
+}
+
+/// `ServerUrl`, unless it is empty or names `ServerUrlV2` without regard to
+/// case (`BrokerMessageListener.cs:126-131`).
+fn pipelines_url(settings: &RunnerSettings) -> Result<Option<Url>, url::ParseError> {
+    let Some(url) = settings.server_url.as_deref().filter(|url| !url.is_empty()) else {
+        return Ok(None);
+    };
+    let broker = settings.server_url_v2.as_deref().unwrap_or_default();
+    if url.eq_ignore_ascii_case(broker) {
+        return Ok(None);
+    }
+    Url::parse(url).map(Some)
 }
 
 /// How a failed session attempt counts (`IsSessionCreationExceptionRetriable`).
