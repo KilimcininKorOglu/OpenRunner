@@ -1,0 +1,20 @@
+[package]
+name = "openrunner-testkit"
+description = "Test support for OpenRunner: wiremock behind a local TLS endpoint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rcgen = "0.14"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+tokio = { version = "1.54", features = ["io-util", "net", "rt"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+wiremock = "0.6"
+
+[lints]
+workspace = true
