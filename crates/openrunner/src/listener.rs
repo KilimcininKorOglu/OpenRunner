@@ -15,6 +15,7 @@ use openrunner_protocol::github::Secret;
 use openrunner_protocol::jwt::{self, AssertionError};
 use openrunner_protocol::key::{KeyError, RunnerKey, SigningAlgorithm};
 use openrunner_protocol::oauth::{self, TokenError};
+use openrunner_protocol::run_service::{AcquiredJob, JobRequest, RunService, RunServiceError};
 use reqwest::Client;
 
 use crate::registration::{OAuthCredentials, Registration};
@@ -60,6 +61,8 @@ pub enum CallError {
     Token(#[from] TokenError),
     #[error(transparent)]
     Broker(#[from] BrokerError),
+    #[error(transparent)]
+    RunService(#[from] RunServiceError),
     #[error("cannot sign the token request: {0}")]
     Sign(#[from] AssertionError),
     #[error("the signing task failed: {0}")]
@@ -91,6 +94,10 @@ pub enum Ended {
     RunnerNotFound,
     #[error("the hosted runner has been deprovisioned")]
     Deprovisioned,
+    /// `RunnerShutdown`: the service stops the runner and keeps the session
+    /// (`Runner.cs:783-790`).
+    #[error("the service asked the runner to shut down")]
+    Shutdown,
     #[error("failed to get the next message: {0}")]
     PollFailed(CallError),
     #[error("cannot write the runner output: {0}")]
@@ -99,10 +106,28 @@ pub enum Ended {
 
 impl Ended {
     /// The official runner deletes the session on every stop but a removed
-    /// runner (`Runner.cs:823-829`, `:852-866`).
+    /// runner and a shutdown request (`Runner.cs:783-790`, `:823-829`,
+    /// `:852-866`).
     #[must_use]
     pub fn deletes_session(&self) -> bool {
-        !matches!(self, Self::RunnerNotFound)
+        !matches!(self, Self::RunnerNotFound | Self::Shutdown)
+    }
+}
+
+/// An error that tells whether the server refused the token (401).
+trait Refusal {
+    fn is_unauthorized(&self) -> bool;
+}
+
+impl Refusal for BrokerError {
+    fn is_unauthorized(&self) -> bool {
+        matches!(self, Self::Unauthorized { .. })
+    }
+}
+
+impl Refusal for RunServiceError {
+    fn is_unauthorized(&self) -> bool {
+        matches!(self, Self::Unauthorized { .. })
     }
 }
 
@@ -151,22 +176,23 @@ impl Tokens {
 }
 
 /// Sends `call` with the current token; on 401 once more with a new one.
-async fn authorized<T, P>(
+async fn authorized<T, E, P>(
     tokens: &mut Tokens,
     pause: P,
-    call: impl AsyncFn(&Secret) -> Result<T, BrokerError>,
+    call: impl AsyncFn(&Secret) -> Result<T, E>,
 ) -> Result<T, CallError>
 where
+    E: Refusal + Into<CallError>,
     P: FnMut(Duration) -> Duration + Copy,
 {
     let token = tokens.get(pause).await?;
     match call(&token).await {
-        Err(BrokerError::Unauthorized { .. }) => {
+        Err(error) if error.is_unauthorized() => {
             tokens.reset();
             let token = tokens.get(pause).await?;
-            Ok(call(&token).await?)
+            call(&token).await.map_err(Into::into)
         }
-        outcome => Ok(outcome?),
+        outcome => outcome.map_err(Into::into),
     }
 }
 
@@ -431,6 +457,66 @@ where
             broker.delete_session(client, token, &session).await
         })
         .await
+    }
+
+    /// Acknowledges the job request with the `Online` status
+    /// (`AcknowledgeMessageAsync`); no retry.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the broker does not acknowledge it.
+    pub async fn acknowledge(&mut self, runner_request_id: &str) -> Result<(), CallError> {
+        let session = self.session.as_deref().unwrap_or_default();
+        let report = Report {
+            session_id: session,
+            status: Status::Online,
+            runner_version: &self.identity.version,
+            os: &self.identity.os,
+            architecture: &self.identity.architecture,
+        };
+        let (broker, client) = (&self.broker, &self.client);
+        authorized(&mut self.tokens, self.pause, async |token| {
+            broker
+                .acknowledge(client, token, runner_request_id, &report)
+                .await
+        })
+        .await
+    }
+
+    /// Acquires the job with the runner's access token, which a 401 renews
+    /// like every listener call.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the run service does not hand out the job.
+    pub async fn acquire_job(
+        &mut self,
+        service: &RunService,
+        job: &JobRequest<'_>,
+    ) -> Result<AcquiredJob, CallError> {
+        let (client, pause) = (&self.client, self.pause);
+        authorized(&mut self.tokens, pause, async |token| {
+            service.acquire_job(client, token, job, pause).await
+        })
+        .await
+    }
+
+    /// `ForceTokenRefresh`: the next call gets a new access token
+    /// (`RefreshListenerTokenAsync`).
+    pub fn refresh_token(&mut self) {
+        self.tokens.reset();
+    }
+
+    /// The client the listener's calls share.
+    #[must_use]
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// The pause the listener's waits go through.
+    #[must_use]
+    pub fn pause(&self) -> P {
+        self.pause
     }
 
     /// The open session.

@@ -1,13 +1,18 @@
+use openrunner_protocol::broker::Message;
 use openrunner_testkit::TlsMock;
+use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
+use crate::job::tests::{job_message, job_request, renewed};
 use crate::listener::tests::{
     Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, fixture_body, identity, json_answer, mount,
     query, registration, requests, session_answer, token_answer,
 };
 
+const SHUTDOWN: &str =
+    include_str!("../../../tests/fixtures/protocol/source/get-message-200-RunnerShutdown.json");
 const DEPROVISIONED: &str = include_str!(
     "../../../tests/fixtures/protocol/source/get-message-error-HostedRunnerDeprovisioned.json"
 );
@@ -161,6 +166,83 @@ async fn a_session_conflict_ends_with_its_own_code() {
     assert_eq!(code, SESSION_CONFLICT);
     // No session was opened, so none is deleted.
     assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_shutdown_request_ends_with_success_and_keeps_the_session() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let shutdown = json_answer(200, &fixture_body(SHUTDOWN));
+    mount(&tls, "GET", "/message", shutdown, 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    delete_answer(&tls, 204).await;
+    let (code, _) = serve_one(&tls, false, async |sender| never_stop(sender).await).await;
+    // Runner.cs:783-790: skipSessionDeletion and Success.
+    assert_eq!(code, SUCCESS);
+    assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 0);
+}
+
+/// The paths of the received requests, in the order they came.
+async fn arrivals(tls: &TlsMock) -> Vec<String> {
+    tls.server()
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|request| format!("{} {}", request.method, request.url.path()))
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_during_a_job_completes_it_before_the_session_is_deleted() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/message", job, 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let acquired = json_answer(200, &job_message(&tls, "basic"));
+    mount(&tls, "POST", "/run/acquirejob", acquired, 1).await;
+    let slow_renew = renewed().set_delay(Duration::from_millis(500));
+    mount(&tls, "POST", "/job/renewjob", slow_renew, 1).await;
+    mount(
+        &tls,
+        "POST",
+        "/job/completejob",
+        ResponseTemplate::new(204),
+        1,
+    )
+    .await;
+    delete_answer(&tls, 204).await;
+    let (code, lines) = serve_one(&tls, false, async |sender| {
+        while requests(&tls, "POST", "/job/renewjob").await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        sender.send_replace(true);
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    // JobDispatcher.ShutdownAsync lets the job finish; the session goes
+    // last (Runner.cs:852-866).
+    let order = arrivals(&tls).await;
+    let complete = order
+        .iter()
+        .position(|seen| seen == "POST /job/completejob");
+    let delete = order.iter().position(|seen| seen == "DELETE /session");
+    assert!(
+        complete.is_some() && delete.is_some() && complete < delete,
+        "{order:?}"
+    );
+    assert!(lines.has("Job basic completed with result: Failed"));
+}
+
+/// The broker answer that carries `message`.
+fn fixture_body_of(message: &Message) -> Value {
+    json!({
+        "messageId": message.message_id,
+        "messageType": message.message_type,
+        "body": message.body,
+    })
 }
 
 // The process.

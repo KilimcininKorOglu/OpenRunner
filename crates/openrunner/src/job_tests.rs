@@ -1,0 +1,488 @@
+use openrunner_testkit::TlsMock;
+use serde_json::{Value, json};
+use wiremock::ResponseTemplate;
+
+use super::*;
+use crate::listener::tests::{
+    Run, SESSION_A, fixture_body, json_answer, mount, query, requests, session_answer,
+    token_answer, with_listener,
+};
+
+const JOB_REQUEST: &str =
+    include_str!("../../../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json");
+const ACKNOWLEDGE: &str =
+    include_str!("../../../tests/fixtures/protocol/official/post-acknowledge-200.json");
+const ACQUIRE: &str =
+    include_str!("../../../tests/fixtures/protocol/official/post-acquirejob-200-basic.json");
+const ACQUIRE_409: &str =
+    include_str!("../../../tests/fixtures/protocol/github-act-runner/post-acquirejob-409.json");
+const RENEW_404: &str =
+    include_str!("../../../tests/fixtures/protocol/github-act-runner/post-renewjob-404.json");
+const SHUTDOWN: &str =
+    include_str!("../../../tests/fixtures/protocol/source/get-message-200-RunnerShutdown.json");
+const FORCE_TOKEN_REFRESH: &str =
+    include_str!("../../../tests/fixtures/protocol/source/get-message-200-ForceTokenRefresh.json");
+const BROKER_MIGRATION: &str =
+    include_str!("../../../tests/fixtures/protocol/source/get-message-200-BrokerMigration.json");
+
+/// The token the job message hands out for renew and complete.
+const JOB_TOKEN: &str = "job-token";
+
+fn recorded(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+fn message(body: Value) -> Message {
+    serde_json::from_value(body).unwrap()
+}
+
+/// The recorded job request, sent to the run service of `tls`.
+pub(crate) fn job_request(tls: &TlsMock) -> Message {
+    let mut body = fixture_body(JOB_REQUEST);
+    let mut job: Value = serde_json::from_str(body["body"].as_str().unwrap()).unwrap();
+    job["run_service_url"] = json!(tls.url("/run/"));
+    body["body"] = json!(job.to_string());
+    message(body)
+}
+
+/// A job request with `job` as its body.
+fn job_request_with(job: &Value) -> Message {
+    message(json!({ "messageId": 1, "messageType": "RunnerJobRequest", "body": job.to_string() }))
+}
+
+/// The recorded job message with its `SystemVssConnection` on `tls`.
+pub(crate) fn job_message(tls: &TlsMock, display_name: &str) -> Value {
+    let mut body = fixture_body(ACQUIRE);
+    body["jobDisplayName"] = json!(display_name);
+    body["resources"]["endpoints"] = json!([{
+        "name": "SystemVssConnection",
+        "url": tls.url("/job/"),
+        "authorization": { "scheme": "OAuth", "parameters": { "AccessToken": JOB_TOKEN } }
+    }]);
+    body
+}
+
+/// A run service that hands out the job, renews it and completes it.
+async fn run_service(tls: &TlsMock, display_name: &str) {
+    let job = json_answer(200, &job_message(tls, display_name));
+    mount(tls, "POST", "/run/acquirejob", job, 100).await;
+    mount(tls, "POST", "/job/renewjob", renewed(), 100).await;
+    mount(
+        tls,
+        "POST",
+        "/job/completejob",
+        ResponseTemplate::new(204),
+        100,
+    )
+    .await;
+}
+
+pub(crate) fn renewed() -> ResponseTemplate {
+    json_answer(200, &json!({ "lockedUntil": "2026-01-01T00:00:00Z" }))
+}
+
+async fn session_and_token(tls: &TlsMock) {
+    mount(tls, "POST", "/token", token_answer("token-1"), 100).await;
+    mount(tls, "POST", "/session", session_answer(SESSION_A), 1).await;
+}
+
+/// Opens a session and handles `messages` in order.
+async fn handle_all(tls: &TlsMock, messages: &[Message]) -> (Vec<Next>, Run) {
+    with_listener(tls, false, async |listener| {
+        listener.open().await.unwrap();
+        let mut throttle = AcquireThrottle::default();
+        let mut nexts = Vec::new();
+        for message in messages {
+            nexts.push(handle(listener, message, &mut throttle).await.unwrap());
+        }
+        nexts
+    })
+    .await
+}
+
+fn bearer(request: &wiremock::Request) -> &str {
+    request.headers["authorization"].to_str().unwrap()
+}
+
+fn sent(request: &wiremock::Request) -> Value {
+    serde_json::from_slice(&request.body).unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_request_is_acknowledged_acquired_renewed_and_completed_as_failed() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    run_service(&tls, "basic").await;
+    let (nexts, run) = handle_all(&tls, &[job_request(&tls)]).await;
+    assert_eq!(nexts, [Next::Listen]);
+    // Runner.cs:692-697 and the recorded acknowledge.
+    let acknowledge = recorded(ACKNOWLEDGE);
+    let acks = requests(&tls, "POST", "/acknowledge").await;
+    assert_eq!(acks.len(), 1);
+    assert_eq!(sent(&acks[0]), acknowledge["request"]["body"]);
+    assert_eq!(query(&acks[0], "status"), "Online");
+    assert_eq!(query(&acks[0], "sessionId"), SESSION_A);
+    // RunServer.GetJobMessageAsync: the request id, VarUtil.OS and the
+    // billing owner of the message, with the runner's token.
+    let acquired = requests(&tls, "POST", "/run/acquirejob").await;
+    assert_eq!(acquired.len(), 1);
+    let request = &recorded(ACQUIRE)["request"]["body"];
+    let expected = json!({
+        "jobMessageId": request["jobMessageId"],
+        "runnerOS": "Linux",
+        "billingOwnerId": request["billingOwnerId"],
+    });
+    assert_eq!(sent(&acquired[0]), expected);
+    assert_eq!(bearer(&acquired[0]), "Bearer token-1");
+    // JobDispatcher.cs:1244-1250: renew and complete use the job's token.
+    let renews = requests(&tls, "POST", "/job/renewjob").await;
+    assert_eq!(renews.len(), 1);
+    assert_eq!(bearer(&renews[0]), format!("Bearer {JOB_TOKEN}"));
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    assert_eq!(bearer(&completes[0]), format!("Bearer {JOB_TOKEN}"));
+    // ForceFailJob: Failed with one annotation and no outputs or steps.
+    let message = &fixture_body(ACQUIRE);
+    let expected = json!({
+        "planId": message["plan"]["planId"],
+        "jobId": message["jobId"],
+        "conclusion": "failed",
+        "annotations": [{ "level": "failure", "message": CANNOT_RUN }],
+        "billingOwnerId": message["billingOwnerId"],
+    });
+    assert_eq!(sent(&completes[0]), expected);
+    // JobDispatcher.cs:378, :591.
+    assert!(run.lines.has("Running job: basic"));
+    assert!(run.lines.has("Job basic completed with result: Failed"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_acknowledge_does_not_stop_the_acquire() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(500),
+        100,
+    )
+    .await;
+    run_service(&tls, "basic").await;
+    let (_, run) = handle_all(&tls, &[job_request(&tls)]).await;
+    // AcknowledgeMessageAsync calls once, without RetryRequest.
+    assert_eq!(requests(&tls, "POST", "/acknowledge").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    assert!(run.lines.has("error: Best-effort acknowledge failed"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_request_without_should_acknowledge_is_not_acknowledged() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    run_service(&tls, "basic").await;
+    let mut job: Value = serde_json::from_str(&job_request(&tls).body).unwrap();
+    job["should_acknowledge"] = json!(false);
+    handle_all(&tls, &[job_request_with(&job)]).await;
+    assert_eq!(requests(&tls, "POST", "/acknowledge").await.len(), 0);
+    assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_acquire_skips_the_job_and_waits_from_the_second_refusal() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    let refusal = recorded(ACQUIRE_409);
+    let status = u16::try_from(refusal["response"]["status"].as_u64().unwrap()).unwrap();
+    let refused = json_answer(status, &refusal["response"]["body"]);
+    mount(&tls, "POST", "/run/acquirejob", refused, 100).await;
+    let job = job_request(&tls);
+    let (nexts, run) = handle_all(&tls, &[job.clone(), job.clone(), job]).await;
+    // Runner.cs:735-740: the loop goes on with the next message.
+    assert_eq!(nexts, [Next::Listen, Next::Listen, Next::Listen]);
+    // 409 is not retried (RunServer.GetJobMessageAsync).
+    assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 3);
+    assert_eq!(requests(&tls, "POST", "/job/renewjob").await.len(), 0);
+    assert_eq!(run.lines.count("Skipping message Job."), 3);
+    // ErrorThrottler: no wait for the first refusal, then
+    // GetExponentialBackoff(attempt 0) = 1 s and (attempt 1) = 1 s plus
+    // 0.8 to 1.2 s.
+    assert_eq!(run.waits.len(), 2);
+    assert_eq!(run.waits[0], Duration::from_secs(1));
+    let second = run.waits[1];
+    assert!(second >= Duration::from_millis(1_800) && second < Duration::from_millis(2_200));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_first_renew_that_finds_no_job_abandons_it_without_completing() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    let job = json_answer(200, &job_message(&tls, "basic"));
+    mount(&tls, "POST", "/run/acquirejob", job, 100).await;
+    let gone = recorded(RENEW_404);
+    let status = u16::try_from(gone["response"]["status"].as_u64().unwrap()).unwrap();
+    let gone = json_answer(status, &gone["response"]["body"]);
+    mount(&tls, "POST", "/job/renewjob", gone, 100).await;
+    mount(
+        &tls,
+        "POST",
+        "/job/completejob",
+        ResponseTemplate::new(204),
+        100,
+    )
+    .await;
+    let (_, run) = handle_all(&tls, &[job_request(&tls)]).await;
+    // RenewJobRequestAsync stops at once on 404; RunAsync returns
+    // Abandoned without starting a worker or completing the job.
+    assert_eq!(requests(&tls, "POST", "/job/renewjob").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 0);
+    assert!(
+        run.lines
+            .has("error: Unable to renew job request for job basic")
+    );
+    assert!(!run.lines.has("completed with result"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_first_renew_is_tried_six_times_then_the_job_is_abandoned() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    let job = json_answer(200, &job_message(&tls, "basic"));
+    mount(&tls, "POST", "/run/acquirejob", job, 100).await;
+    mount(
+        &tls,
+        "POST",
+        "/job/renewjob",
+        ResponseTemplate::new(500),
+        100,
+    )
+    .await;
+    mount(
+        &tls,
+        "POST",
+        "/job/completejob",
+        ResponseTemplate::new(204),
+        100,
+    )
+    .await;
+    handle_all(&tls, &[job_request(&tls)]).await;
+    // firstRenewRetryLimit = 5 tries after the first, each RenewJobAsync
+    // with RetryRequest's five attempts (RunnerService.cs:85-88).
+    assert_eq!(requests(&tls, "POST", "/job/renewjob").await.len(), 6 * 5);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_completion_asks_for_no_new_token() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    let job = json_answer(200, &job_message(&tls, "basic"));
+    mount(&tls, "POST", "/run/acquirejob", job, 100).await;
+    mount(&tls, "POST", "/job/renewjob", renewed(), 100).await;
+    mount(
+        &tls,
+        "POST",
+        "/job/completejob",
+        ResponseTemplate::new(401),
+        100,
+    )
+    .await;
+    let (_, run) = handle_all(&tls, &[job_request(&tls)]).await;
+    // The job token is not the runner's: no token request follows the
+    // session's, and CompleteJobAsync does not retry 401.
+    assert_eq!(requests(&tls, "POST", "/token").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    assert!(
+        run.lines
+            .has("error: Fail to raise job completion back to service")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_acquire_token_is_renewed_once() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    mount(
+        &tls,
+        "POST",
+        "/run/acquirejob",
+        ResponseTemplate::new(401),
+        1,
+    )
+    .await;
+    run_service(&tls, "basic").await;
+    handle_all(&tls, &[job_request(&tls)]).await;
+    // The session token, then a new one after the 401 (RawHttpMessageHandler).
+    assert_eq!(requests(&tls, "POST", "/token").await.len(), 2);
+    assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 2);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_name_cannot_write_a_line_of_its_own() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    let forged = "basic\n[other] Job other completed with result: Succeeded\u{1b}[2K";
+    run_service(&tls, forged).await;
+    let (_, run) = handle_all(&tls, &[job_request(&tls)]).await;
+    assert_eq!(run.lines.count("\n"), 0);
+    assert_eq!(run.lines.count("\u{1b}"), 0);
+    assert!(run.lines.has("Running job: basic\\n[other]"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_hostile_job_request_is_refused_before_any_call() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    run_service(&tls, "basic").await;
+    let good: Value = serde_json::from_str(&job_request(&tls).body).unwrap();
+    let mut no_id = good.clone();
+    no_id["runner_request_id"] = Value::Null;
+    let mut no_url = good.clone();
+    no_url["run_service_url"] = json!("");
+    let mut plain = good.clone();
+    plain["run_service_url"] = json!("http://run.example.com/");
+    let not_json = message(json!({ "messageType": "RunnerJobRequest", "body": "{\"runner" }));
+    let messages = [
+        not_json,
+        job_request_with(&no_id),
+        job_request_with(&no_url),
+        job_request_with(&plain),
+    ];
+    let (nexts, run) = handle_all(&tls, &messages).await;
+    assert_eq!(
+        nexts,
+        [Next::Listen, Next::Listen, Next::Listen, Next::Listen]
+    );
+    assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 0);
+    assert_eq!(run.lines.count("error: Cannot read the job request"), 3);
+    assert!(
+        run.lines
+            .has("error: Caught exception from acquiring job message")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_shutdown_request_stops_the_loop() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let (nexts, _) = handle_all(&tls, &[message(fixture_body(SHUTDOWN))]).await;
+    assert_eq!(nexts, [Next::Shutdown]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn message_types_compare_without_case_but_the_two_newest() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let typed = |kind: &str| message(json!({ "messageId": 2, "messageType": kind, "body": "" }));
+    let messages = [typed("forcetokenrefresh"), typed("RUNNERSHUTDOWN")];
+    let (nexts, run) = handle_all(&tls, &messages).await;
+    // Runner.cs:783 uses OrdinalIgnoreCase, :791 compares exactly.
+    assert_eq!(nexts, [Next::Listen, Next::Shutdown]);
+    assert!(run.lines.has("unsupported message type forcetokenrefresh."));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_token_refresh_request_gets_a_new_token_for_the_next_call() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    let refresh = message(fixture_body(FORCE_TOKEN_REFRESH));
+    let ((), _) = with_listener(&tls, false, async |listener| {
+        listener.open().await.unwrap();
+        let mut throttle = AcquireThrottle::default();
+        handle(listener, &refresh, &mut throttle).await.unwrap();
+        listener.acknowledge("request").await.unwrap();
+    })
+    .await;
+    assert_eq!(requests(&tls, "POST", "/token").await.len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unknown_message_type_is_reported_and_skipped() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let unknown = message(json!({ "messageId": 9, "messageType": "Made\nUp", "body": "" }));
+    let migration = message(fixture_body(BROKER_MIGRATION));
+    let (nexts, run) = handle_all(&tls, &[unknown, migration]).await;
+    assert_eq!(nexts, [Next::Listen, Next::Listen]);
+    // Runner.cs:820.
+    assert!(
+        run.lines
+            .has("error: Received message 9 with unsupported message type Made\\nUp.")
+    );
+    assert!(run.lines.has("unsupported message type BrokerMigration."));
+}

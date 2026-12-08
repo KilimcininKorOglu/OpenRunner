@@ -93,13 +93,13 @@ impl Lines {
 }
 
 /// What one test sees of a listener run.
-struct Run {
-    lines: Lines,
-    waits: Vec<Duration>,
+pub(crate) struct Run {
+    pub(crate) lines: Lines,
+    pub(crate) waits: Vec<Duration>,
 }
 
 /// Builds a listener for `tls` and runs `body` with it.
-async fn with_listener<T>(
+pub(crate) async fn with_listener<T>(
     tls: &TlsMock,
     skip_session_recover: bool,
     body: impl AsyncFnOnce(&mut Listener<Lines, &dyn Fn(Duration) -> Duration>) -> T,

@@ -13,8 +13,10 @@ use tokio::sync::watch;
 use tokio::task::LocalSet;
 
 use crate::command::Terminal;
+use crate::job::{self, Next};
 use crate::listener::{Ended, Identity, Listener, Output};
 use crate::registration::Registration;
+use crate::retries::AcquireThrottle;
 
 /// `Constants.Runner.ReturnCode.Success`.
 pub const SUCCESS: u8 = 0;
@@ -27,6 +29,11 @@ pub const SESSION_CONFLICT: u8 = 5;
 /// included; the delete request alone has the same limit
 /// (`BrokerMessageListener.cs:252`).
 pub const CLOSE_LIMIT: Duration = Duration::from_secs(30);
+
+/// After a stop, a message in hand gets this long to finish, so a job that
+/// was acquired is still completed. The official runner waits for its
+/// worker the same way (`JobDispatcher.ShutdownAsync`).
+pub const HANDLE_LIMIT: Duration = Duration::from_secs(30);
 
 /// A registration to serve.
 pub struct Served {
@@ -128,10 +135,7 @@ where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    let ended = tokio::select! {
-        () = stopped(&mut shutdown) => None,
-        ended = listen(&mut listener) => Some(ended),
-    };
+    let ended = listen(&mut listener, &mut shutdown).await.err();
     let mut code = ended.as_ref().map_or(SUCCESS, exit_code);
     // The other stops have written their own lines already.
     if let Some(ended @ (Ended::PollFailed(_) | Ended::Output(_))) = &ended {
@@ -166,38 +170,46 @@ where
     false
 }
 
-/// Opens a session and waits for messages until the listener stops.
-async fn listen<O, P>(listener: &mut Listener<O, P>) -> Ended
-where
-    O: Output,
-    P: FnMut(Duration) -> Duration + Copy,
-{
-    match listen_until_error(listener).await {
-        Ok(never) => match never {},
-        Err(ended) => ended,
-    }
-}
-
-async fn listen_until_error<O, P>(
+/// Opens a session and handles messages until the listener stops (`Err`)
+/// or `shutdown` turns true (`Ok`). A stop interrupts the session and the
+/// poll, but a received message is handled to its end within
+/// [`HANDLE_LIMIT`] of the stop.
+async fn listen<O, P>(
     listener: &mut Listener<O, P>,
-) -> Result<std::convert::Infallible, Ended>
+    shutdown: &mut watch::Receiver<bool>,
+) -> Result<(), Ended>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    listener.open().await?;
+    tokio::select! {
+        () = stopped(shutdown) => return Ok(()),
+        opened = listener.open() => opened?,
+    }
     let version = listener.version().to_owned();
     let output = listener.output();
     output.line(&format!("Current runner version: '{version}'"))?;
     output.line("Listening for Jobs")?;
+    let mut throttle = AcquireThrottle::default();
     loop {
-        let message = listener.next_message().await?;
-        // Messages are handled in a later stage; until then they are shown.
-        listener.output().line(&format!(
-            "Received a {} message, which OpenRunner does not handle yet",
-            message.message_type
-        ))?;
+        let message = tokio::select! {
+            () = stopped(shutdown) => return Ok(()),
+            message = listener.next_message() => message?,
+        };
+        let next = tokio::select! {
+            next = job::handle(listener, &message, &mut throttle) => next?,
+            () = after_stop(shutdown) => return Ok(()),
+        };
+        if next == Next::Shutdown {
+            return Err(Ended::Shutdown);
+        }
     }
+}
+
+/// Ends [`HANDLE_LIMIT`] after `shutdown` turns true.
+async fn after_stop(shutdown: &mut watch::Receiver<bool>) {
+    stopped(shutdown).await;
+    tokio::time::sleep(HANDLE_LIMIT).await;
 }
 
 /// Waits until `shutdown` turns true. Without a sender no shutdown can come.
@@ -207,13 +219,13 @@ async fn stopped(shutdown: &mut watch::Receiver<bool>) {
     }
 }
 
-/// The exit code of a stop: a removed runner leaves the message loop and a
-/// deprovisioned one shuts down, both with success (`Runner.cs:477-485`,
-/// `:823-829`, `:894-899`).
+/// The exit code of a stop: a removed runner leaves the message loop, and a
+/// deprovisioned runner and a shutdown request stop it, all with success
+/// (`Runner.cs:477-485`, `:783-790`, `:823-829`, `:894-899`).
 fn exit_code(ended: &Ended) -> u8 {
     match ended {
         Ended::SessionConflict => SESSION_CONFLICT,
-        Ended::RunnerNotFound | Ended::Deprovisioned => SUCCESS,
+        Ended::RunnerNotFound | Ended::Deprovisioned | Ended::Shutdown => SUCCESS,
         _ => TERMINATED_ERROR,
     }
 }

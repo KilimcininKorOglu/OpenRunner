@@ -125,6 +125,39 @@ impl PollRetries {
     }
 }
 
+/// `ErrorThrottler.MinBackoff`, `MaxBackoff` and `BackoffCoefficient`.
+const THROTTLE_MIN_MS: u64 = 1_000;
+const THROTTLE_MAX_MS: u64 = 60_000;
+/// `Random.Next(0.8 * coefficient, 1.2 * coefficient)`.
+const THROTTLE_DELTA_MS: Range<u64> = 800..1_200;
+
+/// The wait after a job request the run service refused with 404, 409 or
+/// 422 (`ErrorThrottler`, `Runner.cs:735-740`): none after the first
+/// refusal, then `GetExponentialBackoff` with a growing attempt.
+#[derive(Debug, Default)]
+pub struct AcquireThrottle {
+    refusals: u32,
+}
+
+impl AcquireThrottle {
+    /// Counts a refusal and returns the wait before the next message.
+    pub fn refused(&mut self) -> Option<Duration> {
+        self.refusals = self.refusals.saturating_add(1);
+        let attempt = self.refusals.checked_sub(2)?;
+        let delta = random_millis(THROTTLE_DELTA_MS);
+        let growth = 2_u64
+            .checked_pow(attempt)
+            .map_or(u64::MAX, |power| power - 1);
+        let wait = THROTTLE_MIN_MS.saturating_add(growth.saturating_mul(delta));
+        Some(Duration::from_millis(wait.min(THROTTLE_MAX_MS)))
+    }
+
+    /// A job was acquired (`_acquireJobThrottler.Reset`).
+    pub fn acquired(&mut self) {
+        self.refusals = 0;
+    }
+}
+
 fn random_wait(range: Range<u64>) -> Duration {
     Duration::from_millis(random_millis(range))
 }

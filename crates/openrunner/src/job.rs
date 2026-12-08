@@ -1,0 +1,356 @@
+//! What the runner does with a broker message (`Runner.cs:606-822`), and
+//! the job close of stage 1: a job request is acknowledged and acquired,
+//! its lock is renewed once like `JobDispatcher.RunAsync` does before it
+//! starts a worker, and the job is completed as failed the way
+//! `JobDispatcher.ForceFailJob` completes a job whose worker cannot start.
+//!
+//! Every text from the server is written with control characters escaped,
+//! so a job name cannot forge another line.
+
+use std::io;
+use std::ops::Range;
+use std::time::Duration;
+
+use openrunner_protocol::broker::{BrokerError, ErrorKind, Message};
+use openrunner_protocol::retry::random_millis;
+use openrunner_protocol::run_service::{
+    AcquiredJob, Annotation, AnnotationLevel, Completion, Conclusion, JobRequest, RunService,
+    RunServiceError,
+};
+use serde::Deserialize;
+
+use crate::listener::{CallError, Listener, Output};
+use crate::retries::AcquireThrottle;
+
+/// The message of the failed job.
+pub const CANNOT_RUN: &str = "OpenRunner cannot run jobs yet. The job was closed without running.";
+
+/// `firstRenewRetryLimit`: the first renew is tried again five times
+/// (`JobDispatcher.cs:751, :799-806`).
+const FIRST_RENEW_RETRIES: u32 = 5;
+/// `GetRandomBackoff(1 s, 10 s)` before each of those tries.
+const FIRST_RENEW_WAIT_MS: Range<u64> = 1_000..10_000;
+
+/// What the message loop does next.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Next {
+    Listen,
+    /// `RunnerShutdown`: stop with success and keep the session.
+    Shutdown,
+}
+
+/// `RunnerJobRequestRef`. Json.NET leaves a missing or null member at its
+/// default.
+#[derive(Deserialize)]
+struct JobRef {
+    runner_request_id: Option<String>,
+    should_acknowledge: Option<bool>,
+    run_service_url: Option<String>,
+    billing_owner_id: Option<String>,
+}
+
+/// How the job ended (`TaskResult` names).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Failed,
+    Abandoned,
+}
+
+impl Outcome {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Failed => "Failed",
+            Self::Abandoned => "Abandoned",
+        }
+    }
+}
+
+/// `text` with control characters, quotes and backslashes escaped.
+#[must_use]
+pub fn printable(text: &str) -> String {
+    text.escape_debug().to_string()
+}
+
+/// Handles one message.
+///
+/// # Errors
+///
+/// Fails when the output cannot be written.
+pub async fn handle<O, P>(
+    listener: &mut Listener<O, P>,
+    message: &Message,
+    throttle: &mut AcquireThrottle,
+) -> io::Result<Next>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let name = message.message_type.as_str();
+    match kind_of(name) {
+        Kind::JobRequest => run_job(listener, &message.body, throttle).await?,
+        Kind::Shutdown => return Ok(Next::Shutdown),
+        Kind::TokenRefresh => listener.refresh_token(),
+        // No job runs while a message is read, so nothing is cancelled.
+        Kind::Cancellation => {}
+        Kind::Refresh => listener.output().line(&format!(
+            "Received a {} message; OpenRunner does not update itself or its settings from the service",
+            printable(name)
+        ))?,
+        Kind::Unsupported => listener.output().error(&format!(
+            "Received message {} with unsupported message type {}.",
+            message.message_id,
+            printable(name)
+        ))?,
+    }
+    Ok(Next::Listen)
+}
+
+/// The message types the loop tells apart.
+#[derive(Clone, Copy)]
+enum Kind {
+    JobRequest,
+    Shutdown,
+    TokenRefresh,
+    Cancellation,
+    Refresh,
+    Unsupported,
+}
+
+/// Most types compare without case; `ForceTokenRefresh` and
+/// `RunnerRefreshConfig` compare exactly (`Runner.cs:608-820`).
+fn kind_of(name: &str) -> Kind {
+    match name {
+        "ForceTokenRefresh" => return Kind::TokenRefresh,
+        "RunnerRefreshConfig" => return Kind::Refresh,
+        _ => {}
+    }
+    let ignoring_case = [
+        ("AgentRefresh", Kind::Refresh),
+        ("RunnerRefresh", Kind::Refresh),
+        ("RunnerJobRequest", Kind::JobRequest),
+        ("JobCancellation", Kind::Cancellation),
+        ("RunnerShutdown", Kind::Shutdown),
+    ];
+    ignoring_case
+        .into_iter()
+        .find(|(known, _)| name.eq_ignore_ascii_case(known))
+        .map_or(Kind::Unsupported, |(_, kind)| kind)
+}
+
+async fn run_job<O, P>(
+    listener: &mut Listener<O, P>,
+    body: &str,
+    throttle: &mut AcquireThrottle,
+) -> io::Result<()>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let Some(job) = job_ref(listener, body)? else {
+        return Ok(());
+    };
+    let Some(acquired) = acquire(listener, &job, throttle).await? else {
+        return Ok(());
+    };
+    let name = printable(&acquired.display_name);
+    listener.output().line(&format!("Running job: {name}"))?;
+    match close(listener, &acquired).await? {
+        Outcome::Failed => listener.output().line(&format!(
+            "Job {name} completed with result: {}",
+            Outcome::Failed.name()
+        )),
+        Outcome::Abandoned => listener.output().error(&format!(
+            "Unable to renew job request for job {name} for the first time, stop dispatching job to worker."
+        )),
+    }
+}
+
+/// The job request, or `None` after an error line.
+fn job_ref<O, P>(listener: &mut Listener<O, P>, body: &str) -> io::Result<Option<JobRef>>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let reason = match serde_json::from_str::<JobRef>(body) {
+        Ok(job)
+            if job
+                .runner_request_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty()) =>
+        {
+            if job
+                .run_service_url
+                .as_deref()
+                .is_some_and(|url| !url.is_empty())
+            {
+                return Ok(Some(job));
+            }
+            "it has no run_service_url, and OpenRunner supports only the run service".to_owned()
+        }
+        Ok(_) => "it has no runner_request_id".to_owned(),
+        Err(error) => format!(
+            "it is not the expected JSON (line {}, column {})",
+            error.line(),
+            error.column()
+        ),
+    };
+    listener
+        .output()
+        .error(&format!("Cannot read the job request: {reason}."))?;
+    Ok(None)
+}
+
+/// Acknowledges and acquires the job; `None` after the job was skipped.
+async fn acquire<O, P>(
+    listener: &mut Listener<O, P>,
+    job: &JobRef,
+    throttle: &mut AcquireThrottle,
+) -> io::Result<Option<AcquiredJob>>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let id = job.runner_request_id.as_deref().unwrap_or_default();
+    if job.should_acknowledge.unwrap_or(false) {
+        // Best effort: a failed acknowledge does not stop the acquire.
+        if let Err(error) = listener.acknowledge(id).await {
+            acknowledge_failed(listener, &error)?;
+        }
+    }
+    let url = job.run_service_url.as_deref().unwrap_or_default();
+    let service = match RunService::new(url) {
+        Ok(service) => service,
+        Err(error) => return skip(listener, &error.to_string()),
+    };
+    let request = JobRequest {
+        runner_request_id: id,
+        runner_os: "Linux",
+        billing_owner_id: job.billing_owner_id.as_deref(),
+    };
+    match listener.acquire_job(&service, &request).await {
+        Ok(acquired) => {
+            throttle.acquired();
+            Ok(Some(acquired))
+        }
+        Err(CallError::RunService(
+            error @ (RunServiceError::JobNotFound { .. }
+            | RunServiceError::JobAlreadyAcquired { .. }
+            | RunServiceError::JobUnprocessable { .. }),
+        )) => {
+            let wait = throttle.refused();
+            listener.output().line(&format!(
+                "Skipping message Job. {}",
+                printable(&error.to_string())
+            ))?;
+            if let Some(wait) = wait {
+                tokio::time::sleep((listener.pause())(wait)).await;
+            }
+            Ok(None)
+        }
+        Err(error) => skip(listener, &error.to_string()),
+    }
+}
+
+fn acknowledge_failed<O, P>(listener: &mut Listener<O, P>, error: &CallError) -> io::Result<()>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let gone = matches!(
+        error,
+        CallError::Broker(BrokerError::Broker {
+            kind: ErrorKind::AcknowledgeJobNotFound,
+            ..
+        })
+    );
+    let what = if gone {
+        "the job request is gone"
+    } else {
+        "the acknowledge failed"
+    };
+    listener.output().error(&format!(
+        "Best-effort acknowledge failed ({what}): {}",
+        printable(&error.to_string())
+    ))
+}
+
+fn skip<O, P>(listener: &mut Listener<O, P>, reason: &str) -> io::Result<Option<AcquiredJob>>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    listener.output().error(&format!(
+        "Caught exception from acquiring job message: {}",
+        printable(reason)
+    ))?;
+    Ok(None)
+}
+
+/// Renews the job lock once, then completes the job as failed. Without a
+/// first renew the job is abandoned and not completed
+/// (`JobDispatcher.cs:399-406`).
+async fn close<O, P>(listener: &mut Listener<O, P>, job: &AcquiredJob) -> io::Result<Outcome>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    if !first_renew(listener, job).await {
+        return Ok(Outcome::Abandoned);
+    }
+    let annotations = [Annotation {
+        level: AnnotationLevel::Failure,
+        message: CANNOT_RUN,
+    }];
+    let completion = Completion {
+        plan_id: &job.plan_id,
+        job_id: &job.job_id,
+        conclusion: Conclusion::Failed,
+        annotations: &annotations,
+        billing_owner_id: job.billing_owner_id.as_deref(),
+    };
+    let connection = &job.connection;
+    let (client, pause) = (listener.client().clone(), listener.pause());
+    if let Err(error) = connection
+        .service
+        .complete_job(&client, &connection.token, &completion, pause)
+        .await
+    {
+        listener.output().error(&format!(
+            "Fail to raise job completion back to service: {}",
+            printable(&error.to_string())
+        ))?;
+    }
+    Ok(Outcome::Failed)
+}
+
+/// The first renew with the job token: tried again up to
+/// [`FIRST_RENEW_RETRIES`] times, but not after the run service answered
+/// that the job is gone.
+async fn first_renew<O, P>(listener: &mut Listener<O, P>, job: &AcquiredJob) -> bool
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let connection = &job.connection;
+    let (client, mut pause) = (listener.client().clone(), listener.pause());
+    for retry in 0..=FIRST_RENEW_RETRIES {
+        if retry > 0 {
+            let wait = Duration::from_millis(random_millis(FIRST_RENEW_WAIT_MS));
+            tokio::time::sleep(pause(wait)).await;
+        }
+        match connection
+            .service
+            .renew_job(&client, &connection.token, &job.plan_id, &job.job_id, pause)
+            .await
+        {
+            Ok(()) => return true,
+            Err(RunServiceError::JobNotFound { .. }) => return false,
+            Err(_) => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+#[path = "job_tests.rs"]
+pub(crate) mod tests;
