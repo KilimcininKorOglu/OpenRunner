@@ -1,0 +1,16 @@
+{
+  "github": {
+    "event_name": "push",
+    "ref": "refs/heads/example",
+    "run_id": "42",
+    "sha": "abc123",
+    "server_url": "https://example.com",
+    "event": { "pull_request": { "head": { "repo": { "full_name": "octo/example", "fork": true } } } }
+  },
+  "steps": { "files": { "outputs": { "result": "ok" }, "outcome": "success", "conclusion": "success" } },
+  "needs": { "producer": { "outputs": { "value": "v" }, "result": "success" } },
+  "runner": { "temp": "/__w/_temp", "os": "Linux" },
+  "secrets": { "CAPTURE_SECRET": "s3cret" },
+  "matrix": { "n": 3, "flag": true, "half": 1.5, "items": [1, "two", null, { "a": "b" }] },
+  "env": { "EMPTY": "", "ZERO": "0", "TEXT": "abc" }
+}

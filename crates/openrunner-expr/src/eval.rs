@@ -1,0 +1,611 @@
+//! The evaluator: `ExpressionNode.Evaluate` with its `EvaluationMemory`
+//! accounting, and the `EvaluateCore` of each node.
+
+use std::borrow::Cow;
+use std::cmp::Ordering;
+
+use crate::casing::eq_ignore_case;
+use crate::error::EvalError;
+use crate::lexer::Op;
+use crate::node::{Call, Literal, Node};
+use crate::parser::Expression;
+use crate::value::{self, Data, DataKind, Value};
+
+/// The job status the status functions read (`ActionResult`); the runner
+/// reads Success when the job has none yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobStatus {
+    Success,
+    Failure,
+    Cancelled,
+    Skipped,
+}
+
+/// `EvaluationContext`: `MaxMemory` 0 means 1 MiB.
+const DEFAULT_MAX_MEMORY: usize = 1_048_576;
+/// `EvaluationMemory.c_minObjectSize` and `MemoryCounter.MinObjectSize`.
+const MIN_OBJECT_SIZE: usize = 24;
+/// `c_stringBaseOverhead` and `MemoryCounter.StringBaseOverhead`.
+const STRING_BASE_SIZE: usize = 26;
+/// `IntPtr.Size` on the 64-bit runner.
+const POINTER_SIZE: usize = 8;
+
+/// `CalculateSize` of a .NET string: two bytes per UTF-16 code unit.
+fn string_size(text: &str) -> usize {
+    STRING_BASE_SIZE + 2 * text.encode_utf16().count()
+}
+
+/// `EvaluationMemory.CalculateBytes` of a canonical value.
+fn value_size<D>(value: &Value<'_, D>) -> usize {
+    match value {
+        Value::String(text) => string_size(text),
+        _ => MIN_OBJECT_SIZE,
+    }
+}
+
+impl Expression {
+    /// Evaluates the expression as `IExpressionNode.Evaluate` does.
+    /// `contexts` are the named values (looked up without case);
+    /// `max_memory` 0 is 1 MiB, and the runner passes 10 MiB. The result
+    /// can borrow from the expression and from the data.
+    ///
+    /// # Errors
+    ///
+    /// An `EvalError` with the runner's text.
+    pub fn evaluate<'v, 'd: 'v, D: Data<'d>>(
+        &'v self,
+        contexts: &[(&str, D)],
+        status: JobStatus,
+        max_memory: usize,
+    ) -> Result<Value<'v, D>, EvalError> {
+        let max = if max_memory == 0 {
+            DEFAULT_MAX_MEMORY
+        } else {
+            max_memory
+        };
+        let mut evaluator = Evaluator {
+            root: &self.root,
+            contexts,
+            status,
+            max,
+            levels: Vec::new(),
+            total: 0,
+        };
+        Ok(evaluator.evaluate(&self.root, 0)?.value)
+    }
+}
+
+struct Evaluated<'v, D> {
+    value: Value<'v, D>,
+    /// A primitive read from the context (`EvaluationResult.Raw`).
+    raw: bool,
+    /// `ResultMemory.Bytes`.
+    bytes: Option<usize>,
+}
+
+impl<'v, D> Evaluated<'v, D> {
+    fn plain(value: Value<'v, D>) -> Self {
+        Evaluated {
+            value,
+            raw: false,
+            bytes: None,
+        }
+    }
+}
+
+/// `MemoryCounter`: the memory one node builds up while it runs.
+struct Counter<'v> {
+    node: &'v Node,
+    bytes: usize,
+    max: usize,
+}
+
+impl Counter<'_> {
+    fn add(&mut self, amount: usize) -> Result<(), EvalError> {
+        let bytes = self.bytes + amount;
+        if bytes > self.max {
+            return Err(EvalError::Memory(self.node.to_string()));
+        }
+        self.bytes = bytes;
+        Ok(())
+    }
+}
+
+struct Evaluator<'v, 'c, D> {
+    root: &'v Node,
+    contexts: &'c [(&'c str, D)],
+    status: JobStatus,
+    max: usize,
+    /// `EvaluationMemory.m_depths` up to the deepest active level.
+    levels: Vec<usize>,
+    total: usize,
+}
+
+impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
+    /// `EvaluationMemory.AddAmount`: a trimming result frees the levels
+    /// below it; the total may not pass the limit.
+    fn add_memory(&mut self, level: usize, bytes: usize, trim: bool) -> Result<(), EvalError> {
+        if trim {
+            while self.levels.len() > level + 1 {
+                if let Some(amount) = self.levels.pop() {
+                    self.total -= amount;
+                }
+            }
+        }
+        if self.levels.len() <= level {
+            self.levels.resize(level + 1, 0);
+        }
+        self.levels[level] += bytes;
+        self.total += bytes;
+        if self.total > self.max {
+            return Err(EvalError::Memory(self.root.to_string()));
+        }
+        Ok(())
+    }
+
+    fn counter(&self, node: &'v Node) -> Counter<'v> {
+        Counter {
+            node,
+            bytes: 0,
+            max: self.max,
+        }
+    }
+
+    /// `ExpressionNode.Evaluate`.
+    fn evaluate(&mut self, node: &'v Node, level: usize) -> Result<Evaluated<'v, D>, EvalError> {
+        let core = self.core(node, level)?;
+        let trim = !core.raw && core.value.is_primitive();
+        let core_bytes = core.bytes.unwrap_or(if core.raw {
+            MIN_OBJECT_SIZE
+        } else {
+            value_size(&core.value)
+        });
+        self.add_memory(level, core_bytes, trim)?;
+        if core.raw {
+            self.add_memory(level, value_size(&core.value), false)?;
+        }
+        Ok(core)
+    }
+
+    fn core(&mut self, node: &'v Node, level: usize) -> Result<Evaluated<'v, D>, EvalError> {
+        let child = level + 1;
+        let value = match node {
+            Node::Literal(literal) => literal_value(literal),
+            Node::NamedValue(name) => return Ok(self.named(name)),
+            Node::Wildcard => Value::String(Cow::Borrowed("*")),
+            Node::Index(pair) => return self.index(node, &pair.0, &pair.1, child),
+            Node::Not(operand) => Value::Boolean(!self.evaluate(operand, child)?.value.is_truthy()),
+            Node::Compare(op, pair) => Value::Boolean(self.compare(*op, &pair.0, &pair.1, child)?),
+            Node::And(operands) => self.and_or(operands, false, child)?,
+            Node::Or(operands) => self.and_or(operands, true, child)?,
+            Node::Function {
+                name,
+                call,
+                arguments,
+            } => self.call(node, name, *call, arguments, child)?,
+            // The parser refuses a tree that holds this node.
+            Node::TooDeep => Value::Null,
+        };
+        Ok(Evaluated::plain(value))
+    }
+
+    /// The runner's `ContextValueNode`.
+    fn named(&self, name: &str) -> Evaluated<'v, D> {
+        let found = self
+            .contexts
+            .iter()
+            .find(|(key, _)| eq_ignore_case(key, name))
+            .map(|&(_, data)| data);
+        match found {
+            Some(data) => from_data(data),
+            None => Evaluated::plain(Value::Null),
+        }
+    }
+
+    fn compare(
+        &mut self,
+        op: Op,
+        left: &'v Node,
+        right: &'v Node,
+        level: usize,
+    ) -> Result<bool, EvalError> {
+        let left = self.evaluate(left, level)?.value;
+        let right = self.evaluate(right, level)?.value;
+        let order = || left.order(&right);
+        Ok(match op {
+            Op::Equal => left.equals(&right),
+            Op::NotEqual => !left.equals(&right),
+            Op::Greater => order() == Some(Ordering::Greater),
+            Op::Less => order() == Some(Ordering::Less),
+            Op::GreaterOrEqual => left.equals(&right) || order() == Some(Ordering::Greater),
+            Op::LessOrEqual => left.equals(&right) || order() == Some(Ordering::Less),
+            Op::Not | Op::And | Op::Or => false,
+        })
+    }
+
+    /// `And` returns the first falsy operand, `Or` the first truthy one,
+    /// else the last; the result is the canonical value, not raw.
+    fn and_or(
+        &mut self,
+        operands: &'v [Node],
+        stop_when: bool,
+        level: usize,
+    ) -> Result<Value<'v, D>, EvalError> {
+        let mut last = Value::Null;
+        for operand in operands {
+            last = self.evaluate(operand, level)?.value;
+            if last.is_truthy() == stop_when {
+                break;
+            }
+        }
+        Ok(last)
+    }
+
+    fn call(
+        &mut self,
+        node: &'v Node,
+        name: &str,
+        call: Call,
+        arguments: &'v [Node],
+        level: usize,
+    ) -> Result<Value<'v, D>, EvalError> {
+        let status = match call {
+            Call::Format => return self.format(node, arguments, level),
+            Call::Always => true,
+            Call::Success => self.status == JobStatus::Success,
+            Call::Failure => self.status == JobStatus::Failure,
+            Call::Cancelled => self.status == JobStatus::Cancelled,
+            Call::Unsupported => {
+                for argument in arguments {
+                    self.evaluate(argument, level)?;
+                }
+                return Err(EvalError::Unsupported(name.to_owned()));
+            }
+        };
+        Ok(Value::Boolean(status))
+    }
+
+    /// `Index.EvaluateCore`: the index is evaluated only when the left side
+    /// is a collection.
+    fn index(
+        &mut self,
+        node: &'v Node,
+        left: &'v Node,
+        right: &'v Node,
+        level: usize,
+    ) -> Result<Evaluated<'v, D>, EvalError> {
+        let wildcard = matches!(right, Node::Wildcard);
+        let collection = self.evaluate(left, level)?.value;
+        if !matches!(
+            collection,
+            Value::Array(_) | Value::Object(_) | Value::Filtered(_)
+        ) {
+            let empty = if wildcard {
+                Value::Filtered(Vec::new())
+            } else {
+                Value::Null
+            };
+            return Ok(Evaluated::plain(empty));
+        }
+        let key = Key::new(&self.evaluate(right, level)?.value, wildcard);
+        let mut counter = self.counter(node);
+        match collection {
+            Value::Filtered(items) => filter(&items, &key, &mut counter),
+            Value::Object(data) if wildcard => all(data, &mut counter),
+            Value::Array(data) if wildcard => all(data, &mut counter),
+            Value::Object(data) => Ok(found(member(data, &key)?)),
+            Value::Array(data) => Ok(found(key.number.and_then(|i| data.item(i)))),
+            _ => Ok(Evaluated::plain(Value::Null)),
+        }
+    }
+
+    /// `Format.EvaluateCore`: the format string is read to the end first;
+    /// the arguments are evaluated when the result is built, each once.
+    fn format(
+        &mut self,
+        node: &'v Node,
+        arguments: &'v [Node],
+        level: usize,
+    ) -> Result<Value<'v, D>, EvalError> {
+        // The parser gives `format` at least one argument.
+        let Some((first, rest)) = arguments.split_first() else {
+            return Ok(Value::Null);
+        };
+        let format = self.evaluate(first, level)?.value.to_text().into_owned();
+        let mut reader = FormatReader {
+            format: &format,
+            arguments: rest.len(),
+            counter: self.counter(node),
+            segments: Vec::new(),
+        };
+        let mut index = 0;
+        while index < format.len() {
+            index = reader.step(index)?;
+        }
+        let FormatReader {
+            mut counter,
+            segments,
+            ..
+        } = reader;
+        let mut cache: Vec<Option<(String, &'static str)>> = vec![None; rest.len()];
+        let mut result = String::new();
+        for segment in segments {
+            match segment {
+                Segment::Text(text) => result.push_str(text),
+                Segment::Argument(index, specifiers) => {
+                    let (text, kind) = self.argument(rest, index, &mut cache, level)?;
+                    if !specifiers.is_empty() {
+                        return Err(EvalError::FormatSpecifiers(specifiers, kind));
+                    }
+                    if !text.is_empty() {
+                        counter.add(string_size(&text))?;
+                    }
+                    result.push_str(&text);
+                }
+            }
+        }
+        Ok(Value::String(Cow::Owned(result)))
+    }
+
+    /// The text and kind of a `format` argument, evaluated on first use.
+    fn argument(
+        &mut self,
+        arguments: &'v [Node],
+        index: usize,
+        cache: &mut [Option<(String, &'static str)>],
+        level: usize,
+    ) -> Result<(String, &'static str), EvalError> {
+        if let Some(Some(cached)) = cache.get(index) {
+            return Ok(cached.clone());
+        }
+        let Some(argument) = arguments.get(index) else {
+            return Ok((String::new(), "Null"));
+        };
+        let value = self.evaluate(argument, level)?.value;
+        let pair = (value.to_text().into_owned(), value.kind_name());
+        if let Some(slot) = cache.get_mut(index) {
+            *slot = Some(pair.clone());
+        }
+        Ok(pair)
+    }
+}
+
+fn literal_value<D>(literal: &Literal) -> Value<'_, D> {
+    match literal {
+        Literal::Null => Value::Null,
+        Literal::Boolean(value) => Value::Boolean(*value),
+        Literal::Number(value) => Value::Number(*value),
+        Literal::String(text) => Value::String(Cow::Borrowed(text)),
+    }
+}
+
+fn from_data<'v, 'd: 'v, D: Data<'d>>(data: D) -> Evaluated<'v, D> {
+    let (value, raw) = value::from_data(data);
+    Evaluated {
+        value,
+        raw,
+        bytes: None,
+    }
+}
+
+fn found<'v, 'd: 'v, D: Data<'d>>(data: Option<D>) -> Evaluated<'v, D> {
+    data.map_or_else(|| Evaluated::plain(Value::Null), from_data)
+}
+
+/// `Index.IndexHelper`.
+struct Key {
+    wildcard: bool,
+    /// `StringIndex`: the text of a primitive index.
+    text: Option<String>,
+    /// `IntegerIndex`: the floor of the number, when it is 0 to
+    /// `Int32.MaxValue`.
+    number: Option<usize>,
+}
+
+impl Key {
+    fn new<D: Copy>(value: &Value<'_, D>, wildcard: bool) -> Self {
+        let text = value.is_primitive().then(|| value.to_text().into_owned());
+        Key {
+            wildcard,
+            text,
+            number: array_index(value.to_number()),
+        }
+    }
+}
+
+/// `2^52`: adding it to a whole number below it leaves the number in the low
+/// bits of the mantissa.
+const TWO_POW_52: f64 = 4_503_599_627_370_496.0;
+
+fn array_index(number: f64) -> Option<usize> {
+    if number.is_nan() || number < 0.0 {
+        return None;
+    }
+    let floor = number.floor();
+    if floor > f64::from(i32::MAX) {
+        return None;
+    }
+    let bits = (floor + TWO_POW_52).to_bits() - TWO_POW_52.to_bits();
+    usize::try_from(bits).ok()
+}
+
+fn member<'d, D: Data<'d>>(data: D, key: &Key) -> Result<Option<D>, EvalError> {
+    match &key.text {
+        Some(text) => data.member(text),
+        None => Ok(None),
+    }
+}
+
+/// `*` on an object or array: its values, counted from the minimum object
+/// size.
+fn all<'v, 'd: 'v, D: Data<'d>>(
+    data: D,
+    counter: &mut Counter<'v>,
+) -> Result<Evaluated<'v, D>, EvalError> {
+    counter.add(MIN_OBJECT_SIZE)?;
+    let values = data.values();
+    for _ in &values {
+        counter.add(POINTER_SIZE)?;
+    }
+    Ok(filtered(values, counter))
+}
+
+fn filtered<'v, D>(items: Vec<D>, counter: &Counter<'v>) -> Evaluated<'v, D> {
+    Evaluated {
+        value: Value::Filtered(items),
+        raw: false,
+        bytes: Some(counter.bytes),
+    }
+}
+
+/// `HandleFilteredArray`: the index is applied to each collection item.
+fn filter<'v, 'd: 'v, D: Data<'d>>(
+    items: &[D],
+    key: &Key,
+    counter: &mut Counter<'v>,
+) -> Result<Evaluated<'v, D>, EvalError> {
+    let mut result = Vec::new();
+    for &item in items {
+        let picked = match item.kind() {
+            DataKind::Object | DataKind::Array if key.wildcard => item.values(),
+            DataKind::Object => member(item, key)?.into_iter().collect(),
+            DataKind::Array => key.number.and_then(|i| item.item(i)).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        for value in picked {
+            result.push(value);
+            counter.add(POINTER_SIZE)?;
+        }
+    }
+    Ok(filtered(result, counter))
+}
+
+enum Segment<'f> {
+    Text(&'f str),
+    /// Argument index and format specifiers.
+    Argument(usize, String),
+}
+
+/// Reads a `format` string as `Format.EvaluateCore` does; each literal part
+/// is counted as it is read. Positions are byte offsets: every character
+/// the reader looks for is ASCII.
+struct FormatReader<'f, 'v> {
+    format: &'f str,
+    arguments: usize,
+    counter: Counter<'v>,
+    segments: Vec<Segment<'f>>,
+}
+
+impl FormatReader<'_, '_> {
+    fn byte(&self, index: usize) -> Option<u8> {
+        self.format.as_bytes().get(index).copied()
+    }
+
+    fn find(&self, wanted: u8, from: usize) -> Option<usize> {
+        let bytes = self.format.as_bytes().get(from..)?;
+        bytes.iter().position(|&b| b == wanted).map(|at| from + at)
+    }
+
+    fn invalid(&self) -> EvalError {
+        EvalError::FormatString(self.format.to_owned())
+    }
+
+    fn text(&mut self, start: usize, end: usize) -> Result<(), EvalError> {
+        let text = self.format.get(start..end).unwrap_or_default();
+        if !text.is_empty() {
+            self.counter.add(string_size(text))?;
+            self.segments.push(Segment::Text(text));
+        }
+        Ok(())
+    }
+
+    /// Reads from `index` up to and including the next brace; returns where
+    /// the next step starts.
+    fn step(&mut self, index: usize) -> Result<usize, EvalError> {
+        let right = self.find(b'}', index);
+        let left = self
+            .find(b'{', index)
+            .filter(|&left| right.is_none_or(|right| right > left));
+        if let Some(left) = left {
+            return self.left_brace(index, left, right);
+        }
+        match right {
+            Some(right) if self.byte(right + 1) == Some(b'}') => {
+                self.text(index, right + 1)?;
+                Ok(right + 2)
+            }
+            Some(_) => Err(self.invalid()),
+            None => {
+                self.text(index, self.format.len())?;
+                Ok(self.format.len())
+            }
+        }
+    }
+
+    /// `{{`, or `{N}` and `{N:specifiers}` when a `}` follows the digits.
+    fn left_brace(
+        &mut self,
+        index: usize,
+        left: usize,
+        right: Option<usize>,
+    ) -> Result<usize, EvalError> {
+        if self.byte(left + 1) == Some(b'{') {
+            self.text(index, left + 1)?;
+            return Ok(left + 2);
+        }
+        let argument = right
+            .filter(|&right| right > left + 1)
+            .and_then(|_| read_argument(self.format, left + 1));
+        let Some((argument, specifiers, end)) = argument else {
+            return Err(self.invalid());
+        };
+        if usize::from(argument) >= self.arguments {
+            return Err(EvalError::FormatArgIndex(self.format.to_owned()));
+        }
+        self.text(index, left)?;
+        self.segments
+            .push(Segment::Argument(usize::from(argument), specifiers));
+        Ok(end + 1)
+    }
+}
+
+/// `ReadArgIndex` and `ReadFormatSpecifiers`: the argument index (a `Byte`),
+/// the specifiers and the position of the closing `}`. Only ASCII digits
+/// parse as a `Byte`, so a run of other digits fails either way.
+fn read_argument(format: &str, start: usize) -> Option<(u8, String, usize)> {
+    let digits = format
+        .as_bytes()
+        .get(start..)?
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if digits == 0 {
+        return None;
+    }
+    let argument = format.get(start..start + digits)?.parse().ok()?;
+    let (specifiers, end) = read_specifiers(format, start + digits)?;
+    Some((argument, specifiers, end))
+}
+
+fn read_specifiers(format: &str, start: usize) -> Option<(String, usize)> {
+    match format.as_bytes().get(start) {
+        Some(b'}') => return Some((String::new(), start)),
+        Some(b':') => {}
+        _ => return None,
+    }
+    let mut specifiers = String::new();
+    let mut index = start + 1;
+    loop {
+        let rest = format.get(index..)?;
+        let c = rest.chars().next()?;
+        if c != '}' {
+            specifiers.push(c);
+            index += c.len_utf8();
+        } else if rest[1..].starts_with('}') {
+            specifiers.push('}');
+            index += 2;
+        } else {
+            return Some((specifiers, index));
+        }
+    }
+}

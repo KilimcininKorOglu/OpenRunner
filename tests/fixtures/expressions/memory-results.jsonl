@@ -1,0 +1,32 @@
+{"status":"Success","kind":"String","string":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","truthy":true,"expression":"'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'","expression":"'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","kind":"String","string":"xxxxxxxxxxxxxxxxxxxx","truthy":true,"expression":"format('{0}{0}', 'xxxxxxxxxx')"}
+{"status":"Success","kind":"String","string":"xxxxxxxxxxxxxxxxxxxxxxxx","truthy":true,"expression":"format('{0}{0}', 'xxxxxxxxxxxx')"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: format('{0}{0}', 'xxxxxxxxxxxxx')","expression":"format('{0}{0}', 'xxxxxxxxxxxxx')"}
+{"status":"Success","kind":"String","string":"xxxxxxxxxxxxxxxxxxxx","truthy":true,"expression":"'aaaa' && 'xxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: ('aaaa' && 'xxxxxxxxxxxxxxxxxxxxx')","expression":"'aaaa' && 'xxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: format('{0}', format('{0}', 'xxxxxxxxxx'))","expression":"format('{0}', format('{0}', 'xxxxxxxxxx'))"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: format('{0}', format('{0}', 'xxxxxxxxxxxxxxxxxxxx'))","expression":"format('{0}', format('{0}', 'xxxxxxxxxxxxxxxxxxxx'))"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: github.event_name","expression":"github.event_name"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: github.ref","expression":"github.ref"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: matrix.items[*]","expression":"matrix.items.*"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: matrix.items[*]","expression":"matrix.items[*]"}
+{"status":"Success","kind":"Number","string":"3","truthy":true,"number":"3","expression":"matrix.n"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: (env.TEXT == 'abc')","expression":"env.TEXT == 'abc'"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"1 == 1"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"true || 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: (false || 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')","expression":"false || 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","kind":"String","string":"Object","truthy":true,"expression":"format('{0}', matrix)"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"SUCCESS() && !false && (1 >= 1.5) || null != 0 && 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: ((matrix.n < 3) || 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')","expression":"matrix['n'] < 3 || 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: (!matrix || 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')","expression":"!matrix || 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: ((1 == 1) && ('a' <= 'b') && 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')","expression":"(1 == 1) && ('a' <= 'b') && 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","kind":"String","string":"it's","truthy":true,"expression":"format('{0}', 'it''s', 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: format('{1}', 'it''s', 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')","expression":"format('{1}', 'it''s', 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')"}
+{"status":"Success","kind":"Number","string":"-1.5E+20","truthy":true,"number":"-1.5E+20","expression":"'' || -1.5e20 || 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: !!!!'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'","expression":"!!!!'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'"}
+{"status":"Success","kind":"Array","string":"Array","truthy":true,"expression":"(github.event).*"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: matrix.items[3].a","expression":"matrix.items[3]['a']"}
+{"status":"Success","kind":"Null","string":"","truthy":false,"expression":"matrix.items[3]['a-b']"}
+{"status":"Success","kind":"Null","string":"","truthy":false,"expression":"matrix.items[3]['a b']"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: contains('xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', 'a')","expression":"contains('xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', 'a')"}

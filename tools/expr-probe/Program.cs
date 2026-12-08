@@ -1,0 +1,207 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using GitHub.DistributedTask.Expressions2;
+using GitHub.DistributedTask.Expressions2.Sdk;
+using GitHub.DistributedTask.ObjectTemplating.Tokens;
+using GitHub.DistributedTask.Pipelines.ContextData;
+using GitHub.Services.WebApi;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+// Runs expression cases through the actions/runner Expressions2 parser and
+// evaluator and prints one JSON line per case.
+//
+//   Test <context.json> <cases.tsv> [maxMemory]
+//   Test tokens <tokens.tsv>
+//
+// A case line is "<job status>\t<expression as a JSON string>".
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        if (args[0] == "tokens")
+        {
+            foreach (var line in File.ReadAllLines(args[1]).Where(x => x.Length > 0))
+            {
+                Console.WriteLine(ReadToken(line));
+            }
+            return 0;
+        }
+
+        // A ".typed.json" file holds context data in the job message form ({"t":..}).
+        var context = args[0].EndsWith(".typed.json", StringComparison.Ordinal)
+            ? JsonUtility.FromString<PipelineContextData>(File.ReadAllText(args[0])) as DictionaryContextData
+            : JObject.Parse(File.ReadAllText(args[0])).ToPipelineContextData() as DictionaryContextData;
+        var withMemory = args.Length > 2;
+        var maxMemory = withMemory ? Int32.Parse(args[2], CultureInfo.InvariantCulture) : 0;
+        var probe = new Probe(context, maxMemory);
+        foreach (var line in File.ReadAllLines(args[1]).Where(x => x.Length > 0))
+        {
+            var tab = line.IndexOf('\t');
+            var expression = JsonConvert.DeserializeObject<string>(line.Substring(tab + 1));
+            var output = probe.Run(line.Substring(0, tab), expression);
+            output["expression"] = expression;
+            Console.WriteLine(output.ToString(Formatting.None));
+        }
+
+        // The generated cases run only without a memory argument.
+        if (!withMemory)
+        {
+            foreach (var (name, expression) in Generated())
+            {
+                var output = probe.Run("Success", expression);
+                output["generated"] = name;
+                Console.WriteLine(output.ToString(Formatting.None));
+            }
+        }
+        return 0;
+    }
+
+    // Long cases are rebuilt by name in the Rust test instead of being stored.
+    private static IEnumerable<(string, string)> Generated()
+    {
+        yield return ("not-49", new string('!', 49) + "true");
+        yield return ("not-50", new string('!', 50) + "true");
+        yield return ("dereference-49", "github" + string.Concat(Enumerable.Repeat(".a", 49)));
+        yield return ("dereference-50", "github" + string.Concat(Enumerable.Repeat(".a", 50)));
+        yield return ("string-21000", "'" + new string('x', 20998) + "'");
+        yield return ("string-21001", "'" + new string('x', 20999) + "'");
+        yield return ("surrogate-string-21000", "'" + string.Concat(Enumerable.Repeat("\U00010400", 10499)) + "'");
+        yield return ("surrogate-string-21002", "'" + string.Concat(Enumerable.Repeat("\U00010400", 10500)) + "'");
+        yield return ("not-20996", new string('!', 20996) + "true");
+        yield return ("dereference-10497", "github" + string.Concat(Enumerable.Repeat(".a", 10497)));
+        yield return ("groups-60", new string('(', 60) + "true" + new string(')', 60));
+        yield return ("and-groups-60", string.Concat(Enumerable.Repeat("(1 && ", 60)) + "1" + new string(')', 60));
+        yield return ("not-groups-49", string.Concat(Enumerable.Repeat("!(", 49)) + "true" + new string(')', 49));
+        yield return ("not-groups-50", string.Concat(Enumerable.Repeat("!(", 50)) + "true" + new string(')', 50));
+        yield return ("format-49", string.Concat(Enumerable.Repeat("format('{0}', ", 49)) + "1" + new string(')', 49));
+        yield return ("format-50", string.Concat(Enumerable.Repeat("format('{0}', ", 50)) + "1" + new string(')', 50));
+        yield return ("not-60-then-and", new string('!', 60) + "true &&");
+    }
+
+    private static string ReadToken(string line)
+    {
+        var tab = line.IndexOf('\t');
+        var kind = line.Substring(0, tab);
+        var json = line.Substring(tab + 1);
+        var output = new JObject { ["kind"] = kind, ["json"] = json };
+        try
+        {
+            if (kind == "template")
+            {
+                var token = JsonUtility.FromString<TemplateToken>(json);
+                output["type"] = token?.Type.ToString() ?? "null";
+                output["value"] = token is LiteralToken literal ? literal.ToString() : null;
+            }
+            else
+            {
+                var data = JsonUtility.FromString<PipelineContextData>(json);
+                output["type"] = data?.Type.ToString() ?? "null";
+                output["value"] = data?.ToJToken();
+            }
+        }
+        catch (Exception ex)
+        {
+            output["error"] = ex.GetType().Name;
+            output["message"] = ex.Message;
+        }
+        return output.ToString(Formatting.None);
+    }
+}
+
+public sealed class Probe
+{
+    public Probe(DictionaryContextData context, int maxMemory)
+    {
+        m_context = context;
+        m_maxMemory = maxMemory;
+        m_names = context.Select(pair => (INamedValueInfo)new NamedValueInfo<ContextValue>(pair.Key)).ToList();
+    }
+
+    public JObject Run(string status, string expression)
+    {
+        var output = new JObject { ["status"] = status };
+        try
+        {
+            var tree = new ExpressionParser().CreateTree(expression, null, m_names, s_functions);
+            if (tree == null)
+            {
+                output["tree"] = "null";
+                return output;
+            }
+            var state = new State { Context = m_context, JobStatus = status };
+            var options = new EvaluationOptions { MaxMemory = m_maxMemory };
+            var result = tree.Evaluate(null, null, state, options);
+            output["kind"] = result.Kind.ToString();
+            output["string"] = result.ConvertToString();
+            output["truthy"] = result.IsTruthy;
+            if (result.Kind == ValueKind.Number)
+            {
+                output["number"] = ((double)result.Value).ToString("R", CultureInfo.InvariantCulture);
+            }
+        }
+        catch (Exception ex)
+        {
+            output["error"] = ex.GetType().Name;
+            output["message"] = ex.Message;
+            if (ex is ParseException parse)
+            {
+                output["parseKind"] = parse.Kind.ToString();
+            }
+        }
+        return output;
+    }
+
+    // The runner's step condition functions (Runner.Worker/Expressions).
+    private static readonly List<IFunctionInfo> s_functions = new List<IFunctionInfo>
+    {
+        new FunctionInfo<Status>("always", 0, 0),
+        new FunctionInfo<Status>("cancelled", 0, 0),
+        new FunctionInfo<Status>("failure", 0, 0),
+        new FunctionInfo<Status>("success", 0, 0),
+    };
+
+    private readonly DictionaryContextData m_context;
+    private readonly int m_maxMemory;
+    private readonly List<INamedValueInfo> m_names;
+}
+
+public sealed class State
+{
+    public DictionaryContextData Context;
+    public string JobStatus;
+}
+
+// Ported from ObjectTemplating/ContextValueNode.cs: the runner reads
+// TemplateContext.ExpressionValues, a dictionary with an OrdinalIgnoreCase
+// comparer; DictionaryContextData.TryGetValue uses the same comparer.
+public sealed class ContextValue : NamedValue
+{
+    protected override object EvaluateCore(EvaluationContext context, out ResultMemory resultMemory)
+    {
+        resultMemory = null;
+        var state = (State)context.State;
+        return state.Context.TryGetValue(Name, out var value) ? value : null;
+    }
+}
+
+// Ported from Runner.Worker/Expressions/{Always,Cancelled,Failure,Success}Function.cs
+// for a step outside a composite action: the job status, Success when unset.
+public sealed class Status : Function
+{
+    protected override object EvaluateCore(EvaluationContext context, out ResultMemory resultMemory)
+    {
+        resultMemory = null;
+        var status = ((State)context.State).JobStatus;
+        switch (Name.ToLowerInvariant())
+        {
+            case "always": return true;
+            case "success": return status == "Success";
+            case "failure": return status == "Failure";
+            default: return status == "Cancelled";
+        }
+    }
+}

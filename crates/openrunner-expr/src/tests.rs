@@ -1,0 +1,471 @@
+//! Every expected value comes from the actions/runner `Expressions2` library
+//! itself: `tools/expr-probe` evaluated each case and wrote the results in
+//! `tests/fixtures/expressions/`.
+
+use std::cell::Cell;
+
+use serde_json::{Map, Value as Json, json};
+
+use crate::{Data, DataKind, EvalError, Expression, Function, JobStatus, ParseError, parse};
+
+const FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/expressions"
+);
+
+/// The probe's functions: the runner's step status functions.
+const FUNCTIONS: &[Function] = &[
+    Function::Always,
+    Function::Cancelled,
+    Function::Failure,
+    Function::Success,
+];
+
+fn read(name: &str) -> String {
+    std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap()
+}
+
+fn results(name: &str) -> Vec<Map<String, Json>> {
+    read(name)
+        .lines()
+        .map(|line| match serde_json::from_str(line).unwrap() {
+            Json::Object(map) => map,
+            other => panic!("not an object: {other}"),
+        })
+        .collect()
+}
+
+/// `<job status>\t<expression as a JSON string>`.
+fn cases(name: &str) -> Vec<(JobStatus, String)> {
+    read(name)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (status, expression) = line.split_once('\t').unwrap();
+            (status_of(status), serde_json::from_str(expression).unwrap())
+        })
+        .collect()
+}
+
+fn status_of(text: &str) -> JobStatus {
+    match text {
+        "Success" => JobStatus::Success,
+        "Failure" => JobStatus::Failure,
+        "Cancelled" => JobStatus::Cancelled,
+        other => panic!("unknown status {other}"),
+    }
+}
+
+/// Context data read from JSON as `JObject.ToPipelineContextData` builds it.
+#[derive(Clone, Copy)]
+struct JsonData<'v>(Option<&'v Json>);
+
+impl<'v> Data<'v> for JsonData<'v> {
+    fn kind(self) -> DataKind<'v> {
+        match self.0 {
+            None | Some(Json::Null) => DataKind::Null,
+            Some(Json::Bool(value)) => DataKind::Boolean(*value),
+            Some(Json::Number(value)) => DataKind::Number(value.as_f64().unwrap()),
+            Some(Json::String(text)) => DataKind::String(text),
+            Some(Json::Array(_)) => DataKind::Array,
+            Some(Json::Object(_)) => DataKind::Object,
+        }
+    }
+
+    fn item(self, index: usize) -> Option<Self> {
+        self.0?
+            .as_array()?
+            .get(index)
+            .map(|item| JsonData(Some(item)))
+    }
+
+    fn member(self, key: &str) -> Result<Option<Self>, EvalError> {
+        let Some(Json::Object(map)) = self.0 else {
+            return Ok(None);
+        };
+        Ok(map
+            .iter()
+            .find(|(name, _)| crate::eq_ignore_case(name, key))
+            .map(|(_, value)| JsonData(Some(value))))
+    }
+
+    fn values(self) -> Vec<Self> {
+        match self.0 {
+            Some(Json::Array(items)) => items.iter().map(|v| JsonData(Some(v))).collect(),
+            Some(Json::Object(map)) => map.values().map(|v| JsonData(Some(v))).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn same(self, other: Self) -> bool {
+        match (self.0, other.0) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// What the probe printed for one case, without the case itself.
+fn outcome<'v, D: Data<'v>>(
+    expression: &str,
+    status: JobStatus,
+    contexts: &[(&str, D)],
+    max_memory: usize,
+) -> Map<String, Json> {
+    let names: Vec<&str> = contexts.iter().map(|(name, _)| *name).collect();
+    match parse(expression, &names, FUNCTIONS) {
+        Err(error) => parse_outcome(&error),
+        Ok(None) => json_map(json!({ "tree": "null" })),
+        Ok(Some(tree)) => evaluated(&tree, status, contexts, max_memory),
+    }
+}
+
+fn json_map(value: Json) -> Map<String, Json> {
+    match value {
+        Json::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+fn parse_outcome(error: &ParseError) -> Map<String, Json> {
+    json_map(json!({
+        "error": "ParseException",
+        "message": error.to_string(),
+        "parseKind": format!("{:?}", error.kind),
+    }))
+}
+
+/// The .NET exception each evaluation error is.
+fn exception(error: &EvalError) -> &'static str {
+    match error {
+        EvalError::Memory(_) => "InvalidOperationException",
+        EvalError::FormatString(_)
+        | EvalError::FormatArgIndex(_)
+        | EvalError::FormatSpecifiers(..) => "FormatException",
+        EvalError::DuplicateKey(_) => "ArgumentException",
+        EvalError::Unsupported(_) => "Unsupported",
+    }
+}
+
+fn evaluated<'d, D: Data<'d>>(
+    tree: &Expression,
+    status: JobStatus,
+    contexts: &[(&str, D)],
+    max_memory: usize,
+) -> Map<String, Json> {
+    match tree.evaluate(contexts, status, max_memory) {
+        Err(error) => json_map(json!({
+            "error": exception(&error),
+            "message": error.to_string(),
+        })),
+        Ok(value) => {
+            let mut map = json_map(json!({
+                "kind": value.kind_name(),
+                "string": value.to_text(),
+                "truthy": value.is_truthy(),
+            }));
+            if let crate::Value::Number(number) = value {
+                map.insert("number".into(), json!(number_bits(number)));
+            }
+            map
+        }
+    }
+}
+
+/// A number as bits, every `NaN` alike; the probe writes it with "R".
+fn number_bits(number: f64) -> String {
+    if number.is_nan() {
+        "NaN".into()
+    } else {
+        format!("{:016x}", number.to_bits())
+    }
+}
+
+/// The probe's result with the case fields removed and the number as bits.
+fn expected(mut result: Map<String, Json>) -> Map<String, Json> {
+    for key in ["status", "expression", "generated"] {
+        result.remove(key);
+    }
+    if let Some(Json::String(text)) = result.get("number") {
+        let number: f64 = text.parse().unwrap();
+        result.insert("number".into(), json!(number_bits(number)));
+    }
+    result
+}
+
+/// Every difference between this crate and the probe, one line each.
+fn differences<'v, D: Data<'v>>(
+    cases: &[(JobStatus, String)],
+    results: Vec<Map<String, Json>>,
+    contexts: &[(&str, D)],
+    max_memory: usize,
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for ((status, expression), result) in cases.iter().zip(results) {
+        assert_eq!(result.get("expression"), Some(&json!(expression)));
+        let actual = outcome(expression, *status, contexts, max_memory);
+        let expected = expected(result);
+        if actual != expected && !deferred(&actual, &expected) {
+            wrong.push(format!(
+                "{expression}\n  runner:     {expected:?}\n  openrunner: {actual:?}"
+            ));
+        }
+    }
+    wrong
+}
+
+/// A function stage 3 adds; the runner evaluates it, this crate refuses it.
+fn deferred(actual: &Map<String, Json>, expected: &Map<String, Json>) -> bool {
+    actual.get("error") == Some(&json!("Unsupported")) && !expected.contains_key("error")
+}
+
+fn contexts(root: &Json) -> Vec<(&str, JsonData<'_>)> {
+    root.as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, value)| (name.as_str(), JsonData(Some(value))))
+        .collect()
+}
+
+#[test]
+fn every_case_matches_the_runner() {
+    let root: Json = serde_json::from_str(&read("context.json")).unwrap();
+    let cases = cases("cases.tsv");
+    let mut results = results("results.jsonl");
+    let generated = results.split_off(cases.len());
+    let wrong = differences(&cases, results, &contexts(&root), 0);
+    assert!(
+        wrong.is_empty(),
+        "{} of {}:\n{}",
+        wrong.len(),
+        cases.len(),
+        wrong.join("\n")
+    );
+    assert_eq!(generated.len(), 17);
+    for result in generated {
+        let name = result["generated"].as_str().unwrap().to_owned();
+        let actual = outcome(&generate(&name), JobStatus::Success, &contexts(&root), 0);
+        assert_eq!(actual, expected(result), "{name}");
+    }
+}
+
+#[test]
+fn only_the_known_functions_are_deferred() {
+    let root: Json = serde_json::from_str(&read("context.json")).unwrap();
+    let deferred: Vec<String> = cases("cases.tsv")
+        .into_iter()
+        .filter(|(status, expression)| {
+            outcome(expression, *status, &contexts(&root), 0).get("error")
+                == Some(&json!("Unsupported"))
+        })
+        .map(|(_, expression)| expression)
+        .collect();
+    assert_eq!(deferred, ["contains('abc', 'b')"]);
+}
+
+/// `Generated()` of `tools/expr-probe/Program.cs`.
+fn generate(name: &str) -> String {
+    let repeat = |text: &str, count: usize| text.repeat(count);
+    match name {
+        "not-49" => repeat("!", 49) + "true",
+        "not-50" => repeat("!", 50) + "true",
+        "dereference-49" => "github".to_owned() + &repeat(".a", 49),
+        "dereference-50" => "github".to_owned() + &repeat(".a", 50),
+        "string-21000" => format!("'{}'", repeat("x", 20998)),
+        "string-21001" => format!("'{}'", repeat("x", 20999)),
+        "surrogate-string-21000" => format!("'{}'", repeat("\u{10400}", 10499)),
+        "surrogate-string-21002" => format!("'{}'", repeat("\u{10400}", 10500)),
+        "not-20996" => repeat("!", 20996) + "true",
+        "dereference-10497" => "github".to_owned() + &repeat(".a", 10497),
+        _ => generate_nested(name),
+    }
+}
+
+fn generate_nested(name: &str) -> String {
+    let repeat = |text: &str, count: usize| text.repeat(count);
+    match name {
+        "groups-60" => repeat("(", 60) + "true" + &repeat(")", 60),
+        "and-groups-60" => repeat("(1 && ", 60) + "1" + &repeat(")", 60),
+        "not-groups-49" => repeat("!(", 49) + "true" + &repeat(")", 49),
+        "not-groups-50" => repeat("!(", 50) + "true" + &repeat(")", 50),
+        "format-49" => repeat("format('{0}', ", 49) + "1" + &repeat(")", 49),
+        "format-50" => repeat("format('{0}', ", 50) + "1" + &repeat(")", 50),
+        "not-60-then-and" => repeat("!", 60) + "true &&",
+        other => panic!("unknown generated case {other}"),
+    }
+}
+
+#[test]
+fn memory_cases_match_the_runner_at_100_bytes() {
+    let root: Json = serde_json::from_str(&read("context.json")).unwrap();
+    let cases = cases("memory-cases.tsv");
+    let results = results("memory-results.jsonl");
+    assert_eq!(cases.len(), results.len());
+    let wrong = differences(&cases, results, &contexts(&root), 100);
+    assert!(
+        wrong.is_empty(),
+        "{} of {}:\n{}",
+        wrong.len(),
+        cases.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Context data in the job message form (`{"t":..}`), with the lookup table
+/// of `DictionaryContextData` and `CaseSensitiveDictionaryContextData`.
+enum Typed {
+    String(String),
+    Dictionary {
+        entries: Vec<(String, Option<Typed>)>,
+        case_sensitive: bool,
+        /// `IndexLookup`: the entries indexed, set by the first lookup.
+        indexed: Cell<Option<usize>>,
+    },
+}
+
+fn typed(json: &Json) -> Option<Typed> {
+    match json {
+        Json::Null => None,
+        Json::String(text) => Some(Typed::String(text.clone())),
+        Json::Object(map) => match map["t"].as_u64().unwrap() {
+            0 => Some(Typed::String(
+                map.get("s").and_then(Json::as_str).unwrap_or("").into(),
+            )),
+            kind @ (2 | 5) => Some(Typed::Dictionary {
+                entries: map["d"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| (entry["k"].as_str().unwrap().into(), typed(&entry["v"])))
+                    .collect(),
+                case_sensitive: kind == 5,
+                indexed: Cell::new(None),
+            }),
+            other => panic!("type {other} is not in the fixture"),
+        },
+        other => panic!("not in the fixture: {other}"),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TypedData<'v>(Option<&'v Typed>);
+
+fn key_eq(case_sensitive: bool, a: &str, b: &str) -> bool {
+    if case_sensitive {
+        a == b
+    } else {
+        crate::eq_ignore_case(a, b)
+    }
+}
+
+/// Builds the index as `Dictionary.Add` does: it stops at the first key that
+/// is there already.
+fn index(entries: &[(String, Option<Typed>)], case_sensitive: bool) -> (usize, Option<String>) {
+    for (at, (key, _)) in entries.iter().enumerate() {
+        if entries[..at]
+            .iter()
+            .any(|(seen, _)| key_eq(case_sensitive, seen, key))
+        {
+            return (at, Some(key.clone()));
+        }
+    }
+    (entries.len(), None)
+}
+
+impl<'v> Data<'v> for TypedData<'v> {
+    fn kind(self) -> DataKind<'v> {
+        match self.0 {
+            None => DataKind::Null,
+            Some(Typed::String(text)) => DataKind::String(text),
+            Some(Typed::Dictionary { .. }) => DataKind::Object,
+        }
+    }
+
+    fn item(self, _: usize) -> Option<Self> {
+        None
+    }
+
+    fn member(self, key: &str) -> Result<Option<Self>, EvalError> {
+        let Some(Typed::Dictionary {
+            entries,
+            case_sensitive,
+            indexed,
+        }) = self.0
+        else {
+            return Ok(None);
+        };
+        let count = if let Some(count) = indexed.get() {
+            count
+        } else {
+            let (count, duplicate) = index(entries, *case_sensitive);
+            indexed.set(Some(count));
+            if let Some(duplicate) = duplicate {
+                return Err(EvalError::DuplicateKey(duplicate));
+            }
+            count
+        };
+        Ok(entries[..count]
+            .iter()
+            .find(|(name, _)| key_eq(*case_sensitive, name, key))
+            .map(|(_, value)| TypedData(value.as_ref())))
+    }
+
+    fn values(self) -> Vec<Self> {
+        match self.0 {
+            Some(Typed::Dictionary { entries, .. }) => entries
+                .iter()
+                .map(|(_, value)| TypedData(value.as_ref()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn same(self, other: Self) -> bool {
+        match (self.0, other.0) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// The probe ran these cases in order on one context, so a dictionary
+/// looked up once keeps its half-built index for the later cases.
+#[test]
+fn a_repeated_key_fails_the_first_lookup_only() {
+    let root = typed(&serde_json::from_str(&read("context.typed.json")).unwrap()).unwrap();
+    let Typed::Dictionary { entries, .. } = &root else {
+        panic!("the root is a dictionary");
+    };
+    let contexts: Vec<(&str, TypedData<'_>)> = entries
+        .iter()
+        .map(|(name, value)| (name.as_str(), TypedData(value.as_ref())))
+        .collect();
+    let cases = cases("typed-cases.tsv");
+    let results = results("typed-results.jsonl");
+    assert_eq!(cases.len(), results.len());
+    let wrong = differences(&cases, results, &contexts, 0);
+    assert!(
+        wrong.is_empty(),
+        "{} of {}:\n{}",
+        wrong.len(),
+        cases.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn debug_output_holds_no_value() {
+    let planted = "planted-secret-value";
+    let root = json!({ "secrets": { "a": planted } });
+    let contexts = contexts(&root);
+    // A lone `}` makes the format string invalid; the runner's text holds it.
+    let expression = format!("format('{planted}}}', 1)");
+    let tree = parse(&expression, &["secrets"], &[]).unwrap().unwrap();
+    let error = tree.evaluate(&contexts, JobStatus::Success, 0).unwrap_err();
+    assert!(error.to_string().contains(planted));
+    assert!(!format!("{error:?}").contains(planted), "{error:?}");
+    let tree = parse("secrets.a", &["secrets"], &[]).unwrap().unwrap();
+    let value = tree.evaluate(&contexts, JobStatus::Success, 0).unwrap();
+    assert_eq!(value.to_text(), planted);
+    assert!(!format!("{value:?}").contains(planted), "{value:?}");
+}

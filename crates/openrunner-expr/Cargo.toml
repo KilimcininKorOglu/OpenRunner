@@ -1,0 +1,17 @@
+[package]
+name = "openrunner-expr"
+description = "The GitHub Actions expression language as the actions/runner Expressions2 library reads and evaluates it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1.0"
+
+[lints]
+workspace = true

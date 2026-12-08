@@ -1,0 +1,225 @@
+//! Values, conversions and comparisons of `EvaluationResult.cs`.
+
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::fmt::{self, Debug, Formatter};
+use std::mem::discriminant;
+use std::num::FpCategory;
+
+use crate::casing::{compare_ignore_case, eq_ignore_case};
+use crate::error::EvalError;
+use crate::number::{format_number, parse_number};
+
+/// What a context value is, as `ExpressionUtility.ConvertToCanonicalValue`
+/// sees it.
+#[derive(Clone, Copy)]
+pub enum DataKind<'v> {
+    Null,
+    Boolean(bool),
+    Number(f64),
+    String(&'v str),
+    Array,
+    Object,
+}
+
+/// Context data the evaluator reads: the runner's `PipelineContextData`.
+pub trait Data<'v>: Copy {
+    fn kind(self) -> DataKind<'v>;
+
+    /// `IReadOnlyArray[index]`; `None` past the end or on a non-array.
+    fn item(self, index: usize) -> Option<Self>;
+
+    /// `IReadOnlyObject.TryGetValue`: `Ok(None)` when the key is absent; a
+    /// member whose value is null is `Some` of a null node. A dictionary that
+    /// holds a key twice fails as `DictionaryContextData.IndexLookup` does.
+    ///
+    /// # Errors
+    ///
+    /// `EvalError::DuplicateKey` from such a dictionary.
+    fn member(self, key: &str) -> Result<Option<Self>, EvalError>;
+
+    /// The items of an array or the values of an object, in their order.
+    fn values(self) -> Vec<Self>;
+
+    /// `Object.ReferenceEquals`.
+    fn same(self, other: Self) -> bool;
+}
+
+/// The result of an expression or of one of its nodes.
+pub enum Value<'v, D> {
+    Null,
+    Boolean(bool),
+    Number(f64),
+    String(Cow<'v, str>),
+    Array(D),
+    Object(D),
+    /// The array a `*` builds (`Index.FilteredArray`); it equals nothing.
+    Filtered(Vec<D>),
+}
+
+impl<D> Debug for Value<'_, D> {
+    /// Names only the kind: a value can hold a secret.
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "Value::{}", self.kind_name())
+    }
+}
+
+/// A value reduced for the comparison rules.
+#[derive(Clone, Copy)]
+enum Operand<'s, D> {
+    Null,
+    Boolean(bool),
+    Number(f64),
+    String(&'s str),
+    Object(D),
+    /// `None` for a filtered array.
+    Array(Option<D>),
+}
+
+/// The canonical value of context data and whether it is raw, that is a
+/// primitive read from the context (`ConvertToCanonicalValue`). The value may
+/// live shorter than the data, for an expression that does.
+pub(crate) fn from_data<'a, 'd: 'a, D: Data<'d>>(data: D) -> (Value<'a, D>, bool) {
+    match data.kind() {
+        DataKind::Null => (Value::Null, false),
+        DataKind::Boolean(value) => (Value::Boolean(value), true),
+        DataKind::Number(value) => (Value::Number(value), true),
+        DataKind::String(text) => (Value::String(Cow::Borrowed(text)), true),
+        DataKind::Array => (Value::Array(data), false),
+        DataKind::Object => (Value::Object(data), false),
+    }
+}
+
+impl<D: Copy> Value<'_, D> {
+    fn operand(&self) -> Operand<'_, D> {
+        match self {
+            Value::Null => Operand::Null,
+            Value::Boolean(value) => Operand::Boolean(*value),
+            Value::Number(value) => Operand::Number(*value),
+            Value::String(text) => Operand::String(text),
+            Value::Object(data) => Operand::Object(*data),
+            Value::Array(data) => Operand::Array(Some(*data)),
+            Value::Filtered(_) => Operand::Array(None),
+        }
+    }
+
+    /// `ExpressionUtility.IsPrimitive`.
+    pub(crate) fn is_primitive(&self) -> bool {
+        matches!(
+            self,
+            Value::Null | Value::Boolean(_) | Value::Number(_) | Value::String(_)
+        )
+    }
+
+    /// `EvaluationResult.IsTruthy`: everything but null, false, 0, `NaN` and
+    /// the empty string.
+    #[must_use]
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            Value::Null => false,
+            Value::Boolean(value) => *value,
+            Value::Number(value) => !matches!(value.classify(), FpCategory::Zero | FpCategory::Nan),
+            Value::String(text) => !text.is_empty(),
+            Value::Array(_) | Value::Object(_) | Value::Filtered(_) => true,
+        }
+    }
+
+    /// `EvaluationResult.ConvertToString`.
+    #[must_use]
+    pub fn to_text(&self) -> Cow<'_, str> {
+        match self {
+            Value::Null => Cow::Borrowed(""),
+            Value::Boolean(true) => Cow::Borrowed("true"),
+            Value::Boolean(false) => Cow::Borrowed("false"),
+            Value::Number(value) => Cow::Owned(format_number(*value)),
+            Value::String(text) => Cow::Borrowed(text),
+            Value::Array(_) | Value::Object(_) | Value::Filtered(_) => {
+                Cow::Borrowed(self.kind_name())
+            }
+        }
+    }
+
+    /// `EvaluationResult.ConvertToNumber`.
+    pub(crate) fn to_number(&self) -> f64 {
+        number_of(self.operand())
+    }
+
+    /// `AbstractEqual`.
+    pub(crate) fn equals<'d>(&self, other: &Self) -> bool
+    where
+        D: Data<'d>,
+    {
+        match coerce(self.operand(), other.operand()) {
+            (Operand::Null, Operand::Null) => true,
+            (Operand::Number(a), Operand::Number(b)) => a.partial_cmp(&b) == Some(Ordering::Equal),
+            (Operand::String(a), Operand::String(b)) => eq_ignore_case(a, b),
+            (Operand::Boolean(a), Operand::Boolean(b)) => a == b,
+            (Operand::Object(a), Operand::Object(b))
+            | (Operand::Array(Some(a)), Operand::Array(Some(b))) => a.same(b),
+            _ => false,
+        }
+    }
+
+    /// The order `AbstractGreaterThan` and `AbstractLessThan` test; `None`
+    /// when neither holds.
+    pub(crate) fn order(&self, other: &Self) -> Option<Ordering> {
+        // Objects and arrays have no order, so `Data` is not needed here.
+        match coerce(self.operand(), other.operand()) {
+            (Operand::Number(a), Operand::Number(b)) => a.partial_cmp(&b),
+            (Operand::String(a), Operand::String(b)) => Some(compare_ignore_case(a, b)),
+            (Operand::Boolean(a), Operand::Boolean(b)) => Some(a.cmp(&b)),
+            _ => None,
+        }
+    }
+}
+
+impl<D> Value<'_, D> {
+    /// The `ValueKind` name.
+    #[must_use]
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Value::Null => "Null",
+            Value::Boolean(_) => "Boolean",
+            Value::Number(_) => "Number",
+            Value::String(_) => "String",
+            Value::Array(_) | Value::Filtered(_) => "Array",
+            Value::Object(_) => "Object",
+        }
+    }
+}
+
+/// `ConvertToNumber` of a canonical value: the JavaScript `Number` rules for
+/// primitives, `NaN` otherwise.
+fn number_of<D: Copy>(operand: Operand<'_, D>) -> f64 {
+    match operand {
+        Operand::Null | Operand::Boolean(false) => 0.0,
+        Operand::Boolean(true) => 1.0,
+        Operand::Number(value) => value,
+        Operand::String(text) => parse_number(text),
+        Operand::Object(_) | Operand::Array(_) => f64::NAN,
+    }
+}
+
+/// `CoerceTypes`: a string meets a number as a number; a boolean or null
+/// becomes a number and the rule runs again; objects are not converted.
+fn coerce<'s, D: Copy>(
+    mut left: Operand<'s, D>,
+    mut right: Operand<'s, D>,
+) -> (Operand<'s, D>, Operand<'s, D>) {
+    loop {
+        if discriminant(&left) == discriminant(&right) {
+            return (left, right);
+        }
+        match (left, right) {
+            (Operand::Number(_), Operand::String(text)) => {
+                return (left, Operand::Number(parse_number(text)));
+            }
+            (Operand::String(text), Operand::Number(_)) => {
+                return (Operand::Number(parse_number(text)), right);
+            }
+            (Operand::Boolean(_) | Operand::Null, _) => left = Operand::Number(number_of(left)),
+            (_, Operand::Boolean(_) | Operand::Null) => right = Operand::Number(number_of(right)),
+            _ => return (left, right),
+        }
+    }
+}

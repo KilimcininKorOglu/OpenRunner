@@ -1,0 +1,25 @@
+{"kind":"template","json":"{\"type\":6,\"num\":null}","error":"JsonSerializationException","message":"Error converting value {null} to type 'System.Double'. Path 'num', line 1, position 20."}
+{"kind":"template","json":"{\"type\":6}","type":"6","value":"0"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"1\"}","type":"6","value":"1"}
+{"kind":"template","json":"{\"type\":5,\"bool\":null}","error":"JsonSerializationException","message":"Error converting value {null} to type 'System.Boolean'. Path 'bool', line 1, position 21."}
+{"kind":"template","json":"{\"type\":5}","type":"5","value":"false"}
+{"kind":"template","json":"{\"type\":5,\"bool\":\"false\"}","type":"5","value":"false"}
+{"kind":"template","json":"{\"type\":0,\"lit\":null}","type":"0","value":""}
+{"kind":"template","json":"{\"type\":0}","type":"0","value":""}
+{"kind":"template","json":"{\"type\":3,\"expr\":null}","type":"3","value":null}
+{"kind":"template","json":"{\"type\":3}","type":"3","value":null}
+{"kind":"template","json":"\"plain\"","type":"0","value":"plain"}
+{"kind":"template","json":"5","type":"6","value":"5"}
+{"kind":"template","json":"true","type":"5","value":"true"}
+{"kind":"template","json":"null","type":"7","value":""}
+{"kind":"context","json":"{\"t\":4,\"n\":null}","error":"JsonSerializationException","message":"Error converting value {null} to type 'System.Double'. Path 'n', line 1, position 15."}
+{"kind":"context","json":"{\"t\":4}","type":"4","value":0}
+{"kind":"context","json":"{\"t\":4,\"n\":\"1\"}","type":"4","value":1}
+{"kind":"context","json":"{\"t\":3,\"b\":null}","error":"JsonSerializationException","message":"Error converting value {null} to type 'System.Boolean'. Path 'b', line 1, position 15."}
+{"kind":"context","json":"{\"t\":3,\"b\":\"true\"}","type":"3","value":true}
+{"kind":"context","json":"{\"t\":0,\"s\":null}","type":"0","value":null}
+{"kind":"context","json":"{\"t\":0}","type":"0","value":null}
+{"kind":"context","json":"\"text\"","type":"0","value":"text"}
+{"kind":"context","json":"3","type":"4","value":3}
+{"kind":"context","json":"true","type":"3","value":true}
+{"kind":"context","json":"null","type":"null","value":null}

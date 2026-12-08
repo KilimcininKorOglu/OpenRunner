@@ -1,0 +1,23 @@
+{"status":"Success","error":"ArgumentException","message":"An item with the same key has already been added. Key: DUP","expression":"x.nulls"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"!x.nulls"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"x.nulls == ''"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"x.nulls == null"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"x.nulls == 0"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"x.nulls != null"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"x.nulls < 1"}
+{"status":"Success","kind":"String","string":"[]","truthy":true,"expression":"format('[{0}]', x.nulls)"}
+{"status":"Success","kind":"String","string":"other","truthy":true,"expression":"x.nulls || 'other'"}
+{"status":"Success","kind":"String","string":"","truthy":false,"expression":"x.nulls && 'other'"}
+{"status":"Success","kind":"String","string":"","truthy":false,"expression":"x.nulls2"}
+{"status":"Success","kind":"String","string":"","truthy":false,"expression":"x.empty"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"!x.empty"}
+{"status":"Success","kind":"Null","string":"","truthy":false,"expression":"x.none"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"x.none == null"}
+{"status":"Success","kind":"String","string":"a","truthy":true,"expression":"x.dup"}
+{"status":"Success","kind":"Array","string":"Array","truthy":true,"expression":"x.*"}
+{"status":"Success","kind":"String","string":"","truthy":false,"expression":"x['nulls']"}
+{"status":"Success","error":"ArgumentException","message":"An item with the same key has already been added. Key: a","expression":"y.a"}
+{"status":"Success","kind":"String","string":"2","truthy":true,"expression":"y.A"}
+{"status":"Success","kind":"Array","string":"Array","truthy":true,"expression":"y.*"}
+{"status":"Success","kind":"Null","string":"","truthy":false,"expression":"y.b"}
+{"status":"Success","kind":"Object","string":"Object","truthy":true,"expression":"x"}

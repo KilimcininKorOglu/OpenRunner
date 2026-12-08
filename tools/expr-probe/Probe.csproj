@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <!-- The Sdk project grants InternalsVisibleTo "Test"; ParseException.Kind is internal. -->
+    <AssemblyName>Test</AssemblyName>
+    <Nullable>disable</Nullable>
+    <NoWarn>NU1701;NU1603;SYSLIB0050;SYSLIB0051</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- run.sh copies actions/runner src/Sdk here inside the container. -->
+    <ProjectReference Include="/tmp/runner/Sdk/Sdk.csproj" />
+  </ItemGroup>
+</Project>
