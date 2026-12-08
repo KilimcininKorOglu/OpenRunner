@@ -270,7 +270,10 @@ async fn no_error_or_debug_text_holds_a_value_of_the_job_message() {
     let (result, _) =
         acquire_answering(answer(200, &job_message("https://job.example.com/")), 1).await;
     let job = result.unwrap();
+    assert!(job.body.is_ok(), "{:?}", job.body.err());
     assert!(!format!("{job:?}").contains("job-token"));
+    // The body keeps the planted secret variable; its Debug text hides it.
+    assert!(!format!("{job:?}").contains(PLANTED));
 }
 
 #[tokio::test(flavor = "current_thread")]

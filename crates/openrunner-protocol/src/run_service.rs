@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::github::Secret;
 use crate::guid::Guid;
 use crate::http::{self, HttpError};
+use crate::job_message::{self, JobBody, JobMessageError};
 use crate::retry;
 
 /// The run service answers only errors from itself
@@ -154,8 +155,10 @@ impl fmt::Debug for JobConnection {
     }
 }
 
-/// The members of an acquired job message the runner uses. The rest of the
-/// message, secrets included, is not kept.
+/// An acquired job message. The envelope (ids, name, billing owner and the
+/// job connection) is read on its own: with it the job can be renewed and
+/// completed even when the body cannot be read, as `ForceFailJob` completes
+/// a job it cannot run (`JobDispatcher.cs:1208-1226`).
 #[derive(Debug)]
 pub struct AcquiredJob {
     /// `Plan.PlanId`, in the lower-case `D` form.
@@ -165,6 +168,8 @@ pub struct AcquiredJob {
     pub display_name: String,
     pub billing_owner_id: Option<String>,
     pub connection: JobConnection,
+    /// The steps and data of the job, or why they cannot be read.
+    pub body: Result<JobBody, JobMessageError>,
 }
 
 /// A finished job (`CompleteJobRequest`).
@@ -189,7 +194,7 @@ struct AcquireBody<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct JobBody<'a> {
+struct JobIds<'a> {
     plan_id: &'a str,
     job_id: &'a str,
 }
@@ -313,7 +318,7 @@ impl RunService {
         P: FnMut(Duration) -> Duration,
     {
         let url = self.endpoint("renewjob")?;
-        let body = JobBody { plan_id, job_id };
+        let body = JobIds { plan_id, job_id };
         retry::retry_request(RunServiceError::renew_is_retryable, pause, || async {
             post(client, token, &url, &body, http::MAX_BODY_BYTES)
                 .await
@@ -481,6 +486,7 @@ fn acquired_from(url: &Url, text: &str) -> Result<AcquiredJob, RunServiceError> 
         display_name: message.job_display_name.unwrap_or_default(),
         billing_owner_id: message.billing_owner_id,
         connection,
+        body: job_message::parse(text),
     })
 }
 

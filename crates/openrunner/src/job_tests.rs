@@ -163,6 +163,44 @@ async fn a_job_request_is_acknowledged_acquired_renewed_and_completed_as_failed(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_job_whose_steps_cannot_be_read_is_completed_as_failed_with_the_reason() {
+    // ForceFailJob (JobDispatcher.cs:1208-1226): a job the runner cannot run
+    // is completed as failed with one annotation. The acquire itself
+    // succeeded, so the migration is not deferred (Runner.cs:747-756).
+    let tls = TlsMock::start().await;
+    both_tokens(&tls).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let mut job = job_message(&tls, "basic");
+    job["steps"] = json!([]);
+    mount(&tls, "POST", "/run/acquirejob", json_answer(200, &job), 1).await;
+    mount(&tls, "POST", "/job/renewjob", renewed(), 1).await;
+    mount(
+        &tls,
+        "POST",
+        "/job/completejob",
+        ResponseTemplate::new(204),
+        1,
+    )
+    .await;
+    let message = job_request(&tls);
+    let (allowed, _) = with_listener_for(&tls, &migrating(&tls), no_files(), async |listener| {
+        listener.open().await.unwrap();
+        let next = handle(listener, &message, &mut AcquireThrottle::default()).await;
+        assert_eq!(next.unwrap(), Next::Listen);
+        listener.migration().allowed(Instant::now())
+    })
+    .await;
+    assert!(allowed);
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    let reason = "the job message member steps is refused: the job has no steps";
+    let expected = json!([{ "level": "failure", "message": format!("{UNREADABLE} {reason}.") }]);
+    assert_eq!(sent(&completes[0])["annotations"], expected);
+    assert_eq!(sent(&completes[0])["conclusion"], "failed");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_failed_acknowledge_does_not_stop_the_acquire() {
     let tls = TlsMock::start().await;
     session_and_token(&tls).await;

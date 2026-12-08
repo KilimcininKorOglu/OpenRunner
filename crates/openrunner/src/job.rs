@@ -26,6 +26,10 @@ use crate::retries::AcquireThrottle;
 /// The message of the failed job.
 pub const CANNOT_RUN: &str = "OpenRunner cannot run jobs yet. The job was closed without running.";
 
+/// The start of the message of a job whose steps or data cannot be read; the
+/// reason follows. It names a member path, never a value.
+pub const UNREADABLE: &str = "The job was closed without running: the job message cannot be read:";
+
 /// `firstRenewRetryLimit`: the first renew is tried again five times
 /// (`JobDispatcher.cs:751, :799-806`).
 const FIRST_RENEW_RETRIES: u32 = 5;
@@ -354,9 +358,13 @@ where
     if !first_renew(listener, job).await {
         return Ok(Outcome::Abandoned);
     }
+    let message = match &job.body {
+        Ok(_) => CANNOT_RUN.to_owned(),
+        Err(error) => format!("{UNREADABLE} {error}."),
+    };
     let annotations = [Annotation {
         level: AnnotationLevel::Failure,
-        message: CANNOT_RUN,
+        message: &message,
     }];
     let completion = Completion {
         plan_id: &job.plan_id,

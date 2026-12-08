@@ -9,6 +9,8 @@ mod der;
 pub mod github;
 mod guid;
 pub mod http;
+pub mod job_message;
+mod json_tree;
 pub mod jwt;
 pub mod key;
 pub mod oauth;
