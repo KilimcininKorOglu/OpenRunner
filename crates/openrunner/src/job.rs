@@ -98,6 +98,7 @@ where
             "Received a {} message; OpenRunner does not update itself or its settings from the service",
             printable(name)
         ))?,
+        Kind::RefreshConfig => refresh_config_line(listener.output(), &message.body)?,
         Kind::Unsupported => listener.output().error(&format!(
             "Received message {} with unsupported message type {}.",
             message.message_id,
@@ -115,6 +116,7 @@ enum Kind {
     TokenRefresh,
     Cancellation,
     Refresh,
+    RefreshConfig,
     Unsupported,
 }
 
@@ -123,7 +125,7 @@ enum Kind {
 fn kind_of(name: &str) -> Kind {
     match name {
         "ForceTokenRefresh" => return Kind::TokenRefresh,
-        "RunnerRefreshConfig" => return Kind::Refresh,
+        "RunnerRefreshConfig" => return Kind::RefreshConfig,
         _ => {}
     }
     let ignoring_case = [
@@ -137,6 +139,28 @@ fn kind_of(name: &str) -> Kind {
         .into_iter()
         .find(|(known, _)| name.eq_ignore_ascii_case(known))
         .map_or(Kind::Unsupported, |(_, kind)| kind)
+}
+
+/// Writes which file a `RunnerRefreshConfig` message asks to refresh, as
+/// `Runner.cs:799` traces it, with the service type. Json.NET matches the
+/// member names without case (`RunnerRefreshConfigMessage.cs:30-51`).
+fn refresh_config_line(output: &mut impl Output, body: &str) -> io::Result<()> {
+    let Ok(serde_json::Value::Object(members)) = serde_json::from_str(body) else {
+        return output
+            .error("Cannot read the RunnerRefreshConfig message: its body is not a JSON object.");
+    };
+    let field = |name: &str| {
+        members
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .and_then(|(_, value)| value.as_str())
+            .map_or_else(|| "(none)".to_owned(), printable)
+    };
+    output.line(&format!(
+        "Received RunnerRefreshConfigMessage for '{}' config file, service type '{}'; OpenRunner does not update its settings from the service",
+        field("configType"),
+        field("serviceType")
+    ))
 }
 
 async fn run_job<O, P>(

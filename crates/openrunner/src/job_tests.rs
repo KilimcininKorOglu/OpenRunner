@@ -24,6 +24,9 @@ const FORCE_TOKEN_REFRESH: &str =
     include_str!("../../../tests/fixtures/protocol/source/get-message-200-ForceTokenRefresh.json");
 const BROKER_MIGRATION: &str =
     include_str!("../../../tests/fixtures/protocol/source/get-message-200-BrokerMigration.json");
+const REFRESH_CONFIG: &str = include_str!(
+    "../../../tests/fixtures/protocol/source/get-message-200-RunnerRefreshConfig.json"
+);
 
 /// The token the job message hands out for renew and complete.
 const JOB_TOKEN: &str = "job-token";
@@ -469,6 +472,37 @@ async fn a_token_refresh_request_gets_a_new_token_for_the_next_call() {
     })
     .await;
     assert_eq!(requests(&tls, "POST", "/token").await.len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_config_refresh_request_names_the_config_and_service_type() {
+    // Runner.cs:799 traces the config type; RunnerRefreshConfigMessage.cs
+    // names the members, which Json.NET matches without case.
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let fixture = message(fixture_body(REFRESH_CONFIG));
+    let other_case = message(json!({
+        "messageId": 3,
+        "messageType": "RunnerRefreshConfig",
+        "body": json!({ "CONFIGTYPE": "runner\n", "ServiceType": "pipelines" }).to_string()
+    }));
+    let not_json = message(json!({ "messageType": "RunnerRefreshConfig", "body": "[1]" }));
+    let (nexts, run) = handle_all(&tls, &[fixture, other_case, not_json]).await;
+    assert_eq!(nexts, [Next::Listen, Next::Listen, Next::Listen]);
+    assert!(run.lines.has(
+        "Received RunnerRefreshConfigMessage for 'example-config' config file, service type 'example-service'"
+    ));
+    assert!(
+        run.lines
+            .has("for 'runner\\n' config file, service type 'pipelines'")
+    );
+    assert!(
+        run.lines.has(
+            "error: Cannot read the RunnerRefreshConfig message: its body is not a JSON object."
+        )
+    );
+    // The message never makes the runner fetch its refresh URL.
+    assert_eq!(tls.server().received_requests().await.unwrap().len(), 2);
 }
 
 #[tokio::test(flavor = "current_thread")]
