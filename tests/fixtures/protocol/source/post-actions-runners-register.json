@@ -7,6 +7,8 @@
       "src/Runner.Common/RunnerDotcomServer.cs:69-104",
       "src/Runner.Common/RunnerDotcomServer.cs:121",
       "src/Sdk/DTWebApi/WebApi/Runner.cs:6-67",
+      "src/Sdk/DTWebApi/WebApi/AgentLabel.cs:33-52",
+      "src/Runner.Sdk/Util/StringUtil.cs:12-18",
       "src/Runner.Listener/Configuration/ConfigurationManager.cs:345-363"
     ]
   },
@@ -26,9 +28,9 @@
       "updates_disabled": false,
       "ephemeral": false,
       "labels": [
-        {"name": "self-hosted", "type": "system"},
-        {"name": "Linux", "type": "system"},
-        {"name": "X64", "type": "system"}
+        {"id": 0, "name": "self-hosted", "type": "system"},
+        {"id": 0, "name": "Linux", "type": "system"},
+        {"id": 0, "name": "X64", "type": "system"}
       ],
       "public_key": "<RSAKeyValue><Modulus>example-modulus</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>"
     }
