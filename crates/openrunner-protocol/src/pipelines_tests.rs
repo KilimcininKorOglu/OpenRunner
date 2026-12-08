@@ -520,6 +520,23 @@ async fn a_client_id_that_is_not_a_guid_is_refused() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_client_id_in_another_dotnet_form_is_kept_in_the_d_form() {
+    // Json.NET reads the Guid with `new Guid(s)`; `.credentials` holds
+    // `ToString("D")` (ConfigurationManager.cs:404).
+    let tls = TlsMock::start().await;
+    let agent = new_agent(false, false);
+    let mut body = recorded_answer();
+    let recorded = body["authorization"]["clientId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    body["authorization"]["clientId"] = json!(format!(" {{{}}}\n", recorded.to_uppercase()));
+    add_exchange(&tls, &agent, ResponseTemplate::new(200).set_body_json(body)).await;
+    let registered = pipelines(&tls).add(&client(&tls), 4, &agent).await.unwrap();
+    assert_eq!(registered.client_id, recorded.to_lowercase());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn an_empty_or_missing_client_id_is_refused() {
     let agent = new_agent(false, false);
     let mut body = recorded_answer();

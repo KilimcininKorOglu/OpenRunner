@@ -5,6 +5,7 @@
 
 mod der;
 pub mod github;
+mod guid;
 pub mod http;
 pub mod jwt;
 pub mod key;

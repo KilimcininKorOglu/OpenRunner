@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::github::{self, RequestError, Secret, Tenant};
+use crate::guid::Guid;
 use crate::key::PublicKey;
 use crate::vss;
 
@@ -31,7 +32,6 @@ const DEFAULT_GROUP: &str = "default";
 /// A new agent's fields the server fills in, as the recorded POST sends them.
 const NEW_CREATED_ON: &str = "0001-01-01T00:00:00";
 const PROVISIONED: &str = "Provisioned";
-const EMPTY_GUID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// A runner group (`TaskAgentPool`).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -595,22 +595,15 @@ fn check_flags(agent: &NewAgent, answer: &AgentAnswer) -> Result<(), &'static st
     Ok(())
 }
 
-/// A non-empty GUID in the `D` format the credentials file keeps.
+/// A non-empty GUID in any form .NET reads, in the `D` format the credentials
+/// file keeps (`ToString("D")`, `ConfigurationManager.cs:401-406`).
 fn client_id(value: Option<&str>) -> Result<String, &'static str> {
     let value = value.ok_or("the answer has no client id")?;
-    let groups: Vec<&str> = value.split('-').collect();
-    let lengths = groups.iter().map(|group| group.len());
-    let shaped = lengths.eq([8, 4, 4, 4, 12])
-        && groups
-            .iter()
-            .all(|group| group.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    if !shaped {
-        return Err("the client id is not a GUID");
-    }
-    if value == EMPTY_GUID {
+    let guid = Guid::parse(value).ok_or("the client id is not a GUID")?;
+    if guid.is_empty() {
         return Err("the client id is empty");
     }
-    Ok(value.to_ascii_lowercase())
+    Ok(guid.to_string())
 }
 
 fn https_url(value: Option<&str>) -> Result<Url, &'static str> {
