@@ -603,7 +603,7 @@ fn check_flags(agent: &NewAgent, answer: &AgentAnswer) -> Result<(), &'static st
 
 /// A non-empty GUID in any form .NET reads, in the `D` format the credentials
 /// file keeps (`ToString("D")`, `ConfigurationManager.cs:401-406`).
-fn client_id(value: Option<&str>) -> Result<String, &'static str> {
+pub(crate) fn client_id(value: Option<&str>) -> Result<String, &'static str> {
     let value = value.ok_or("the answer has no client id")?;
     let guid = Guid::parse(value).ok_or("the client id is not a GUID")?;
     if guid.is_empty() {

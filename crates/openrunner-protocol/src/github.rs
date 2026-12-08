@@ -17,11 +17,11 @@ pub const API_BASE: &str = "https://api.github.com/";
 
 /// Attempts for the token and runner-registration calls
 /// (`ConfigurationManager.cs:777`, `:839`).
-const ATTEMPTS: u32 = 3;
+pub(crate) const ATTEMPTS: u32 = 3;
 
 /// The Content-Type of the recorded runner-registration request
 /// (`official/post-actions-runner-registration-200.json`).
-const JSON_UTF8: &str = "application/json; charset=utf-8";
+pub(crate) const JSON_UTF8: &str = "application/json; charset=utf-8";
 
 /// A value that must never reach a log line or an error message: a personal
 /// access token, a registration token or a tenant token.
@@ -256,7 +256,7 @@ pub struct Api {
     /// Ends with `/`.
     base: String,
     /// The pause before a retry.
-    wait: fn() -> Duration,
+    pub(crate) wait: fn() -> Duration,
 }
 
 impl Api {
@@ -272,7 +272,7 @@ impl Api {
         Self { base, wait }
     }
 
-    fn endpoint(&self, path: &str) -> Result<Url, RequestError> {
+    pub(crate) fn endpoint(&self, path: &str) -> Result<Url, RequestError> {
         let text = format!("{}{path}", self.base);
         Url::parse(&text).map_err(|_| RequestError::Invalid {
             url: text,
@@ -345,7 +345,7 @@ impl Api {
 }
 
 /// `RemoteAuth {token}`, marked sensitive so reqwest never prints it.
-fn remote_auth(endpoint: &Url, token: &Secret) -> Result<HeaderValue, RequestError> {
+pub(crate) fn remote_auth(endpoint: &Url, token: &Secret) -> Result<HeaderValue, RequestError> {
     let mut value = HeaderValue::from_str(&format!("RemoteAuth {}", token.expose()))
         .map_err(|_| invalid(endpoint, "the token holds characters a header cannot carry"))?;
     value.set_sensitive(true);
@@ -384,7 +384,7 @@ pub(crate) fn invalid(endpoint: &Url, reason: &'static str) -> RequestError {
     }
 }
 
-fn transport(endpoint: &Url, source: reqwest::Error) -> RequestError {
+pub(crate) fn transport(endpoint: &Url, source: reqwest::Error) -> RequestError {
     RequestError::Http(HttpError::Transport {
         url: endpoint.to_string(),
         source: source.without_url(),

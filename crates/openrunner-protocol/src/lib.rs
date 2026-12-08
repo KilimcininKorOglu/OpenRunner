@@ -11,6 +11,7 @@ pub mod jwt;
 pub mod key;
 pub mod pipelines;
 pub mod retry;
+pub mod runner_admin;
 pub mod vss;
 
 #[cfg(test)]
