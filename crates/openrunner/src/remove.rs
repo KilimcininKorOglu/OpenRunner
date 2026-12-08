@@ -19,8 +19,8 @@ use reqwest::Client;
 
 use crate::command::{CommandSettings, PromptError, Terminal};
 use crate::registration::{
-    CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, RegistrationDir, RegistrationError,
-    RunnerSettings,
+    CREDENTIALS_FILE, CREDENTIALS_MIGRATED_FILE, RSA_PARAMS_FILE, RUNNER_FILE,
+    RUNNER_MIGRATED_FILE, RegistrationDir, RegistrationError, RunnerSettings,
 };
 use crate::registrations::{Registrations, StoreError, check_name};
 
@@ -106,8 +106,7 @@ impl<T: Terminal> Remove<T> {
 
     /// `UnconfigureAsync` without the service step.
     async fn unconfigure(&mut self, dir: &Path) -> Result<(), RemoveError> {
-        let configured = exists(&dir.join(RUNNER_FILE))?;
-        let has_credentials = exists(&dir.join(CREDENTIALS_FILE))?;
+        let (configured, has_credentials) = presence(dir)?;
         if configured && has_credentials {
             let settings = RegistrationDir::new(dir).load_settings()?;
             self.remove_from_server(dir, &settings).await?;
@@ -220,17 +219,31 @@ pub fn delete_local_config(
     dir: &Path,
     report: &mut dyn FnMut(Step) -> Result<(), RemoveError>,
 ) -> Result<(), RemoveError> {
-    let configured = exists(&dir.join(RUNNER_FILE))?;
-    let has_credentials = exists(&dir.join(CREDENTIALS_FILE))?;
-    // The key goes with the credentials (`IRSAKeyManager.DeleteKey`).
+    let (configured, has_credentials) = presence(dir)?;
+    // The migrated file goes with the original (`ConfigurationStore.cs:378-393`)
+    // and the key with the credentials (`IRSAKeyManager.DeleteKey`).
     delete(
         has_credentials,
         dir,
-        &[CREDENTIALS_FILE, RSA_PARAMS_FILE],
+        &[CREDENTIALS_FILE, CREDENTIALS_MIGRATED_FILE, RSA_PARAMS_FILE],
         report,
     )?;
-    delete(configured, dir, &[RUNNER_FILE], report)?;
+    delete(
+        configured,
+        dir,
+        &[RUNNER_FILE, RUNNER_MIGRATED_FILE],
+        report,
+    )?;
     remove_dir(dir)
+}
+
+/// `IsConfigured` and `HasCredentials`: the original or the migrated file
+/// is there (`ConfigurationStore.cs:229-241`).
+fn presence(dir: &Path) -> Result<(bool, bool), RemoveError> {
+    let configured = exists(&dir.join(RUNNER_FILE))? || exists(&dir.join(RUNNER_MIGRATED_FILE))?;
+    let has_credentials =
+        exists(&dir.join(CREDENTIALS_FILE))? || exists(&dir.join(CREDENTIALS_MIGRATED_FILE))?;
+    Ok((configured, has_credentials))
 }
 
 /// Deletes `files` and reports the first, or reports it missing.

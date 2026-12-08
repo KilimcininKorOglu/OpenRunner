@@ -34,6 +34,10 @@ use crate::files::{self, Access, FileError};
 pub const RUNNER_FILE: &str = ".runner";
 pub const CREDENTIALS_FILE: &str = ".credentials";
 pub const RSA_PARAMS_FILE: &str = ".credentials_rsaparams";
+/// The settings a config refresh wrote (`HostContext.cs:456-472`).
+pub const RUNNER_MIGRATED_FILE: &str = ".runner_migrated";
+/// The credentials a config refresh wrote (`HostContext.cs:456-472`).
+pub const CREDENTIALS_MIGRATED_FILE: &str = ".credentials_migrated";
 
 /// The credential scheme the official runner writes for a registered runner.
 const OAUTH_SCHEME: &str = "OAuth";

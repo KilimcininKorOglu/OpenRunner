@@ -421,6 +421,43 @@ async fn local_deletes_only_the_files() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn the_migrated_files_go_with_the_originals() {
+    // DeleteCredential and DeleteSettings delete both files
+    // (ConfigurationStore.cs:378-393); the lines stay the same.
+    let tls = TlsMock::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let dir = registration(data.path(), "repo-a", &settings(false));
+    write_private(&dir.join(".runner_migrated"), "{}");
+    write_private(&dir.join(".credentials_migrated"), "{}");
+    let (remove, console) = remover(&tls, data.path(), &[], &["local"], &[]);
+    run(remove).await.unwrap();
+    assert_eq!(
+        console.output(),
+        "\u{221a} Removed .credentials\n\u{221a} Removed .runner\n"
+    );
+    assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_migrated_file_alone_counts_as_the_file() {
+    // IsConfigured and HasCredentials accept either file
+    // (ConfigurationStore.cs:229-241), so the key goes with the migrated
+    // credentials too.
+    let tls = TlsMock::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let dir = registration(data.path(), "repo-a", &settings(false));
+    fs::rename(dir.join(".runner"), dir.join(".runner_migrated")).unwrap();
+    fs::rename(dir.join(".credentials"), dir.join(".credentials_migrated")).unwrap();
+    let (remove, console) = remover(&tls, data.path(), &[], &["local"], &[]);
+    run(remove).await.unwrap();
+    assert_eq!(
+        console.output(),
+        "\u{221a} Removed .credentials\n\u{221a} Removed .runner\n"
+    );
+    assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn without_credentials_the_server_is_skipped() {
     let tls = TlsMock::start().await;
     let data = tempfile::tempdir().unwrap();
