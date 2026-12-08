@@ -181,33 +181,75 @@ impl<T: Terminal> Remove<T> {
             .await?)
     }
 
-    /// `DeleteLocalRunnerConfig`, then the directory itself. A file left in
-    /// it, the key file of a registration without `.credentials` included,
-    /// keeps the directory and is reported.
     fn delete_local(&mut self, dir: &Path) -> Result<(), RemoveError> {
-        let configured = exists(&dir.join(RUNNER_FILE))?;
-        let has_credentials = exists(&dir.join(CREDENTIALS_FILE))?;
-        // The key goes with the credentials (`IRSAKeyManager.DeleteKey`).
-        self.delete(has_credentials, dir, &[CREDENTIALS_FILE, RSA_PARAMS_FILE])?;
-        self.delete(configured, dir, &[RUNNER_FILE])?;
-        remove_dir(dir)
+        let command = &mut self.command;
+        delete_local_config(dir, &mut |step| {
+            match step {
+                Step::Removed(_) => command.write_success(&step.to_string())?,
+                Step::Missing(_) => command.write_line(&step.to_string())?,
+            }
+            Ok(())
+        })
     }
+}
 
-    /// Deletes `files` and reports the first, or reports it missing.
-    fn delete(&mut self, present: bool, dir: &Path, files: &[&str]) -> Result<(), RemoveError> {
-        let Some(first) = files.first() else {
-            return Ok(());
-        };
-        if !present {
-            return Ok(self
-                .command
-                .write_line(&format!("Does not exist. Skipping Removing {first}"))?);
+/// What [`delete_local_config`] did with one file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Removed(&'static str),
+    Missing(&'static str),
+}
+
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Removed(file) => write!(f, "Removed {file}"),
+            Self::Missing(file) => write!(f, "Does not exist. Skipping Removing {file}"),
         }
-        for file in files {
-            remove_file(&dir.join(file))?;
-        }
-        Ok(self.command.write_success(&format!("Removed {first}"))?)
     }
+}
+
+/// `DeleteLocalRunnerConfig`, then the directory itself; `report` gets each
+/// step as it is done. A file left in the directory, the key file of a
+/// registration without `.credentials` included, keeps the directory.
+///
+/// # Errors
+///
+/// Fails when a file cannot be deleted or `report` fails.
+pub fn delete_local_config(
+    dir: &Path,
+    report: &mut dyn FnMut(Step) -> Result<(), RemoveError>,
+) -> Result<(), RemoveError> {
+    let configured = exists(&dir.join(RUNNER_FILE))?;
+    let has_credentials = exists(&dir.join(CREDENTIALS_FILE))?;
+    // The key goes with the credentials (`IRSAKeyManager.DeleteKey`).
+    delete(
+        has_credentials,
+        dir,
+        &[CREDENTIALS_FILE, RSA_PARAMS_FILE],
+        report,
+    )?;
+    delete(configured, dir, &[RUNNER_FILE], report)?;
+    remove_dir(dir)
+}
+
+/// Deletes `files` and reports the first, or reports it missing.
+fn delete(
+    present: bool,
+    dir: &Path,
+    files: &[&'static str],
+    report: &mut dyn FnMut(Step) -> Result<(), RemoveError>,
+) -> Result<(), RemoveError> {
+    let Some(&first) = files.first() else {
+        return Ok(());
+    };
+    if !present {
+        return report(Step::Missing(first));
+    }
+    for file in files {
+        remove_file(&dir.join(file))?;
+    }
+    report(Step::Removed(first))
 }
 
 /// Removes the empty directory `dir`; a missing one is not an error.
