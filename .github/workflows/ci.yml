@@ -53,7 +53,7 @@ jobs:
               echo "$1=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          area rust '^(crates/|tools/icu/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|Makefile$|\.github/workflows/ci\.yml$)'
+          area rust '^(crates/|tests/fixtures/|tools/icu/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|Makefile$|\.github/workflows/ci\.yml$)'
           area capture '^(tools/capture/|pyrightconfig\.json$|Makefile$|\.github/workflows/ci\.yml$)'
 
   rust:
