@@ -958,12 +958,16 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "openrunner-protocol",
+ "openrunner-testkit",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
  "toml",
  "url",
+ "wiremock",
 ]
 
 [[package]]
