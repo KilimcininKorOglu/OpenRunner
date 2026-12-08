@@ -104,23 +104,17 @@ impl Ended {
     pub fn deletes_session(&self) -> bool {
         !matches!(self, Self::RunnerNotFound)
     }
-
-    /// A deprovisioned runner shuts down with success (`Runner.cs:894-899`).
-    #[must_use]
-    pub fn is_failure(&self) -> bool {
-        !matches!(self, Self::Deprovisioned)
-    }
 }
 
 /// The access token of one registration, requested when first needed.
-struct Tokens<'a> {
-    client: &'a Client,
+struct Tokens {
+    client: Client,
     key: Arc<RunnerKey>,
     credentials: OAuthCredentials,
     cached: Option<Secret>,
 }
 
-impl Tokens<'_> {
+impl Tokens {
     async fn get<P>(&mut self, pause: P) -> Result<Secret, CallError>
     where
         P: FnMut(Duration) -> Duration,
@@ -148,7 +142,7 @@ impl Tokens<'_> {
         })
         .await??;
         let token_url = self.credentials.token_url();
-        Ok(oauth::access_token(self.client, token_url, &Secret::new(assertion), pause).await?)
+        Ok(oauth::access_token(&self.client, token_url, &Secret::new(assertion), pause).await?)
     }
 
     fn reset(&mut self) {
@@ -158,7 +152,7 @@ impl Tokens<'_> {
 
 /// Sends `call` with the current token; on 401 once more with a new one.
 async fn authorized<T, P>(
-    tokens: &mut Tokens<'_>,
+    tokens: &mut Tokens,
     pause: P,
     call: impl AsyncFn(&Secret) -> Result<T, BrokerError>,
 ) -> Result<T, CallError>
@@ -177,11 +171,12 @@ where
 }
 
 /// The listener of one registration. `pause` turns each wait into the time
-/// actually slept, so tests need not wait.
-pub struct Listener<'a, O, P> {
-    client: &'a Client,
+/// actually slept, so tests need not wait. Clones of one [`Client`] share
+/// its connections, so every listener of a process takes a clone.
+pub struct Listener<O, P> {
+    client: Client,
     broker: Broker,
-    tokens: Tokens<'a>,
+    tokens: Tokens,
     agent: Agent,
     identity: Identity,
     disable_update: bool,
@@ -193,7 +188,7 @@ pub struct Listener<'a, O, P> {
     pause: P,
 }
 
-impl<'a, O, P> Listener<'a, O, P>
+impl<O, P> Listener<O, P>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
@@ -203,7 +198,7 @@ where
     /// Fails when the registration has no https `ServerUrlV2` or its key
     /// cannot be read.
     pub fn new(
-        client: &'a Client,
+        client: Client,
         registration: &Registration,
         identity: Identity,
         output: O,
@@ -217,7 +212,7 @@ where
             .ok_or(SetupError::NoBroker)?;
         let key = RunnerKey::from_parameters(registration.rsa.clone())?;
         Ok(Self {
-            client,
+            client: client.clone(),
             broker: Broker::new(server_url_v2)?,
             tokens: Tokens {
                 client,
@@ -270,7 +265,7 @@ where
     }
 
     async fn create_session(&mut self) -> Result<String, CallError> {
-        let (broker, client, agent) = (&self.broker, self.client, &self.agent);
+        let (broker, client, agent) = (&self.broker, &self.client, &self.agent);
         let owner_name = &self.identity.owner_name;
         authorized(&mut self.tokens, self.pause, async |token| {
             broker
@@ -381,7 +376,7 @@ where
             os: &self.identity.os,
             architecture: &self.identity.architecture,
         };
-        let (broker, client, pause) = (&self.broker, self.client, self.pause);
+        let (broker, client, pause) = (&self.broker, &self.client, self.pause);
         let disable_update = self.disable_update;
         authorized(&mut self.tokens, pause, async |token| {
             broker
@@ -431,7 +426,7 @@ where
         let Some(session) = self.session.take() else {
             return Ok(());
         };
-        let (broker, client) = (&self.broker, self.client);
+        let (broker, client) = (&self.broker, &self.client);
         authorized(&mut self.tokens, self.pause, async |token| {
             broker.delete_session(client, token, &session).await
         })
@@ -442,6 +437,17 @@ where
     #[must_use]
     pub fn session(&self) -> Option<&str> {
         self.session.as_deref()
+    }
+
+    /// The runner version the listener reports.
+    #[must_use]
+    pub fn version(&self) -> &str {
+        &self.identity.version
+    }
+
+    /// Where the listener writes its lines.
+    pub fn output(&mut self) -> &mut O {
+        &mut self.output
     }
 }
 
@@ -492,4 +498,4 @@ fn poll_failure(error: &CallError) -> PollFailure {
 
 #[cfg(test)]
 #[path = "listener_tests.rs"]
-mod tests;
+pub(crate) mod tests;

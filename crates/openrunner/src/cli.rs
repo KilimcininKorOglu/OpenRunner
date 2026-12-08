@@ -12,6 +12,7 @@ use std::ffi::OsString;
 
 pub const CONFIGURE: &str = "configure";
 pub const REMOVE: &str = "remove";
+pub const RUN: &str = "run";
 
 /// Flags every command takes (`CommandSettings.cs:19-25`); `OpenRunner` has
 /// no `--commit` or `--check`.
@@ -47,8 +48,17 @@ const CONFIGURE_OPTIONS: [&str; 20] = [
 /// `registration`.
 const REMOVE_OPTIONS: [&str; 4] = ["token", "pat", "local", "registration"];
 
+/// The options of `run` that `OpenRunner` takes (`CommandSettings.cs:64-70`).
+/// `startuptype` only tunes service detection and is not read; `once` and
+/// `jitconfig` are reported, since `OpenRunner` does not do what they ask.
+const RUN_OPTIONS: [&str; 1] = ["startuptype"];
+
 /// The commands and their options, in the order `GetCommandName` tests them.
-const COMMANDS: [(&str, &[&str]); 2] = [(CONFIGURE, &CONFIGURE_OPTIONS), (REMOVE, &REMOVE_OPTIONS)];
+const COMMANDS: [(&str, &[&str]); 3] = [
+    (CONFIGURE, &CONFIGURE_OPTIONS),
+    (REMOVE, &REMOVE_OPTIONS),
+    (RUN, &RUN_OPTIONS),
+];
 
 /// The usage of `Runner.PrintUsage` (`Runner.cs:1116-1165`) for the
 /// commands `OpenRunner` has.
@@ -56,6 +66,7 @@ pub const USAGE: &str = "
 Commands:
  openrunner configure   Configures a registration
  openrunner remove      Unconfigures a registration
+ openrunner run         Runs every registration
 
 Options:
  --help     Prints the help for each command

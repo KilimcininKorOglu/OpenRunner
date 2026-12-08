@@ -1,0 +1,223 @@
+//! `openrunner run`: one broker listener for each registration, in one
+//! process (`Runner.RunAsync`). The official runner serves one registration
+//! per process; here each registration ends on its own, and the process
+//! ends when all of them have.
+
+use std::cell::RefCell;
+use std::io;
+use std::rc::Rc;
+use std::time::Duration;
+
+use reqwest::Client;
+use tokio::sync::watch;
+use tokio::task::LocalSet;
+
+use crate::command::Terminal;
+use crate::listener::{Ended, Identity, Listener, Output};
+use crate::registration::Registration;
+
+/// `Constants.Runner.ReturnCode.Success`.
+pub const SUCCESS: u8 = 0;
+/// `Constants.Runner.ReturnCode.TerminatedError`.
+pub const TERMINATED_ERROR: u8 = 1;
+/// `Constants.Runner.ReturnCode.SessionConflict`.
+pub const SESSION_CONFLICT: u8 = 5;
+
+/// The longest time a session delete may take at shutdown, token request
+/// included; the delete request alone has the same limit
+/// (`BrokerMessageListener.cs:252`).
+pub const CLOSE_LIMIT: Duration = Duration::from_secs(30);
+
+/// A registration to serve.
+pub struct Served {
+    pub name: String,
+    pub registration: Registration,
+}
+
+/// The lines of one registration on the shared terminal, each with the
+/// registration name in front.
+pub struct Named<T> {
+    name: String,
+    terminal: Rc<RefCell<T>>,
+}
+
+impl<T: Terminal> Output for Named<T> {
+    fn line(&mut self, text: &str) -> io::Result<()> {
+        let line = format!("[{}] {text}\n", self.name);
+        self.terminal.borrow_mut().write(&line)
+    }
+
+    fn error(&mut self, text: &str) -> io::Result<()> {
+        let line = format!("[{}] {text}", self.name);
+        self.terminal.borrow_mut().write_error(&line)
+    }
+}
+
+/// Serves every registration until each one ends or `shutdown` turns true;
+/// returns the exit code of the first registration that failed, else
+/// success.
+pub async fn serve_all<T, P>(
+    served: Vec<Served>,
+    client: &Client,
+    identity: &Identity,
+    terminal: Rc<RefCell<T>>,
+    shutdown: &watch::Receiver<bool>,
+    pause: P,
+) -> u8
+where
+    T: Terminal + 'static,
+    P: FnMut(Duration) -> Duration + Copy + 'static,
+{
+    let local = LocalSet::new();
+    let mut tasks = Vec::new();
+    for Served { name, registration } in served {
+        let named = |name| Named {
+            name,
+            terminal: Rc::clone(&terminal),
+        };
+        let mut setup_output = named(name.clone());
+        let ephemeral = registration.settings.options.ephemeral;
+        let output = named(name);
+        let task = match Listener::new(
+            client.clone(),
+            &registration,
+            identity.clone(),
+            output,
+            pause,
+        ) {
+            Ok(listener) => local.spawn_local(serve(listener, ephemeral, shutdown.clone())),
+            Err(error) => {
+                local.spawn_local(async move { refuse(&mut setup_output, &error.to_string()) })
+            }
+        };
+        tasks.push(task);
+    }
+    local
+        .run_until(async move {
+            let mut code = SUCCESS;
+            for task in tasks {
+                // A listener that panicked has failed.
+                let ended = task.await.unwrap_or(TERMINATED_ERROR);
+                if code == SUCCESS {
+                    code = ended;
+                }
+            }
+            code
+        })
+        .await
+}
+
+/// Writes `reason` as an error line. Standard error is the last channel
+/// left, so a failed write is not reported anywhere else; the exit code
+/// reports the failure either way.
+fn refuse<O: Output>(output: &mut O, reason: &str) -> u8 {
+    match output.error(reason) {
+        Ok(()) | Err(_) => TERMINATED_ERROR,
+    }
+}
+
+/// Listens until the listener stops or `shutdown` turns true, then deletes
+/// the session as the `finally` of `Runner.RunAsync` does
+/// (`Runner.cs:852-881`).
+pub async fn serve<O, P>(
+    mut listener: Listener<O, P>,
+    ephemeral: bool,
+    mut shutdown: watch::Receiver<bool>,
+) -> u8
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let ended = tokio::select! {
+        () = stopped(&mut shutdown) => None,
+        ended = listen(&mut listener) => Some(ended),
+    };
+    let mut code = ended.as_ref().map_or(SUCCESS, exit_code);
+    // The other stops have written their own lines already.
+    if let Some(ended @ (Ended::PollFailed(_) | Ended::Output(_))) = &ended {
+        code = refuse(listener.output(), &ended.to_string());
+    }
+    if ended.as_ref().is_none_or(Ended::deletes_session) && !close(&mut listener, ephemeral).await {
+        code = TERMINATED_ERROR;
+    }
+    code
+}
+
+/// Deletes the session within [`CLOSE_LIMIT`]. An ephemeral runner ignores
+/// a failure, since the server may have deleted the runner already
+/// (`Runner.cs:867-872`).
+async fn close<O, P>(listener: &mut Listener<O, P>, ephemeral: bool) -> bool
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let reason = match tokio::time::timeout(CLOSE_LIMIT, listener.close()).await {
+        Ok(Ok(())) => return true,
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => format!("no answer within {} seconds", CLOSE_LIMIT.as_secs()),
+    };
+    if ephemeral {
+        return true;
+    }
+    refuse(
+        listener.output(),
+        &format!("Failed to delete the session: {reason}"),
+    );
+    false
+}
+
+/// Opens a session and waits for messages until the listener stops.
+async fn listen<O, P>(listener: &mut Listener<O, P>) -> Ended
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    match listen_until_error(listener).await {
+        Ok(never) => match never {},
+        Err(ended) => ended,
+    }
+}
+
+async fn listen_until_error<O, P>(
+    listener: &mut Listener<O, P>,
+) -> Result<std::convert::Infallible, Ended>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    listener.open().await?;
+    let version = listener.version().to_owned();
+    let output = listener.output();
+    output.line(&format!("Current runner version: '{version}'"))?;
+    output.line("Listening for Jobs")?;
+    loop {
+        let message = listener.next_message().await?;
+        // Messages are handled in a later stage; until then they are shown.
+        listener.output().line(&format!(
+            "Received a {} message, which OpenRunner does not handle yet",
+            message.message_type
+        ))?;
+    }
+}
+
+/// Waits until `shutdown` turns true. Without a sender no shutdown can come.
+async fn stopped(shutdown: &mut watch::Receiver<bool>) {
+    if shutdown.wait_for(|stop| *stop).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// The exit code of a stop: a removed runner leaves the message loop and a
+/// deprovisioned one shuts down, both with success (`Runner.cs:477-485`,
+/// `:823-829`, `:894-899`).
+fn exit_code(ended: &Ended) -> u8 {
+    match ended {
+        Ended::SessionConflict => SESSION_CONFLICT,
+        Ended::RunnerNotFound | Ended::Deprovisioned => SUCCESS,
+        _ => TERMINATED_ERROR,
+    }
+}
+
+#[cfg(test)]
+#[path = "serve_tests.rs"]
+mod tests;

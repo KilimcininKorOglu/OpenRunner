@@ -97,6 +97,28 @@ fn version_prints_the_openrunner_version() {
 }
 
 #[test]
+fn run_without_a_registration_fails_like_an_unconfigured_runner() {
+    // Runner.cs:279-284.
+    let (result, terminal) = run_with(&["run"], Vec::new());
+    assert_eq!(result.unwrap(), TERMINATED_ERROR);
+    assert_eq!(terminal.errors(), ["Runner is not configured."]);
+    assert_eq!(terminal.output(), cli::USAGE);
+}
+
+#[test]
+fn run_refuses_a_registration_it_cannot_read() {
+    let (dir, path) = config();
+    let broken = dir.path().join("data/registrations/broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join(".runner"), "{ not json").unwrap();
+    let terminal = Recorder::default();
+    let error = run(words(&["run"]), Vec::new(), &path, terminal.clone()).unwrap_err();
+    assert!(matches!(error, AppError::Registration(_)), "{error:?}");
+    // Nothing was started, so nothing was written.
+    assert_eq!(terminal.output(), "");
+}
+
+#[test]
 fn without_a_known_command_the_usage_is_printed_and_the_run_fails() {
     let (result, terminal) = run_with(&[], Vec::new());
     assert_eq!(result.unwrap(), TERMINATED_ERROR);

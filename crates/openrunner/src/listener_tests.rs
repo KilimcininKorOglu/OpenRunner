@@ -12,13 +12,15 @@ use wiremock::{Mock, ResponseTemplate};
 use super::*;
 use crate::registration::RunnerSettings;
 
-const TEST_LIMIT: Duration = Duration::from_secs(20);
-const SESSION_A: &str = "0f1e2d3c-4b5a-4968-8776-655443322110";
+// The helpers before the tests are shared with the tests of `serve`.
+
+pub(crate) const TEST_LIMIT: Duration = Duration::from_secs(20);
+pub(crate) const SESSION_A: &str = "0f1e2d3c-4b5a-4968-8776-655443322110";
 const SESSION_B: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 const SESSION_INVALID: &str = include_str!(
     "../../../tests/fixtures/protocol/github-act-runner/get-message-400-RunnerSessionInvalid.json"
 );
-const RUNNER_NOT_FOUND: &str =
+pub(crate) const RUNNER_NOT_FOUND: &str =
     include_str!("../../../tests/fixtures/protocol/source/get-message-error-RunnerNotFound.json");
 const JOB_REQUEST: &str =
     include_str!("../../../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json");
@@ -30,7 +32,7 @@ fn rsa() -> RsaParameters {
         .clone()
 }
 
-fn registration(tls: &TlsMock, skip_session_recover: bool) -> Registration {
+pub(crate) fn registration(tls: &TlsMock, skip_session_recover: bool) -> Registration {
     Registration {
         settings: RunnerSettings {
             agent_id: 7,
@@ -51,7 +53,7 @@ fn registration(tls: &TlsMock, skip_session_recover: bool) -> Registration {
     }
 }
 
-fn identity() -> Identity {
+pub(crate) fn identity() -> Identity {
     Identity {
         owner_name: "host (PID: 1)".to_owned(),
         version: "3.0.0".to_owned(),
@@ -62,7 +64,7 @@ fn identity() -> Identity {
 }
 
 #[derive(Clone, Default)]
-struct Lines(Rc<RefCell<Vec<String>>>);
+pub(crate) struct Lines(Rc<RefCell<Vec<String>>>);
 
 impl Output for Lines {
     fn line(&mut self, text: &str) -> io::Result<()> {
@@ -77,11 +79,11 @@ impl Output for Lines {
 }
 
 impl Lines {
-    fn has(&self, part: &str) -> bool {
+    pub(crate) fn has(&self, part: &str) -> bool {
         self.0.borrow().iter().any(|line| line.contains(part))
     }
 
-    fn count(&self, part: &str) -> usize {
+    pub(crate) fn count(&self, part: &str) -> usize {
         self.0
             .borrow()
             .iter()
@@ -100,7 +102,7 @@ struct Run {
 async fn with_listener<T>(
     tls: &TlsMock,
     skip_session_recover: bool,
-    body: impl AsyncFnOnce(&mut Listener<'_, Lines, &dyn Fn(Duration) -> Duration>) -> T,
+    body: impl AsyncFnOnce(&mut Listener<Lines, &dyn Fn(Duration) -> Duration>) -> T,
 ) -> (T, Run) {
     let client = tls.trusting_client();
     let lines = Lines::default();
@@ -112,7 +114,7 @@ async fn with_listener<T>(
     let pause: &dyn Fn(Duration) -> Duration = &record;
     let registration = registration(tls, skip_session_recover);
     let mut listener =
-        Listener::new(&client, &registration, identity(), lines.clone(), pause).unwrap();
+        Listener::new(client, &registration, identity(), lines.clone(), pause).unwrap();
     // A listener that retries forever fails the test instead of hanging it.
     let value = tokio::time::timeout(TEST_LIMIT, body(&mut listener))
         .await
@@ -127,30 +129,36 @@ async fn with_listener<T>(
     )
 }
 
-fn token_answer(token: &str) -> ResponseTemplate {
+pub(crate) fn token_answer(token: &str) -> ResponseTemplate {
     json_answer(
         200,
         &json!({ "access_token": token, "token_type": "bearer", "expires_in": 3600 }),
     )
 }
 
-fn json_answer(status: u16, body: &Value) -> ResponseTemplate {
+pub(crate) fn json_answer(status: u16, body: &Value) -> ResponseTemplate {
     ResponseTemplate::new(status).set_body_raw(body.to_string(), "application/json")
 }
 
-fn session_answer(session: &str) -> ResponseTemplate {
+pub(crate) fn session_answer(session: &str) -> ResponseTemplate {
     json_answer(
         201,
         &json!({ "sessionId": session, "ownerName": "host (PID: 1)", "brokerSession": true }),
     )
 }
 
-fn fixture_body(text: &str) -> Value {
+pub(crate) fn fixture_body(text: &str) -> Value {
     serde_json::from_str::<Value>(text).unwrap()["response"]["body"].clone()
 }
 
 /// Mounts `answer` for `verb path`, used at most `times` times.
-async fn mount(tls: &TlsMock, verb: &str, route: &str, answer: ResponseTemplate, times: u64) {
+pub(crate) async fn mount(
+    tls: &TlsMock,
+    verb: &str,
+    route: &str,
+    answer: ResponseTemplate,
+    times: u64,
+) {
     Mock::given(method(verb))
         .and(path(route))
         .respond_with(answer)
@@ -159,7 +167,7 @@ async fn mount(tls: &TlsMock, verb: &str, route: &str, answer: ResponseTemplate,
         .await;
 }
 
-async fn requests(tls: &TlsMock, verb: &str, route: &str) -> Vec<wiremock::Request> {
+pub(crate) async fn requests(tls: &TlsMock, verb: &str, route: &str) -> Vec<wiremock::Request> {
     tls.server()
         .received_requests()
         .await
@@ -176,7 +184,7 @@ fn bearer(request: &wiremock::Request) -> String {
         .to_owned()
 }
 
-fn query(request: &wiremock::Request, name: &str) -> String {
+pub(crate) fn query(request: &wiremock::Request, name: &str) -> String {
     request
         .url
         .query_pairs()
@@ -520,12 +528,18 @@ async fn a_registration_without_an_https_broker_is_refused() {
     let client = tls.trusting_client();
     let mut registration = registration(&tls, false);
     registration.settings.server_url_v2 = None;
-    let error = Listener::new(&client, &registration, identity(), Lines::default(), |w| w)
-        .err()
-        .unwrap();
+    let error = Listener::new(
+        client.clone(),
+        &registration,
+        identity(),
+        Lines::default(),
+        |w| w,
+    )
+    .err()
+    .unwrap();
     assert!(matches!(error, SetupError::NoBroker), "{error:?}");
     registration.settings.server_url_v2 = Some("http://broker.example.com/".to_owned());
-    let error = Listener::new(&client, &registration, identity(), Lines::default(), |w| w)
+    let error = Listener::new(client, &registration, identity(), Lines::default(), |w| w)
         .err()
         .unwrap();
     assert!(
@@ -579,8 +593,8 @@ fn clock_skew_is_counted_apart() {
 }
 
 #[test]
-fn only_a_deprovisioned_runner_ends_without_failure() {
-    assert!(!Ended::Deprovisioned.is_failure());
-    assert!(Ended::SessionConflict.is_failure());
+fn only_a_removed_runner_keeps_its_session() {
+    assert!(!Ended::RunnerNotFound.deletes_session());
     assert!(Ended::Deprovisioned.deletes_session());
+    assert!(Ended::SessionConflict.deletes_session());
 }

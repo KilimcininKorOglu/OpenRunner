@@ -1,20 +1,30 @@
 //! The process: the command line, the environment and the command
 //! (`Program.cs`, `Runner.ExecuteCommand`).
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
+use std::rc::Rc;
 
 use openrunner_protocol::github::Api;
 use openrunner_protocol::http::{self, HttpError};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
 
 use crate::cli::{self, CommandLine, NotText};
 use crate::command::{CommandSettings, Terminal};
 use crate::config::{Config, ConfigError};
 use crate::configure::{Configure, ConfigureError};
 use crate::host::{self, HostError};
-use crate::registrations::Registrations;
+use crate::listener::Identity;
+use crate::registration::{RegistrationDir, RegistrationError};
+use crate::registrations::{Registrations, StoreError};
 use crate::remove::{Remove, RemoveError};
+use crate::serve::{Served, serve_all};
+
+/// `VarUtil.OS` on Linux, the only system `OpenRunner` runs on.
+const OS: &str = "Linux";
 
 /// `Constants.Runner.ReturnCode.TerminatedError`.
 pub const TERMINATED_ERROR: u8 = 1;
@@ -40,6 +50,10 @@ pub enum AppError {
     Configure(#[from] ConfigureError),
     #[error(transparent)]
     Remove(#[from] RemoveError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Registration(#[from] RegistrationError),
 }
 
 /// Runs the command `words` names with `terminal`; returns the exit code.
@@ -48,7 +62,7 @@ pub enum AppError {
 ///
 /// Fails on input that is not UTF-8 text, a bad `config_path` or
 /// environment value, and when the command fails.
-pub fn run<T: Terminal>(
+pub fn run<T: Terminal + 'static>(
     words: impl IntoIterator<Item = OsString>,
     vars: impl IntoIterator<Item = (OsString, OsString)>,
     config_path: &Path,
@@ -68,7 +82,7 @@ pub fn run<T: Terminal>(
 }
 
 /// Reports unknown input, then runs the command.
-fn dispatch<T: Terminal>(
+fn dispatch<T: Terminal + 'static>(
     line: CommandLine,
     env: Vec<(String, String)>,
     config_path: &Path,
@@ -84,6 +98,9 @@ fn dispatch<T: Terminal>(
     }
     if line.has_command(cli::REMOVE) {
         return remove(line, env, config_path, terminal);
+    }
+    if line.has_command(cli::RUN) {
+        return run_registrations(&env, config_path, terminal);
     }
     terminal.write(cli::USAGE)?;
     Ok(TERMINATED_ERROR)
@@ -168,6 +185,71 @@ fn configure<T: Terminal>(
     };
     runtime()?.block_on(configure.run())?;
     Ok(0)
+}
+
+/// `run`: serves every registration until each one ends or a stop signal
+/// comes (`Runner.cs:276-331`).
+fn run_registrations<T: Terminal + 'static>(
+    env: &[(String, String)],
+    config_path: &Path,
+    mut terminal: T,
+) -> Result<u8, AppError> {
+    let config = load_config(config_path, env)?;
+    let served = load_registrations(&Registrations::new(&config.data_dir))?;
+    if served.is_empty() {
+        terminal.write_error("Runner is not configured.")?;
+        terminal.write(cli::USAGE)?;
+        return Ok(TERMINATED_ERROR);
+    }
+    let host = host::detect(&config)?;
+    let identity = Identity {
+        owner_name: format!("{} (PID: {})", host.default_name, std::process::id()),
+        version: host.version,
+        os_description: host.os_description,
+        os: OS.to_owned(),
+        architecture: host.architecture,
+    };
+    let client = http::client()?;
+    let terminal = Rc::new(RefCell::new(terminal));
+    runtime()?.block_on(async {
+        let (stop, shutdown) = watch::channel(false);
+        let serving = serve_all(
+            served,
+            &client,
+            &identity,
+            Rc::clone(&terminal),
+            &shutdown,
+            |w| w,
+        );
+        tokio::pin!(serving);
+        tokio::select! {
+            code = &mut serving => return Ok(code),
+            signal = stop_signal(&terminal) => signal?,
+        }
+        stop.send_replace(true);
+        Ok(serving.await)
+    })
+}
+
+/// Every registration of the store, in name order.
+fn load_registrations(store: &Registrations) -> Result<Vec<Served>, AppError> {
+    let mut served = Vec::new();
+    for name in store.names()? {
+        let registration = RegistrationDir::new(store.dir(&name)).load()?;
+        served.push(Served { name, registration });
+    }
+    Ok(served)
+}
+
+/// Waits for SIGINT or SIGTERM. Ctrl-C writes what `CtrlCHandler` writes
+/// (`Runner.cs:359-361`).
+async fn stop_signal<T: Terminal>(terminal: &Rc<RefCell<T>>) -> io::Result<()> {
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        _ = interrupt.recv() => terminal.borrow_mut().write("Exiting...\n"),
+        _ = terminate.recv() => Ok(()),
+    }
 }
 
 #[cfg(test)]
