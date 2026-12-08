@@ -106,7 +106,7 @@ impl Pipelines {
     pub async fn update_state(
         &self,
         client: &Client,
-        pool_id: u64,
+        pool_id: i32,
         agent_id: u64,
         trace: &str,
     ) -> Result<(), RequestError> {
