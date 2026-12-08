@@ -119,6 +119,40 @@ fn run_refuses_a_registration_it_cannot_read() {
 }
 
 #[test]
+fn run_reports_a_jit_config_it_cannot_read_and_fails() {
+    // Runner.cs:262-266: the error message, then TerminatedError. The value
+    // comes from the command line or ACTIONS_RUNNER_INPUT_JITCONFIG.
+    let value = "c2VjcmV0LXRva2Vu!";
+    let from_line = run_with(&["run", "--jitconfig", value], Vec::new());
+    let from_env = run_with(&["run"], vars(&[("ACTIONS_RUNNER_INPUT_JITCONFIG", value)]));
+    for (result, terminal) in [from_line, from_env] {
+        assert_eq!(result.unwrap(), TERMINATED_ERROR);
+        let errors = terminal.errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("--jitconfig"), "{errors:?}");
+        // The value is a secret and never shown.
+        assert!(!errors[0].contains(value), "{errors:?}");
+        assert_eq!(terminal.output(), "");
+    }
+}
+
+#[test]
+fn a_jit_config_is_served_alone_and_the_store_is_not_read() {
+    let (dir, _) = config();
+    let store = Registrations::new(&dir.path().join("data"));
+    // A store that cannot be read would fail the run without a JIT config.
+    let broken = store.root().join("broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join(".runner"), "{ not json").unwrap();
+    assert!(to_serve(None, &store).is_err());
+    let value = crate::jit::tests::encode_owned(&crate::jit::tests::valid_files());
+    let served = to_serve(Some(&value), &store).unwrap().unwrap();
+    assert_eq!(served.len(), 1);
+    assert_eq!(served[0].name, "example-runner");
+    assert!(served[0].registration.settings.options.ephemeral);
+}
+
+#[test]
 fn without_a_known_command_the_usage_is_printed_and_the_run_fails() {
     let (result, terminal) = run_with(&[], Vec::new());
     assert_eq!(result.unwrap(), TERMINATED_ERROR);

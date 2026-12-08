@@ -179,6 +179,17 @@ impl<T: Terminal> CommandSettings<T> {
         })
     }
 
+    /// `GetJitConfig` of `run`: never prompted; empty is none
+    /// (`CommandSettings.cs:222-226`, `Runner.cs:234-235`).
+    pub fn get_jit_config(&self) -> Option<String> {
+        self.arg("jitconfig").filter(|value| !value.is_empty())
+    }
+
+    /// The terminal, once the arguments are read.
+    pub fn into_terminal(self) -> T {
+        self.terminal
+    }
+
     /// `--pat`, never prompted and never used up (`GetGitHubPersonalAccessToken`).
     pub fn get_pat(&self) -> Option<String> {
         self.arg("pat").filter(|pat| !pat.is_empty())

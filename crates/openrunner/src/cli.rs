@@ -49,9 +49,9 @@ const CONFIGURE_OPTIONS: [&str; 20] = [
 const REMOVE_OPTIONS: [&str; 4] = ["token", "pat", "local", "registration"];
 
 /// The options of `run` that `OpenRunner` takes (`CommandSettings.cs:64-70`).
-/// `startuptype` only tunes service detection and is not read; `once` and
-/// `jitconfig` are reported, since `OpenRunner` does not do what they ask.
-const RUN_OPTIONS: [&str; 1] = ["startuptype"];
+/// `startuptype` only tunes service detection and is not read; `once` is
+/// reported, since `OpenRunner` does not do what it asks.
+const RUN_OPTIONS: [&str; 2] = ["jitconfig", "startuptype"];
 
 /// The commands and their options, in the order `GetCommandName` tests them.
 const COMMANDS: [(&str, &[&str]); 3] = [

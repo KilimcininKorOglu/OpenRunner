@@ -77,7 +77,7 @@ fn encode(files: &[(&str, &[u8])]) -> String {
     BASE64.encode(format!("{{{}}}", members.join(",")))
 }
 
-fn valid_files() -> [(String, Vec<u8>); 3] {
+pub(crate) fn valid_files() -> [(String, Vec<u8>); 3] {
     [
         (RUNNER_FILE.to_owned(), jit_runner().into_bytes()),
         (CREDENTIALS_FILE.to_owned(), credentials().into_bytes()),
@@ -85,7 +85,7 @@ fn valid_files() -> [(String, Vec<u8>); 3] {
     ]
 }
 
-fn encode_owned(files: &[(String, Vec<u8>)]) -> String {
+pub(crate) fn encode_owned(files: &[(String, Vec<u8>)]) -> String {
     let borrowed: Vec<(&str, &[u8])> = files
         .iter()
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))

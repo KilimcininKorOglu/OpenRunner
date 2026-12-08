@@ -17,6 +17,7 @@ use crate::command::{CommandSettings, Terminal};
 use crate::config::{Config, ConfigError};
 use crate::configure::{Configure, ConfigureError};
 use crate::host::{self, HostError};
+use crate::jit;
 use crate::listener::Identity;
 use crate::registration::{RegistrationDir, RegistrationError};
 use crate::registrations::{Registrations, StoreError};
@@ -100,7 +101,14 @@ fn dispatch<T: Terminal + 'static>(
         return remove(line, env, config_path, terminal);
     }
     if line.has_command(cli::RUN) {
-        return run_registrations(&env, config_path, terminal);
+        let command = CommandSettings::new(line.args, line.flags, env.clone(), terminal);
+        let jit_config = command.get_jit_config();
+        return run_registrations(
+            jit_config.as_deref(),
+            &env,
+            config_path,
+            command.into_terminal(),
+        );
     }
     terminal.write(cli::USAGE)?;
     Ok(TERMINATED_ERROR)
@@ -190,45 +198,100 @@ fn configure<T: Terminal>(
 /// `run`: serves every registration until each one ends or a stop signal
 /// comes (`Runner.cs:276-331`).
 fn run_registrations<T: Terminal + 'static>(
+    jit_config: Option<&str>,
     env: &[(String, String)],
     config_path: &Path,
     mut terminal: T,
 ) -> Result<u8, AppError> {
     let config = load_config(config_path, env)?;
-    let served = load_registrations(&Registrations::new(&config.data_dir))?;
-    if served.is_empty() {
-        terminal.write_error("Runner is not configured.")?;
-        terminal.write(cli::USAGE)?;
+    let store = Registrations::new(&config.data_dir);
+    let Some(served) = checked(to_serve(jit_config, &store)?, &mut terminal)? else {
         return Ok(TERMINATED_ERROR);
+    };
+    let identity = identity(&config)?;
+    let client = http::client()?;
+    serve_until_stopped(served, &client, &identity, &Rc::new(RefCell::new(terminal)))
+}
+
+/// The registrations to serve; `None` once the reason there are none is
+/// written: a JIT config that cannot be read (`Runner.cs:262-266`) or no
+/// registration (`Runner.cs:279-284`).
+fn checked<T: Terminal>(
+    served: Result<Vec<Served>, RegistrationError>,
+    terminal: &mut T,
+) -> io::Result<Option<Vec<Served>>> {
+    match served {
+        Err(refused) => {
+            terminal.write_error(&refused.to_string())?;
+            Ok(None)
+        }
+        Ok(served) if served.is_empty() => {
+            terminal.write_error("Runner is not configured.")?;
+            terminal.write(cli::USAGE)?;
+            Ok(None)
+        }
+        Ok(served) => Ok(Some(served)),
     }
-    let host = host::detect(&config)?;
-    let identity = Identity {
+}
+
+/// What every listener reports about this runner.
+fn identity(config: &Config) -> Result<Identity, HostError> {
+    let host = host::detect(config)?;
+    Ok(Identity {
         owner_name: format!("{} (PID: {})", host.default_name, std::process::id()),
         version: host.version,
         os_description: host.os_description,
         os: OS.to_owned(),
         architecture: host.architecture,
-    };
-    let client = http::client()?;
-    let terminal = Rc::new(RefCell::new(terminal));
+    })
+}
+
+/// Serves until every registration ends, or until a stop signal comes and
+/// every registration has closed its session.
+fn serve_until_stopped<T: Terminal + 'static>(
+    served: Vec<Served>,
+    client: &reqwest::Client,
+    identity: &Identity,
+    terminal: &Rc<RefCell<T>>,
+) -> Result<u8, AppError> {
     runtime()?.block_on(async {
         let (stop, shutdown) = watch::channel(false);
         let serving = serve_all(
             served,
-            &client,
-            &identity,
-            Rc::clone(&terminal),
+            client,
+            identity,
+            Rc::clone(terminal),
             &shutdown,
             |w| w,
         );
         tokio::pin!(serving);
         tokio::select! {
             code = &mut serving => return Ok(code),
-            signal = stop_signal(&terminal) => signal?,
+            signal = stop_signal(terminal) => signal?,
         }
         stop.send_replace(true);
         Ok(serving.await)
     })
+}
+
+/// The registration of `--jitconfig` alone, else every registration of the
+/// store. The official runner writes a JIT config over its registration
+/// files and runs it (`Runner.cs:234-268`); `OpenRunner` serves it from
+/// memory and leaves the store alone. A JIT config that cannot be read is
+/// the inner error, which the runner reports and exits on.
+fn to_serve(
+    jit_config: Option<&str>,
+    store: &Registrations,
+) -> Result<Result<Vec<Served>, RegistrationError>, AppError> {
+    let Some(value) = jit_config else {
+        return Ok(Ok(load_registrations(store)?));
+    };
+    Ok(jit::decode(value).map(|registration| {
+        vec![Served {
+            name: registration.settings.agent_name.clone(),
+            registration,
+        }]
+    }))
 }
 
 /// Every registration of the store, in name order.

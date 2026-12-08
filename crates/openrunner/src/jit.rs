@@ -108,4 +108,4 @@ fn base64_bytes(path: &Path, value: &str) -> Result<Vec<u8>, RegistrationError> 
 
 #[cfg(test)]
 #[path = "jit_tests.rs"]
-mod tests;
+pub(crate) mod tests;
