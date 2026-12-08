@@ -52,9 +52,10 @@ pub enum ContextData {
     Boolean(bool),
     Number(f64),
     Array(Vec<Option<ContextData>>),
-    /// Keys compare without case (`DictionaryContextData.IndexLookup`).
+    /// Keys compare without case (`DictionaryContextData.IndexLookup`). The
+    /// pairs are kept as sent, a repeated key included.
     Dictionary(Vec<(String, Option<ContextData>)>),
-    /// Keys compare exactly.
+    /// Keys compare exactly. The pairs are kept as sent.
     CaseSensitiveDictionary(Vec<(String, Option<ContextData>)>),
 }
 
@@ -428,24 +429,23 @@ fn context_object(
     match kind_number(fields.take("t"), &child(path, "t"))? {
         0 => defaulted(&mut fields, path, "s", string).map(ContextData::String),
         1 => items_of(&mut fields, path, "a", context).map(ContextData::Array),
-        2 => dictionary(&mut fields, path, str::to_ascii_lowercase).map(ContextData::Dictionary),
+        2 => dictionary(&mut fields, path).map(ContextData::Dictionary),
         3 => defaulted(&mut fields, path, "b", boolean).map(ContextData::Boolean),
         4 => defaulted(&mut fields, path, "n", number).map(ContextData::Number),
-        5 => dictionary(&mut fields, path, str::to_owned).map(ContextData::CaseSensitiveDictionary),
+        5 => dictionary(&mut fields, path).map(ContextData::CaseSensitiveDictionary),
         _ => Err(refused(&child(path, "t"), "the context type is unknown")),
     }
 }
 
-/// The `d` pairs `{k, v}` of a dictionary. A repeated key is refused: the
-/// runner's lookup table throws on it (`DictionaryContextData.IndexLookup`).
+/// The `d` pairs `{k, v}` of a dictionary, in order. A repeated key is kept:
+/// Json.NET fills the pair list, and the runner builds its lookup table only
+/// at the first lookup, which then throws (`DictionaryContextData.cs:71-83`).
+/// A lookup in such a dictionary must fail the same way.
 fn dictionary(
     fields: &mut Fields,
     path: &str,
-    key: fn(&str) -> String,
 ) -> Result<Vec<(String, Option<ContextData>)>, JobMessageError> {
-    let pairs = items_of(fields, path, "d", dictionary_pair)?;
-    json_tree::unique(pairs, key)
-        .map_err(|name| refused(&child(path, "d"), format!("the key {name} appears twice")))
+    items_of(fields, path, "d", dictionary_pair)
 }
 
 fn dictionary_pair(

@@ -354,6 +354,15 @@ fn every_context_data_type_is_read() {
                 ("b".to_owned(), None),
             ])),
         ),
+        // Json.NET fills the pair list as sent; DictionaryContextData builds
+        // its case-blind lookup only at the first lookup (:71-83).
+        (
+            json!({ "t": 2, "d": [{ "k": "a", "v": 1 }, { "k": "A", "v": 2 }] }),
+            Some(ContextData::Dictionary(vec![
+                ("a".to_owned(), Some(ContextData::Number(1.0))),
+                ("A".to_owned(), Some(ContextData::Number(2.0))),
+            ])),
+        ),
         (
             json!({ "t": 3, "b": true }),
             Some(ContextData::Boolean(true)),
@@ -374,10 +383,8 @@ fn every_context_data_type_is_read() {
 
 #[test]
 fn a_context_value_that_cannot_be_read_is_refused() {
-    // DictionaryContextData.IndexLookup throws on a key written twice in
-    // two cases; an unknown `t` leaves the value unread.
+    // An unknown `t` leaves the value unread; a pair needs its key.
     let cases = [
-        json!({ "t": 2, "d": [{ "k": "a", "v": 1 }, { "k": "A", "v": 2 }] }),
         json!({ "t": 6 }),
         json!({ "t": "2" }),
         json!({ "t": 4, "n": "1" }),
