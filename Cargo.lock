@@ -974,6 +974,7 @@ dependencies = [
  "base64 0.23.1",
  "openrunner-testkit",
  "reqwest",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",
