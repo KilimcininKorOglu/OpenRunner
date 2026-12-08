@@ -19,6 +19,29 @@ use crate::retry::random_millis;
 /// at most four times.
 pub const MAX_ATTEMPTS: u32 = 4;
 
+/// Which answers a VSS retry handler sends again, and how often.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    /// The most times a request is sent.
+    pub max_attempts: u32,
+    /// 500 is retried as well.
+    pub server_error: bool,
+}
+
+/// The policy of a VSS connection, which every pipelines call uses.
+pub const CONNECTION: Policy = Policy {
+    max_attempts: MAX_ATTEMPTS,
+    server_error: false,
+};
+
+/// The policy of the OAuth token request: `new VssHttpRetryOptions()` has
+/// `MaxRetries` 5, so six attempts, and the token client adds 500
+/// (`VssOAuthTokenHttpClient.cs:104-135`, `VssHttpRetryOptions.cs:27`).
+pub const TOKEN: Policy = Policy {
+    max_attempts: 6,
+    server_error: true,
+};
+
 /// `VssHttpRetryOptions`: the shortest and longest wait.
 pub const MIN_BACKOFF: Duration = Duration::from_secs(10);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(600);
@@ -92,14 +115,15 @@ fn spread_above(edge: Duration) -> Duration {
     edge + Duration::from_millis(random_millis(0, SPREAD_MS))
 }
 
-fn is_retryable(response: &Response) -> bool {
-    let status = matches!(
-        response.status(),
+fn is_retryable(policy: Policy, response: &Response) -> bool {
+    let status = match response.status() {
         StatusCode::TOO_MANY_REQUESTS
-            | StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT
-    );
+        | StatusCode::BAD_GATEWAY
+        | StatusCode::SERVICE_UNAVAILABLE
+        | StatusCode::GATEWAY_TIMEOUT => true,
+        StatusCode::INTERNAL_SERVER_ERROR => policy.server_error,
+        _ => false,
+    };
     status && !response.headers().contains_key(HOST_OFFLINE)
 }
 
@@ -155,12 +179,16 @@ fn is_transient_io(io: &std::io::Error) -> bool {
 }
 
 /// The wait before the next attempt, or `None` when the outcome is final.
-fn next_wait(attempt: u32, outcome: &Result<Response, reqwest::Error>) -> Option<Duration> {
-    if attempt >= MAX_ATTEMPTS {
+fn next_wait(
+    policy: Policy,
+    attempt: u32,
+    outcome: &Result<Response, reqwest::Error>,
+) -> Option<Duration> {
+    if attempt >= policy.max_attempts {
         return None;
     }
     let header = match outcome {
-        Ok(response) if is_retryable(response) => response.headers().get(RETRY_AFTER),
+        Ok(response) if is_retryable(policy, response) => response.headers().get(RETRY_AFTER),
         Err(error) if is_transient(error) => None,
         Ok(_) | Err(_) => return None,
     };
@@ -179,7 +207,25 @@ fn next_wait(attempt: u32, outcome: &Result<Response, reqwest::Error>) -> Option
 /// # Errors
 ///
 /// Returns the transport error of the last attempt.
-pub async fn send<B, P>(url: &str, mut build: B, mut pause: P) -> Result<Response, HttpError>
+pub async fn send<B, P>(url: &str, build: B, pause: P) -> Result<Response, HttpError>
+where
+    B: FnMut() -> RequestBuilder,
+    P: FnMut(Duration) -> Duration,
+{
+    send_with(CONNECTION, url, build, pause).await
+}
+
+/// [`send`] with another retry policy.
+///
+/// # Errors
+///
+/// Returns the transport error of the last attempt.
+pub async fn send_with<B, P>(
+    policy: Policy,
+    url: &str,
+    mut build: B,
+    mut pause: P,
+) -> Result<Response, HttpError>
 where
     B: FnMut() -> RequestBuilder,
     P: FnMut(Duration) -> Duration,
@@ -187,7 +233,7 @@ where
     let mut attempt = 1;
     loop {
         let outcome = build().send().await;
-        match next_wait(attempt, &outcome) {
+        match next_wait(policy, attempt, &outcome) {
             Some(wait) => {
                 tokio::time::sleep(pause(wait)).await;
                 attempt += 1;

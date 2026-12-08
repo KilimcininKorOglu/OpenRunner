@@ -92,6 +92,10 @@ Runner, OAuth client credentials grant ve imzalı bir JWT ile kısa ömürlü bi
 - JWT: **ölçülen** header `{alg, typ}`, claim'ler `aud, exp, iss, jti, nbf, sub`. Token beş dakika geçerlidir ([src/Sdk/WebApi/WebApi/OAuth/VssOAuthJwtBearerAssertion.cs:137-147][jwt-life]).
 - Algoritma: kaynak kod `RequireFipsCryptography` true ise PS256, değilse RS256 ile imzalar ([src/Sdk/WebApi/WebApi/VssSigningCredentials.cs:93-188][signing]). **Ölçüldü**: `RequireFipsCryptography` true idi ve JWT PS256 kullandı.
 - Cevap: `{access_token, expires_in, token_type}`. Fixture: [official](../tests/fixtures/protocol/official/post-apis-oauth2-token-200.json).
+- İstek, `.credentials` dosyasında varsa `oauthEndpointUrl` adresine, yoksa `authorizationUrl` adresine gider. JWT audience her zaman `authorizationUrl` olur ([src/Runner.Listener/Configuration/OAuthCredential.cs:25-52][oauth-cred]).
+- Hata (**kaynak**): JSON gövdeli bir 400, 200 gibi okunur. `access_token` olmayan ve `{error, error_description}` taşıyan gövde bir OAuth hatasıdır. `invalid_client`, kaydın sunucudan silindiğini gösterir; "Current server time is" içeren bir `error_description`, yerel saatin yanlış olduğunu gösterir ([src/Sdk/WebApi/WebApi/OAuth/VssOAuthTokenHttpClient.cs:86-102][oauth-http], [src/Runner.Listener/BrokerMessageListener.cs:189-210][bml-session-error]). Fixture: [source](../tests/fixtures/protocol/source/post-apis-oauth2-token-400.json). Başka bir status token cevabı değildir.
+- Yeniden deneme (**kaynak**): 429, 500, 502, 503, 504 ve geçici ağ hatalarında, üstel VSS beklemesiyle altı deneme ([src/Sdk/WebApi/WebApi/OAuth/VssOAuthTokenHttpClient.cs:104-136][oauth-http]).
+- Yenileme (**kaynak**): runner token'ı saklar ve `expires_in` değerine bakmaz. Yeniden bağlandığında (her session denemesi, yeniden denenen her poll, bir `ForceTokenRefresh` mesajı) ve bir 401'den sonra yeni token alır: istek yeni token ile bir kez daha gönderilir, ikinci 401 isteği bitirir ([src/Sdk/Common/Common/Authentication/IssuedTokenProvider.cs:215-230][token-cache], [src/Sdk/Common/Common/RawHttpMessageHandler.cs:175-214][raw-401]).
 
 ## 3. Broker session'ı
 
@@ -229,6 +233,11 @@ Resmi runner şu istekleri de yaptı. Bu doküman onları kullanmaz.
 [oauth-const]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/OAuth/VssOAuthConstants.cs#L23-L54
 [jwt-life]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/OAuth/VssOAuthJwtBearerAssertion.cs#L137-L147
 [signing]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssSigningCredentials.cs#L93-L188
+[oauth-cred]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/OAuthCredential.cs#L25-L52
+[oauth-http]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/OAuth/VssOAuthTokenHttpClient.cs#L86-L136
+[bml-session-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L189-L210
+[token-cache]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/Common/Common/Authentication/IssuedTokenProvider.cs#L215-L230
+[raw-401]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/Common/Common/RawHttpMessageHandler.cs#L175-L214
 [broker-session]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L139-L168
 [broker-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L191-L213
 [broker-message]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L60-L137

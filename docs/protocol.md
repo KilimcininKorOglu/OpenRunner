@@ -92,6 +92,10 @@ The runner gets a short-lived access token with the OAuth client credentials gra
 - JWT: **measured** header `{alg, typ}` and claims `aud, exp, iss, jti, nbf, sub`. The token lives five minutes ([src/Sdk/WebApi/WebApi/OAuth/VssOAuthJwtBearerAssertion.cs:137-147][jwt-life]).
 - Algorithm: the source signs with PS256 when `RequireFipsCryptography` is true and with RS256 otherwise ([src/Sdk/WebApi/WebApi/VssSigningCredentials.cs:93-188][signing]). **Measured**: `RequireFipsCryptography` was true and the JWT used PS256.
 - Response: `{access_token, expires_in, token_type}`. Fixture: [official](../tests/fixtures/protocol/official/post-apis-oauth2-token-200.json).
+- The request goes to `oauthEndpointUrl` of `.credentials` when the file has it, and to `authorizationUrl` otherwise. The JWT audience is always `authorizationUrl` ([src/Runner.Listener/Configuration/OAuthCredential.cs:25-52][oauth-cred]).
+- Error (**source**): a 400 with a JSON body is read like a 200. A body with `{error, error_description}` and no `access_token` is an OAuth error. `invalid_client` means the registration was deleted from the server; an `error_description` with "Current server time is" means the local clock is off ([src/Sdk/WebApi/WebApi/OAuth/VssOAuthTokenHttpClient.cs:86-102][oauth-http], [src/Runner.Listener/BrokerMessageListener.cs:189-210][bml-session-error]). Fixture: [source](../tests/fixtures/protocol/source/post-apis-oauth2-token-400.json). Any other status is not a token answer.
+- Retries (**source**): six attempts for 429, 500, 502, 503, 504 and transient network errors, with the exponential VSS wait ([src/Sdk/WebApi/WebApi/OAuth/VssOAuthTokenHttpClient.cs:104-136][oauth-http]).
+- Refresh (**source**): the runner keeps the token and does not look at `expires_in`. It gets a new token when it reconnects (each session attempt, each retried poll, a `ForceTokenRefresh` message) and after a 401: the request is sent once more with a new token, and a second 401 ends it ([src/Sdk/Common/Common/Authentication/IssuedTokenProvider.cs:215-230][token-cache], [src/Sdk/Common/Common/RawHttpMessageHandler.cs:175-214][raw-401]).
 
 ## 3. Broker session
 
@@ -229,6 +233,11 @@ The official runner also made these requests. This document does not use them.
 [oauth-const]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/OAuth/VssOAuthConstants.cs#L23-L54
 [jwt-life]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/OAuth/VssOAuthJwtBearerAssertion.cs#L137-L147
 [signing]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssSigningCredentials.cs#L93-L188
+[oauth-cred]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/OAuthCredential.cs#L25-L52
+[oauth-http]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/OAuth/VssOAuthTokenHttpClient.cs#L86-L136
+[bml-session-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L189-L210
+[token-cache]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/Common/Common/Authentication/IssuedTokenProvider.cs#L215-L230
+[raw-401]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/Common/Common/RawHttpMessageHandler.cs#L175-L214
 [broker-session]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L139-L168
 [broker-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L191-L213
 [broker-message]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L60-L137

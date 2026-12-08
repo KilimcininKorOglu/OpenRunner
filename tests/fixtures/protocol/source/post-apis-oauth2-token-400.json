@@ -1,0 +1,33 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Sdk/WebApi/WebApi/OAuth/VssOAuthTokenHttpClient.cs:86-102",
+      "src/Sdk/WebApi/WebApi/OAuth/VssOAuthTokenResponse.cs:22-42",
+      "src/Sdk/WebApi/WebApi/OAuth/VssOAuthTokenProvider.cs:155-174",
+      "src/Runner.Listener/BrokerMessageListener.cs:193-198"
+    ]
+  },
+  "notes": "OAuth error answer of the token service. The token client reads a 400 with a JSON body as a token answer; error and error_description become VssOAuthTokenRequestException. invalid_client means the registration was deleted from the server. The description text is an example value.",
+  "request": {
+    "method": "POST",
+    "url": "https://tokenghub.actions.githubusercontent.com/_apis/oauth2/token/00000000-0000-4000-8000-000000000001",
+    "headers": {
+      "Accept": "application/json",
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "body": {
+      "grant_type": "client_credentials",
+      "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      "client_assertion": "<redacted>"
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"error": "invalid_client", "error_description": "example description"}
+  },
+  "websocket_messages": []
+}

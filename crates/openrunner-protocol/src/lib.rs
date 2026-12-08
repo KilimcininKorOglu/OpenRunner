@@ -9,6 +9,7 @@ mod guid;
 pub mod http;
 pub mod jwt;
 pub mod key;
+pub mod oauth;
 pub mod pipelines;
 pub mod retry;
 pub mod runner_admin;

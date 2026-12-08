@@ -73,7 +73,9 @@ pub async fn success_body(response: Response) -> Result<Vec<u8>, HttpError> {
     Ok(body)
 }
 
-async fn capped_body(mut response: Response, url: &str) -> Result<Vec<u8>, HttpError> {
+/// The body of `response` whatever its status, refused when it is larger
+/// than [`MAX_BODY_BYTES`].
+pub(crate) async fn capped_body(mut response: Response, url: &str) -> Result<Vec<u8>, HttpError> {
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
