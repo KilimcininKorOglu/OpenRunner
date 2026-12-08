@@ -72,6 +72,16 @@ pub fn read_text(path: &Path, access: Access) -> Result<String, FileError> {
     file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| io_error(path, e))?;
+    text_from_bytes(path, bytes)
+}
+
+/// The checks [`read_text`] makes on the bytes of a file, for file contents
+/// that do not come from disk; `path` names them in errors.
+///
+/// # Errors
+///
+/// Fails when `bytes` is larger than [`MAX_FILE_BYTES`] or is not UTF-8.
+pub(crate) fn text_from_bytes(path: &Path, bytes: Vec<u8>) -> Result<String, FileError> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(FileError::TooLarge {
             path: path.to_path_buf(),

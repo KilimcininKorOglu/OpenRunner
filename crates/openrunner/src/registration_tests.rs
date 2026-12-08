@@ -52,6 +52,22 @@ fn official_credentials() -> String {
 
 const RSA: &str = "{\"modulus\": \"AQID\", \"exponent\": \"AQAB\", \"d\": \"BAU=\", \"p\": \"Bgc=\", \"q\": \"CAk=\", \"dp\": \"Cgs=\", \"dq\": \"DA0=\", \"inverseQ\": \"Dg8=\"}";
 
+fn read(path: &Path) -> String {
+    files::read_text(path, Access::Private).unwrap()
+}
+
+fn parse_settings(path: &Path) -> Result<RunnerSettings, RegistrationError> {
+    settings_from_text(path, &read(path))
+}
+
+fn parse_credentials(path: &Path) -> Result<OAuthCredentials, RegistrationError> {
+    credentials_from_text(path, &read(path))
+}
+
+fn parse_rsa(path: &Path) -> Result<RsaParameters, RegistrationError> {
+    rsa_from_text(path, &read(path))
+}
+
 fn put(dir: &Path, name: &str, contents: &str) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, contents).unwrap();

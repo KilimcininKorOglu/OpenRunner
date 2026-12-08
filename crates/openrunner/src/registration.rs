@@ -69,14 +69,14 @@ pub enum RegistrationError {
     Invalid { path: PathBuf, reason: String },
 }
 
-fn invalid(path: &Path, reason: impl Into<String>) -> RegistrationError {
+pub(crate) fn invalid(path: &Path, reason: impl Into<String>) -> RegistrationError {
     RegistrationError::Invalid {
         path: path.to_path_buf(),
         reason: reason.into(),
     }
 }
 
-fn json_error(path: &Path, source: serde_json::Error) -> RegistrationError {
+pub(crate) fn json_error(path: &Path, source: serde_json::Error) -> RegistrationError {
     RegistrationError::Json {
         path: path.to_path_buf(),
         source,
@@ -157,6 +157,26 @@ pub struct Registration {
     pub rsa: RsaParameters,
 }
 
+impl Registration {
+    /// Parses the three files; `read` gives the text of the file it is
+    /// named and the path that names that text in errors.
+    pub(crate) fn read_with(
+        mut read: impl FnMut(&str) -> Result<(PathBuf, String), RegistrationError>,
+    ) -> Result<Self, RegistrationError> {
+        let (path, text) = read(RUNNER_FILE)?;
+        let settings = settings_from_text(&path, &text)?;
+        let (path, text) = read(CREDENTIALS_FILE)?;
+        let credentials = credentials_from_text(&path, &text)?;
+        let (path, text) = read(RSA_PARAMS_FILE)?;
+        let rsa = rsa_from_text(&path, &text)?;
+        Ok(Self {
+            settings,
+            credentials,
+            rsa,
+        })
+    }
+}
+
 /// The directory that holds one registration's files.
 #[derive(Clone, Debug)]
 pub struct RegistrationDir {
@@ -176,10 +196,10 @@ impl RegistrationDir {
     /// Fails when a file cannot be read, is not JSON of the expected shape,
     /// repeats a key, lacks a required field, or holds a URL that is not https.
     pub fn load(&self) -> Result<Registration, RegistrationError> {
-        Ok(Registration {
-            settings: parse_settings(&self.dir.join(RUNNER_FILE))?,
-            credentials: parse_credentials(&self.dir.join(CREDENTIALS_FILE))?,
-            rsa: parse_rsa(&self.dir.join(RSA_PARAMS_FILE))?,
+        Registration::read_with(|name| {
+            let path = self.dir.join(name);
+            let text = files::read_text(&path, Access::Private)?;
+            Ok((path, text))
         })
     }
 
@@ -207,7 +227,7 @@ impl RegistrationDir {
 
 /// The members of a JSON object in file order, repeated keys kept, so that a
 /// repeated key can be refused instead of silently taking one of the values.
-struct Members<V>(Vec<(String, V)>);
+pub(crate) struct Members<V>(pub(crate) Vec<(String, V)>);
 
 impl<'de, V: Deserialize<'de>> Deserialize<'de> for Members<V> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -254,13 +274,15 @@ fn fold<V>(
     Ok(folded)
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, RegistrationError> {
-    let text = files::read_text(path, Access::Private)?;
-    serde_json::from_str(&text).map_err(|source| json_error(path, source))
+fn from_json<T: for<'de> Deserialize<'de>>(
+    path: &Path,
+    text: &str,
+) -> Result<T, RegistrationError> {
+    serde_json::from_str(text).map_err(|source| json_error(path, source))
 }
 
-fn parse_settings(path: &Path) -> Result<RunnerSettings, RegistrationError> {
-    let members: Members<serde_json::Value> = read_json(path)?;
+fn settings_from_text(path: &Path, text: &str) -> Result<RunnerSettings, RegistrationError> {
+    let members: Members<serde_json::Value> = from_json(path, text)?;
     let object = fold(path, members, &RUNNER_KEYS)?
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
@@ -338,8 +360,8 @@ impl CredentialData {
     }
 }
 
-fn parse_credentials(path: &Path) -> Result<OAuthCredentials, RegistrationError> {
-    let members: Members<CredentialMember> = read_json(path)?;
+fn credentials_from_text(path: &Path, text: &str) -> Result<OAuthCredentials, RegistrationError> {
+    let members: Members<CredentialMember> = from_json(path, text)?;
     let mut members = fold(path, members, &CREDENTIAL_KEYS)?;
     let Some(CredentialMember::Text(scheme)) = members.remove("scheme") else {
         return Err(invalid(path, "scheme is missing"));
@@ -409,8 +431,8 @@ fn credentials_json(credentials: &OAuthCredentials) -> serde_json::Value {
 /// back through `SerializationInfo`, which matches names with case.
 const RSA_FIELDS: [&str; 8] = ["modulus", "exponent", "d", "p", "q", "dp", "dq", "inverseQ"];
 
-fn parse_rsa(path: &Path) -> Result<RsaParameters, RegistrationError> {
-    let raw = exact_members(path, read_json(path)?)?;
+fn rsa_from_text(path: &Path, text: &str) -> Result<RsaParameters, RegistrationError> {
+    let raw = exact_members(path, from_json(path, text)?)?;
     let mut parts: Vec<Vec<u8>> = Vec::with_capacity(RSA_FIELDS.len());
     for field in RSA_FIELDS {
         let value = raw
