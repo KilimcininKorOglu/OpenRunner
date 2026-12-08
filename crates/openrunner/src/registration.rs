@@ -8,14 +8,22 @@
 //! `src/Runner.Listener/Configuration/ConfigurationManager.cs:404-406` and read by
 //! `src/Runner.Listener/Configuration/OAuthCredential.cs:27-47`, and
 //! `RSAParametersSerializable` in `src/Runner.Listener/Configuration/IRSAKeyManager.cs`.
+//!
+//! `config.sh` writes `.runner` and `.credentials` through `IOUtil.SaveObject`,
+//! whose Json.NET settings use `CamelCasePropertyNamesContractResolver`, so the
+//! keys on disk are `camelCase` (`agentId`, `scheme`). A JIT config from GitHub
+//! carries the same files with `PascalCase` keys (`AgentId`). Json.NET matches
+//! property names without regard to case, so both load; this module does the same.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use serde::{Deserialize, Serialize};
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::files::{self, Access, FileError};
 
@@ -25,6 +33,25 @@ pub const RSA_PARAMS_FILE: &str = ".credentials_rsaparams";
 
 /// The credential scheme the official runner writes for a registered runner.
 const OAUTH_SCHEME: &str = "OAuth";
+
+/// The `.runner` keys `RunnerSettings` reads, as `config.sh` writes them.
+const RUNNER_KEYS: [&str; 12] = [
+    "agentId",
+    "agentName",
+    "poolId",
+    "poolName",
+    "disableUpdate",
+    "ephemeral",
+    "serverUrl",
+    "gitHubUrl",
+    "workFolder",
+    "useV2Flow",
+    "useRunnerAdminFlow",
+    "serverUrlV2",
+];
+
+/// The `.credentials` keys, as `config.sh` writes them.
+const CREDENTIAL_KEYS: [&str; 2] = ["scheme", "data"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum RegistrationError {
@@ -46,57 +73,54 @@ fn invalid(path: &Path, reason: impl Into<String>) -> RegistrationError {
     }
 }
 
+fn json_error(path: &Path, source: serde_json::Error) -> RegistrationError {
+    RegistrationError::Json {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
 /// `.runner`: the settings of one registration.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct RunnerSettings {
-    #[serde(rename = "AgentId", default)]
     pub agent_id: u64,
-    #[serde(rename = "AgentName", default)]
     pub agent_name: String,
-    #[serde(rename = "PoolId", default)]
     pub pool_id: i32,
-    #[serde(rename = "PoolName", default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pool_name: Option<String>,
     #[serde(flatten)]
     pub options: RunnerOptions,
-    #[serde(rename = "ServerUrl", default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub server_url: Option<String>,
-    #[serde(rename = "GitHubUrl", default)]
-    pub github_url: String,
-    #[serde(
-        rename = "WorkFolder",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    /// Empty for a runner configured from a JIT config (`ConfigurationStore.cs:86`).
+    #[serde(rename = "gitHubUrl", skip_serializing_if = "Option::is_none")]
+    pub github_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub work_folder: Option<String>,
     #[serde(flatten)]
     pub flow: ProtocolFlow,
-    #[serde(
-        rename = "ServerUrlV2",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub server_url_v2: Option<String>,
 }
 
 /// Options chosen at registration time; stored in `.runner` next to the other settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct RunnerOptions {
-    #[serde(rename = "DisableUpdate", default)]
     pub disable_update: bool,
     /// The runner takes one job and is then removed.
-    #[serde(rename = "Ephemeral", default)]
     pub ephemeral: bool,
 }
 
 /// Which protocol the server chose at registration; stored in `.runner`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ProtocolFlow {
-    /// Messages come from the broker at `ServerUrlV2`.
-    #[serde(rename = "UseV2Flow", default)]
+    /// Messages come from the broker at `serverUrlV2`.
+    #[serde(rename = "useV2Flow")]
     pub use_v2_flow: bool,
     /// The registration went through `actions/runners/register`.
-    #[serde(rename = "UseRunnerAdminFlow", default)]
     pub use_runner_admin_flow: bool,
 }
 
@@ -169,7 +193,7 @@ impl RegistrationDir {
     /// # Errors
     ///
     /// Fails when a file cannot be read, is not JSON of the expected shape,
-    /// lacks a required field, or holds a URL that is not https.
+    /// repeats a key, lacks a required field, or holds a URL that is not https.
     pub fn load(&self) -> Result<Registration, RegistrationError> {
         Ok(Registration {
             settings: parse_settings(&self.dir.join(RUNNER_FILE))?,
@@ -178,9 +202,9 @@ impl RegistrationDir {
         })
     }
 
-    /// Writes all three files, each atomically with mode 0600. `.runner` goes
-    /// last, so a save that stops half way leaves no new settings file next to
-    /// keys it did not write.
+    /// Writes all three files in the shape `config.sh` writes, each atomically
+    /// with mode 0600. `.runner` goes last, so a save that stops half way
+    /// leaves no new settings file next to keys it did not write.
     ///
     /// # Errors
     ///
@@ -195,34 +219,88 @@ impl RegistrationDir {
 
     fn write_json(&self, name: &str, value: &impl Serialize) -> Result<(), RegistrationError> {
         let path = self.dir.join(name);
-        let json = serde_json::to_vec_pretty(value).map_err(|source| RegistrationError::Json {
-            path: path.clone(),
-            source,
-        })?;
+        let json = serde_json::to_vec_pretty(value).map_err(|source| json_error(&path, source))?;
         Ok(files::write_private(&path, &json)?)
     }
 }
 
+/// The members of a JSON object in file order, repeated keys kept, so that a
+/// repeated key can be refused instead of silently taking one of the values.
+struct Members<V>(Vec<(String, V)>);
+
+impl<'de, V: Deserialize<'de>> Deserialize<'de> for Members<V> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(MembersVisitor(PhantomData))
+    }
+}
+
+struct MembersVisitor<V>(PhantomData<V>);
+
+impl<'de, V: Deserialize<'de>> Visitor<'de> for MembersVisitor<V> {
+    type Value = Members<V>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut members = Vec::new();
+        while let Some(member) = map.next_entry()? {
+            members.push(member);
+        }
+        Ok(Members(members))
+    }
+}
+
+/// Maps each key to the name in `names` it matches without regard to case, as
+/// Json.NET matches property names. Keys outside `names` are dropped, as
+/// Json.NET ignores them. A key that appears twice, in any case, is refused.
+fn fold<V>(
+    path: &Path,
+    members: Members<V>,
+    names: &[&'static str],
+) -> Result<BTreeMap<&'static str, V>, RegistrationError> {
+    let mut seen = BTreeSet::new();
+    let mut folded = BTreeMap::new();
+    for (key, value) in members.0 {
+        if !seen.insert(key.to_ascii_lowercase()) {
+            return Err(invalid(path, format!("{key} appears twice")));
+        }
+        if let Some(name) = names.iter().find(|name| name.eq_ignore_ascii_case(&key)) {
+            folded.insert(*name, value);
+        }
+    }
+    Ok(folded)
+}
+
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, RegistrationError> {
     let text = files::read_text(path, Access::Private)?;
-    serde_json::from_str(&text).map_err(|source| RegistrationError::Json {
-        path: path.to_path_buf(),
-        source,
-    })
+    serde_json::from_str(&text).map_err(|source| json_error(path, source))
 }
 
 fn parse_settings(path: &Path) -> Result<RunnerSettings, RegistrationError> {
-    let settings: RunnerSettings = read_json(path)?;
+    let members: Members<serde_json::Value> = read_json(path)?;
+    let object = fold(path, members, &RUNNER_KEYS)?
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect();
+    let settings: RunnerSettings = serde_json::from_value(serde_json::Value::Object(object))
+        .map_err(|source| json_error(path, source))?;
+    check_settings(path, &settings)?;
+    Ok(settings)
+}
+
+fn check_settings(path: &Path, settings: &RunnerSettings) -> Result<(), RegistrationError> {
     if settings.agent_id == 0 {
-        return Err(invalid(path, "AgentId is missing"));
+        return Err(invalid(path, "agentId is missing"));
     }
     if settings.agent_name.trim().is_empty() {
-        return Err(invalid(path, "AgentName is missing"));
+        return Err(invalid(path, "agentName is missing"));
     }
-    check_https(path, "GitHubUrl", Some(&settings.github_url))?;
-    check_https(path, "ServerUrl", settings.server_url.as_deref())?;
-    check_https(path, "ServerUrlV2", settings.server_url_v2.as_deref())?;
-    Ok(settings)
+    let github_url = settings.github_url.as_deref().filter(|url| !url.is_empty());
+    check_https(path, "gitHubUrl", github_url)?;
+    check_https(path, "serverUrl", settings.server_url.as_deref())?;
+    check_https(path, "serverUrlV2", settings.server_url_v2.as_deref())
 }
 
 /// Fails unless `value` is absent or an absolute https URL. The URL standard
@@ -237,26 +315,27 @@ fn check_https(path: &Path, field: &str, value: Option<&str>) -> Result<(), Regi
     }
 }
 
+/// A member of `.credentials`: `scheme` is text, `data` is an object.
 #[derive(Deserialize)]
-struct CredentialFile {
-    #[serde(rename = "Scheme", alias = "scheme")]
-    scheme: String,
-    #[serde(rename = "Data", alias = "data", default)]
-    data: BTreeMap<String, String>,
+#[serde(untagged)]
+enum CredentialMember {
+    Text(String),
+    Object(Members<String>),
 }
 
-/// The `Data` map with keys compared without case, as `CredentialData` does.
+/// The `data` map with keys compared without case, as `CredentialData` does
+/// (`StringComparer.OrdinalIgnoreCase`).
 struct CredentialData {
     path: PathBuf,
     entries: BTreeMap<String, String>,
 }
 
 impl CredentialData {
-    fn new(path: &Path, raw: BTreeMap<String, String>) -> Result<Self, RegistrationError> {
+    fn new(path: &Path, members: Members<String>) -> Result<Self, RegistrationError> {
         let mut entries = BTreeMap::new();
-        for (key, value) in raw {
+        for (key, value) in members.0 {
             if entries.insert(key.to_ascii_lowercase(), value).is_some() {
-                return Err(invalid(path, format!("Data has the key {key} twice")));
+                return Err(invalid(path, format!("data.{key} appears twice")));
             }
         }
         Ok(Self {
@@ -274,36 +353,45 @@ impl CredentialData {
 
     fn required(&self, key: &str) -> Result<String, RegistrationError> {
         self.optional(key)
-            .ok_or_else(|| invalid(&self.path, format!("Data.{key} is missing")))
+            .ok_or_else(|| invalid(&self.path, format!("data.{key} is missing")))
     }
 }
 
 fn parse_credentials(path: &Path) -> Result<OAuthCredentials, RegistrationError> {
-    let file: CredentialFile = read_json(path)?;
-    if !file.scheme.eq_ignore_ascii_case(OAUTH_SCHEME) {
-        return Err(invalid(
-            path,
-            format!("Scheme {} is not OAuth", file.scheme),
-        ));
+    let members: Members<CredentialMember> = read_json(path)?;
+    let mut members = fold(path, members, &CREDENTIAL_KEYS)?;
+    let Some(CredentialMember::Text(scheme)) = members.remove("scheme") else {
+        return Err(invalid(path, "scheme is missing"));
+    };
+    if !scheme.eq_ignore_ascii_case(OAUTH_SCHEME) {
+        return Err(invalid(path, format!("scheme {scheme} is not OAuth")));
     }
-    let data = CredentialData::new(path, file.data)?;
+    let Some(CredentialMember::Object(data)) = members.remove("data") else {
+        return Err(invalid(path, "data is missing"));
+    };
+    oauth_credentials(path, &CredentialData::new(path, data)?)
+}
+
+/// The OAuth fields `OAuthCredential.cs:39-47` reads: `clientId` and
+/// `authorizationUrl` must not be empty.
+fn oauth_credentials(
+    path: &Path,
+    data: &CredentialData,
+) -> Result<OAuthCredentials, RegistrationError> {
     let credentials = OAuthCredentials {
         client_id: data.required("clientId")?,
         authorization_url: data.required("authorizationUrl")?,
         oauth_endpoint_url: data.optional("oauthEndpointUrl"),
         require_fips_cryptography: parse_bool(data.optional("requireFipsCryptography").as_deref()),
     };
-    if !is_guid(&credentials.client_id) {
-        return Err(invalid(path, "Data.clientId is not a GUID"));
-    }
     check_https(
         path,
-        "Data.authorizationUrl",
+        "data.authorizationUrl",
         Some(&credentials.authorization_url),
     )?;
     check_https(
         path,
-        "Data.oauthEndpointUrl",
+        "data.oauthEndpointUrl",
         credentials.oauth_endpoint_url.as_deref(),
     )?;
     Ok(credentials)
@@ -313,17 +401,6 @@ fn parse_credentials(path: &Path) -> Result<OAuthCredentials, RegistrationError>
 /// are true, in any case; every other value is false.
 fn parse_bool(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "$true"))
-}
-
-/// A GUID in the "D" format the official runner writes: 8-4-4-4-12 hex digits.
-fn is_guid(value: &str) -> bool {
-    let groups: Vec<&str> = value.split('-').collect();
-    let lengths = [8, 4, 4, 4, 12];
-    groups.len() == lengths.len()
-        && groups
-            .iter()
-            .zip(lengths)
-            .all(|(g, n)| g.len() == n && g.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn credentials_json(credentials: &OAuthCredentials) -> serde_json::Value {
@@ -343,15 +420,16 @@ fn credentials_json(credentials: &OAuthCredentials) -> serde_json::Value {
         "False"
     };
     data.insert("requireFipsCryptography".into(), fips.into());
-    serde_json::json!({ "Scheme": OAUTH_SCHEME, "Data": data })
+    serde_json::json!({ "scheme": OAUTH_SCHEME, "data": data })
 }
 
 /// The key names `RSAParametersSerializable.GetObjectData` writes; the values
-/// are base64, as Json.NET writes a byte array.
+/// are base64, as Json.NET writes a byte array. The official runner reads them
+/// back through `SerializationInfo`, which matches names with case.
 const RSA_FIELDS: [&str; 8] = ["modulus", "exponent", "d", "p", "q", "dp", "dq", "inverseQ"];
 
 fn parse_rsa(path: &Path) -> Result<RsaParameters, RegistrationError> {
-    let raw: BTreeMap<String, String> = read_json(path)?;
+    let raw = exact_members(path, read_json(path)?)?;
     let mut parts: Vec<Vec<u8>> = Vec::with_capacity(RSA_FIELDS.len());
     for field in RSA_FIELDS {
         let value = raw
@@ -377,6 +455,21 @@ fn parse_rsa(path: &Path) -> Result<RsaParameters, RegistrationError> {
         dq,
         inverse_q,
     })
+}
+
+/// The members keyed by their exact names; a key that appears twice is refused.
+fn exact_members(
+    path: &Path,
+    members: Members<String>,
+) -> Result<BTreeMap<String, String>, RegistrationError> {
+    let mut map = BTreeMap::new();
+    for (key, value) in members.0 {
+        if map.contains_key(&key) {
+            return Err(invalid(path, format!("{key} appears twice")));
+        }
+        map.insert(key, value);
+    }
+    Ok(map)
 }
 
 fn rsa_json(rsa: &RsaParameters) -> BTreeMap<&'static str, String> {

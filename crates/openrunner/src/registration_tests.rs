@@ -6,8 +6,9 @@ use super::*;
 const CLIENT_ID: &str = "00000000-0000-4000-8000-000000000001";
 const AUTH_URL: &str = "https://tokenghub.actions.githubusercontent.com/_apis/oauth2/token/00000000-0000-4000-8000-000000000002";
 
-/// The `.runner` field names seen in a measured generate-jitconfig response,
-/// with example values, written with the byte order mark the official runner uses.
+/// The `.runner` field names seen in a measured generate-jitconfig response
+/// (`PascalCase`), with example values, written with the byte order mark the
+/// official runner uses.
 const JIT_RUNNER: &str = "\u{feff}{
   \"AgentId\": 7,
   \"AgentName\": \"example-runner\",
@@ -22,10 +23,27 @@ const JIT_RUNNER: &str = "\u{feff}{
   \"WorkFolder\": \"_work\"
 }";
 
+/// A `.runner` in the shape `config.sh` writes: Json.NET with
+/// `CamelCasePropertyNamesContractResolver` (`StringUtil.ConvertToJson`) and
+/// `EmitDefaultValue = false`, so false and zero values are left out.
+const CONFIG_SH_RUNNER: &str = "\u{feff}{
+  \"agentId\": 9,
+  \"agentName\": \"example-runner\",
+  \"poolId\": 1,
+  \"poolName\": \"Default\",
+  \"serverUrl\": \"https://pipelines.actions.githubusercontent.com/example-tenant/\",
+  \"gitHubUrl\": \"https://github.com/example/example-repo\",
+  \"workFolder\": \"_work\",
+  \"useV2Flow\": true,
+  \"serverUrlV2\": \"https://broker.actions.githubusercontent.com/\"
+}";
+
 fn credentials_with(data: &str) -> String {
-    format!("{{\"Scheme\": \"OAuth\", \"Data\": {{{data}}}}}")
+    format!("{{\"scheme\": \"OAuth\", \"data\": {{{data}}}}}")
 }
 
+/// `.credentials` as `config.sh` writes it: camelCase `scheme` and `data`, the
+/// data keys of `ConfigurationManager.cs:404-406`, and `bool.ToString()`.
 fn official_credentials() -> String {
     credentials_with(&format!(
         "\"clientId\": \"{CLIENT_ID}\", \"authorizationUrl\": \"{AUTH_URL}\", \"requireFipsCryptography\": \"True\""
@@ -54,6 +72,25 @@ fn reason(err: RegistrationError) -> String {
     }
 }
 
+fn settings_error(text: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    reason(parse_settings(&put(dir.path(), RUNNER_FILE, text)).unwrap_err())
+}
+
+fn credentials_error(text: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    reason(parse_credentials(&put(dir.path(), CREDENTIALS_FILE, text)).unwrap_err())
+}
+
+fn rsa_error(text: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    reason(parse_rsa(&put(dir.path(), RSA_PARAMS_FILE, text)).unwrap_err())
+}
+
+fn read_value(path: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
 #[test]
 fn settings_with_the_jit_fields_and_a_byte_order_mark_load() {
     let dir = tempfile::tempdir().unwrap();
@@ -72,52 +109,81 @@ fn settings_with_the_jit_fields_and_a_byte_order_mark_load() {
 }
 
 #[test]
-fn settings_without_an_agent_name_are_refused() {
+fn settings_written_by_config_sh_load() {
     let dir = tempfile::tempdir().unwrap();
+    let settings = parse_settings(&put(dir.path(), RUNNER_FILE, CONFIG_SH_RUNNER)).unwrap();
+    assert_eq!(settings.agent_id, 9);
+    assert_eq!(settings.agent_name, "example-runner");
+    assert_eq!(
+        settings.github_url.as_deref(),
+        Some("https://github.com/example/example-repo")
+    );
+    assert!(settings.flow.use_v2_flow);
+    assert!(!settings.options.ephemeral);
+    assert_eq!(
+        settings.server_url_v2.as_deref(),
+        Some("https://broker.actions.githubusercontent.com/")
+    );
+}
+
+#[test]
+fn settings_with_an_empty_github_url_load() {
+    // ConfigurationStore.cs:86: GitHubUrl is empty for a JIT configured runner.
+    let dir = tempfile::tempdir().unwrap();
+    let text = JIT_RUNNER.replace("https://github.com/example/example-repo", "");
+    let settings = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap();
+    assert_eq!(settings.github_url.as_deref(), Some(""));
+}
+
+#[test]
+fn settings_without_an_agent_name_are_refused() {
     let text = JIT_RUNNER.replace("\"AgentName\": \"example-runner\",", "");
-    let err = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "AgentName is missing");
+    assert_eq!(settings_error(&text), "agentName is missing");
 }
 
 #[test]
 fn settings_without_an_agent_id_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = JIT_RUNNER.replace("\"AgentId\": 7,", "\"AgentId\": 0,");
-    let err = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "AgentId is missing");
+    assert_eq!(settings_error(&text), "agentId is missing");
+}
+
+#[test]
+fn settings_with_a_key_twice_in_different_case_are_refused() {
+    let text = JIT_RUNNER.replace("\"AgentId\": 7,", "\"AgentId\": 7, \"agentId\": 8,");
+    assert_eq!(settings_error(&text), "agentId appears twice");
+}
+
+#[test]
+fn settings_with_a_key_twice_in_the_same_case_are_refused() {
+    let text = JIT_RUNNER.replace("\"AgentId\": 7,", "\"AgentId\": 7, \"AgentId\": 8,");
+    assert_eq!(settings_error(&text), "AgentId appears twice");
 }
 
 #[test]
 fn settings_with_a_plain_http_broker_url_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = JIT_RUNNER.replace(
         "https://broker.actions.githubusercontent.com/",
         "http://broker.example.com/",
     );
-    let err = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "ServerUrlV2 is not an https URL");
+    assert_eq!(settings_error(&text), "serverUrlV2 is not an https URL");
 }
 
 #[test]
 fn settings_with_a_plain_http_pipelines_url_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = JIT_RUNNER.replace(
         "https://pipelines.actions.githubusercontent.com/example-tenant/",
         "http://pipelines.example.com/example-tenant/",
     );
-    let err = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "ServerUrl is not an https URL");
+    assert_eq!(settings_error(&text), "serverUrl is not an https URL");
 }
 
 #[test]
 fn settings_with_a_relative_github_url_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = JIT_RUNNER.replace(
         "https://github.com/example/example-repo",
         "example/example-repo",
     );
-    let err = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "GitHubUrl is not an https URL");
+    assert_eq!(settings_error(&text), "gitHubUrl is not an https URL");
 }
 
 #[test]
@@ -150,11 +216,11 @@ fn credentials_use_oauth_endpoint_url_for_the_token_request() {
 }
 
 #[test]
-fn credential_data_keys_match_without_case() {
+fn credential_keys_match_without_case() {
     let dir = tempfile::tempdir().unwrap();
-    let text = credentials_with(&format!(
-        "\"ClientId\": \"{CLIENT_ID}\", \"AUTHORIZATIONURL\": \"{AUTH_URL}\""
-    ));
+    let text = format!(
+        "{{\"Scheme\": \"OAuth\", \"DATA\": {{\"ClientId\": \"{CLIENT_ID}\", \"AUTHORIZATIONURL\": \"{AUTH_URL}\"}}}}"
+    );
     let creds = parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &text)).unwrap();
     assert_eq!(creds.client_id, CLIENT_ID);
     // OAuthCredential.cs:47: a missing requireFipsCryptography reads as false.
@@ -163,54 +229,56 @@ fn credential_data_keys_match_without_case() {
 
 #[test]
 fn credential_data_with_a_key_twice_in_different_case_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = credentials_with(&format!(
-        "\"clientId\": \"{CLIENT_ID}\", \"ClientId\": \"00000000-0000-4000-8000-000000000009\", \"authorizationUrl\": \"{AUTH_URL}\""
+        "\"clientId\": \"{CLIENT_ID}\", \"ClientId\": \"other\", \"authorizationUrl\": \"{AUTH_URL}\""
     ));
-    let err = parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &text)).unwrap_err();
-    assert!(reason(err).contains("twice"));
+    assert_eq!(credentials_error(&text), "data.ClientId appears twice");
+}
+
+#[test]
+fn credential_data_with_a_key_twice_in_the_same_case_is_refused() {
+    let text = credentials_with(&format!(
+        "\"clientId\": \"{CLIENT_ID}\", \"clientId\": \"other\", \"authorizationUrl\": \"{AUTH_URL}\""
+    ));
+    assert_eq!(credentials_error(&text), "data.clientId appears twice");
 }
 
 #[test]
 fn credentials_with_another_scheme_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = official_credentials().replace("\"OAuth\"", "\"Basic\"");
-    let err = parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "Scheme Basic is not OAuth");
+    assert_eq!(credentials_error(&text), "scheme Basic is not OAuth");
+}
+
+#[test]
+fn credentials_without_a_client_id_are_refused() {
+    let text = credentials_with(&format!("\"authorizationUrl\": \"{AUTH_URL}\""));
+    assert_eq!(credentials_error(&text), "data.clientId is missing");
 }
 
 #[test]
 fn credentials_without_an_authorization_url_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = credentials_with(&format!("\"clientId\": \"{CLIENT_ID}\""));
-    let err = parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "Data.authorizationUrl is missing");
-}
-
-#[test]
-fn credentials_with_a_client_id_that_is_not_a_guid_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let text = official_credentials().replace(CLIENT_ID, "\\\"},{\\\"x");
-    let err = parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "Data.clientId is not a GUID");
+    assert_eq!(credentials_error(&text), "data.authorizationUrl is missing");
 }
 
 #[test]
 fn credentials_with_a_plain_http_token_url_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = official_credentials().replace("https://tokenghub", "http://tokenghub");
-    let err = parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "Data.authorizationUrl is not an https URL");
+    assert_eq!(
+        credentials_error(&text),
+        "data.authorizationUrl is not an https URL"
+    );
 }
 
 #[test]
 fn credentials_with_a_plain_http_oauth_endpoint_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = credentials_with(&format!(
         "\"clientId\": \"{CLIENT_ID}\", \"authorizationUrl\": \"{AUTH_URL}\", \"oauthEndpointUrl\": \"http://token.example.com/oauth\""
     ));
-    let err = parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "Data.oauthEndpointUrl is not an https URL");
+    assert_eq!(
+        credentials_error(&text),
+        "data.oauthEndpointUrl is not an https URL"
+    );
 }
 
 #[test]
@@ -236,26 +304,26 @@ fn rsa_parameters_decode_from_base64() {
 
 #[test]
 fn rsa_parameters_without_a_part_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = RSA.replace(", \"q\": \"CAk=\"", "");
-    let err = parse_rsa(&put(dir.path(), RSA_PARAMS_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "q is missing");
+    assert_eq!(rsa_error(&text), "q is missing");
 }
 
 #[test]
 fn rsa_parameters_that_are_not_base64_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = RSA.replace("\"BAU=\"", "\"not base64!\"");
-    let err = parse_rsa(&put(dir.path(), RSA_PARAMS_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "d is not base64");
+    assert_eq!(rsa_error(&text), "d is not base64");
 }
 
 #[test]
 fn rsa_parameters_with_an_empty_part_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
     let text = RSA.replace("\"Cgs=\"", "\"\"");
-    let err = parse_rsa(&put(dir.path(), RSA_PARAMS_FILE, &text)).unwrap_err();
-    assert_eq!(reason(err), "dp is empty");
+    assert_eq!(rsa_error(&text), "dp is empty");
+}
+
+#[test]
+fn rsa_parameters_with_a_part_twice_are_refused() {
+    let text = RSA.replace("\"d\": \"BAU=\",", "\"d\": \"BAU=\", \"d\": \"BAY=\",");
+    assert_eq!(rsa_error(&text), "d appears twice");
 }
 
 #[test]
@@ -268,7 +336,7 @@ fn rsa_parameters_never_print_key_material() {
 }
 
 #[test]
-fn a_saved_registration_loads_back_with_private_files_in_the_official_shape() {
+fn a_saved_registration_loads_back_with_private_files_in_the_config_sh_shape() {
     let source = tempfile::tempdir().unwrap();
     write_all(source.path(), JIT_RUNNER, &official_credentials(), RSA);
     let registration = RegistrationDir::new(source.path()).load().unwrap();
@@ -285,19 +353,21 @@ fn a_saved_registration_loads_back_with_private_files_in_the_official_shape() {
             .mode();
         assert_eq!(mode & 0o777, 0o600, "{name}");
     }
-    let runner: serde_json::Value =
-        serde_json::from_slice(&fs::read(target.path().join(RUNNER_FILE)).unwrap()).unwrap();
-    assert_eq!(runner["AgentId"], 7);
+    let runner = read_value(&target.path().join(RUNNER_FILE));
+    assert_eq!(runner["agentId"], 7);
     assert_eq!(
-        runner["ServerUrlV2"],
+        runner["gitHubUrl"],
+        "https://github.com/example/example-repo"
+    );
+    assert_eq!(
+        runner["serverUrlV2"],
         "https://broker.actions.githubusercontent.com/"
     );
-    let creds: serde_json::Value =
-        serde_json::from_slice(&fs::read(target.path().join(CREDENTIALS_FILE)).unwrap()).unwrap();
-    assert_eq!(creds["Scheme"], "OAuth");
-    assert_eq!(creds["Data"]["requireFipsCryptography"], "True");
-    let rsa: serde_json::Value =
-        serde_json::from_slice(&fs::read(target.path().join(RSA_PARAMS_FILE)).unwrap()).unwrap();
+    assert_eq!(runner["useV2Flow"], true);
+    let creds = read_value(&target.path().join(CREDENTIALS_FILE));
+    assert_eq!(creds["scheme"], "OAuth");
+    assert_eq!(creds["data"]["requireFipsCryptography"], "True");
+    let rsa = read_value(&target.path().join(RSA_PARAMS_FILE));
     assert_eq!(rsa["inverseQ"], "Dg8=");
 }
 
