@@ -204,14 +204,22 @@ fn answers_are_trimmed() {
 }
 
 #[test]
-fn the_end_of_input_stops_a_prompt_without_a_fallback() {
+fn the_end_of_input_stops_every_prompt() {
     let mut command = settings(&[], &[], &[], &[]);
     assert!(matches!(
         command.get_url(),
         Err(PromptError::EndOfInput("url"))
     ));
-    // With a default, the end of input reads as an empty answer.
-    assert_eq!(command.get_work().unwrap(), "_work");
+    // A default does not answer for a closed input: a loop that asks again
+    // would take it forever.
+    assert!(matches!(
+        command.get_work(),
+        Err(PromptError::EndOfInput("work"))
+    ));
+    assert!(matches!(
+        command.get_replace(),
+        Err(PromptError::EndOfInput("replace"))
+    ));
 }
 
 #[test]

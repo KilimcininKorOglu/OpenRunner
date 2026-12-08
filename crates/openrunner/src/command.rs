@@ -370,13 +370,14 @@ impl<T: Terminal> CommandSettings<T> {
         } else {
             self.terminal.read_line()?
         };
-        let value = line.as_deref().map_or("", str::trim);
+        // The source asks again at the end of input, forever; a default
+        // would not end it either, as a declined replace asks again.
+        let Some(line) = line else {
+            return Err(PromptError::EndOfInput(prompt.name));
+        };
+        let value = line.trim();
         if value.is_empty() {
-            return match (prompt.fallback(), &line) {
-                (Some(fallback), _) => Ok(Some(fallback)),
-                (None, None) => Err(PromptError::EndOfInput(prompt.name)),
-                (None, Some(_)) => Ok(None),
-            };
+            return Ok(prompt.fallback());
         }
         if (prompt.validator)(value) {
             return Ok(Some(value.to_owned()));
