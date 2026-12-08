@@ -1,0 +1,495 @@
+//! The broker listener of one registration (`BrokerMessageListener.cs`):
+//! it opens a session, waits for messages and closes the session.
+//!
+//! A new access token is requested for each session attempt and before each
+//! retried poll, as the official runner does when it reconnects. A call the
+//! broker refuses with 401 gets a new token and is sent once more, as
+//! `RawHttpMessageHandler` does; a second 401 is final.
+
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use openrunner_protocol::broker::{Agent, Broker, BrokerError, ErrorKind, Message, Report, Status};
+use openrunner_protocol::github::Secret;
+use openrunner_protocol::jwt::{self, AssertionError};
+use openrunner_protocol::key::{KeyError, RunnerKey, SigningAlgorithm};
+use openrunner_protocol::oauth::{self, TokenError};
+use reqwest::Client;
+
+use crate::registration::{OAuthCredentials, Registration};
+use crate::retries::{
+    PollRetries, PollStep, SESSION_RETRY_WAIT, SessionFailure, SessionRetries, SessionStep,
+};
+
+/// The lines a listener writes for the user (`Terminal`).
+pub trait Output {
+    /// Writes `text` as one line to standard output.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the output cannot be written.
+    fn line(&mut self, text: &str) -> io::Result<()>;
+
+    /// Writes `text` as one line to standard error.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the output cannot be written.
+    fn error(&mut self, text: &str) -> io::Result<()>;
+}
+
+/// What the listener reports about this runner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    /// `{MachineName} (PID: {pid})`, the session owner.
+    pub owner_name: String,
+    /// Reported as the agent version and as `runnerVersion`.
+    pub version: String,
+    pub os_description: String,
+    /// `VarUtil.OS`.
+    pub os: String,
+    /// `VarUtil.OSArchitecture`.
+    pub architecture: String,
+}
+
+/// A failed call of the listener.
+#[derive(Debug, thiserror::Error)]
+pub enum CallError {
+    #[error(transparent)]
+    Token(#[from] TokenError),
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+    #[error("cannot sign the token request: {0}")]
+    Sign(#[from] AssertionError),
+    #[error("the signing task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
+}
+
+/// Why a listener cannot be built.
+#[derive(Debug, thiserror::Error)]
+pub enum SetupError {
+    /// `CreateSessionAsync` throws `InvalidOperationException`.
+    #[error("ServerUrlV2 is not set")]
+    NoBroker,
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+    #[error(transparent)]
+    Key(#[from] KeyError),
+}
+
+/// Why a listener stopped.
+#[derive(Debug, thiserror::Error)]
+pub enum Ended {
+    #[error("a session for this runner already exists")]
+    SessionConflict,
+    #[error("the runner registration has been deleted from the server")]
+    RegistrationDeleted,
+    #[error("failed to create a session: {0}")]
+    SessionFailed(CallError),
+    #[error("the runner no longer exists on the server")]
+    RunnerNotFound,
+    #[error("the hosted runner has been deprovisioned")]
+    Deprovisioned,
+    #[error("failed to get the next message: {0}")]
+    PollFailed(CallError),
+    #[error("cannot write the runner output: {0}")]
+    Output(#[from] io::Error),
+}
+
+impl Ended {
+    /// The official runner deletes the session on every stop but a removed
+    /// runner (`Runner.cs:823-829`, `:852-866`).
+    #[must_use]
+    pub fn deletes_session(&self) -> bool {
+        !matches!(self, Self::RunnerNotFound)
+    }
+
+    /// A deprovisioned runner shuts down with success (`Runner.cs:894-899`).
+    #[must_use]
+    pub fn is_failure(&self) -> bool {
+        !matches!(self, Self::Deprovisioned)
+    }
+}
+
+/// The access token of one registration, requested when first needed.
+struct Tokens<'a> {
+    client: &'a Client,
+    key: Arc<RunnerKey>,
+    credentials: OAuthCredentials,
+    cached: Option<Secret>,
+}
+
+impl Tokens<'_> {
+    async fn get<P>(&mut self, pause: P) -> Result<Secret, CallError>
+    where
+        P: FnMut(Duration) -> Duration,
+    {
+        if let Some(token) = &self.cached {
+            return Ok(token.clone());
+        }
+        let token = self.request(pause).await?;
+        self.cached = Some(token.clone());
+        Ok(token)
+    }
+
+    /// A new token; the assertion is signed on the blocking pool.
+    async fn request<P>(&self, pause: P) -> Result<Secret, CallError>
+    where
+        P: FnMut(Duration) -> Duration,
+    {
+        let key = Arc::clone(&self.key);
+        let algorithm =
+            SigningAlgorithm::for_credentials(self.credentials.require_fips_cryptography);
+        let client_id = self.credentials.client_id.clone();
+        let audience = self.credentials.authorization_url.clone();
+        let assertion = tokio::task::spawn_blocking(move || {
+            jwt::client_assertion(&key, algorithm, &client_id, &audience, SystemTime::now())
+        })
+        .await??;
+        let token_url = self.credentials.token_url();
+        Ok(oauth::access_token(self.client, token_url, &Secret::new(assertion), pause).await?)
+    }
+
+    fn reset(&mut self) {
+        self.cached = None;
+    }
+}
+
+/// Sends `call` with the current token; on 401 once more with a new one.
+async fn authorized<T, P>(
+    tokens: &mut Tokens<'_>,
+    pause: P,
+    call: impl AsyncFn(&Secret) -> Result<T, BrokerError>,
+) -> Result<T, CallError>
+where
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let token = tokens.get(pause).await?;
+    match call(&token).await {
+        Err(BrokerError::Unauthorized { .. }) => {
+            tokens.reset();
+            let token = tokens.get(pause).await?;
+            Ok(call(&token).await?)
+        }
+        outcome => Ok(outcome?),
+    }
+}
+
+/// The listener of one registration. `pause` turns each wait into the time
+/// actually slept, so tests need not wait.
+pub struct Listener<'a, O, P> {
+    client: &'a Client,
+    broker: Broker,
+    tokens: Tokens<'a>,
+    agent: Agent,
+    identity: Identity,
+    disable_update: bool,
+    skip_session_recover: bool,
+    session: Option<String>,
+    session_retries: SessionRetries,
+    poll_retries: PollRetries,
+    output: O,
+    pause: P,
+}
+
+impl<'a, O, P> Listener<'a, O, P>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    /// # Errors
+    ///
+    /// Fails when the registration has no https `ServerUrlV2` or its key
+    /// cannot be read.
+    pub fn new(
+        client: &'a Client,
+        registration: &Registration,
+        identity: Identity,
+        output: O,
+        pause: P,
+    ) -> Result<Self, SetupError> {
+        let settings = &registration.settings;
+        let server_url_v2 = settings
+            .server_url_v2
+            .as_deref()
+            .filter(|url| !url.is_empty())
+            .ok_or(SetupError::NoBroker)?;
+        let key = RunnerKey::from_parameters(registration.rsa.clone())?;
+        Ok(Self {
+            client,
+            broker: Broker::new(server_url_v2)?,
+            tokens: Tokens {
+                client,
+                key: Arc::new(key),
+                credentials: registration.credentials.clone(),
+                cached: None,
+            },
+            agent: Agent {
+                id: settings.agent_id,
+                name: settings.agent_name.clone(),
+                version: identity.version.clone(),
+                os_description: identity.os_description.clone(),
+            },
+            identity,
+            disable_update: settings.options.disable_update,
+            skip_session_recover: settings.skip_session_recover,
+            session: None,
+            session_retries: SessionRetries::default(),
+            poll_retries: PollRetries::default(),
+            output,
+            pause,
+        })
+    }
+
+    /// Opens a session, retrying like `CreateSessionAsync`.
+    ///
+    /// # Errors
+    ///
+    /// Stops when a failure is not worth another try.
+    pub async fn open(&mut self) -> Result<(), Ended> {
+        let mut failing = false;
+        loop {
+            // Each attempt connects anew and so gets a new token.
+            self.tokens.reset();
+            self.output.line("\u{221a} Connected to GitHub")?;
+            match self.create_session().await {
+                Ok(session) => return self.opened(session, failing),
+                Err(error) => self.session_failed(error, &mut failing).await?,
+            }
+        }
+    }
+
+    fn opened(&mut self, session: String, failing: bool) -> Result<(), Ended> {
+        self.session = Some(session);
+        self.session_retries.opened();
+        if failing {
+            self.output.line("Runner reconnected.")?;
+        }
+        Ok(())
+    }
+
+    async fn create_session(&mut self) -> Result<String, CallError> {
+        let (broker, client, agent) = (&self.broker, self.client, &self.agent);
+        let owner_name = &self.identity.owner_name;
+        authorized(&mut self.tokens, self.pause, async |token| {
+            broker
+                .create_session(client, token, owner_name, agent)
+                .await
+        })
+        .await
+    }
+
+    /// Reports `error`, then waits for the next attempt or stops.
+    async fn session_failed(&mut self, error: CallError, failing: &mut bool) -> Result<(), Ended> {
+        if self.registration_deleted(&error).await {
+            self.output.error("Failed to create a session. The runner registration has been deleted from the server, please re-configure. Runner registrations are automatically deleted for runners that have not connected to the service recently.")?;
+            return Err(Ended::RegistrationDeleted);
+        }
+        let failure = session_failure(&error);
+        self.explain(failure)?;
+        if self.session_retries.failed(failure) == SessionStep::GiveUp {
+            return Err(self.give_up_session(failure, error)?);
+        }
+        if !*failing {
+            self.output.error(&format!(
+                "Runner connect error: {error}. Retrying until reconnected."
+            ))?;
+            *failing = true;
+        }
+        tokio::time::sleep((self.pause)(SESSION_RETRY_WAIT)).await;
+        Ok(())
+    }
+
+    /// `invalid_client` from the token server, at once or when the
+    /// credentials are tried again after another token error
+    /// (`BrokerMessageListener.cs:189-210`).
+    async fn registration_deleted(&self, error: &CallError) -> bool {
+        let CallError::Token(token_error) = error else {
+            return false;
+        };
+        if token_error.is_invalid_client() {
+            return true;
+        }
+        if !matches!(token_error, TokenError::Refused { .. }) {
+            return false;
+        }
+        matches!(
+            self.tokens.request(self.pause).await,
+            Err(CallError::Token(error)) if error.is_invalid_client()
+        )
+    }
+
+    /// The lines `IsSessionCreationExceptionRetriable` writes.
+    fn explain(&mut self, failure: SessionFailure) -> io::Result<()> {
+        match failure {
+            SessionFailure::Conflict => self
+                .output
+                .error("A session for this runner already exists."),
+            SessionFailure::ClockSkew => self.output.error("The local machine's clock may be out of sync with the server time by more than five minutes. Please sync your clock with your domain or internet time and try again."),
+            SessionFailure::Fatal | SessionFailure::Other => Ok(()),
+        }
+    }
+
+    fn give_up_session(&mut self, failure: SessionFailure, error: CallError) -> io::Result<Ended> {
+        match failure {
+            SessionFailure::Conflict => self
+                .output
+                .error("Stop retry on SessionConflictException after retried for 240 seconds.")?,
+            SessionFailure::ClockSkew => self
+                .output
+                .error("Stopped retrying OAuth token request exception after 1800 seconds.")?,
+            SessionFailure::Fatal | SessionFailure::Other => {}
+        }
+        self.output
+            .error(&format!("Failed to create session. {error}"))?;
+        Ok(match failure {
+            SessionFailure::Conflict => Ended::SessionConflict,
+            _ => Ended::SessionFailed(error),
+        })
+    }
+
+    /// Waits for the next message, retrying like `GetNextMessageAsync`. An
+    /// empty poll is followed by the next one at once. A session is opened
+    /// first when none is open.
+    ///
+    /// # Errors
+    ///
+    /// Stops when a failure is not worth another try.
+    pub async fn next_message(&mut self) -> Result<Message, Ended> {
+        if self.session.is_none() {
+            self.open().await?;
+        }
+        loop {
+            match self.poll().await {
+                Ok(Some(message)) => {
+                    self.poll_retries.delivered();
+                    return Ok(message);
+                }
+                Ok(None) => {}
+                Err(error) => self.poll_failed(error).await?,
+            }
+        }
+    }
+
+    async fn poll(&mut self) -> Result<Option<Message>, CallError> {
+        let session = self.session.as_deref().unwrap_or_default();
+        let report = Report {
+            session_id: session,
+            status: Status::Online,
+            runner_version: &self.identity.version,
+            os: &self.identity.os,
+            architecture: &self.identity.architecture,
+        };
+        let (broker, client, pause) = (&self.broker, self.client, self.pause);
+        let disable_update = self.disable_update;
+        authorized(&mut self.tokens, pause, async |token| {
+            broker
+                .poll(client, token, &report, disable_update, pause)
+                .await
+        })
+        .await
+    }
+
+    /// Opens a new session, stops, or waits before the next poll.
+    async fn poll_failed(&mut self, error: CallError) -> Result<(), Ended> {
+        match poll_failure(&error) {
+            PollFailure::SessionInvalid if !self.skip_session_recover => self.open().await,
+            PollFailure::RunnerNotFound => {
+                self.output
+                    .error("The runner no longer exists on the server.")?;
+                Err(Ended::RunnerNotFound)
+            }
+            PollFailure::Deprovisioned => Err(Ended::Deprovisioned),
+            PollFailure::SessionInvalid | PollFailure::Fatal => Err(Ended::PollFailed(error)),
+            PollFailure::Retry => self.wait_to_poll(error).await,
+        }
+    }
+
+    async fn wait_to_poll(&mut self, error: CallError) -> Result<(), Ended> {
+        let first = !self.poll_retries.is_failing();
+        let PollStep::Wait(wait) = self.poll_retries.failed() else {
+            return Err(Ended::PollFailed(error));
+        };
+        if first {
+            self.output.error(&format!(
+                "Runner connect error: {error}. Retrying until reconnected."
+            ))?;
+        }
+        // The connection is created anew before the next poll.
+        self.tokens.reset();
+        tokio::time::sleep((self.pause)(wait)).await;
+        Ok(())
+    }
+
+    /// Deletes the open session, if any (`DeleteSessionAsync`).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the broker does not delete it.
+    pub async fn close(&mut self) -> Result<(), CallError> {
+        let Some(session) = self.session.take() else {
+            return Ok(());
+        };
+        let (broker, client) = (&self.broker, self.client);
+        authorized(&mut self.tokens, self.pause, async |token| {
+            broker.delete_session(client, token, &session).await
+        })
+        .await
+    }
+
+    /// The open session.
+    #[must_use]
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+}
+
+/// How a failed session attempt counts (`IsSessionCreationExceptionRetriable`).
+fn session_failure(error: &CallError) -> SessionFailure {
+    match error {
+        CallError::Token(error) if error.is_clock_skew() => SessionFailure::ClockSkew,
+        CallError::Broker(BrokerError::SessionConflict) => SessionFailure::Conflict,
+        CallError::Token(TokenError::NotHttps(_))
+        | CallError::Broker(
+            BrokerError::AccessDenied { .. }
+            | BrokerError::Unauthorized { .. }
+            | BrokerError::NotHttps(_),
+        ) => SessionFailure::Fatal,
+        _ => SessionFailure::Other,
+    }
+}
+
+/// What a failed poll leads to (`GetNextMessageAsync`,
+/// `IsGetNextMessageExceptionRetriable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PollFailure {
+    SessionInvalid,
+    RunnerNotFound,
+    Deprovisioned,
+    Fatal,
+    Retry,
+}
+
+fn poll_failure(error: &CallError) -> PollFailure {
+    match error {
+        CallError::Broker(BrokerError::Broker { kind, .. }) => match kind {
+            ErrorKind::RunnerSessionInvalid => PollFailure::SessionInvalid,
+            ErrorKind::RunnerNotFound => PollFailure::RunnerNotFound,
+            ErrorKind::HostedRunnerDeprovisioned => PollFailure::Deprovisioned,
+            ErrorKind::RunnerVersionTooOld | ErrorKind::AcknowledgeJobNotFound => {
+                PollFailure::Fatal
+            }
+        },
+        CallError::Broker(
+            BrokerError::AccessDenied { .. }
+            | BrokerError::Unauthorized { .. }
+            | BrokerError::NotHttps(_),
+        ) => PollFailure::Fatal,
+        _ => PollFailure::Retry,
+    }
+}
+
+#[cfg(test)]
+#[path = "listener_tests.rs"]
+mod tests;

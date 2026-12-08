@@ -10,6 +10,7 @@ pub mod console;
 pub mod files;
 pub mod host;
 pub mod jit;
+pub mod listener;
 pub mod registration;
 pub mod registrations;
 pub mod remove;
