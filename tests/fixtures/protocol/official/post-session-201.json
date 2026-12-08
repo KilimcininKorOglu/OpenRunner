@@ -13,7 +13,7 @@
       "Content-Type": "application/json; charset=utf-8"
     },
     "body": {
-      "sessionId": "b1a67c90-20ac-4b29-84fd-8f0ed5f5aadc",
+      "sessionId": "00000000-0000-0000-0000-000000000000",
       "ownerName": "example-27392fb0866f",
       "agent": {
         "id": 1,

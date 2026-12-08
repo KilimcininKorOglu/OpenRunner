@@ -110,6 +110,14 @@ class ScrubberTest(unittest.TestCase):
         self.assertRegex(self.scrubber.url(url), r"/pools/0/agents/(?!3$)\d+$")
         self.assertEqual(self.scrubber.value("", {"id": 0, "poolId": 0}), {"id": 0, "poolId": 0})
 
+    def test_the_empty_guid_stays_because_it_means_no_session_yet(self) -> None:
+        # Source: BrokerMessageListener.cs:107-110 builds the session request without a
+        # SessionId, so TaskAgentSession.SessionId is Guid.Empty on the wire.
+        empty = "00000000-0000-0000-0000-000000000000"
+        self.assertEqual(self.scrubber.value("", {"sessionId": empty}), {"sessionId": empty})
+        other = empty.replace("0", "1")
+        self.assertNotEqual(self.scrubber.value("", {"sessionId": other}), {"sessionId": other})
+
     def test_same_value_maps_to_the_same_fake(self) -> None:
         first = self.scrubber.value("repository", "owner/repo")
         second = self.scrubber.value("full_name", "owner/repo")

@@ -163,6 +163,7 @@ SIGNATURE_REMOVED = "<signature-removed>"
 # Secret scanners report any long value after these key names, so a JWT under them is summarized.
 CREDENTIAL_KEYS = frozenset({"token", "secret", "password", "passwd", "api_key", "api-key", "apikey"})
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$", re.I)
+EMPTY_GUID = "00000000-0000-0000-0000-000000000000"
 
 
 class Faker:
@@ -180,6 +181,10 @@ class Faker:
         return "example-" + self.digest(value)[:12]
 
     def uuid(self, value: str) -> str:
+        # Guid.Empty identifies nothing: a new session request carries it
+        # (BrokerMessageListener.cs:107-110, TaskAgentSession.SessionId).
+        if value == EMPTY_GUID:
+            return value
         d = self.digest(value)
         return f"{d[:8]}-{d[8:12]}-4{d[13:16]}-8{d[17:20]}-{d[20:32]}"
 
