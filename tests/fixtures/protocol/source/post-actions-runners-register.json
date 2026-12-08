@@ -12,13 +12,13 @@
       "src/Runner.Listener/Configuration/ConfigurationManager.cs:345-363"
     ]
   },
-  "notes": "Runner-admin registration. The runner uses it only when the runner-registration response sets use_v2_flow to true. With --replace the body also carries runner_id and replace=true. The response status is not stated in the source; the runner accepts any success status.",
+  "notes": "Runner-admin registration. The runner uses it only when the runner-registration response sets use_v2_flow to true. With --replace the body also carries runner_id and replace=true. The body is built like the runner-registration body (ConfigurationManager.cs:856), whose recorded Content-Type is application/json; charset=utf-8. The response status is not stated in the source; the runner accepts any success status.",
   "request": {
     "method": "POST",
     "url": "https://api.github.com/actions/runners/register",
     "headers": {
       "Authorization": "RemoteAuth <redacted>",
-      "Content-Type": "application/json"
+      "Content-Type": "application/json; charset=utf-8"
     },
     "body": {
       "url": "https://github.com/example-owner/example-repo",
