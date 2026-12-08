@@ -107,6 +107,17 @@ fn input_variables_give_values_and_the_command_line_wins() {
 }
 
 #[test]
+fn the_registration_name_comes_from_the_command_line_or_the_environment() {
+    let env = [("ACTIONS_RUNNER_INPUT_REGISTRATION", "from-env")];
+    let command = settings(&[("Registration", "from-args")], &[], &env, &[]);
+    assert_eq!(command.get_registration().as_deref(), Some("from-args"));
+    let command = settings(&[], &[], &env, &[]);
+    assert_eq!(command.get_registration().as_deref(), Some("from-env"));
+    let command = settings(&[], &[], &[], &[]);
+    assert_eq!(command.get_registration(), None);
+}
+
+#[test]
 fn a_given_value_from_the_environment_is_also_used_once() {
     let env = [("ACTIONS_RUNNER_INPUT_TOKEN", "registration-value-for-tests")];
     let mut command = settings(&[], &[], &env, &["typed-value-for-tests"]);

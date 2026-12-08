@@ -135,6 +135,11 @@ impl<T: Terminal> CommandSettings<T> {
         self.flag("ephemeral")
     }
 
+    /// `--registration`, the `OpenRunner` directory name; never asked.
+    pub fn get_registration(&self) -> Option<String> {
+        self.arg("registration")
+    }
+
     pub fn no_default_labels(&self) -> bool {
         self.flag("no-default-labels")
     }

@@ -29,7 +29,9 @@ pub enum StoreError {
         "registration name {0:?} is not valid: use letters, digits, '-', '_' and '.', not '.' or '..'"
     )]
     BadName(String),
-    #[error("{path} already exists; pass --replace to replace it")]
+    #[error(
+        "{path} already exists; pass --registration with another name to keep it, or --replace to replace it"
+    )]
     Exists { path: PathBuf },
     #[error("{path} is left from a configure that stopped; check it and remove it")]
     Leftover { path: PathBuf },
@@ -102,16 +104,17 @@ impl Registrations {
         Ok(found)
     }
 
-    /// Checks the name and the directories, then creates the staging
-    /// directory `.<name>.new/`. Every local check runs here, before anything
-    /// is sent to GitHub.
+    /// The checks of [`Registrations::prepare`] without creating anything,
+    /// for a name known before the configure talks to GitHub.
     ///
     /// # Errors
     ///
-    /// Fails when the name is not valid, a `.new` or `.old` directory of this
-    /// name is left, `<name>/` exists and `replace` is false, or a directory
-    /// cannot be created.
-    pub fn prepare(&self, name: &str, replace: bool) -> Result<Staging, StoreError> {
+    /// As [`Registrations::prepare`], except for directory creation.
+    pub fn check(&self, name: &str, replace: bool) -> Result<(), StoreError> {
+        self.checked(name, replace).map(drop)
+    }
+
+    fn checked(&self, name: &str, replace: bool) -> Result<Staging, StoreError> {
         check_name(name)?;
         let staging = Staging {
             root: self.root.clone(),
@@ -126,6 +129,20 @@ impl Registrations {
             }
         }
         staging.check_target()?;
+        Ok(staging)
+    }
+
+    /// Checks the name and the directories, then creates the staging
+    /// directory `.<name>.new/`. Every local check runs here, before anything
+    /// is sent to GitHub.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the name is not valid, a `.new` or `.old` directory of this
+    /// name is left, `<name>/` exists and `replace` is false, or a directory
+    /// cannot be created.
+    pub fn prepare(&self, name: &str, replace: bool) -> Result<Staging, StoreError> {
+        let staging = self.checked(name, replace)?;
         DirBuilder::new()
             .recursive(true)
             .mode(DIR_MODE)

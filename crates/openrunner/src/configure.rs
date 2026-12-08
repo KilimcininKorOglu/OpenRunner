@@ -115,6 +115,11 @@ impl<T: Terminal> Configure<T> {
     /// Fails like `config.sh` does. An error after the runner was added on
     /// GitHub names the runner, which then has to be removed.
     pub async fn run(mut self) -> Result<PathBuf, ConfigureError> {
+        // A fixed directory name is checked before anything is sent: the add
+        // loop would ask for another runner name, which does not change it.
+        if let Some(name) = &self.registration {
+            self.store.check(name, self.command.replace_given())?;
+        }
         let connection = self.connect().await?;
         // RSACryptoServiceProvider(2048), off the runtime thread.
         let key = tokio::task::spawn_blocking(RunnerKey::generate).await??;

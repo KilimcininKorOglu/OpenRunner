@@ -695,6 +695,26 @@ async fn the_registration_directory_may_differ_from_the_runner_name() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_existing_registration_directory_stops_before_any_request() {
+    let tls = TlsMock::start().await;
+    pipelines_adding(&tls, body(ADD)).await;
+    let data = tempfile::tempdir().unwrap();
+    let existing = data.path().join("registrations/repo-a");
+    fs::create_dir_all(&existing).unwrap();
+    // Interactive: a check inside the add loop would ask for a runner name
+    // again and again, while the directory name stays the same.
+    let (mut configure, _) = configure(&tls, data.path(), &ARGS, &[], &[]);
+    configure.registration = Some("repo-a".to_owned());
+    let error = run(configure).await.unwrap_err();
+    assert!(
+        matches!(error, ConfigureError::Store(StoreError::Exists { .. })),
+        "{error}"
+    );
+    assert_eq!(calls(&tls).await, Vec::<String>::new());
+    assert_eq!(registrations(data.path()), ["repo-a"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn an_unknown_runner_group_ends_the_configure() {
     let tls = TlsMock::start().await;
     pipelines_adding(&tls, body(ADD)).await;
