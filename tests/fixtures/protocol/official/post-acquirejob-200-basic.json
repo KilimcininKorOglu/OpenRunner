@@ -132,7 +132,7 @@
             "type": "script"
           },
           "id": "c90c389a-fd6d-4da4-8f26-26ac697bde75",
-          "contextName": "example-a0e7e105eac3",
+          "contextName": "__run",
           "name": "example-a0e7e105eac3",
           "displayNameToken": {
             "type": 0,
@@ -141,7 +141,7 @@
             "col": 15,
             "lit": "Plain run step"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {
@@ -169,7 +169,7 @@
             "type": "script"
           },
           "id": "40a6a292-48cd-42d0-84d4-b019c349ac3f",
-          "contextName": "example-27f375804199",
+          "contextName": "__run_2",
           "name": "example-27f375804199",
           "displayNameToken": {
             "type": 0,
@@ -178,7 +178,7 @@
             "col": 15,
             "lit": "Expression in run"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {
@@ -206,7 +206,7 @@
             "type": "script"
           },
           "id": "13305945-e8b0-4bd0-8339-e96176843e9c",
-          "contextName": "example-d53dcb6148bb",
+          "contextName": "__run_3",
           "name": "example-d53dcb6148bb",
           "displayNameToken": {
             "type": 0,
@@ -215,7 +215,7 @@
             "col": 15,
             "lit": "Step env and working directory"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "environment": {
@@ -280,7 +280,7 @@
             "type": "script"
           },
           "id": "8bd2d22e-8418-417a-855e-ec3ae007d122",
-          "contextName": "example-b03891dd911f",
+          "contextName": "files",
           "name": "example-b03891dd911f",
           "displayNameToken": {
             "type": 0,
@@ -289,7 +289,7 @@
             "col": 15,
             "lit": "Write file commands"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {
@@ -317,7 +317,7 @@
             "type": "script"
           },
           "id": "24fcd5ea-581b-4521-85aa-3ac7250a42d5",
-          "contextName": "example-73749ba7d64e",
+          "contextName": "__run_4",
           "name": "example-73749ba7d64e",
           "displayNameToken": {
             "type": 0,
@@ -326,7 +326,7 @@
             "col": 15,
             "lit": "Read file commands"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {
@@ -354,7 +354,7 @@
             "type": "script"
           },
           "id": "6e02d381-c7ee-423e-848d-67733bf4457e",
-          "contextName": "example-763b94705ee0",
+          "contextName": "__run_5",
           "name": "example-763b94705ee0",
           "displayNameToken": {
             "type": 0,
@@ -363,7 +363,7 @@
             "col": 15,
             "lit": "Workflow commands"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {
@@ -391,7 +391,7 @@
             "type": "script"
           },
           "id": "9a366d6b-2834-475c-8c86-d08249dccec9",
-          "contextName": "example-d0eaeceabafc",
+          "contextName": "__run_6",
           "name": "example-d0eaeceabafc",
           "displayNameToken": {
             "type": 0,
@@ -400,7 +400,7 @@
             "col": 15,
             "lit": "Failing step that is allowed"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": {
             "type": 5,
             "file": 1,
@@ -434,7 +434,7 @@
             "type": "script"
           },
           "id": "09780b89-efe3-4553-8b8c-429430438dd0",
-          "contextName": "example-4f43aaf1177a",
+          "contextName": "__run_7",
           "name": "example-4f43aaf1177a",
           "displayNameToken": {
             "type": 0,
@@ -443,7 +443,7 @@
             "col": 15,
             "lit": "Skipped step"
           },
-          "condition": "example-b67185e571b5",
+          "condition": "success() && (false)",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {

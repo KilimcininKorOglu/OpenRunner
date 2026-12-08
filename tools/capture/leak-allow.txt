@@ -123,3 +123,22 @@ Step env and working directory
 waiting to be cancelled
 Workflow commands
 Write file commands
+
+# Step context names and conditions of the capture workflows: the step id
+# "files", the names the server generates for steps without an id (__run,
+# __run_N, __actions_checkout) and the condition it builds from "if: false".
+files
+__run
+__run_2
+__run_3
+__run_4
+__run_5
+__run_6
+__run_7
+__actions_checkout
+success() && (false)
+
+# Names of the runner's own job steps, as shown in every job log and in the
+# runner's tests (src/Test/L0/Worker/JobExecutionViewL0.cs:27).
+Set up job
+Complete job

@@ -45,6 +45,10 @@ KEEP_STRING_KEYS = {
     "blob_storage_type",
     "client_assertion_type",
     "conclusion",
+    # Step fields the runner reads (StepsRunner.cs:217-228, ExecutionContext.cs:700-714);
+    # their values are workflow text of the capture workflows.
+    "condition",
+    "contextName",
     "deploymentType",
     "errorKind",
     "errorMessage",

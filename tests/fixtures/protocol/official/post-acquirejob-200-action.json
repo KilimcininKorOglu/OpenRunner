@@ -135,7 +135,7 @@
             "repositoryType": "example-38c1fe74bee5"
           },
           "id": "6c57da65-cf06-4697-8a10-1423664de28d",
-          "contextName": "example-b88599881fb5",
+          "contextName": "__actions_checkout",
           "name": "example-b88599881fb5",
           "displayNameToken": {
             "type": 0,
@@ -144,7 +144,7 @@
             "col": 15,
             "lit": "Check out with a JavaScript action"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null
         },
@@ -154,7 +154,7 @@
             "type": "script"
           },
           "id": "73cd3571-d489-4c54-85ad-86903f75ca58",
-          "contextName": "example-a0e7e105eac3",
+          "contextName": "__run",
           "name": "example-a0e7e105eac3",
           "displayNameToken": {
             "type": 0,
@@ -163,7 +163,7 @@
             "col": 15,
             "lit": "List the checkout"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {

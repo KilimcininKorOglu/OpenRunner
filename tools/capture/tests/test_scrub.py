@@ -125,6 +125,13 @@ class ScrubberTest(unittest.TestCase):
         other = empty.replace("0", "1")
         self.assertNotEqual(self.scrubber.value("", {"sessionId": other}), {"sessionId": other})
 
+    def test_step_condition_and_context_name_stay_because_the_runner_reads_them(self) -> None:
+        # Source: StepsRunner.cs:217-228 evaluates step.Condition as sent, and
+        # ActionRunner.cs/ExecutionContext.cs:700-714 store outputs under the step's ContextName
+        # (steps.<contextName>.outputs). Both are workflow text of the capture workflows.
+        step = {"condition": "success()", "contextName": "files"}
+        self.assertEqual(self.scrubber.value("", step), step)
+
     def test_same_value_maps_to_the_same_fake(self) -> None:
         first = self.scrubber.value("repository", "owner/repo")
         second = self.scrubber.value("full_name", "owner/repo")
