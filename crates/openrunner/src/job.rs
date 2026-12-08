@@ -282,7 +282,10 @@ where
         }
         Err(error) => {
             // Runner.cs:747-756: any other failure defers the migration.
-            listener.migration().defer_after_failure(Instant::now());
+            let trace = format!("Acquire job failed with exception: {error}");
+            listener
+                .migration()
+                .defer_after_failure(Instant::now(), &trace);
             Ok(skip(listener, &error.to_string())?)
         }
     }

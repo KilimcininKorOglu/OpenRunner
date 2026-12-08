@@ -324,12 +324,13 @@ where
         return Ok(Some(trace));
     }
     // RunnerConfigUpdater.cs:213-223, after the file is saved.
+    let now = Instant::now();
     let success = if migration {
-        listener.migration().enable();
+        listener.migration().enable(now, "Credential file updated");
         "Runner credentials updated successfully. Auth migration is enabled."
     } else {
-        let now = Instant::now();
-        listener.migration().defer(now, NO_V2_DEFERRAL);
+        let trace = "Credential file does not contain authorizationUrlV2";
+        listener.migration().defer(now, NO_V2_DEFERRAL, trace);
         "Runner credentials updated successfully. Auth migration is disabled."
     };
     Ok(Some(success.to_owned()))

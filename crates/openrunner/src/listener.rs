@@ -20,7 +20,9 @@ use openrunner_protocol::pipelines::Pipelines;
 use openrunner_protocol::run_service::{AcquiredJob, JobRequest, RunService, RunServiceError};
 use reqwest::{Client, StatusCode, Url};
 
-use crate::auth_migration::{AuthMigration, credentials_for};
+use crate::auth_migration::{
+    AuthMigration, FAILURE_DEFERRAL, claim_mismatch, credentials_for, token_claims,
+};
 use crate::config_store::ConfigStore;
 use crate::registration::{OAuthCredentials, Registration, RegistrationError, RunnerSettings};
 use crate::retries::{
@@ -236,6 +238,10 @@ where
     }
 }
 
+/// The cancellation of one telemetry report and of the claims check's two
+/// token requests (`Runner.cs:1001, :1086`).
+const MIGRATION_CALL_LIMIT: Duration = Duration::from_secs(30);
+
 /// `_maxMigratedSettingsRetries` (`BrokerMessageListener.cs:42`).
 const MIGRATED_RETRIES: u32 = 3;
 
@@ -305,6 +311,8 @@ pub struct Listener<O, P> {
     /// `_creds`: the runner server's, always from `authorizationUrl`.
     pipelines_tokens: Tokens,
     migration: AuthMigration,
+    /// The pool of `.runner`, which the telemetry reports to.
+    pool_id: i32,
     store: ConfigStore,
     identity: Identity,
     run_once: bool,
@@ -352,7 +360,7 @@ where
         // `.credentials` counts, read once before the first session.
         let mut migration = AuthMigration::default();
         if registration.credentials.enable_auth_migration_by_default {
-            migration.enable();
+            migration.enable(Instant::now(), "EnableAuthMigrationByDefault");
         }
         Ok(Self {
             client,
@@ -362,6 +370,7 @@ where
             pipelines_tokens: tokens.clone(),
             tokens,
             migration,
+            pool_id: settings.pool_id,
             store,
             identity,
             run_once: settings.options.ephemeral,
@@ -530,7 +539,8 @@ where
         }
         // With the migration allowed no failure stops the attempts; each
         // one defers the migration (`BrokerMessageListener.cs:189-227`).
-        let error = if self.migration.defer_after_failure(Instant::now()) {
+        let trace = format!("Session creation failed with exception: {error}");
+        let error = if self.migration.defer_after_failure(Instant::now(), &trace) {
             error
         } else {
             self.session_stops(error, failure).await?
@@ -637,6 +647,7 @@ where
             self.open().await?;
         }
         loop {
+            self.migration_duties(Instant::now()).await?;
             // A changed migration reloads the broker's credentials before
             // the next poll (`BrokerMessageListener.cs:292-297`).
             if self.migration.take_changed(Instant::now()) {
@@ -651,6 +662,86 @@ where
                 Err(error) => self.poll_failed(error).await?,
             }
         }
+    }
+
+    /// The runner's telemetry and claims check tasks, run between polls
+    /// (`Runner.cs:924-1114`).
+    async fn migration_duties(&mut self, now: Instant) -> io::Result<()> {
+        self.report_migration(now).await?;
+        self.check_claims(now).await
+    }
+
+    /// `ReportAuthMigrationTelemetryAsync`: one text when due, within 30 s;
+    /// a failed one goes back to the queue.
+    async fn report_migration(&mut self, now: Instant) -> io::Result<()> {
+        let Some(report) = self.migration.take_report(now) else {
+            return Ok(());
+        };
+        let (pool_id, agent_id) = (self.pool_id, self.original.agent.id);
+        let call = self.pipelines(async |pipelines, client| {
+            pipelines
+                .update_state(client, pool_id, agent_id, &report)
+                .await
+        });
+        let error = match tokio::time::timeout(MIGRATION_CALL_LIMIT, call).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "the report timed out".to_owned(),
+        };
+        self.migration.report_failed(report);
+        self.output.error(&format!(
+            "Failed to report auth migration telemetry: {error}"
+        ))
+    }
+
+    /// `CheckOAuthTokenClaimsAsync`: every 100 min with the migration
+    /// allowed, a claim the V2 token does not share defers it; an error is
+    /// written and changes nothing.
+    async fn check_claims(&mut self, now: Instant) -> io::Result<()> {
+        if !self.migration.take_claims_check(now) || !self.migration.allowed(now) {
+            return Ok(());
+        }
+        let error = match tokio::time::timeout(MIGRATION_CALL_LIMIT, self.compare_claims()).await {
+            Ok(Ok(None)) => return Ok(()),
+            Ok(Ok(Some(trace))) => {
+                self.migration
+                    .defer(Instant::now(), FAILURE_DEFERRAL, &trace);
+                return Ok(());
+            }
+            Ok(Err(error)) => error,
+            Err(_) => "the token requests timed out".to_owned(),
+        };
+        self.output.error(&format!(
+            "Failed to fetch and check OAuth token claims: {error}"
+        ))
+    }
+
+    /// The mismatch of the two issuers' tokens; none when both credentials
+    /// get their tokens from one URL (`Runner.cs:985-1043`).
+    async fn compare_claims(&mut self) -> Result<Option<String>, String> {
+        let baseline = self.load_credentials(false).map_err(|e| e.to_string())?;
+        let v2 = self.load_credentials(true).map_err(|e| e.to_string())?;
+        if same_url(baseline.token_url(), v2.token_url())? {
+            return Ok(None);
+        }
+        let baseline = self.new_token(baseline).await?;
+        let v2 = self.new_token(v2).await?;
+        let baseline = token_claims(baseline.expose())?;
+        Ok(claim_mismatch(&baseline, &token_claims(v2.expose())?))
+    }
+
+    /// A token from new credentials, as `GetTokenProvider` gives.
+    async fn new_token(&self, credentials: OAuthCredentials) -> Result<Secret, String> {
+        let tokens = Tokens {
+            client: self.client.clone(),
+            key: Arc::clone(&self.tokens.key),
+            credentials,
+            cached: None,
+        };
+        tokens
+            .request(self.pause)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn poll(&mut self) -> Result<Option<Message>, CallError> {
@@ -713,7 +804,8 @@ where
                 "Runner connect error: {error}. Retrying until reconnected."
             ))?;
         }
-        self.migration.defer_after_failure(Instant::now());
+        let trace = format!("Get next message failed with exception: {error}");
+        self.migration.defer_after_failure(Instant::now(), &trace);
         // The connection is created anew before the next poll
         // (`RefreshBrokerConnectionAsync`).
         self.reload_credentials().map_err(Ended::Files)?;
@@ -868,6 +960,15 @@ where
     pub fn output(&mut self) -> &mut O {
         &mut self.output
     }
+}
+
+/// `AbsoluteUri` of both URLs compared without regard to case
+/// (`Runner.cs:996`).
+fn same_url(first: &str, second: &str) -> Result<bool, String> {
+    let parse = |url: &str| Url::parse(url).map_err(|error| format!("{url} is not a URL: {error}"));
+    Ok(parse(first)?
+        .as_str()
+        .eq_ignore_ascii_case(parse(second)?.as_str()))
 }
 
 /// `ServerUrl`, unless it is empty or names `ServerUrlV2` without regard to

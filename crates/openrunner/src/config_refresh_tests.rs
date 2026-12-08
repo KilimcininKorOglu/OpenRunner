@@ -8,6 +8,7 @@ use wiremock::ResponseTemplate;
 use super::*;
 use crate::auth_migration::FAILURE_DEFERRAL;
 use crate::config_store::ConfigStore;
+use crate::listener::migration_tests::queued;
 use crate::listener::tests::{
     Run, json_answer, mount, query, registration, requests, token_answer, with_listener_for,
 };
@@ -361,7 +362,11 @@ async fn refreshed_credentials_are_kept_and_say_whether_migration_starts() {
 
 /// The migration state after a credentials refresh with `data`, the
 /// migration first allowed or not: now, after an hour and after a year.
-async fn migration_after(data: &Value, allowed_first: bool, saved: bool) -> [bool; 3] {
+async fn migration_after(
+    data: &Value,
+    allowed_first: bool,
+    saved: bool,
+) -> ([bool; 3], Vec<String>) {
     let (tls, dir) = setup().await;
     let refreshed = credentials_file(&tls, "OAuth", data).to_string();
     mount(&tls, "POST", REFRESH_CREDENTIALS, new_file(&refreshed), 1).await;
@@ -377,12 +382,14 @@ async fn migration_after(data: &Value, allowed_first: bool, saved: bool) -> [boo
         refresh(listener, &text, REFRESH_LIMIT).await.unwrap();
         let now = Instant::now();
         let migration = listener.migration();
+        let traces = queued(migration);
         let second = Duration::from_secs(1);
-        [
+        let states = [
             migration.allowed(now),
             migration.allowed(now + FAILURE_DEFERRAL + second),
             migration.allowed(now + NO_V2_DEFERRAL + second),
-        ]
+        ];
+        (states, traces)
     })
     .await;
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -394,15 +401,24 @@ async fn saved_credentials_enable_the_migration_or_defer_it_for_a_year() {
     // RunnerConfigUpdater.cs:213-223: after the save, authorizationUrlV2
     // enables the migration and its absence defers it for 365 days.
     let v2 = json!({ "authorizationUrlV2": "" });
-    assert_eq!(migration_after(&v2, false, true).await, [true; 3]);
-    let none = json!({});
+    let enabled = migration_after(&v2, false, true).await;
     assert_eq!(
-        migration_after(&none, true, true).await,
-        [false, false, true]
+        enabled,
+        ([true; 3], vec!["Credential file updated".to_owned()])
     );
+    let none = json!({});
+    let (states, traces) = migration_after(&none, true, true).await;
+    assert_eq!(states, [false, false, true]);
+    let deferred = "Credential file does not contain authorizationUrlV2";
+    assert_eq!(traces, ["EnableAuthMigrationByDefault", deferred]);
     // A file that cannot be saved changes nothing (:212 throws first).
-    assert_eq!(migration_after(&v2, false, false).await, [false; 3]);
-    assert_eq!(migration_after(&none, true, false).await, [true; 3]);
+    assert_eq!(
+        migration_after(&v2, false, false).await,
+        ([false; 3], vec![])
+    );
+    let (states, traces) = migration_after(&none, true, false).await;
+    assert_eq!(states, [true; 3]);
+    assert_eq!(traces, ["EnableAuthMigrationByDefault"]);
 }
 
 /// Refreshed credentials of another client, with each trace
