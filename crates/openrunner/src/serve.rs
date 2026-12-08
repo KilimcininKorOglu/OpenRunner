@@ -47,7 +47,8 @@ pub struct Served {
 }
 
 /// The lines of one registration on the shared terminal, each with the
-/// registration name in front.
+/// registration name in front. Control characters are escaped, so one
+/// write is one line whatever text the server sent.
 pub struct Named<T> {
     name: String,
     terminal: Rc<RefCell<T>>,
@@ -55,14 +56,28 @@ pub struct Named<T> {
 
 impl<T: Terminal> Output for Named<T> {
     fn line(&mut self, text: &str) -> io::Result<()> {
-        let line = format!("[{}] {text}\n", self.name);
+        let line = format!("[{}] {}\n", one_line(&self.name), one_line(text));
         self.terminal.borrow_mut().write(&line)
     }
 
     fn error(&mut self, text: &str) -> io::Result<()> {
-        let line = format!("[{}] {text}", self.name);
+        let line = format!("[{}] {}", one_line(&self.name), one_line(text));
         self.terminal.borrow_mut().write_error(&line)
     }
+}
+
+/// `text` with each control character written as its escape; other
+/// characters, backslashes included, stay as they are.
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line
 }
 
 /// Serves every registration until each one ends or `shutdown` turns true;

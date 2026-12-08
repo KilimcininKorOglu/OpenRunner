@@ -672,3 +672,25 @@ async fn the_exit_code_is_that_of_the_first_failed_registration_in_order() {
     let refused = "error: [b] /data/b/.runner: not JSON".to_owned();
     assert!(shown.contains(&refused), "{shown:?}");
 }
+
+#[test]
+fn a_line_with_control_characters_stays_one_line() {
+    // A JIT registration name and server text are not ours; neither may
+    // start a line that seems to come from another registration.
+    let screen = Screen::default();
+    let mut named = Named {
+        name: "jit\n[b] x".to_owned(),
+        terminal: Rc::new(RefCell::new(screen.clone())),
+    };
+    named.line("first\n[b] Listening for Jobs\r").unwrap();
+    named.error("bad\u{1b}[2J\n[b] forged").unwrap();
+    // char::escape_default: \n, \r and U+001B are written as \n, \r and
+    // \u{1b}.
+    assert_eq!(
+        *screen.0.borrow(),
+        [
+            "[jit\\n[b] x] first\\n[b] Listening for Jobs\\r\n",
+            "error: [jit\\n[b] x] bad\\u{1b}[2J\\n[b] forged",
+        ]
+    );
+}
