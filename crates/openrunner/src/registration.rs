@@ -137,6 +137,13 @@ pub struct OAuthCredentials {
     /// `authorization_url` when the file has no `oauthEndpointUrl`.
     pub oauth_endpoint_url: Option<String>,
     pub require_fips_cryptography: bool,
+    /// The file has an `enableAuthMigrationByDefault` key, whatever its
+    /// value; the official runner then allows the token URL migration from
+    /// the start (`Runner.cs:319-325`).
+    pub enable_auth_migration_by_default: bool,
+    /// The token URL used once the migration is allowed
+    /// (`OAuthCredential.cs:29-36`).
+    pub authorization_url_v2: Option<String>,
 }
 
 impl OAuthCredentials {
@@ -347,6 +354,11 @@ impl CredentialData {
         })
     }
 
+    /// The key is present, even with an empty value (`ContainsKey`).
+    fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(&key.to_ascii_lowercase())
+    }
+
     fn optional(&self, key: &str) -> Option<String> {
         self.entries
             .get(&key.to_ascii_lowercase())
@@ -386,17 +398,26 @@ fn oauth_credentials(
         authorization_url: data.required("authorizationUrl")?,
         oauth_endpoint_url: data.optional("oauthEndpointUrl"),
         require_fips_cryptography: parse_bool(data.optional("requireFipsCryptography").as_deref()),
+        enable_auth_migration_by_default: data.contains("enableAuthMigrationByDefault"),
+        authorization_url_v2: data.optional("authorizationUrlV2"),
     };
-    check_https(
-        path,
-        "data.authorizationUrl",
-        Some(&credentials.authorization_url),
-    )?;
-    check_https(
-        path,
-        "data.oauthEndpointUrl",
-        credentials.oauth_endpoint_url.as_deref(),
-    )?;
+    let urls = [
+        (
+            "data.authorizationUrl",
+            Some(&credentials.authorization_url),
+        ),
+        (
+            "data.oauthEndpointUrl",
+            credentials.oauth_endpoint_url.as_ref(),
+        ),
+        (
+            "data.authorizationUrlV2",
+            credentials.authorization_url_v2.as_ref(),
+        ),
+    ];
+    for (field, value) in urls {
+        check_https(path, field, value.map(String::as_str))?;
+    }
     Ok(credentials)
 }
 
@@ -423,6 +444,13 @@ fn credentials_json(credentials: &OAuthCredentials) -> serde_json::Value {
         "False"
     };
     data.insert("requireFipsCryptography".into(), fips.into());
+    // ConfigurationManager.cs:410-416 writes "true" and the URL.
+    if credentials.enable_auth_migration_by_default {
+        data.insert("enableAuthMigrationByDefault".into(), "true".into());
+    }
+    if let Some(url) = &credentials.authorization_url_v2 {
+        data.insert("authorizationUrlV2".into(), url.clone().into());
+    }
     serde_json::json!({ "scheme": OAUTH_SCHEME, "data": data })
 }
 

@@ -52,11 +52,15 @@ fn credentials() -> String {
         "Data": {
             "ClientId": CLIENT_ID,
             "AuthorizationUrl": AUTH_URL,
-            "RequireFipsCryptography": "True"
+            "RequireFipsCryptography": "True",
+            "EnableAuthMigrationByDefault": "true",
+            "AuthorizationUrlV2": AUTH_URL_V2
         }
     })
     .to_string()
 }
+
+const AUTH_URL_V2: &str = "https://token-v2.example.com/_apis/oauth2/token";
 
 const RSA: &str = "{\"modulus\": \"AQID\", \"exponent\": \"AQAB\", \"d\": \"BAU=\", \"p\": \"Bgc=\", \"q\": \"CAk=\", \"dp\": \"Cgs=\", \"dq\": \"DA0=\", \"inverseQ\": \"Dg8=\"}";
 
@@ -124,6 +128,8 @@ fn the_three_files_are_read_through_both_base64_layers() {
         authorization_url: AUTH_URL.to_owned(),
         oauth_endpoint_url: None,
         require_fips_cryptography: true,
+        enable_auth_migration_by_default: true,
+        authorization_url_v2: Some(AUTH_URL_V2.to_owned()),
     };
     assert_eq!(registration.credentials, expected);
     let rsa = RsaParameters {
@@ -146,6 +152,11 @@ fn a_decoded_registration_saves_and_loads_unchanged() {
     let store = RegistrationDir::new(dir.path());
     store.save(&registration).unwrap();
     assert_eq!(store.load().unwrap(), registration);
+    // The file on disk keeps the migration keys a JIT .credentials carries.
+    let text = std::fs::read_to_string(dir.path().join(CREDENTIALS_FILE)).unwrap();
+    let data = &serde_json::from_str::<Value>(&text).unwrap()["data"];
+    assert_eq!(data["enableAuthMigrationByDefault"], "true");
+    assert_eq!(data["authorizationUrlV2"], AUTH_URL_V2);
 }
 
 #[test]

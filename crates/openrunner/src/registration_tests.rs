@@ -243,6 +243,91 @@ fn credential_keys_match_without_case() {
     assert!(!creds.require_fips_cryptography);
 }
 
+const AUTH_URL_V2: &str = "https://token-v2.example.com/_apis/oauth2/token";
+
+/// The migration keys as `ConfigurationManager.cs:410-416` writes them.
+fn migration_credentials(enable: &str) -> String {
+    credentials_with(&format!(
+        "\"clientId\": \"{CLIENT_ID}\", \"authorizationUrl\": \"{AUTH_URL}\", \"enableAuthMigrationByDefault\": \"{enable}\", \"authorizationUrlV2\": \"{AUTH_URL_V2}\""
+    ))
+}
+
+#[test]
+fn credentials_keep_the_auth_migration_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = put(dir.path(), CREDENTIALS_FILE, &migration_credentials("true"));
+    let creds = parse_credentials(&path).unwrap();
+    assert!(creds.enable_auth_migration_by_default);
+    assert_eq!(creds.authorization_url_v2.as_deref(), Some(AUTH_URL_V2));
+    // The token URL stays authorizationUrl until the migration is allowed.
+    assert_eq!(creds.token_url(), AUTH_URL);
+}
+
+#[test]
+fn the_migration_key_counts_when_present_whatever_its_value() {
+    // Runner.cs:321 checks ContainsKey("EnableAuthMigrationByDefault").
+    let dir = tempfile::tempdir().unwrap();
+    let path = put(
+        dir.path(),
+        CREDENTIALS_FILE,
+        &migration_credentials("false"),
+    );
+    assert!(
+        parse_credentials(&path)
+            .unwrap()
+            .enable_auth_migration_by_default
+    );
+    let path = put(dir.path(), CREDENTIALS_FILE, &official_credentials());
+    let creds = parse_credentials(&path).unwrap();
+    assert!(!creds.enable_auth_migration_by_default);
+    assert_eq!(creds.authorization_url_v2, None);
+}
+
+#[test]
+fn credentials_with_a_plain_http_migration_url_are_refused() {
+    let text = migration_credentials("true").replace(AUTH_URL_V2, "http://token-v2.example.com/");
+    assert_eq!(
+        credentials_error(&text),
+        "data.authorizationUrlV2 is not an https URL"
+    );
+}
+
+#[test]
+fn saved_credentials_carry_the_migration_keys_as_config_sh_writes_them() {
+    let source = tempfile::tempdir().unwrap();
+    write_all(
+        source.path(),
+        JIT_RUNNER,
+        &migration_credentials("true"),
+        RSA,
+    );
+    let registration = RegistrationDir::new(source.path()).load().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    RegistrationDir::new(target.path())
+        .save(&registration)
+        .unwrap();
+    let data = &read_value(&target.path().join(CREDENTIALS_FILE))["data"];
+    assert_eq!(data["enableAuthMigrationByDefault"], "true");
+    assert_eq!(data["authorizationUrlV2"], AUTH_URL_V2);
+}
+
+#[test]
+fn saved_credentials_without_migration_have_no_migration_keys() {
+    let source = tempfile::tempdir().unwrap();
+    write_all(source.path(), JIT_RUNNER, &official_credentials(), RSA);
+    let registration = RegistrationDir::new(source.path()).load().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    RegistrationDir::new(target.path())
+        .save(&registration)
+        .unwrap();
+    let data = read_value(&target.path().join(CREDENTIALS_FILE))["data"].clone();
+    let keys: Vec<&String> = data.as_object().unwrap().keys().collect();
+    assert_eq!(
+        keys,
+        ["authorizationUrl", "clientId", "requireFipsCryptography"]
+    );
+}
+
 #[test]
 fn credential_data_with_a_key_twice_in_different_case_is_refused() {
     let text = credentials_with(&format!(
