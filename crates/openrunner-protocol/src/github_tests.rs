@@ -148,7 +148,6 @@ fn a_path_that_names_no_scope_is_refused() {
         "https://github.com/a/b/c",
         "https://github.com/example-owner%2Fexample-repo",
         "https://github.com/example-owner/example%20repo",
-        "https://github.com/example-owner/example-repo ",
     ];
     for text in cases {
         assert!(
@@ -182,6 +181,24 @@ fn a_double_dot_name_is_refused() {
         assert!(
             matches!(GitHubUrl::parse(text), Err(UrlError::NotScope(_))),
             "{text}"
+        );
+    }
+}
+
+#[test]
+fn whitespace_and_control_characters_are_refused() {
+    // The URL parser strips them, but the text is sent unchanged to
+    // runner-registration, so the parsed and the sent address would differ.
+    let cases = [
+        " https://github.com/example-owner/example-repo",
+        "https://git\thub.com/example-owner/example-repo",
+        "https://github.com/example-\nowner/example-repo",
+        "https://github.com/example-owner/example-repo\r",
+    ];
+    for text in cases {
+        assert!(
+            matches!(GitHubUrl::parse(text), Err(UrlError::NotUrl(_))),
+            "{text:?}"
         );
     }
 }

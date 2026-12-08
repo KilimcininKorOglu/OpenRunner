@@ -82,6 +82,11 @@ impl GitHubUrl {
     /// Refuses anything else, including a query, a fragment, a port or user
     /// information.
     pub fn parse(text: &str) -> Result<Self, UrlError> {
+        // The URL parser strips whitespace and control characters, but the
+        // text itself is sent to runner-registration.
+        if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(UrlError::NotUrl(text.to_owned()));
+        }
         let url = Url::parse(text).map_err(|_| UrlError::NotUrl(text.to_owned()))?;
         if !is_plain_github(&url) {
             return Err(UrlError::NotGitHub(text.to_owned()));
