@@ -1,0 +1,222 @@
+//! The command line of `config.sh` and `run.sh`: `CommandLineParser`
+//! (`CommandLineParser.cs`) and the option check of `CommandSettings.Validate`
+//! (`CommandSettings.cs:19-73`, `:144-164`).
+//!
+//! Words before the first `--` are commands. After it, `--name value` is an
+//! argument and a `--name` that no value follows is a flag; names match
+//! without regard to case, the first value of an argument wins, and a word
+//! that starts with a single `-` is ignored. An unknown option does not stop
+//! the runner: it is reported and the command goes on (`Program.cs:107-119`).
+
+use std::ffi::OsString;
+
+pub const CONFIGURE: &str = "configure";
+
+/// Flags every command takes (`CommandSettings.cs:19-25`); `OpenRunner` has
+/// no `--commit` or `--check`.
+const GENERIC_OPTIONS: [&str; 2] = ["help", "version"];
+
+/// The flags and arguments of `configure` (`CommandSettings.cs:31-54`), and
+/// `registration`, the `OpenRunner` directory name. The Windows and service
+/// options are taken and not read, so scripts written for `config.sh` run.
+const CONFIGURE_OPTIONS: [&str; 20] = [
+    "disableupdate",
+    "ephemeral",
+    "generateServiceConfig",
+    "replace",
+    "runasservice",
+    "unattended",
+    "no-default-labels",
+    "auth",
+    "labels",
+    "monitorsocketaddress",
+    "name",
+    "pat",
+    "runnergroup",
+    "token",
+    "url",
+    "username",
+    "windowslogonaccount",
+    "windowslogonpassword",
+    "work",
+    "registration",
+];
+
+/// The usage of `Runner.PrintUsage` (`Runner.cs:1116-1165`) for the
+/// commands `OpenRunner` has.
+pub const USAGE: &str = "
+Commands:
+ openrunner configure   Configures a registration
+
+Options:
+ --help     Prints the help for each command
+ --version  Prints the OpenRunner version
+
+Config Options:
+ --unattended           Disable interactive prompts for missing arguments. Defaults will be used for missing options
+ --url string           Repository to add the runner to. Required if unattended
+ --token string         Registration token. Required if unattended
+ --name string          Name of the runner to configure (default: the host name)
+ --runnergroup string   Name of the runner group to add this runner to (defaults to the default runner group)
+ --labels string        Custom labels that will be added to the runner. This option is mandatory if --no-default-labels is used.
+ --no-default-labels    Disables adding the default labels: 'self-hosted,Linux,<architecture>' and the OpenRunner label
+ --work string          Relative runner work directory (default _work)
+ --replace              Replace any existing runner with the same name (default false)
+ --pat                  GitHub personal access token with repo scope, used instead of --token
+ --disableupdate        Disable self-hosted runner automatic update to the latest released version
+ --ephemeral            Configure the runner to only take one job and then let the service un-configure the runner after the job finishes (default false)
+ --registration string  Name of the registration directory (default: the runner name)
+
+Examples:
+ Configure a runner non-interactively:
+  openrunner configure --unattended --url <url> --token <token>
+ Configure a runner non-interactively, replacing any existing runner with the same name:
+  openrunner configure --unattended --url <url> --token <token> --replace [--name <name>]
+ Configure a runner non-interactively with three extra labels:
+  openrunner configure --unattended --url <url> --token <token> --labels L1,L2,L3
+";
+
+#[derive(Debug, thiserror::Error)]
+#[error("command-line input argument {position} is not UTF-8 text")]
+pub struct NotText {
+    /// Counted from 1, after the program name.
+    pub position: usize,
+}
+
+/// The parsed command line, in the order given.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CommandLine {
+    pub commands: Vec<String>,
+    pub flags: Vec<String>,
+    pub args: Vec<(String, String)>,
+}
+
+impl CommandLine {
+    /// The command, which is the first word (`CommandLineParser.IsCommand`).
+    #[must_use]
+    pub fn command(&self) -> Option<&str> {
+        self.commands.first().map(String::as_str)
+    }
+
+    #[must_use]
+    pub fn has_flag(&self, name: &str) -> bool {
+        self.flags
+            .iter()
+            .any(|flag| flag.eq_ignore_ascii_case(name))
+    }
+
+    fn add_flag(&mut self, name: &str) {
+        let name = name.trim();
+        if !self.has_flag(name) {
+            self.flags.push(name.to_owned());
+        }
+    }
+
+    fn has_arg(&self, name: &str) -> bool {
+        self.args
+            .iter()
+            .any(|(arg, _)| arg.eq_ignore_ascii_case(name))
+    }
+
+    /// The options a known command does not take, or the unknown commands
+    /// (`CommandSettings.Validate`).
+    #[must_use]
+    pub fn unknown(&self) -> Vec<String> {
+        let unknown_commands: Vec<String> = self
+            .commands
+            .iter()
+            .filter(|command| !command.eq_ignore_ascii_case(CONFIGURE))
+            .cloned()
+            .collect();
+        if !unknown_commands.is_empty() {
+            return unknown_commands;
+        }
+        if self.commands.is_empty() {
+            return Vec::new();
+        }
+        let known = |name: &str, generic: bool| {
+            let listed = |list: &[&str]| list.iter().any(|o| o.eq_ignore_ascii_case(name));
+            listed(&CONFIGURE_OPTIONS) || (generic && listed(&GENERIC_OPTIONS))
+        };
+        let flags = self.flags.iter().filter(|flag| !known(flag, true));
+        let args = self
+            .args
+            .iter()
+            .map(|(name, _)| name)
+            .filter(|name| !known(name, false));
+        flags.chain(args).cloned().collect()
+    }
+}
+
+/// The error line for unknown input (`Program.cs:113`, `:117`), pointing at
+/// `openrunner --help` instead of `config.sh --help`.
+#[must_use]
+pub fn unknown_message(line: &CommandLine, unknown: &[String]) -> String {
+    let list = unknown.join(", ");
+    let help = "For usage refer to: openrunner --help";
+    let command = line
+        .command()
+        .filter(|command| command.eq_ignore_ascii_case(CONFIGURE));
+    match command {
+        Some(_) => format!(
+            "Unrecognized command-line input arguments for command {CONFIGURE}: '{list}'. {help}"
+        ),
+        None => {
+            format!(
+                "This command does not recognize the command-line input arguments: '{list}'. {help}"
+            )
+        }
+    }
+}
+
+/// `CommandLineParser.Parse`.
+///
+/// # Errors
+///
+/// Fails on a word that is not UTF-8 text.
+pub fn parse(words: impl IntoIterator<Item = OsString>) -> Result<CommandLine, NotText> {
+    let mut line = CommandLine::default();
+    let mut has_args = false;
+    let mut scope: Option<String> = None;
+    for (index, word) in words.into_iter().enumerate() {
+        let word = word.into_string().map_err(|_| NotText {
+            position: index + 1,
+        })?;
+        has_args = has_args || word.starts_with("--");
+        if word == "/?" {
+            line.add_flag("help");
+        } else if !has_args {
+            line.commands.push(word.trim().to_owned());
+        } else {
+            scope = option_word(&mut line, scope, word);
+        }
+    }
+    if let Some(flag) = scope {
+        line.add_flag(&flag);
+    }
+    Ok(line)
+}
+
+/// One word after the first `--`; returns the open option name.
+fn option_word(line: &mut CommandLine, scope: Option<String>, word: String) -> Option<String> {
+    if word.len() > 2 && word.starts_with("--") {
+        if let Some(flag) = scope {
+            line.add_flag(&flag);
+        }
+        return Some(word[2..].to_owned());
+    }
+    if word.starts_with('-') {
+        return scope;
+    }
+    match scope {
+        Some(name) if !line.has_arg(name.trim()) => {
+            line.args.push((name.trim().to_owned(), word));
+            None
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+#[path = "cli_tests.rs"]
+mod tests;

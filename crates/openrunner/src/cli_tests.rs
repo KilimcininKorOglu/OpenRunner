@@ -1,0 +1,180 @@
+use std::ffi::OsString;
+
+use super::*;
+
+fn line(words: &[&str]) -> CommandLine {
+    parse(words.iter().map(OsString::from)).unwrap()
+}
+
+fn owned(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
+}
+
+fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[test]
+fn words_before_the_first_option_are_commands() {
+    // CommandLineParserL0.ParsesCommands: a word after an option value is
+    // no command.
+    let parsed = line(&["cmd1", "cmd2", "--arg1", "arg1val", "badcmd"]);
+    assert_eq!(parsed.commands, owned(&["cmd1", "cmd2"]));
+    assert_eq!(parsed.command(), Some("cmd1"));
+    assert_eq!(parsed.args, pairs(&[("arg1", "arg1val")]));
+}
+
+#[test]
+fn an_option_with_a_value_is_an_argument() {
+    // CommandLineParserL0.ParsesArgs.
+    let parsed = line(&["cmd1", "--arg1", "arg1val", "--arg2", "arg2val"]);
+    assert_eq!(
+        parsed.args,
+        pairs(&[("arg1", "arg1val"), ("arg2", "arg2val")])
+    );
+    assert_eq!(parsed.flags, Vec::<String>::new());
+}
+
+#[test]
+fn an_option_without_a_value_is_a_flag() {
+    // CommandLineParserL0.ParsesFlags.
+    let parsed = line(&["cmd1", "--flag1", "--arg1", "arg1val", "--flag2"]);
+    assert_eq!(parsed.flags, owned(&["flag1", "flag2"]));
+    assert_eq!(parsed.args, pairs(&[("arg1", "arg1val")]));
+}
+
+#[test]
+fn the_first_value_of_an_argument_wins_without_regard_to_case() {
+    // Args.ContainsKey with OrdinalIgnoreCase keeps the first value; the
+    // open name then ends as a flag.
+    let parsed = line(&["configure", "--url", "first", "--URL", "second"]);
+    assert_eq!(parsed.args, pairs(&[("url", "first")]));
+    assert!(parsed.has_flag("url"));
+}
+
+#[test]
+fn a_word_with_one_dash_is_ignored() {
+    let parsed = line(&["configure", "--url", "-x", "--", "value", "-"]);
+    assert_eq!(parsed.args, pairs(&[("url", "value")]));
+    assert_eq!(parsed.flags, Vec::<String>::new());
+}
+
+#[test]
+fn a_slash_question_mark_asks_for_help() {
+    let parsed = line(&["/?"]);
+    assert!(parsed.has_flag("HELP"));
+    assert_eq!(parsed.commands, Vec::<String>::new());
+}
+
+#[test]
+fn a_word_that_is_not_text_is_refused() {
+    use std::os::unix::ffi::OsStringExt;
+    let words = vec![
+        OsString::from("configure"),
+        OsString::from("--name"),
+        OsString::from_vec(vec![0x66, 0xff]),
+    ];
+    let error = parse(words).unwrap_err();
+    assert_eq!(error.position, 3);
+    assert_eq!(
+        error.to_string(),
+        "command-line input argument 3 is not UTF-8 text"
+    );
+}
+
+#[test]
+fn an_unknown_command_is_reported() {
+    // CommandSettingsL0.ValidateCommands.
+    assert_eq!(line(&["badcommand"]).unknown(), owned(&["badcommand"]));
+    assert_eq!(
+        line(&["configure", "badcommand"]).unknown(),
+        owned(&["badcommand"])
+    );
+}
+
+#[test]
+fn configure_takes_the_options_of_config_sh() {
+    // CommandSettings.cs:31-54, case ignored, and the generic flags.
+    let parsed = line(&[
+        "Configure",
+        "--disableupdate",
+        "--ephemeral",
+        "--generateserviceconfig",
+        "--replace",
+        "--runasservice",
+        "--UNATTENDED",
+        "--no-default-labels",
+        "--help",
+        "--version",
+        "--auth",
+        "a",
+        "--labels",
+        "b",
+        "--monitorsocketaddress",
+        "c",
+        "--name",
+        "d",
+        "--pat",
+        "e",
+        "--runnergroup",
+        "f",
+        "--token",
+        "g",
+        "--url",
+        "h",
+        "--username",
+        "i",
+        "--windowslogonaccount",
+        "j",
+        "--windowslogonpassword",
+        "k",
+        "--work",
+        "l",
+        "--registration",
+        "m",
+    ]);
+    assert_eq!(parsed.unknown(), Vec::<String>::new());
+}
+
+#[test]
+fn configure_reports_options_it_does_not_take() {
+    // CommandSettingsL0.ValidateInvalidArgCommandCombination: jitconfig and
+    // startuptype belong to run, local to remove.
+    let parsed = line(&[
+        "configure",
+        "--jitconfig",
+        "x",
+        "--startuptype",
+        "y",
+        "--local",
+        "--once",
+    ]);
+    assert_eq!(
+        parsed.unknown(),
+        owned(&["local", "once", "jitconfig", "startuptype"])
+    );
+    // A generic flag given a value is an argument, which no command takes.
+    assert_eq!(
+        line(&["configure", "--help", "x"]).unknown(),
+        owned(&["help"])
+    );
+}
+
+#[test]
+fn the_unknown_input_message_is_the_one_of_the_runner() {
+    // Program.cs:113 and :117, with the OpenRunner help command.
+    let parsed = line(&["configure", "--jitconfig", "x", "--local"]);
+    let unknown = parsed.unknown();
+    assert_eq!(
+        unknown_message(&parsed, &unknown),
+        "Unrecognized command-line input arguments for command configure: 'local, jitconfig'. For usage refer to: openrunner --help"
+    );
+    let parsed = line(&["badcommand"]);
+    assert_eq!(
+        unknown_message(&parsed, &parsed.unknown()),
+        "This command does not recognize the command-line input arguments: 'badcommand'. For usage refer to: openrunner --help"
+    );
+}
