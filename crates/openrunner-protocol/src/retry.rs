@@ -63,6 +63,45 @@ pub fn random_wait() -> Duration {
     Duration::from_millis(random_millis(WAIT_MS))
 }
 
+/// `RunnerService.RetryRequest` sends a listener or run service call at most
+/// five times (`RunnerService.cs:85-110`).
+pub const REQUEST_ATTEMPTS: u32 = 5;
+/// The wait between those attempts in milliseconds,
+/// `BackoffTimerHelper.GetRandomBackoff(5 s, 15 s)`.
+pub const REQUEST_WAIT_MS: Range<u64> = 5_000..15_000;
+
+/// `RunnerService.RetryRequest`: runs `attempt` up to [`REQUEST_ATTEMPTS`]
+/// times while `should_retry` accepts the error, with a random wait of
+/// [`REQUEST_WAIT_MS`] between attempts. `pause` turns each wait into the
+/// time actually slept.
+///
+/// # Errors
+///
+/// Returns the last error, or the first one `should_retry` refuses.
+pub async fn retry_request<T, E, S, P, F, Fut>(
+    should_retry: S,
+    mut pause: P,
+    mut attempt: F,
+) -> Result<T, E>
+where
+    S: Fn(&E) -> bool,
+    P: FnMut(Duration) -> Duration,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let mut tried = 1;
+    loop {
+        match attempt().await {
+            Err(error) if should_retry(&error) && tried < REQUEST_ATTEMPTS => {
+                let wait = Duration::from_millis(random_millis(REQUEST_WAIT_MS));
+                tokio::time::sleep(pause(wait)).await;
+                tried += 1;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
 /// A random number in `range` (`range.start` when it is empty), like .NET
 /// `Random.Next(min, max)`.
 #[must_use]

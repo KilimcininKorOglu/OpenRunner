@@ -6,7 +6,6 @@
 //! after [`BrokerError::Unauthorized`] and decides what each error means for
 //! the session (`BrokerMessageListener`).
 
-use std::ops::Range;
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
@@ -16,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::github::Secret;
 use crate::guid::Guid;
 use crate::http::{self, HttpError};
-use crate::retry::random_millis;
+use crate::retry;
 
 /// The broker answers only errors from its listener
 /// (`BrokerHttpClient.TryParseErrorBody`).
@@ -39,10 +38,11 @@ pub const DELETE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `RetryRequest` sends a poll at most five times, waiting five to fifteen
 /// seconds between attempts (`RunnerService.cs:85-110`).
-pub const POLL_ATTEMPTS: u32 = 5;
+pub const POLL_ATTEMPTS: u32 = retry::REQUEST_ATTEMPTS;
 /// The wait in milliseconds: `BackoffTimerHelper.GetRandomBackoff` calls
 /// `Random.Next(min, max)`, which never returns `max`.
-const POLL_WAIT_MS: Range<u64> = 5_000..15_000;
+#[cfg(test)]
+const POLL_WAIT_MS: std::ops::Range<u64> = retry::REQUEST_WAIT_MS;
 
 /// `TaskAgentStatus` as the poll and acknowledge queries name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,22 +325,15 @@ impl Broker {
         token: &Secret,
         report: &Report<'_>,
         disable_update: bool,
-        mut pause: P,
+        pause: P,
     ) -> Result<Option<Message>, BrokerError>
     where
         P: FnMut(Duration) -> Duration,
     {
-        let mut attempt = 1;
-        loop {
-            match self.poll_once(client, token, report, disable_update).await {
-                Err(error) if error.is_retryable() && attempt < POLL_ATTEMPTS => {
-                    let wait = Duration::from_millis(random_millis(POLL_WAIT_MS));
-                    tokio::time::sleep(pause(wait)).await;
-                    attempt += 1;
-                }
-                outcome => return outcome,
-            }
-        }
+        retry::retry_request(BrokerError::is_retryable, pause, || {
+            self.poll_once(client, token, report, disable_update)
+        })
+        .await
     }
 
     async fn poll_once(

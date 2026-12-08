@@ -30,8 +30,8 @@ pub enum HttpError {
         status: StatusCode,
         body: String,
     },
-    #[error("the answer from {url} is larger than {MAX_BODY_BYTES} bytes")]
-    TooLarge { url: String },
+    #[error("the answer from {url} is larger than {limit} bytes")]
+    TooLarge { url: String, limit: usize },
 }
 
 /// The builder for the client, with the request policy applied. Tests add
@@ -75,7 +75,17 @@ pub async fn success_body(response: Response) -> Result<Vec<u8>, HttpError> {
 
 /// The body of `response` whatever its status, refused when it is larger
 /// than [`MAX_BODY_BYTES`].
-pub(crate) async fn capped_body(mut response: Response, url: &str) -> Result<Vec<u8>, HttpError> {
+pub(crate) async fn capped_body(response: Response, url: &str) -> Result<Vec<u8>, HttpError> {
+    body_within(response, url, MAX_BODY_BYTES).await
+}
+
+/// The body of `response` whatever its status, refused when it is larger
+/// than `limit` bytes.
+pub(crate) async fn body_within(
+    mut response: Response,
+    url: &str,
+    limit: usize,
+) -> Result<Vec<u8>, HttpError> {
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -85,9 +95,10 @@ pub(crate) async fn capped_body(mut response: Response, url: &str) -> Result<Vec
             source,
         })?
     {
-        if body.len() + chunk.len() > MAX_BODY_BYTES {
+        if body.len() + chunk.len() > limit {
             return Err(HttpError::TooLarge {
                 url: url.to_owned(),
+                limit,
             });
         }
         body.extend_from_slice(&chunk);

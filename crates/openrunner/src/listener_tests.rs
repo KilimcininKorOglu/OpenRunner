@@ -579,6 +579,7 @@ fn token_and_transport_errors_on_a_poll_are_retried() {
     assert_eq!(poll_failure(&error), PollFailure::Retry);
     let error = CallError::Broker(BrokerError::Http(HttpError::TooLarge {
         url: String::new(),
+        limit: 0,
     }));
     assert_eq!(poll_failure(&error), PollFailure::Retry);
 }
