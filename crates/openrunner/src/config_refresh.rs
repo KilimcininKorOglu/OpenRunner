@@ -16,13 +16,14 @@
 
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use openrunner_protocol::config_refresh::ConfigType;
 use serde_json::Value;
 
+use crate::auth_migration::NO_V2_DEFERRAL;
 use crate::files;
 use crate::jit;
 use crate::job::printable;
@@ -319,12 +320,19 @@ where
         Ok(migration) => migration,
         Err(trace) => return Ok(Some(trace)),
     };
+    if let Err(trace) = keep(listener, request, ConfigType::Credentials, &text)? {
+        return Ok(Some(trace));
+    }
+    // RunnerConfigUpdater.cs:213-223, after the file is saved.
     let success = if migration {
+        listener.migration().enable();
         "Runner credentials updated successfully. Auth migration is enabled."
     } else {
+        let now = Instant::now();
+        listener.migration().defer(now, NO_V2_DEFERRAL);
         "Runner credentials updated successfully. Auth migration is disabled."
     };
-    save(listener, request, ConfigType::Credentials, &text, success)
+    Ok(Some(success.to_owned()))
 }
 
 /// The original `.credentials`.
@@ -471,18 +479,33 @@ where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    match listener.store().save_migrated(config_type, text) {
-        Ok(()) => Ok(Some(success.to_owned())),
-        Err(error) => {
-            listener
-                .output()
-                .error(&format!("Cannot keep the refreshed file: {error}"))?;
-            Ok(Some(request.failed(&format!(
-                "the refreshed {} file cannot be saved.",
-                config_type.as_str()
-            ))))
-        }
-    }
+    Ok(Some(match keep(listener, request, config_type, text)? {
+        Ok(()) => success.to_owned(),
+        Err(trace) => trace,
+    }))
+}
+
+/// Saves the refreshed file; the trace of the failure when it cannot.
+fn keep<O, P>(
+    listener: &mut Listener<O, P>,
+    request: &Request,
+    config_type: ConfigType,
+    text: &str,
+) -> io::Result<Result<(), String>>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let Err(error) = listener.store().save_migrated(config_type, text) else {
+        return Ok(Ok(()));
+    };
+    listener
+        .output()
+        .error(&format!("Cannot keep the refreshed file: {error}"))?;
+    Ok(Err(request.failed(&format!(
+        "the refreshed {} file cannot be saved.",
+        config_type.as_str()
+    ))))
 }
 
 /// `ReportTelemetryAsync`: writes `trace` and sends it as the update state.

@@ -8,7 +8,7 @@
 
 use std::io;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use openrunner_protocol::broker::{Agent, Broker, BrokerError, ErrorKind, Message, Report, Status};
 use openrunner_protocol::github::{RequestError, Secret, Tenant};
@@ -20,6 +20,7 @@ use openrunner_protocol::pipelines::Pipelines;
 use openrunner_protocol::run_service::{AcquiredJob, JobRequest, RunService, RunServiceError};
 use reqwest::{Client, StatusCode, Url};
 
+use crate::auth_migration::{AuthMigration, credentials_for};
 use crate::config_store::ConfigStore;
 use crate::registration::{OAuthCredentials, Registration, RegistrationError, RunnerSettings};
 use crate::retries::{
@@ -169,7 +170,8 @@ impl Refusal for RequestError {
     }
 }
 
-/// The access token of one registration, requested when first needed.
+/// The access token of one `VssCredentials`, requested when first needed.
+#[derive(Clone)]
 struct Tokens {
     client: Client,
     key: Arc<RunnerKey>,
@@ -297,7 +299,12 @@ pub struct Listener<O, P> {
     original: Connection,
     /// The credentials of `.credentials`.
     credentials: OAuthCredentials,
+    /// `_credsV2`: the broker's, which the auth migration may move to
+    /// `authorizationUrlV2`.
     tokens: Tokens,
+    /// `_creds`: the runner server's, always from `authorizationUrl`.
+    pipelines_tokens: Tokens,
+    migration: AuthMigration,
     store: ConfigStore,
     identity: Identity,
     run_once: bool,
@@ -305,6 +312,9 @@ pub struct Listener<O, P> {
     session_retries: SessionRetries,
     /// The failed attempts with `.runner_migrated`; `None` with `.runner`.
     migrated: Option<u32>,
+    /// `_handlerInitialized`: the listener of the mode has opened a session
+    /// and so sees the changes of the migration.
+    watching: bool,
     poll_retries: PollRetries,
     output: O,
     pause: P,
@@ -331,24 +341,34 @@ where
     ) -> Result<Self, SetupError> {
         let settings = &registration.settings;
         let original = Connection::new(settings, &identity)?;
-        let key = RunnerKey::from_parameters(registration.rsa.clone())?;
-        Ok(Self {
+        let key = Arc::new(RunnerKey::from_parameters(registration.rsa.clone())?);
+        let tokens = Tokens {
             client: client.clone(),
+            key,
+            credentials: registration.credentials.clone(),
+            cached: None,
+        };
+        // Runner.cs:318-325: only the key's presence in the original
+        // `.credentials` counts, read once before the first session.
+        let mut migration = AuthMigration::default();
+        if registration.credentials.enable_auth_migration_by_default {
+            migration.enable();
+        }
+        Ok(Self {
+            client,
             connection: original.clone(),
             original,
             credentials: registration.credentials.clone(),
-            tokens: Tokens {
-                client,
-                key: Arc::new(key),
-                credentials: registration.credentials.clone(),
-                cached: None,
-            },
+            pipelines_tokens: tokens.clone(),
+            tokens,
+            migration,
             store,
             identity,
             run_once: settings.options.ephemeral,
             session: None,
             session_retries: SessionRetries::default(),
             migrated: None,
+            watching: false,
             poll_retries: PollRetries::default(),
             output,
             pause,
@@ -406,11 +426,17 @@ where
     fn start(&mut self, connection: Connection, migrated: Option<u32>) {
         self.connection = connection;
         self.migrated = migrated;
+        self.watching = false;
         self.session_retries = SessionRetries::default();
     }
 
     /// `CreateSessionAsync` with the settings of the open mode.
     async fn open_session(&mut self) -> Result<Opening, Ended> {
+        // `_creds` is loaded once per call, `_credsV2` per attempt
+        // (`BrokerMessageListener.cs:96, :122`).
+        if let Err(error) = self.reload_pipelines_credentials() {
+            return self.fall_back(Ended::Files(error));
+        }
         let mut failing = false;
         loop {
             // Each attempt connects anew and so gets a new token.
@@ -440,25 +466,40 @@ where
         }
     }
 
-    /// `LoadCredentials`: the OAuth `.credentials_migrated` when there is
-    /// one, else `.credentials` (`CredentialManager.cs:43-58`); the next call
+    /// `LoadCredentials(allowAuthUrlV2: true)` for the broker; its next call
     /// gets a new token.
     fn reload_credentials(&mut self) -> Result<(), RegistrationError> {
-        self.tokens.credentials = self.load_credentials()?;
+        self.tokens.credentials = self.load_credentials(true)?;
         self.tokens.reset();
         Ok(())
     }
 
-    fn load_credentials(&self) -> Result<OAuthCredentials, RegistrationError> {
-        Ok(self
+    /// `LoadCredentials(allowAuthUrlV2: false)` for the runner server.
+    fn reload_pipelines_credentials(&mut self) -> Result<(), RegistrationError> {
+        self.pipelines_tokens.credentials = self.load_credentials(false)?;
+        self.pipelines_tokens.reset();
+        Ok(())
+    }
+
+    /// `LoadCredentials`: the OAuth `.credentials_migrated` when there is
+    /// one, else `.credentials` (`CredentialManager.cs:43-58`), with
+    /// `authorizationUrlV2` when `allow_v2` and the migration allow it.
+    fn load_credentials(&mut self, allow_v2: bool) -> Result<OAuthCredentials, RegistrationError> {
+        let credentials = self
             .store
             .migrated_credentials()?
-            .unwrap_or_else(|| self.credentials.clone()))
+            .unwrap_or_else(|| self.credentials.clone());
+        let use_v2 = allow_v2 && self.migration.allowed(Instant::now());
+        Ok(credentials_for(credentials, use_v2))
     }
 
     fn opened(&mut self, session: String, failing: bool) -> Result<(), Ended> {
         self.session = Some(session);
         self.session_retries.opened();
+        if !self.watching {
+            self.migration.forget_changes();
+            self.watching = true;
+        }
         if failing {
             self.output.line("Runner reconnected.")?;
         }
@@ -487,14 +528,13 @@ where
         if self.migrated_retries_spent(failure) {
             return Ok(Step::FallBack);
         }
-        if self.registration_deleted(&error).await {
-            self.output.error("Failed to create a session. The runner registration has been deleted from the server, please re-configure. Runner registrations are automatically deleted for runners that have not connected to the service recently.")?;
-            return Err(Ended::RegistrationDeleted);
-        }
-        self.explain(failure)?;
-        if self.session_retries.failed(failure) == SessionStep::GiveUp {
-            return Err(self.give_up_session(failure, error)?);
-        }
+        // With the migration allowed no failure stops the attempts; each
+        // one defers the migration (`BrokerMessageListener.cs:189-227`).
+        let error = if self.migration.defer_after_failure(Instant::now()) {
+            error
+        } else {
+            self.session_stops(error, failure).await?
+        };
         if !*failing {
             self.output.error(&format!(
                 "Runner connect error: {error}. Retrying until reconnected."
@@ -503,6 +543,24 @@ where
         }
         tokio::time::sleep((self.pause)(SESSION_RETRY_WAIT)).await;
         Ok(Step::Retry)
+    }
+
+    /// The rules that end the attempts while the migration is off: a
+    /// deleted registration, and a failure that is not worth another try.
+    async fn session_stops(
+        &mut self,
+        error: CallError,
+        failure: SessionFailure,
+    ) -> Result<CallError, Ended> {
+        if self.registration_deleted(&error).await {
+            self.output.error("Failed to create a session. The runner registration has been deleted from the server, please re-configure. Runner registrations are automatically deleted for runners that have not connected to the service recently.")?;
+            return Err(Ended::RegistrationDeleted);
+        }
+        self.explain(failure)?;
+        if self.session_retries.failed(failure) == SessionStep::GiveUp {
+            return Err(self.give_up_session(failure, error)?);
+        }
+        Ok(error)
     }
 
     /// With `.runner_migrated` every failure but a conflict counts, and the
@@ -579,6 +637,11 @@ where
             self.open().await?;
         }
         loop {
+            // A changed migration reloads the broker's credentials before
+            // the next poll (`BrokerMessageListener.cs:292-297`).
+            if self.migration.take_changed(Instant::now()) {
+                self.reload_credentials().map_err(Ended::Files)?;
+            }
             match self.poll().await {
                 Ok(Some(message)) => {
                     self.poll_retries.delivered();
@@ -614,7 +677,14 @@ where
     /// `.runner_migrated` the poll error stops the listener
     /// (`BrokerMessageListener.cs:348-357`).
     async fn poll_failed(&mut self, error: CallError) -> Result<(), Ended> {
-        match poll_failure(&error) {
+        // With the migration allowed only a deprovisioned runner stops;
+        // every other failure is retried (`BrokerMessageListener.cs:326-392`).
+        let failure = match poll_failure(&error) {
+            PollFailure::Deprovisioned => PollFailure::Deprovisioned,
+            _ if self.migration.allowed(Instant::now()) => PollFailure::Retry,
+            failure => failure,
+        };
+        match failure {
             PollFailure::SessionInvalid if !self.connection.skip_session_recover => {
                 match self.open_session().await? {
                     Opening::Opened => Ok(()),
@@ -643,6 +713,7 @@ where
                 "Runner connect error: {error}. Retrying until reconnected."
             ))?;
         }
+        self.migration.defer_after_failure(Instant::now());
         // The connection is created anew before the next poll
         // (`RefreshBrokerConnectionAsync`).
         self.reload_credentials().map_err(Ended::Files)?;
@@ -707,7 +778,7 @@ where
         let mut tokens = Tokens {
             client: self.client.clone(),
             key: Arc::clone(&self.tokens.key),
-            credentials: self.load_credentials()?,
+            credentials: self.load_credentials(true)?,
             cached: None,
         };
         let (client, pause) = (&self.client, self.pause);
@@ -731,7 +802,7 @@ where
             return Err(CallError::NoPipelines);
         };
         let client = &self.client;
-        authorized(&mut self.tokens, self.pause, async |token| {
+        authorized(&mut self.pipelines_tokens, self.pause, async |token| {
             let tenant = Tenant {
                 url: url.clone(),
                 token: token.clone(),
@@ -745,6 +816,11 @@ where
     /// The files of the registration.
     pub fn store(&mut self) -> &mut ConfigStore {
         &mut self.store
+    }
+
+    /// The auth migration state of the registration.
+    pub fn migration(&mut self) -> &mut AuthMigration {
+        &mut self.migration
     }
 
     /// `ForceTokenRefresh`: the credentials are read again and the next call
@@ -859,3 +935,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "listener_migrated_tests.rs"]
 mod migrated_tests;
+
+#[cfg(test)]
+#[path = "listener_migration_tests.rs"]
+pub(crate) mod migration_tests;

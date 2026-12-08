@@ -2,6 +2,7 @@
 //! registrations from one process.
 
 pub mod app;
+pub mod auth_migration;
 pub mod cli;
 pub mod command;
 pub mod config;

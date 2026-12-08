@@ -215,6 +215,32 @@ async fn the_token_comes_from_oauth_migrated_credentials() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn the_runner_server_takes_its_token_from_migrated_credentials_too() {
+    // BrokerMessageListener.cs:96: `_creds` comes from LoadCredentials,
+    // which prefers `.credentials_migrated` (CredentialManager.cs:53-58).
+    let tls = TlsMock::start().await;
+    mount(&tls, "POST", "/token2", token_answer("token-2"), 10).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
+    let updates = "/pipelines/_apis/distributedtask/pools/0/agents/7/updates";
+    mount(&tls, "PUT", updates, json_answer(200, &json!({})), 1).await;
+    let credentials = migrated_credentials(&tls, "OAuth");
+    let store = store_with(&[(ConfigType::Credentials, &credentials)]);
+    let mut registration = registration(&tls, false);
+    registration.settings.server_url = Some(tls.url("/pipelines/"));
+    let (sent, _) = with_listener_for(&tls, &registration, store, async |listener| {
+        listener.open().await.unwrap();
+        listener
+            .pipelines(async |pipelines, client| pipelines.update_state(client, 0, 7, "x").await)
+            .await
+    })
+    .await;
+    sent.unwrap();
+    assert!(requests(&tls, "POST", "/token").await.is_empty());
+    let update = requests(&tls, "PUT", updates).await;
+    assert_eq!(update[0].headers["authorization"], "Bearer token-2");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn unreadable_migrated_credentials_stop_the_listener() {
     let tls = TlsMock::start().await;
     mount(&tls, "POST", "/token", token_answer("token-1"), 10).await;

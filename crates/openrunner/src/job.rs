@@ -9,7 +9,7 @@
 
 use std::io;
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use openrunner_protocol::broker::{BrokerError, ErrorKind, Message};
 use openrunner_protocol::retry::random_millis;
@@ -280,7 +280,11 @@ where
             }
             Ok(None)
         }
-        Err(error) => Ok(skip(listener, &error.to_string())?),
+        Err(error) => {
+            // Runner.cs:747-756: any other failure defers the migration.
+            listener.migration().defer_after_failure(Instant::now());
+            Ok(skip(listener, &error.to_string())?)
+        }
     }
 }
 

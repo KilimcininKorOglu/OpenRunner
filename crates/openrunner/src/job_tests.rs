@@ -4,8 +4,9 @@ use wiremock::ResponseTemplate;
 
 use super::*;
 use crate::config_store::ConfigStore;
+use crate::listener::migration_tests::{both_tokens, migrating};
 use crate::listener::tests::{
-    Run, SESSION_A, fixture_body, json_answer, mount, query, registration, requests,
+    Run, SESSION_A, fixture_body, json_answer, mount, no_files, query, registration, requests,
     session_answer, token_answer, with_listener, with_listener_for,
 };
 
@@ -412,6 +413,48 @@ async fn each_acquire_asks_for_a_new_token() {
         .chain(job)
         .collect();
     assert_eq!(token_order(&tls).await, expected);
+}
+
+/// Whether the migration is still allowed after a job whose acquire got
+/// `answer`, and the token the acquire carried.
+async fn migration_after_acquire(answer: ResponseTemplate) -> (bool, String) {
+    let tls = TlsMock::start().await;
+    both_tokens(&tls).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
+    mount(
+        &tls,
+        "POST",
+        "/acknowledge",
+        ResponseTemplate::new(200),
+        100,
+    )
+    .await;
+    mount(&tls, "POST", "/run/acquirejob", answer, 100).await;
+    let message = job_request(&tls);
+    let (allowed, _) = with_listener_for(&tls, &migrating(&tls), no_files(), async |listener| {
+        listener.open().await.unwrap();
+        let next = handle(listener, &message, &mut AcquireThrottle::default()).await;
+        assert_eq!(next.unwrap(), Next::Listen);
+        listener.migration().allowed(Instant::now())
+    })
+    .await;
+    let acquired = requests(&tls, "POST", "/run/acquirejob").await;
+    (allowed, bearer(&acquired[0]).to_owned())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_acquire_defers_the_migration_but_a_refused_job_does_not() {
+    // Runner.cs:726-756: the acquire takes the V2 credentials; 404, 409
+    // and 422 skip the job, any other failure defers the migration.
+    let refusal = recorded(ACQUIRE_409);
+    let refused = json_answer(409, &refusal["response"]["body"]);
+    let token = "Bearer token-2".to_owned();
+    assert_eq!(
+        migration_after_acquire(refused).await,
+        (true, token.clone())
+    );
+    let failed = ResponseTemplate::new(400);
+    assert_eq!(migration_after_acquire(failed).await, (false, token));
 }
 
 #[tokio::test(flavor = "current_thread")]
