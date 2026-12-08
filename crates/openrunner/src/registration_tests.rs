@@ -472,6 +472,60 @@ fn a_saved_registration_loads_back_with_private_files_in_the_config_sh_shape() {
     assert_eq!(rsa["inverseQ"], "Dg8=");
 }
 
+/// `CONFIG_SH_RUNNER` with the `isHostedServer` key `config.sh` sets for
+/// github.com (`ConfigurationManager.cs:166`, `ConfigurationStore.cs:17-18`).
+fn config_sh_runner_hosted() -> String {
+    CONFIG_SH_RUNNER.replacen('{', "{\n  \"isHostedServer\": true,", 1)
+}
+
+fn saved_runner(runner: &str) -> serde_json::Value {
+    let source = tempfile::tempdir().unwrap();
+    write_all(source.path(), runner, &official_credentials(), RSA);
+    let registration = RegistrationDir::new(source.path()).load().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    RegistrationDir::new(target.path())
+        .save(&registration)
+        .unwrap();
+    read_value(&target.path().join(RUNNER_FILE))
+}
+
+#[test]
+fn a_config_sh_runner_file_is_saved_with_the_same_keys_and_values() {
+    // EmitDefaultValue = false: false, zero and absent values are not written.
+    let original = config_sh_runner_hosted();
+    let expected: serde_json::Value =
+        serde_json::from_str(original.trim_start_matches('\u{feff}')).unwrap();
+    assert_eq!(saved_runner(&original), expected);
+}
+
+#[test]
+fn the_hosted_server_and_session_recover_keys_are_kept() {
+    let text = JIT_RUNNER
+        .replacen(
+            '{',
+            "{\n  \"IsHostedServer\": false,\n  \"SkipSessionRecover\": true,",
+            1,
+        )
+        .replace("\"UseV2Flow\": true", "\"UseV2Flow\": false")
+        .replace("  \"PoolId\": 1,\n", "");
+    let dir = tempfile::tempdir().unwrap();
+    let settings = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap();
+    assert_eq!(settings.is_hosted_server, Some(false));
+    assert!(settings.skip_session_recover);
+    let saved = saved_runner(&text);
+    // A nullable bool keeps an explicit false (ConfigurationStore.cs:17-18).
+    assert_eq!(saved["isHostedServer"], false);
+    assert_eq!(saved["skipSessionRecover"], true);
+    // A false flag and a zero pool id are not written.
+    assert_eq!(saved.get("useV2Flow"), None);
+    assert_eq!(saved.get("poolId"), None);
+}
+
+#[test]
+fn a_runner_file_without_the_hosted_server_key_is_saved_without_it() {
+    assert_eq!(saved_runner(JIT_RUNNER).get("isHostedServer"), None);
+}
+
 #[test]
 fn a_registration_with_a_shared_key_file_is_refused_and_left_unchanged() {
     let dir = tempfile::tempdir().unwrap();

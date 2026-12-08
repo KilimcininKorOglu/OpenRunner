@@ -38,9 +38,11 @@ pub const RSA_PARAMS_FILE: &str = ".credentials_rsaparams";
 const OAUTH_SCHEME: &str = "OAuth";
 
 /// The `.runner` keys `RunnerSettings` reads, as `config.sh` writes them.
-const RUNNER_KEYS: [&str; 12] = [
+const RUNNER_KEYS: [&str; 14] = [
+    "isHostedServer",
     "agentId",
     "agentName",
+    "skipSessionRecover",
     "poolId",
     "poolName",
     "disableUpdate",
@@ -83,12 +85,21 @@ pub(crate) fn json_error(path: &Path, source: serde_json::Error) -> Registration
     }
 }
 
-/// `.runner`: the settings of one registration.
+/// `.runner`: the settings of one registration. Like `RunnerSettings`
+/// (`ConfigurationStore.cs:17-60`, `EmitDefaultValue = false`), a false,
+/// zero or absent value is not written.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RunnerSettings {
+    /// `config.sh` writes true for github.com (`ConfigurationManager.cs:166`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_hosted_server: Option<bool>,
+    /// Never zero: loading refuses it.
     pub agent_id: u64,
     pub agent_name: String,
+    #[serde(skip_serializing_if = "is_false")]
+    pub skip_session_recover: bool,
+    #[serde(skip_serializing_if = "is_zero_i32")]
     pub pool_id: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pool_name: Option<String>,
@@ -111,8 +122,10 @@ pub struct RunnerSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RunnerOptions {
+    #[serde(skip_serializing_if = "is_false")]
     pub disable_update: bool,
     /// The runner takes one job and is then removed.
+    #[serde(skip_serializing_if = "is_false")]
     pub ephemeral: bool,
 }
 
@@ -121,10 +134,27 @@ pub struct RunnerOptions {
 #[serde(default, rename_all = "camelCase")]
 pub struct ProtocolFlow {
     /// Messages come from the broker at `serverUrlV2`.
-    #[serde(rename = "useV2Flow")]
+    #[serde(rename = "useV2Flow", skip_serializing_if = "is_false")]
     pub use_v2_flow: bool,
     /// The registration went through `actions/runners/register`.
+    #[serde(skip_serializing_if = "is_false")]
     pub use_runner_admin_flow: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_zero_i32(value: &i32) -> bool {
+    *value == 0
 }
 
 /// `.credentials`: the OAuth client that signs token requests.
