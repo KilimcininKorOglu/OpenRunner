@@ -97,7 +97,7 @@ fn every_change_is_reported_once() {
 
 #[test]
 fn nothing_is_reported_or_checked_before_the_first_change() {
-    // Runner.cs:928-943 starts both tasks on the first change only.
+    // Runner.cs:929-945 starts both tasks on the first change only.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     let later = now + NO_V2_DEFERRAL;
@@ -107,7 +107,7 @@ fn nothing_is_reported_or_checked_before_the_first_change() {
 
 #[test]
 fn reports_go_a_minute_after_the_first_change_and_ten_seconds_apart() {
-    // Runner.cs:1069-1073 waits 60 s, :1101 10 s after each report.
+    // Runner.cs:1073 waits 60 s, :1105 10 s after each report.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     migration.enable(now, "EnableAuthMigrationByDefault");
@@ -134,7 +134,7 @@ fn reports_go_a_minute_after_the_first_change_and_ten_seconds_apart() {
 
 #[test]
 fn a_report_carries_the_round_trip_time_of_its_change() {
-    // Runner.cs:926: $"{DateTime.UtcNow.ToString("O")}: {e.Trace}".
+    // Runner.cs:927: $"{DateTime.UtcNow.ToString("O")}: {e.Trace}".
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     let before = round_trip_utc(SystemTime::now());
@@ -148,7 +148,7 @@ fn a_report_carries_the_round_trip_time_of_its_change() {
 
 #[test]
 fn a_failed_report_goes_to_the_back_of_the_queue() {
-    // Runner.cs:1093 enqueues it again.
+    // Runner.cs:1097 enqueues it again.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     migration.enable(now, "a");
@@ -197,7 +197,7 @@ fn the_queue_keeps_only_the_newest_reports() {
 
 #[test]
 fn the_claims_are_checked_every_hundred_minutes_after_the_first_change() {
-    // Runner.cs:964 waits 100 min before each check.
+    // Runner.cs:967 waits 100 min before each check.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     migration.enable(now, "a");
@@ -247,7 +247,7 @@ fn the_same_expected_claims_pass() {
 
 #[test]
 fn the_first_differing_expected_claim_is_named() {
-    // Runner.cs:1025-1043: owner_id comes first, and the check stops at
+    // Runner.cs:1030-1044: owner_id comes first, and the check stops at
     // the first mismatch.
     let baseline = claims(&[("runner_id", "7"), ("owner_id", "1")]);
     let v2 = claims(&[("runner_id", "8"), ("owner_id", "2")]);
@@ -268,7 +268,7 @@ fn a_claim_missing_from_the_v2_token_is_empty() {
 
 #[test]
 fn claim_names_are_matched_without_regard_to_case() {
-    // Runner.cs:1028, :1031: c.Type.ToLowerInvariant() == claim.
+    // Runner.cs:1033, :1036: c.Type.ToLowerInvariant() == claim.
     let baseline = claims(&[("Owner_ID", "1")]);
     let v2 = claims(&[("OWNER_id", "2")]);
     assert_eq!(
@@ -279,7 +279,7 @@ fn claim_names_are_matched_without_regard_to_case() {
 
 #[test]
 fn a_claim_the_baseline_lacks_or_leaves_empty_is_not_checked() {
-    // Runner.cs:1028-1029: only a baseline claim with a value counts.
+    // Runner.cs:1033-1034: only a baseline claim with a value counts.
     let v2 = claims(&[("owner_id", "2"), ("runner_id", "8")]);
     assert_eq!(claim_mismatch(&claims(&[("runner_id", "")]), &v2), None);
 }

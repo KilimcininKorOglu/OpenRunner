@@ -23,14 +23,14 @@ pub const FAILURE_DEFERRAL: Duration = Duration::from_mins(60);
 pub const NO_V2_DEFERRAL: Duration = Duration::from_hours(365 * 24);
 
 /// The telemetry task waits this long before it reports the queue
-/// (`Runner.cs:1069-1073`).
+/// (`Runner.cs:1073`).
 pub const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The telemetry task waits this long after each report (`Runner.cs:1101`).
+/// The telemetry task waits this long after each report (`Runner.cs:1105`).
 pub const REPORT_GAP: Duration = Duration::from_secs(10);
 
 /// The claims check runs this long after the first change and then again
-/// (`Runner.cs:964`).
+/// (`Runner.cs:967`).
 pub const CLAIMS_INTERVAL: Duration = Duration::from_mins(100);
 
 /// The longest telemetry text kept. The source sends `ex.ToString()`
@@ -41,7 +41,7 @@ pub const REPORT_LIMIT: usize = 2048;
 /// The most telemetry texts kept; the oldest go first.
 pub const REPORTS_KEPT: usize = 100;
 
-/// The claims both issuers must agree on (`Runner.cs:948-956`).
+/// The claims both issuers must agree on (`Runner.cs:950-958`).
 const EXPECTED_CLAIMS: [&str; 6] = [
     "owner_id",
     "runner_id",
@@ -88,7 +88,7 @@ impl AuthMigration {
 
     /// `AuthMigrationChanged`: the listener reconnects, and the runner
     /// queues `"{DateTime.UtcNow:O}: {trace}"` and starts its telemetry and
-    /// claims tasks once (`Runner.cs:924-944`).
+    /// claims tasks once (`Runner.cs:924-946`).
     fn changed(&mut self, now: Instant, trace: &str) {
         self.changed = true;
         let mut report = format!("{}: {trace}", round_trip_utc(SystemTime::now()));
@@ -154,7 +154,7 @@ impl AuthMigration {
     }
 
     /// A report that failed goes back to the end of the queue
-    /// (`Runner.cs:1093`).
+    /// (`Runner.cs:1097`).
     pub fn report_failed(&mut self, report: String) {
         if self.reports.len() < REPORTS_KEPT {
             self.reports.push_back(report);
@@ -169,7 +169,7 @@ impl AuthMigration {
     }
 
     /// Whether the claims check is due; it then waits 100 min again,
-    /// whatever it finds (`Runner.cs:958-976`).
+    /// whatever it finds (`Runner.cs:960-983`).
     pub fn take_claims_check(&mut self, now: Instant) -> bool {
         if self.claims_at.is_none_or(|at| now < at) {
             return false;
@@ -228,7 +228,7 @@ fn claim_text(value: &Value) -> Option<String> {
 
 /// The trace of the first expected claim the baseline token has with a
 /// value and the V2 token does not have with the same value
-/// (`Runner.cs:1025-1043`).
+/// (`Runner.cs:1030-1044`).
 #[must_use]
 pub fn claim_mismatch(baseline: &[(String, String)], v2: &[(String, String)]) -> Option<String> {
     EXPECTED_CLAIMS.iter().find_map(|claim| {

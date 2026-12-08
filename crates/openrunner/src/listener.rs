@@ -239,7 +239,7 @@ where
 }
 
 /// The cancellation of one telemetry report and of the claims check's two
-/// token requests (`Runner.cs:1001, :1086`).
+/// token requests (`Runner.cs:1007, :1088`).
 const MIGRATION_CALL_LIMIT: Duration = Duration::from_secs(30);
 
 /// `_maxMigratedSettingsRetries` (`BrokerMessageListener.cs:42`).
@@ -717,7 +717,7 @@ where
     }
 
     /// The mismatch of the two issuers' tokens; none when both credentials
-    /// get their tokens from one URL (`Runner.cs:985-1043`).
+    /// get their tokens from one URL (`Runner.cs:985-1044`).
     async fn compare_claims(&mut self) -> Result<Option<String>, String> {
         let baseline = self.load_credentials(false).map_err(|e| e.to_string())?;
         let v2 = self.load_credentials(true).map_err(|e| e.to_string())?;
@@ -963,7 +963,7 @@ where
 }
 
 /// `AbsoluteUri` of both URLs compared without regard to case
-/// (`Runner.cs:996`).
+/// (`Runner.cs:997`).
 fn same_url(first: &str, second: &str) -> Result<bool, String> {
     let parse = |url: &str| Url::parse(url).map_err(|error| format!("{url} is not a URL: {error}"));
     Ok(parse(first)?

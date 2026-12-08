@@ -311,7 +311,7 @@ const MINUTE: Duration = Duration::from_mins(1);
 #[tokio::test(flavor = "current_thread")]
 async fn the_first_change_is_reported_a_minute_later_to_the_runner_server() {
     // Runner.cs:324 enables it with "EnableAuthMigrationByDefault",
-    // :926 queues it, :1069-1086 sends it after 60 s.
+    // :927 queues it, :1073-1090 sends it after 60 s.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -326,7 +326,7 @@ async fn the_first_change_is_reported_a_minute_later_to_the_runner_server() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_report_the_server_refuses_is_sent_again() {
-    // Runner.cs:1089-1094 writes the error and enqueues it again.
+    // Runner.cs:1093-1098 writes the error and enqueues it again.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -345,7 +345,7 @@ async fn a_report_the_server_refuses_is_sent_again() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn without_a_change_nothing_is_reported_or_checked() {
-    // The tasks start with the first change (Runner.cs:928-943); an idle
+    // The tasks start with the first change (Runner.cs:929-945); an idle
     // registration sends nothing more than its session and polls.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
@@ -370,7 +370,7 @@ async fn claim_tokens(tls: &TlsMock, v1: &serde_json::Value, v2: &serde_json::Va
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_claim_the_v2_token_does_not_share_defers_the_migration() {
-    // Runner.cs:1025-1043: runner_id differs, so the migration waits an
+    // Runner.cs:1030-1044: runner_id differs, so the migration waits an
     // hour, and the change is reported.
     let tls = TlsMock::start().await;
     let v1 = json!({ "owner_id": "1", "runner_id": 7 });
@@ -397,7 +397,7 @@ async fn matching_claims_keep_the_migration() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_claims_check_that_fails_changes_nothing() {
-    // Runner.cs:1048-1052 writes the error and goes on.
+    // Runner.cs:1050-1054 writes the error and goes on.
     let tls = TlsMock::start().await;
     mount(&tls, "POST", "/token", token_answer("not-a-jwt"), 100).await;
     mount(&tls, "POST", "/token2", token_answer("not-a-jwt"), 100).await;
@@ -414,7 +414,7 @@ async fn a_claims_check_that_fails_changes_nothing() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn one_token_url_for_both_skips_the_claims_check() {
-    // Runner.cs:996: with oauthEndpointUrl both credentials ask one URL.
+    // Runner.cs:997: with oauthEndpointUrl both credentials ask one URL.
     let tls = TlsMock::start().await;
     let v1 = json!({ "runner_id": 7 });
     claim_tokens(&tls, &v1, &json!({ "runner_id": 8 })).await;
@@ -428,7 +428,7 @@ async fn one_token_url_for_both_skips_the_claims_check() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_migration_allowed_again_after_its_deferral_is_checked() {
     // HostContext.cs:234-237 allows it again 60 min after a failure, so
-    // the check at 100 min (Runner.cs:964-982) runs and defers it again.
+    // the check at 100 min (Runner.cs:967-983) runs and defers it again.
     let tls = TlsMock::start().await;
     let v1 = json!({ "runner_id": 7 });
     claim_tokens(&tls, &v1, &json!({ "runner_id": 8 })).await;
@@ -450,7 +450,7 @@ async fn a_migration_allowed_again_after_its_deferral_is_checked() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_deferred_migration_skips_the_claims_check() {
-    // Runner.cs:978-982.
+    // Runner.cs:979-983.
     let tls = TlsMock::start().await;
     let v1 = json!({ "runner_id": 7 });
     claim_tokens(&tls, &v1, &json!({ "runner_id": 8 })).await;
