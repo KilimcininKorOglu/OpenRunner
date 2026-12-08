@@ -124,6 +124,139 @@ fn settings_with_the_jit_fields_and_a_byte_order_mark_load() {
     );
 }
 
+/// `.runner` in the shape of a measured generate-jitconfig answer: every
+/// value is a JSON string, the bools in the case GitHub wrote them, and
+/// `PoolName` is null. The values are examples.
+const JIT_RUNNER_AS_TEXT: &str = "{
+  \"AgentId\": \"7\",
+  \"AgentName\": \"example-runner\",
+  \"DisableUpdate\": \"True\",
+  \"Ephemeral\": \"True\",
+  \"PoolId\": \"1\",
+  \"PoolName\": null,
+  \"ServerUrl\": \"https://pipelines.actions.githubusercontent.com/example-tenant/\",
+  \"WorkFolder\": \"_work\",
+  \"GitHubUrl\": \"https://github.com/example/example-repo\",
+  \"ServerUrlV2\": \"https://broker.actions.githubusercontent.com/\",
+  \"UseV2Flow\": \"true\"
+}";
+
+#[test]
+fn settings_with_numbers_and_bools_as_text_load() {
+    // Json.NET converts JSON text to the int, ulong and bool properties.
+    let dir = tempfile::tempdir().unwrap();
+    let path = put(dir.path(), RUNNER_FILE, JIT_RUNNER_AS_TEXT);
+    let settings = parse_settings(&path).unwrap();
+    assert_eq!(settings.agent_id, 7);
+    assert_eq!(settings.pool_id, 1);
+    assert_eq!(settings.pool_name, None);
+    assert!(settings.options.disable_update);
+    assert!(settings.options.ephemeral);
+    assert!(settings.flow.use_v2_flow);
+    assert!(!settings.flow.use_runner_admin_flow);
+}
+
+#[test]
+fn numbers_as_text_take_white_space_and_one_sign() {
+    // NumberStyles.Integer: leading and trailing white space, a leading sign.
+    let dir = tempfile::tempdir().unwrap();
+    let text = JIT_RUNNER_AS_TEXT
+        .replace("\"AgentId\": \"7\"", "\"AgentId\": \" +7\\t\"")
+        .replace("\"PoolId\": \"1\"", "\"PoolId\": \"-1\"");
+    let settings = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap();
+    assert_eq!(settings.agent_id, 7);
+    assert_eq!(settings.pool_id, -1);
+}
+
+#[test]
+fn bools_as_text_match_without_case() {
+    // bool.TryParse ignores case and white space around the word.
+    let dir = tempfile::tempdir().unwrap();
+    let text = JIT_RUNNER_AS_TEXT
+        .replace("\"Ephemeral\": \"True\"", "\"Ephemeral\": \" FALSE \"")
+        .replace("\"UseV2Flow\": \"true\"", "\"UseV2Flow\": \"tRUE\"")
+        .replace("\"PoolName\": null", "\"IsHostedServer\": \"False\"");
+    let settings = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap();
+    assert!(!settings.options.ephemeral);
+    assert!(settings.flow.use_v2_flow);
+    assert_eq!(settings.is_hosted_server, Some(false));
+}
+
+#[test]
+fn an_empty_or_null_hosted_flag_is_no_value() {
+    // IsHostedServer is bool?: ReadAsBoolean reads empty text as null.
+    for value in ["\"\"", "null"] {
+        let dir = tempfile::tempdir().unwrap();
+        let text = JIT_RUNNER_AS_TEXT.replace(
+            "\"PoolName\": null",
+            &format!("\"IsHostedServer\": {value}"),
+        );
+        let settings = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap();
+        assert_eq!(settings.is_hosted_server, None, "{value}");
+    }
+}
+
+/// The settings error for `text`, which must fail as JSON of the wrong shape.
+fn settings_type_error(text: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    match parse_settings(&put(dir.path(), RUNNER_FILE, text)).unwrap_err() {
+        RegistrationError::Json { source, .. } => source.to_string(),
+        other => panic!("expected a JSON error, got {other}"),
+    }
+}
+
+#[test]
+fn numbers_as_text_that_are_not_whole_numbers_are_refused() {
+    for value in ["", "abc", "1.5", "7 7", "0x7", "-7", "18446744073709551616"] {
+        let text =
+            JIT_RUNNER_AS_TEXT.replace("\"AgentId\": \"7\"", &format!("\"AgentId\": \"{value}\""));
+        let error = settings_type_error(&text);
+        assert!(
+            error.contains("expected a whole number"),
+            "{value}: {error}"
+        );
+    }
+    let text = JIT_RUNNER_AS_TEXT.replace("\"PoolId\": \"1\"", "\"PoolId\": \"2147483648\"");
+    assert!(settings_type_error(&text).contains("expected a whole number"));
+}
+
+#[test]
+fn bools_as_text_that_are_not_true_or_false_are_refused() {
+    // bool.TryParse takes neither "1" nor "yes"; empty text is null, which a
+    // bool property cannot hold.
+    for value in ["", "1", "yes", "truee"] {
+        let text = JIT_RUNNER_AS_TEXT.replace(
+            "\"Ephemeral\": \"True\"",
+            &format!("\"Ephemeral\": \"{value}\""),
+        );
+        let error = settings_type_error(&text);
+        assert!(error.contains("expected a bool"), "{value}: {error}");
+    }
+    let text = JIT_RUNNER_AS_TEXT.replace("\"PoolName\": null", "\"IsHostedServer\": \"yes\"");
+    assert!(settings_type_error(&text).contains("expected a bool"));
+}
+
+#[test]
+fn a_value_of_another_json_type_is_refused() {
+    // A ulong or bool property cannot hold null, an array or an object.
+    let cases = [
+        ("\"AgentId\": \"7\"", "\"AgentId\": [7]"),
+        ("\"AgentId\": \"7\"", "\"AgentId\": null"),
+        ("\"UseV2Flow\": \"true\"", "\"UseV2Flow\": {}"),
+        ("\"Ephemeral\": \"True\"", "\"Ephemeral\": null"),
+    ];
+    for (key, value) in cases {
+        let text = JIT_RUNNER_AS_TEXT.replace(key, value);
+        assert_ne!(text, JIT_RUNNER_AS_TEXT);
+        let dir = tempfile::tempdir().unwrap();
+        let result = parse_settings(&put(dir.path(), RUNNER_FILE, &text));
+        assert!(
+            matches!(result, Err(RegistrationError::Json { .. })),
+            "{key}: {value}"
+        );
+    }
+}
+
 #[test]
 fn settings_written_by_config_sh_load() {
     let dir = tempfile::tempdir().unwrap();

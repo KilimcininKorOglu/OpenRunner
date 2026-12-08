@@ -11,18 +11,19 @@ const AUTH_URL: &str = "https://tokenghub.actions.githubusercontent.com/_apis/oa
 
 /// A `.runner` with the field names the fixture lists (`PascalCase`, as a
 /// generate-jitconfig answer holds them) and the byte order mark the
-/// official runner writes. `GitHubUrl` is empty, as `ConfigurationStore.cs:86`
+/// official runner writes. As in a measured answer, every value is text and
+/// `PoolName` is null. `GitHubUrl` is empty, as `ConfigurationStore.cs:86`
 /// allows for a JIT runner.
 fn jit_runner() -> String {
     let fields: Vec<String> = serde_json::from_value(fixture()["runner_fields"].clone()).unwrap();
     let values = [
-        ("AgentId", json!(7)),
+        ("AgentId", json!("7")),
         ("AgentName", json!("example-runner")),
-        ("DisableUpdate", json!(true)),
-        ("Ephemeral", json!(true)),
+        ("DisableUpdate", json!("True")),
+        ("Ephemeral", json!("True")),
         ("GitHubUrl", json!("")),
-        ("PoolId", json!(1)),
-        ("PoolName", json!("Default")),
+        ("PoolId", json!("1")),
+        ("PoolName", Value::Null),
         (
             "ServerUrl",
             json!("https://pipelines.actions.githubusercontent.com/example-tenant/"),
@@ -31,7 +32,7 @@ fn jit_runner() -> String {
             "ServerUrlV2",
             json!("https://broker.actions.githubusercontent.com/"),
         ),
-        ("UseV2Flow", json!(true)),
+        ("UseV2Flow", json!("true")),
         ("WorkFolder", json!("_work")),
     ];
     assert_eq!(
@@ -115,7 +116,7 @@ fn the_three_files_are_read_through_both_base64_layers() {
     assert_eq!(settings.agent_id, 7);
     assert_eq!(settings.agent_name, "example-runner");
     assert_eq!(settings.pool_id, 1);
-    assert_eq!(settings.pool_name.as_deref(), Some("Default"));
+    assert_eq!(settings.pool_name, None);
     assert!(settings.options.ephemeral && settings.options.disable_update);
     assert_eq!(settings.github_url.as_deref(), Some(""));
     assert!(settings.flow.use_v2_flow);

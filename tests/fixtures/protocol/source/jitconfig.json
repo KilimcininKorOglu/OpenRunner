@@ -7,10 +7,10 @@
       "src/Runner.Listener/Runner.cs:234-256"
     ]
   },
-  "notes": "Not an HTTP exchange. The value of --jitconfig is base64 of a JSON object; each key is a file name and each value is the base64 file content. The three file names and the .runner field names were seen in a generate-jitconfig response during capture; that response is not in the recorded traffic. All values here are synthetic: .runner decodes to {\"AgentId\":1}, and .credentials and .credentials_rsaparams decode to {}. runner_fields lists the .runner field names that were seen.",
+  "notes": "Not an HTTP exchange. The value of --jitconfig is base64 of a JSON object; each key is a file name and each value is the base64 file content. The three file names and the .runner field names were seen in a generate-jitconfig response during capture; that response is not in the recorded traffic. Measured in a later generate-jitconfig response: every .runner value is a JSON string (AgentId and PoolId as digits, DisableUpdate and Ephemeral as \"True\", UseV2Flow as \"true\") and PoolName is null; Json.NET converts the text to the RunnerSettings property types. All values here are synthetic: .runner decodes to {\"AgentId\":\"1\"}, and .credentials and .credentials_rsaparams decode to {}. runner_fields lists the .runner field names that were seen.",
   "runner_fields": ["AgentId", "AgentName", "DisableUpdate", "Ephemeral", "GitHubUrl", "PoolId", "PoolName", "ServerUrl", "ServerUrlV2", "UseV2Flow", "WorkFolder"],
   "config": {
-    ".runner": "eyJBZ2VudElkIjoxfQ==",
+    ".runner": "eyJBZ2VudElkIjoiMSJ9",
     ".credentials": "e30=",
     ".credentials_rsaparams": "e30="
   }

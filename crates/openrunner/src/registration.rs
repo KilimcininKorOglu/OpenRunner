@@ -19,10 +19,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use serde::de::{MapAccess, Visitor};
+use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// `.credentials_rsaparams`: the components of the RSA private key.
@@ -87,19 +88,29 @@ pub(crate) fn json_error(path: &Path, source: serde_json::Error) -> Registration
 
 /// `.runner`: the settings of one registration. Like `RunnerSettings`
 /// (`ConfigurationStore.cs:17-60`, `EmitDefaultValue = false`), a false,
-/// zero or absent value is not written.
+/// zero or absent value is not written. A number or a bool may also come as
+/// text: a JIT config from GitHub holds every `.runner` value as a JSON
+/// string (`"AgentId": "38"`, `"Ephemeral": "True"`), and Json.NET converts
+/// such text to the property's type.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RunnerSettings {
     /// `config.sh` writes true for github.com (`ConfigurationManager.cs:166`).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_bool_or_text"
+    )]
     pub is_hosted_server: Option<bool>,
     /// Never zero: loading refuses it.
+    #[serde(deserialize_with = "number_or_text")]
     pub agent_id: u64,
     pub agent_name: String,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "bool_or_text")]
     pub skip_session_recover: bool,
-    #[serde(skip_serializing_if = "is_zero_i32")]
+    #[serde(
+        skip_serializing_if = "is_zero_i32",
+        deserialize_with = "number_or_text"
+    )]
     pub pool_id: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pool_name: Option<String>,
@@ -122,10 +133,10 @@ pub struct RunnerSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RunnerOptions {
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "bool_or_text")]
     pub disable_update: bool,
     /// The runner takes one job and is then removed.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "bool_or_text")]
     pub ephemeral: bool,
 }
 
@@ -134,11 +145,77 @@ pub struct RunnerOptions {
 #[serde(default, rename_all = "camelCase")]
 pub struct ProtocolFlow {
     /// Messages come from the broker at `serverUrlV2`.
-    #[serde(rename = "useV2Flow", skip_serializing_if = "is_false")]
+    #[serde(
+        rename = "useV2Flow",
+        skip_serializing_if = "is_false",
+        deserialize_with = "bool_or_text"
+    )]
     pub use_v2_flow: bool,
     /// The registration went through `actions/runners/register`.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_false", deserialize_with = "bool_or_text")]
     pub use_runner_admin_flow: bool,
+}
+
+/// A number or a bool as a JSON value of its own type or as JSON text.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OrText<T> {
+    Value(T),
+    Text(String),
+}
+
+/// A whole number, or text that holds one. `Convert.ChangeType` and
+/// `JsonReader.ReadAsInt32` parse text with `NumberStyles.Integer`: white
+/// space around the digits and one leading sign are allowed, nothing else.
+fn number_or_text<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + FromStr,
+{
+    match OrText::<T>::deserialize(deserializer)? {
+        OrText::Value(value) => Ok(value),
+        OrText::Text(text) => text
+            .trim_matches(['\t', '\n', '\u{b}', '\u{c}', '\r', ' '])
+            .parse()
+            .map_err(|_| D::Error::custom(format!("expected a whole number, got {text:?}"))),
+    }
+}
+
+/// A bool, or text that holds one. `JsonReader.ReadAsBoolean` parses text
+/// with `bool.TryParse`: "true" or "false" in any case, with white space and
+/// null characters around it.
+fn bool_or_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    match OrText::<bool>::deserialize(deserializer)? {
+        OrText::Value(value) => Ok(value),
+        OrText::Text(text) => bool_from_text(&text)
+            .ok_or_else(|| D::Error::custom(format!("expected a bool, got {text:?}"))),
+    }
+}
+
+/// [`bool_or_text`] for a `bool?` property: null and empty text are no value,
+/// as `ReadAsBoolean` reads empty text as null.
+fn optional_bool_or_text<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    match Option::<OrText<bool>>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(OrText::Value(value)) => Ok(Some(value)),
+        Some(OrText::Text(text)) if text.is_empty() => Ok(None),
+        Some(OrText::Text(text)) => bool_from_text(&text)
+            .map(Some)
+            .ok_or_else(|| D::Error::custom(format!("expected a bool, got {text:?}"))),
+    }
+}
+
+fn bool_from_text(text: &str) -> Option<bool> {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    if text.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if text.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 #[expect(

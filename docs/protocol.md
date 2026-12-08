@@ -81,7 +81,7 @@ All calls go to `api.github.com` with `Authorization: RemoteAuth <registration t
 
 ### 1.4 JIT configuration (source)
 
-`--jitconfig` takes base64 of a JSON object. Each key is a file name and each value is the base64 file content. The runner decodes the object and writes each file ([src/Runner.Listener/Runner.cs:234-256][jit]). The files are `.runner`, `.credentials` and `.credentials_rsaparams`. Fixture with synthetic values: [source/jitconfig.json](../tests/fixtures/protocol/source/jitconfig.json).
+`--jitconfig` takes base64 of a JSON object. Each key is a file name and each value is the base64 file content. The runner decodes the object and writes each file ([src/Runner.Listener/Runner.cs:234-256][jit]). The files are `.runner`, `.credentials` and `.credentials_rsaparams`. Measured: in a generate-jitconfig response every `.runner` value is a JSON string (`"AgentId": "<digits>"`, `"Ephemeral": "True"`, `"UseV2Flow": "true"`) and `PoolName` is null; Json.NET converts the text to the number and bool properties of `RunnerSettings`. Fixture with synthetic values: [source/jitconfig.json](../tests/fixtures/protocol/source/jitconfig.json).
 
 ## 2. Access token
 

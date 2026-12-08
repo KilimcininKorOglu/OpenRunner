@@ -81,7 +81,7 @@ Bütün çağrılar `api.github.com` adresine `Authorization: RemoteAuth <regist
 
 ### 1.4 JIT yapılandırması (kaynak)
 
-`--jitconfig`, bir JSON nesnesinin base64 biçimini alır. Her key bir dosya adıdır, her değer dosya içeriğinin base64 biçimidir. Runner nesneyi çözer ve her dosyayı yazar ([src/Runner.Listener/Runner.cs:234-256][jit]). Dosyalar `.runner`, `.credentials` ve `.credentials_rsaparams` olur. Sentetik değerli fixture: [source/jitconfig.json](../tests/fixtures/protocol/source/jitconfig.json).
+`--jitconfig`, bir JSON nesnesinin base64 biçimini alır. Her key bir dosya adıdır, her değer dosya içeriğinin base64 biçimidir. Runner nesneyi çözer ve her dosyayı yazar ([src/Runner.Listener/Runner.cs:234-256][jit]). Dosyalar `.runner`, `.credentials` ve `.credentials_rsaparams` olur. Ölçüldü: generate-jitconfig cevabında `.runner` içindeki her değer bir JSON string'idir (`"AgentId": "<rakamlar>"`, `"Ephemeral": "True"`, `"UseV2Flow": "true"`) ve `PoolName` null'dır. Json.NET bu metni `RunnerSettings` içindeki sayı ve bool alanlarının tipine çevirir. Sentetik değerli fixture: [source/jitconfig.json](../tests/fixtures/protocol/source/jitconfig.json).
 
 ## 2. Access token
 
