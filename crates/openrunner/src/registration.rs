@@ -240,6 +240,17 @@ impl RegistrationDir {
         })
     }
 
+    /// Reads and checks `.runner` alone, as `GetSettings` does for a removal.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`RegistrationDir::load`] does for `.runner`.
+    pub fn load_settings(&self) -> Result<RunnerSettings, RegistrationError> {
+        let path = self.dir.join(RUNNER_FILE);
+        let text = files::read_text(&path, Access::Private)?;
+        settings_from_text(&path, &text)
+    }
+
     /// Writes all three files in the shape `config.sh` writes, each atomically
     /// with mode 0600. `.runner` goes last, so a save that stops half way
     /// leaves no new settings file next to keys it did not write.

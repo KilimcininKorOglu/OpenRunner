@@ -12,3 +12,4 @@ pub mod host;
 pub mod jit;
 pub mod registration;
 pub mod registrations;
+pub mod remove;

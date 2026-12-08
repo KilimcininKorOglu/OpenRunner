@@ -164,6 +164,39 @@ fn configure_reports_options_it_does_not_take() {
 }
 
 #[test]
+fn remove_takes_token_pat_local_and_the_registration() {
+    // CommandSettings.cs:55-62, plus the OpenRunner directory name.
+    let parsed = line(&[
+        "REMOVE",
+        "--local",
+        "--help",
+        "--token",
+        "a",
+        "--pat",
+        "b",
+        "--registration",
+        "c",
+    ]);
+    assert_eq!(parsed.unknown(), Vec::<String>::new());
+    assert!(parsed.has_command("remove"));
+    let parsed = line(&["remove", "--url", "x", "--unattended"]);
+    assert_eq!(parsed.unknown(), owned(&["unattended", "url"]));
+    assert_eq!(
+        unknown_message(&parsed, &parsed.unknown()),
+        "Unrecognized command-line input arguments for command remove: 'unattended, url'. For usage refer to: openrunner --help"
+    );
+}
+
+#[test]
+fn each_command_reports_the_options_it_does_not_take() {
+    // Validate checks every command in the given order, flags before
+    // arguments; GetCommandName names configure first.
+    let parsed = line(&["remove", "configure", "--local", "--url", "x"]);
+    assert_eq!(parsed.unknown(), owned(&["url", "local"]));
+    assert_eq!(parsed.command_name(), Some("configure"));
+}
+
+#[test]
 fn the_unknown_input_message_is_the_one_of_the_runner() {
     // Program.cs:113 and :117, with the OpenRunner help command.
     let parsed = line(&["configure", "--jitconfig", "x", "--local"]);

@@ -199,6 +199,26 @@ impl<T: Terminal> CommandSettings<T> {
         })
     }
 
+    /// `GetRunnerDeletionToken`.
+    ///
+    /// # Errors
+    ///
+    /// Like [`CommandSettings::get_url`].
+    pub fn get_runner_deletion_token(&mut self) -> Result<String, PromptError> {
+        self.arg_or_prompt(&Prompt {
+            name: "token",
+            description: "Enter runner remove token:",
+            default: "",
+            validator: is_not_empty,
+            optional: false,
+        })
+    }
+
+    /// `RemoveLocalConfig`: `--local`.
+    pub fn remove_local(&self) -> bool {
+        self.flag("local")
+    }
+
     /// `GetRunnerGroupName`; `default` is the name of the default group.
     ///
     /// # Errors

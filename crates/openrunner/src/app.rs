@@ -14,6 +14,7 @@ use crate::config::{Config, ConfigError};
 use crate::configure::{Configure, ConfigureError};
 use crate::host::{self, HostError};
 use crate::registrations::Registrations;
+use crate::remove::{Remove, RemoveError};
 
 /// `Constants.Runner.ReturnCode.TerminatedError`.
 pub const TERMINATED_ERROR: u8 = 1;
@@ -37,6 +38,8 @@ pub enum AppError {
     Http(#[from] HttpError),
     #[error(transparent)]
     Configure(#[from] ConfigureError),
+    #[error(transparent)]
+    Remove(#[from] RemoveError),
 }
 
 /// Runs the command `words` names with `terminal`; returns the exit code.
@@ -75,15 +78,15 @@ fn dispatch<T: Terminal>(
     if !unknown.is_empty() {
         terminal.write_error(&cli::unknown_message(&line, &unknown))?;
     }
-    match line.command() {
-        Some(command) if command.eq_ignore_ascii_case(cli::CONFIGURE) => {
-            configure(line, env, config_path, terminal)
-        }
-        _ => {
-            terminal.write(cli::USAGE)?;
-            Ok(TERMINATED_ERROR)
-        }
+    // Runner.ExecuteCommand tests configure before remove.
+    if line.has_command(cli::CONFIGURE) {
+        return configure(line, env, config_path, terminal);
     }
+    if line.has_command(cli::REMOVE) {
+        return remove(line, env, config_path, terminal);
+    }
+    terminal.write(cli::USAGE)?;
+    Ok(TERMINATED_ERROR)
 }
 
 /// The UTF-8 environment. A value `OpenRunner` reads that is not text is
@@ -112,17 +115,45 @@ fn is_read(name: &str) -> bool {
     })
 }
 
+fn load_config(config_path: &Path, env: &[(String, String)]) -> Result<Config, ConfigError> {
+    Config::load(config_path, false, &|name: &str| {
+        env.iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    })
+}
+
+fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+fn remove<T: Terminal>(
+    line: CommandLine,
+    env: Vec<(String, String)>,
+    config_path: &Path,
+    terminal: T,
+) -> Result<u8, AppError> {
+    let config = load_config(config_path, &env)?;
+    let remove = Remove {
+        command: CommandSettings::new(line.args, line.flags, env, terminal),
+        api: Api::github(),
+        client: http::client()?,
+        store: Registrations::new(&config.data_dir),
+        pause: |wait| wait,
+    };
+    runtime()?.block_on(remove.run())?;
+    Ok(0)
+}
+
 fn configure<T: Terminal>(
     line: CommandLine,
     env: Vec<(String, String)>,
     config_path: &Path,
     terminal: T,
 ) -> Result<u8, AppError> {
-    let config = Config::load(config_path, false, &|name: &str| {
-        env.iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.clone())
-    })?;
+    let config = load_config(config_path, &env)?;
     let host = host::detect(&config)?;
     let client = http::client()?;
     let command = CommandSettings::new(line.args, line.flags, env, terminal);
@@ -135,10 +166,7 @@ fn configure<T: Terminal>(
         host,
         pause: |wait| wait,
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(configure.run())?;
+    runtime()?.block_on(configure.run())?;
     Ok(0)
 }
 

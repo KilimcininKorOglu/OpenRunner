@@ -193,3 +193,18 @@ fn the_registration_argument_names_the_directory() {
     );
     assert_eq!(terminal.output(), "");
 }
+
+#[test]
+fn remove_runs_on_the_registrations_of_the_data_directory() {
+    let (dir, path) = config();
+    let registration = dir.path().join("data/registrations/repo-a");
+    fs::create_dir_all(&registration).unwrap();
+    let terminal = Recorder::default();
+    let items = words(&["remove", "--local"]);
+    assert_eq!(run(items, Vec::new(), &path, terminal.clone()).unwrap(), 0);
+    assert!(!registration.exists());
+    assert_eq!(
+        terminal.output(),
+        "Does not exist. Skipping Removing .credentials\nDoes not exist. Skipping Removing .runner\n"
+    );
+}

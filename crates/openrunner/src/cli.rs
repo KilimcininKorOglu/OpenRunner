@@ -11,6 +11,7 @@
 use std::ffi::OsString;
 
 pub const CONFIGURE: &str = "configure";
+pub const REMOVE: &str = "remove";
 
 /// Flags every command takes (`CommandSettings.cs:19-25`); `OpenRunner` has
 /// no `--commit` or `--check`.
@@ -42,11 +43,19 @@ const CONFIGURE_OPTIONS: [&str; 20] = [
     "registration",
 ];
 
+/// The flags and arguments of `remove` (`CommandSettings.cs:55-62`), and
+/// `registration`.
+const REMOVE_OPTIONS: [&str; 4] = ["token", "pat", "local", "registration"];
+
+/// The commands and their options, in the order `GetCommandName` tests them.
+const COMMANDS: [(&str, &[&str]); 2] = [(CONFIGURE, &CONFIGURE_OPTIONS), (REMOVE, &REMOVE_OPTIONS)];
+
 /// The usage of `Runner.PrintUsage` (`Runner.cs:1116-1165`) for the
 /// commands `OpenRunner` has.
 pub const USAGE: &str = "
 Commands:
  openrunner configure   Configures a registration
+ openrunner remove      Unconfigures a registration
 
 Options:
  --help     Prints the help for each command
@@ -60,12 +69,13 @@ Config Options:
  --runnergroup string   Name of the runner group to add this runner to (defaults to the default runner group)
  --labels string        Custom labels that will be added to the runner. This option is mandatory if --no-default-labels is used.
  --no-default-labels    Disables adding the default labels: 'self-hosted,Linux,<architecture>' and the OpenRunner label
+ --local                Removes the registration files from your local machine. Used as an option to the remove command
  --work string          Relative runner work directory (default _work)
  --replace              Replace any existing runner with the same name (default false)
  --pat                  GitHub personal access token with repo scope, used instead of --token
  --disableupdate        Disable self-hosted runner automatic update to the latest released version
  --ephemeral            Configure the runner to only take one job and then let the service un-configure the runner after the job finishes (default false)
- --registration string  Name of the registration directory (default: the runner name)
+ --registration string  Name of the registration directory (default: the runner name; for remove, the only registration)
 
 Examples:
  Configure a runner non-interactively:
@@ -118,34 +128,64 @@ impl CommandLine {
             .any(|(arg, _)| arg.eq_ignore_ascii_case(name))
     }
 
-    /// The options a known command does not take, or the unknown commands
-    /// (`CommandSettings.Validate`).
+    /// The command word `name` was given (`CommandSettings.TestCommand`).
+    #[must_use]
+    pub fn has_command(&self, name: &str) -> bool {
+        self.commands
+            .iter()
+            .any(|command| command.eq_ignore_ascii_case(name))
+    }
+
+    /// The unknown commands, or else for each command the options it does
+    /// not take (`CommandSettings.Validate`).
     #[must_use]
     pub fn unknown(&self) -> Vec<String> {
         let unknown_commands: Vec<String> = self
             .commands
             .iter()
-            .filter(|command| !command.eq_ignore_ascii_case(CONFIGURE))
+            .filter(|command| options_of(command).is_none())
             .cloned()
             .collect();
         if !unknown_commands.is_empty() {
             return unknown_commands;
         }
-        if self.commands.is_empty() {
-            return Vec::new();
-        }
-        let known = |name: &str, generic: bool| {
-            let listed = |list: &[&str]| list.iter().any(|o| o.eq_ignore_ascii_case(name));
-            listed(&CONFIGURE_OPTIONS) || (generic && listed(&GENERIC_OPTIONS))
-        };
-        let flags = self.flags.iter().filter(|flag| !known(flag, true));
-        let args = self
-            .args
+        let mut unknown = Vec::new();
+        for options in self
+            .commands
             .iter()
-            .map(|(name, _)| name)
-            .filter(|name| !known(name, false));
-        flags.chain(args).cloned().collect()
+            .filter_map(|command| options_of(command))
+        {
+            let listed =
+                |list: &[&str], name: &str| list.iter().any(|o| o.eq_ignore_ascii_case(name));
+            let flags = self
+                .flags
+                .iter()
+                .filter(|flag| !listed(options, flag) && !listed(&GENERIC_OPTIONS, flag));
+            let args = self
+                .args
+                .iter()
+                .map(|(name, _)| name)
+                .filter(|name| !listed(options, name));
+            unknown.extend(flags.chain(args).cloned());
+        }
+        unknown
     }
+
+    /// `GetCommandName`: the first known command in the order of [`COMMANDS`].
+    #[must_use]
+    pub fn command_name(&self) -> Option<&'static str> {
+        COMMANDS
+            .iter()
+            .map(|(name, _)| *name)
+            .find(|name| self.has_command(name))
+    }
+}
+
+fn options_of(command: &str) -> Option<&'static [&'static str]> {
+    COMMANDS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(command))
+        .map(|(_, options)| *options)
 }
 
 /// The error line for unknown input (`Program.cs:113`, `:117`), pointing at
@@ -154,12 +194,9 @@ impl CommandLine {
 pub fn unknown_message(line: &CommandLine, unknown: &[String]) -> String {
     let list = unknown.join(", ");
     let help = "For usage refer to: openrunner --help";
-    let command = line
-        .command()
-        .filter(|command| command.eq_ignore_ascii_case(CONFIGURE));
-    match command {
-        Some(_) => format!(
-            "Unrecognized command-line input arguments for command {CONFIGURE}: '{list}'. {help}"
+    match line.command_name() {
+        Some(command) => format!(
+            "Unrecognized command-line input arguments for command {command}: '{list}'. {help}"
         ),
         None => {
             format!(

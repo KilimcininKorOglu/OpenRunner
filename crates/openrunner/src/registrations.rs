@@ -75,10 +75,46 @@ impl Registrations {
         }
     }
 
+    /// The registrations directory.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The directory of the registration `name`.
     #[must_use]
     pub fn dir(&self, name: &str) -> PathBuf {
         self.root.join(name)
+    }
+
+    /// The registration names: the entries that do not start with `.`, sorted.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the registrations directory exists but cannot be listed.
+    pub fn names(&self) -> Result<Vec<String>, StoreError> {
+        let mut names: Vec<String> = self
+            .entries()?
+            .into_iter()
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    fn entries(&self) -> Result<Vec<String>, StoreError> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io_error(&self.root, e)),
+        };
+        entries
+            .map(|entry| {
+                entry
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .map_err(|e| io_error(&self.root, e))
+            })
+            .collect()
     }
 
     /// The `.new` and `.old` directories that a configure left when it stopped.
@@ -87,19 +123,14 @@ impl Registrations {
     ///
     /// Fails when the registrations directory exists but cannot be listed.
     pub fn leftovers(&self) -> Result<Vec<PathBuf>, StoreError> {
-        let entries = match fs::read_dir(&self.root) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(io_error(&self.root, e)),
-        };
-        let mut found = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|e| io_error(&self.root, e))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') && (name.ends_with(NEW_SUFFIX) || name.ends_with(OLD_SUFFIX)) {
-                found.push(entry.path());
-            }
-        }
+        let mut found: Vec<PathBuf> = self
+            .entries()?
+            .into_iter()
+            .filter(|name| {
+                name.starts_with('.') && (name.ends_with(NEW_SUFFIX) || name.ends_with(OLD_SUFFIX))
+            })
+            .map(|name| self.root.join(name))
+            .collect();
         found.sort();
         Ok(found)
     }
