@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # CI starts from an empty target directory, so cargo-gc has nothing to collect.
+  CARGO: cargo
+  CARGO_TERM_COLOR: always
+  # Same tool versions as the local development machine.
+  CARGO_ZIGBUILD_VERSION: 0.24.1
+  ZIG_VERSION: 0.16.0
+  LIZARD_VERSION: 1.24.0
+  PYRIGHT_VERSION: 1.1.408
+
+jobs:
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-24.04
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+      capture: ${{ steps.diff.outputs.capture }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        name: Compare with the base commit
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          # A new branch or a force push has no usable base: check everything.
+          if [ -z "$BASE" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            files=ALL
+          else
+            files=$(git diff --name-only "$BASE" "$GITHUB_SHA")
+          fi
+          area() {
+            if [ "$files" = ALL ] || printf '%s\n' "$files" | grep -Eq "$2"; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          area rust '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|Makefile$|\.github/workflows/ci\.yml$)'
+          area capture '^(tools/capture/|pyrightconfig\.json$|Makefile$|\.github/workflows/ci\.yml$)'
+
+  rust:
+    name: Rust format, lint and test
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - run: make lint
+      - run: make test
+
+  musl:
+    name: Static musl build (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: true
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Install zig and cargo-zigbuild
+        run: |
+          pip install "ziglang==${ZIG_VERSION}"
+          cargo install --locked cargo-zigbuild --version "${CARGO_ZIGBUILD_VERSION}"
+      - name: Build
+        run: cargo zigbuild --release --target "${{ matrix.target }}"
+      - name: Check that the binary is static
+        run: file "target/${{ matrix.target }}/release/openrunner" | grep -q 'statically linked'
+
+  complexity:
+    name: Cyclomatic complexity
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pip install "lizard==${LIZARD_VERSION}"
+      - run: make complexity
+
+  capture:
+    name: Capture tools
+    needs: changes
+    if: needs.changes.outputs.capture == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked --directory tools/capture
+      - run: npm install --global "pyright@${PYRIGHT_VERSION}"
+      - run: make capture-check

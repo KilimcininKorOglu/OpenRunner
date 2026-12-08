@@ -1,0 +1,73 @@
+name: Runner release watch
+
+# The protocol document and the source fixtures cite actions/runner at the commit
+# in .github/upstream-runner.sha. This workflow compares the latest actions/runner
+# release with that commit and opens an issue when the listener, the SDK or the
+# worker changed, because those directories hold the protocol code.
+
+on:
+  schedule:
+    # 05:23 UTC daily, away from the cleanup workflow and the top of the hour.
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: runner-release-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Compare the latest actions/runner release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare and open an issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const base = fs.readFileSync('.github/upstream-runner.sha', 'utf8').trim();
+            if (!/^[0-9a-f]{40}$/.test(base)) {
+              throw new Error(`.github/upstream-runner.sha does not hold a commit SHA: ${base}`);
+            }
+            const upstream = { owner: 'actions', repo: 'runner' };
+            const { data: release } = await github.rest.repos.getLatestRelease(upstream);
+            const files = await github.paginate(
+              github.rest.repos.compareCommitsWithBasehead,
+              { ...upstream, basehead: `${base}...${release.tag_name}`, per_page: 100 },
+              (response) => response.data.files ?? []
+            );
+            const watched = ['src/Runner.Listener/', 'src/Sdk/', 'src/Runner.Worker/'];
+            const changed = files.map((f) => f.filename).filter((name) => watched.some((dir) => name.startsWith(dir)));
+            core.info(`release=${release.tag_name} files=${files.length} watched=${changed.length}`);
+            if (changed.length === 0) return;
+
+            const title = `actions/runner ${release.tag_name} changed protocol code`;
+            const existing = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'all', per_page: 100,
+            });
+            if (existing.some((issue) => issue.title === title)) {
+              core.info(`issue already exists: ${title}`);
+              return;
+            }
+            const list = changed.slice(0, 200).map((name) => `- \`${name}\``).join('\n');
+            const more = changed.length > 200 ? `\n\n${changed.length - 200} more files are not listed.` : '';
+            await github.rest.issues.create({
+              owner, repo, title,
+              body: [
+                `${release.html_url} changes ${changed.length} files in the listener, the SDK or the worker since \`${base}\`.`,
+                '',
+                `Compare: https://github.com/actions/runner/compare/${base}...${release.tag_name}`,
+                '',
+                list + more,
+                '',
+                'Review docs/protocol.md and tests/fixtures/protocol/source/ against these changes, then update .github/upstream-runner.sha.',
+              ].join('\n'),
+            });
