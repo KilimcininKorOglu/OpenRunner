@@ -19,7 +19,7 @@ use crate::registration::{
 };
 
 /// Names the value in errors, in place of a file path.
-const LABEL: &str = "--jitconfig";
+pub(crate) const LABEL: &str = "--jitconfig";
 
 /// The keys a JIT config may hold.
 const FILES: [&str; 3] = [RUNNER_FILE, CREDENTIALS_FILE, RSA_PARAMS_FILE];

@@ -75,6 +75,19 @@ pub fn read_text(path: &Path, access: Access) -> Result<String, FileError> {
     text_from_bytes(path, bytes)
 }
 
+/// [`read_text`], with `None` when `path` does not exist.
+///
+/// # Errors
+///
+/// Fails as [`read_text`] does for any other reason.
+pub fn read_text_if_present(path: &Path, access: Access) -> Result<Option<String>, FileError> {
+    match read_text(path, access) {
+        Ok(text) => Ok(Some(text)),
+        Err(FileError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// The checks [`read_text`] makes on the bytes of a file, for file contents
 /// that do not come from disk; `path` names them in errors.
 ///

@@ -5,6 +5,7 @@ pub mod app;
 pub mod cli;
 pub mod command;
 pub mod config;
+pub mod config_store;
 pub mod configure;
 pub mod console;
 pub mod files;

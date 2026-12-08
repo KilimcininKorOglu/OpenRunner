@@ -410,7 +410,10 @@ fn from_json<T: for<'de> Deserialize<'de>>(
     serde_json::from_str(text).map_err(|source| json_error(path, source))
 }
 
-fn settings_from_text(path: &Path, text: &str) -> Result<RunnerSettings, RegistrationError> {
+pub(crate) fn settings_from_text(
+    path: &Path,
+    text: &str,
+) -> Result<RunnerSettings, RegistrationError> {
     let members: Members<serde_json::Value> = from_json(path, text)?;
     let object = fold(path, members, &RUNNER_KEYS)?
         .into_iter()
@@ -447,10 +450,12 @@ fn check_https(path: &Path, field: &str, value: Option<&str>) -> Result<(), Regi
     }
 }
 
-/// A member of `.credentials`: `scheme` is text, `data` is an object.
+/// A member of `.credentials`: `scheme` is text, `data` is an object. A null
+/// member reads as absent, as Json.NET leaves the property null.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum CredentialMember {
+    Null(()),
     Text(String),
     Object(Members<String>),
 }
@@ -495,15 +500,48 @@ impl CredentialData {
 }
 
 fn credentials_from_text(path: &Path, text: &str) -> Result<OAuthCredentials, RegistrationError> {
-    let members: Members<CredentialMember> = from_json(path, text)?;
-    let mut members = fold(path, members, &CREDENTIAL_KEYS)?;
-    let Some(CredentialMember::Text(scheme)) = members.remove("scheme") else {
+    let (scheme, data) = credential_members(path, text)?;
+    let Some(CredentialMember::Text(scheme)) = scheme else {
         return Err(invalid(path, "scheme is missing"));
     };
     if !scheme.eq_ignore_ascii_case(OAUTH_SCHEME) {
         return Err(invalid(path, format!("scheme {scheme} is not OAuth")));
     }
-    let Some(CredentialMember::Object(data)) = members.remove("data") else {
+    credentials_from_data(path, data)
+}
+
+/// `.credentials_migrated` as `LoadCredentials` takes it
+/// (`CredentialManager.cs:53-58`): only a scheme equal to `OAuth`, case
+/// included, replaces `.credentials`; a file with another scheme, or none, is
+/// passed over. A file that does not parse is an error, as `LoadObject` throws.
+pub(crate) fn migrated_credentials_from_text(
+    path: &Path,
+    text: &str,
+) -> Result<Option<OAuthCredentials>, RegistrationError> {
+    let (scheme, data) = credential_members(path, text)?;
+    match scheme {
+        Some(CredentialMember::Text(scheme)) if scheme == OAUTH_SCHEME => {}
+        Some(CredentialMember::Object(_)) => return Err(invalid(path, "scheme is not text")),
+        _ => return Ok(None),
+    }
+    credentials_from_data(path, data).map(Some)
+}
+
+/// The `scheme` and `data` members of a credentials file.
+fn credential_members(
+    path: &Path,
+    text: &str,
+) -> Result<(Option<CredentialMember>, Option<CredentialMember>), RegistrationError> {
+    let members: Members<CredentialMember> = from_json(path, text)?;
+    let mut members = fold(path, members, &CREDENTIAL_KEYS)?;
+    Ok((members.remove("scheme"), members.remove("data")))
+}
+
+fn credentials_from_data(
+    path: &Path,
+    data: Option<CredentialMember>,
+) -> Result<OAuthCredentials, RegistrationError> {
+    let Some(CredentialMember::Object(data)) = data else {
         return Err(invalid(path, "data is missing"));
     };
     oauth_credentials(path, &CredentialData::new(path, data)?)
