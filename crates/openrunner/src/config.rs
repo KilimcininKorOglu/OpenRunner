@@ -14,6 +14,11 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/openrunner/config.toml";
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/openrunner";
 /// The runner version sent to GitHub. GitHub refuses runners it considers too old.
 pub const DEFAULT_REPORTED_VERSION: &str = "3.0.0";
+/// The system label that marks an `OpenRunner` runner.
+pub const DEFAULT_LABEL: &str = "openrunner";
+/// The longest label `config.sh` takes, in UTF-16 code units
+/// (`Validators.LabelsValidator`, `Validators.cs:56`).
+const MAX_LABEL_LENGTH: usize = 256;
 
 const ENV_PREFIX: &str = "OPENRUNNER_";
 
@@ -65,6 +70,8 @@ pub struct Config {
     /// Sent as `runnerVersion` and `agent.version`.
     pub reported_version: String,
     pub log_level: LogLevel,
+    /// The system label added to every registration.
+    pub label: String,
 }
 
 /// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
@@ -74,6 +81,7 @@ struct FileValues {
     data_dir: Option<String>,
     reported_version: Option<String>,
     log_level: Option<String>,
+    label: Option<String>,
 }
 
 /// One setting as read, with where it came from for error messages.
@@ -103,6 +111,7 @@ impl Config {
             data_dir: parse_data_dir(setting("data_dir", file.data_dir))?,
             reported_version: parse_version(setting("reported_version", file.reported_version))?,
             log_level: parse_log_level(setting("log_level", file.log_level))?,
+            label: parse_label(setting("label", file.label))?,
         })
     }
 }
@@ -184,6 +193,25 @@ fn parse_log_level((key, raw): (&'static str, Raw)) -> Result<LogLevel, ConfigEr
     }
 }
 
+/// One label as `config.sh --labels` would keep it: the list is split at
+/// commas and each part trimmed, and a label has at most 256 UTF-16 units.
+fn parse_label((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
+    let Some(value) = &raw.value else {
+        return Ok(DEFAULT_LABEL.to_owned());
+    };
+    if value.is_empty() || value.trim() != value || value.contains(',') {
+        return Err(invalid(
+            key,
+            &raw,
+            "must be one label: not empty, no comma, no surrounding spaces",
+        ));
+    }
+    if value.encode_utf16().count() > MAX_LABEL_LENGTH {
+        return Err(invalid(key, &raw, "must be at most 256 characters"));
+    }
+    Ok(value.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,8 +247,41 @@ mod tests {
                 data_dir: PathBuf::from("/var/lib/openrunner"),
                 reported_version: "3.0.0".to_owned(),
                 log_level: LogLevel::Info,
+                label: "openrunner".to_owned(),
             }
         );
+    }
+
+    #[test]
+    fn the_label_comes_from_the_file_or_the_environment() {
+        let (_dir, path) = config_file("label = \"gpu-pool\"\n");
+        assert_eq!(
+            Config::load(&path, true, &no_env).unwrap().label,
+            "gpu-pool"
+        );
+        let env = env_of(&[("OPENRUNNER_LABEL", "edge")]);
+        assert_eq!(Config::load(&path, true, &env).unwrap().label, "edge");
+    }
+
+    #[test]
+    fn a_label_that_is_not_one_label_is_refused() {
+        // A comma would split it into two labels; GitHub takes 256 UTF-16
+        // units; an empty or padded value is not what config.sh keeps.
+        let long = "\u{1F600}".repeat(129);
+        for bad in ["", "a,b", " a", "a ", ",", long.as_str()] {
+            let env = env_of(&[("OPENRUNNER_LABEL", bad)]);
+            let dir = tempfile::tempdir().unwrap();
+            let result = Config::load(&dir.path().join("config.toml"), false, &env);
+            assert!(
+                matches!(result, Err(ConfigError::Invalid { key: "label", .. })),
+                "{bad:?}"
+            );
+        }
+        let longest = "x".repeat(256);
+        let env = env_of(&[("OPENRUNNER_LABEL", longest.as_str())]);
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::load(&dir.path().join("config.toml"), false, &env).unwrap();
+        assert_eq!(config.label, longest);
     }
 
     #[test]
