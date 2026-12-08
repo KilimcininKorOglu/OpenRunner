@@ -291,6 +291,21 @@ fn optional_at<T>(
     }
 }
 
+/// The value member `name` of a token or context value at `path`. Those
+/// members carry `EmitDefaultValue = false` (`StringToken`, `BooleanToken`,
+/// `NumberToken`, `BasicExpressionToken`, `StringContextData`,
+/// `BooleanContextData`, `NumberContextData`): a missing or `null` member is
+/// the default value (empty, false, 0), as `ReadJson` builds the value with
+/// it before `Populate`. A member of the wrong kind is refused.
+fn defaulted<T: Default>(
+    fields: &mut Fields,
+    path: &str,
+    name: &str,
+    read: fn(Node, &str) -> Result<T, JobMessageError>,
+) -> Result<T, JobMessageError> {
+    optional_at(fields, path, name, read).map(Option::unwrap_or_default)
+}
+
 /// The member `name` of an object at `path`; missing or `null` is refused.
 fn required<T>(
     fields: &mut Fields,
@@ -367,13 +382,13 @@ fn token(node: Node, path: &str) -> Result<Token, JobMessageError> {
 fn token_object(members: Vec<(String, Node)>, path: &str) -> Result<Token, JobMessageError> {
     let mut fields = object(Node::Object(members), path)?;
     match kind_number(fields.take("type"), &child(path, "type"))? {
-        0 => required(&mut fields, path, "lit", string).map(Token::String),
+        0 => defaulted(&mut fields, path, "lit", string).map(Token::String),
         1 => items_of(&mut fields, path, "seq", token).map(Token::Sequence),
         2 => items_of(&mut fields, path, "map", mapping_pair).map(Token::Mapping),
-        3 => required(&mut fields, path, "expr", string).map(Token::Expression),
+        3 => defaulted(&mut fields, path, "expr", string).map(Token::Expression),
         4 => Ok(Token::Insert),
-        5 => required(&mut fields, path, "bool", boolean).map(Token::Boolean),
-        6 => required(&mut fields, path, "num", number).map(Token::Number),
+        5 => defaulted(&mut fields, path, "bool", boolean).map(Token::Boolean),
+        6 => defaulted(&mut fields, path, "num", number).map(Token::Number),
         7 => Ok(Token::Null),
         _ => Err(refused(&child(path, "type"), "the token type is unknown")),
     }
@@ -411,11 +426,11 @@ fn context_object(
 ) -> Result<ContextData, JobMessageError> {
     let mut fields = object(Node::Object(members), path)?;
     match kind_number(fields.take("t"), &child(path, "t"))? {
-        0 => required(&mut fields, path, "s", string).map(ContextData::String),
+        0 => defaulted(&mut fields, path, "s", string).map(ContextData::String),
         1 => items_of(&mut fields, path, "a", context).map(ContextData::Array),
         2 => dictionary(&mut fields, path, str::to_ascii_lowercase).map(ContextData::Dictionary),
-        3 => required(&mut fields, path, "b", boolean).map(ContextData::Boolean),
-        4 => required(&mut fields, path, "n", number).map(ContextData::Number),
+        3 => defaulted(&mut fields, path, "b", boolean).map(ContextData::Boolean),
+        4 => defaulted(&mut fields, path, "n", number).map(ContextData::Number),
         5 => dictionary(&mut fields, path, str::to_owned).map(ContextData::CaseSensitiveDictionary),
         _ => Err(refused(&child(path, "t"), "the context type is unknown")),
     }

@@ -263,6 +263,37 @@ fn every_token_type_is_read() {
 }
 
 #[test]
+fn a_value_member_left_out_is_its_default() {
+    // `lit`, `expr`, `bool`, `num`, `s`, `b` and `n` carry
+    // `EmitDefaultValue = false`: an empty text, false and 0 are not written.
+    // ReadJson builds the value with its default before Populate.
+    let tokens = [
+        (json!({ "type": 0 }), Token::String(String::new())),
+        (json!({ "type": 3 }), Token::Expression(String::new())),
+        (
+            json!({ "type": 5, "file": 1, "line": 9, "col": 4 }),
+            Token::Boolean(false),
+        ),
+        (json!({ "type": 6, "num": null }), Token::Number(0.0)),
+    ];
+    for (value, expected) in tokens {
+        assert_eq!(
+            inputs_of(&with_inputs(&value)).unwrap(),
+            Some(expected),
+            "{value}"
+        );
+    }
+    let values = [
+        (json!({ "t": 0 }), ContextData::String(String::new())),
+        (json!({ "t": 3 }), ContextData::Boolean(false)),
+        (json!({ "t": 4 }), ContextData::Number(0.0)),
+    ];
+    for (value, expected) in values {
+        assert_eq!(context_of(&value).unwrap(), Some(expected), "{value}");
+    }
+}
+
+#[test]
 fn a_token_of_an_unknown_or_unreadable_type_is_refused() {
     // Json.NET reads only an integer `type`; anything else leaves the value
     // unread, which this reader refuses.
@@ -271,8 +302,8 @@ fn a_token_of_an_unknown_or_unreadable_type_is_refused() {
         json!({ "type": -1 }),
         json!({ "type": "2" }),
         json!({ "type": 2.5 }),
-        json!({ "type": 0 }),
         json!({ "type": 3, "expr": 1 }),
+        json!({ "type": 5, "bool": "false" }),
         json!([1, 2]),
     ];
     for value in cases {
@@ -349,7 +380,7 @@ fn a_context_value_that_cannot_be_read_is_refused() {
         json!({ "t": 2, "d": [{ "k": "a", "v": 1 }, { "k": "A", "v": 2 }] }),
         json!({ "t": 6 }),
         json!({ "t": "2" }),
-        json!({ "t": 0 }),
+        json!({ "t": 4, "n": "1" }),
         json!({ "t": 2, "d": [{ "v": 1 }] }),
         json!(["bare"]),
     ];
