@@ -102,7 +102,9 @@ Runner, OAuth client credentials grant ve imzalı bir JWT ile kısa ömürlü bi
 Bütün broker çağrıları `Authorization: Bearer <access token>` ve `ServerUrlV2` temel adresini kullanır.
 
 - Açma: `POST {broker}/session`, gövde `{sessionId, ownerName, agent{id, name, version, osDescription, ephemeral, status, provisioningState}, useFipsEncryption, brokerSession}`. **Ölçülen** cevap 201 `{sessionId, ownerName, assignmentQueued, brokerSession}`. Kaynak: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:139-168][broker-session]. Fixture: [official](../tests/fixtures/protocol/official/post-session-201.json). **Ölçülen** hata: gövdesiz 401 ([github-act-runner](../tests/fixtures/protocol/github-act-runner/post-session-401.json)).
-- Kapatma: `DELETE {broker}/session?sessionId={id}`, **ölçülen** 204. Kaynak: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:191-213][broker-delete]. Fixture: [official](../tests/fixtures/protocol/official/delete-session-204.json).
+- Yeni bir session isteği `sessionId` değerini `Guid.Empty` (`00000000-0000-0000-0000-000000000000`) olarak gönderir, çünkü runner bu alanı hiç doldurmaz ([src/Runner.Listener/BrokerMessageListener.cs:107-110][bml-session-new]). Aynı fixture'da **ölçüldü**.
+- Açma hataları (**kaynak**): 403 erişim reddidir, 409 session çakışmasıdır. Diğer her hata düz bir hatadır ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:139-168][broker-session]).
+- Kapatma: `DELETE {broker}/session?sessionId={id}`, **ölçülen** 204. Kaynak: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:191-213][broker-delete]. Fixture: [official](../tests/fixtures/protocol/official/delete-session-204.json). Runner 30 saniye sonra vazgeçer ([src/Runner.Listener/BrokerMessageListener.cs:252][bml-delete]).
 - **Ölçüldü**: resmi runner `wss://broker.actions.githubusercontent.com/_ws/ping.sock` websocket'ini açtı (101) ve hiç frame gönderilmedi. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ping-sock-101.json).
 
 ## 4. Mesajlar
@@ -112,10 +114,12 @@ Bütün broker çağrıları `Authorization: Bearer <access token>` ve `ServerUr
 `GET {broker}/message?sessionId&status&runnerVersion&os&architecture&disableUpdate` bir long poll çağrısıdır ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:60-137][broker-message]).
 
 - Runner boştayken `status` değeri `Online`, job çalıştırırken `Busy` olur. Resmi runner ile **ölçüldü**: `Online` ile 14 çağrı (11'i job isteği döndürdü, 2'si 202 döndürdü, 1'inin cevabı yoktu) ve `Busy` ile 20 çağrı (8'i iptal mesajı döndürdü, 1'i 202 döndürdü, 11'inin cevabı yoktu).
-- 200: `{messageId, messageType, body}` zarfı. `body` bir JSON string'idir. Fixture: [official](../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json).
+- 200: `{messageId, messageType, body}` envelope'u. `body` bir JSON string'idir. Fixture: [official](../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json).
 - 202: mesaj yok; runner tekrar sorar. Fixture: [official](../tests/fixtures/protocol/official/get-message-202.json).
 - Bağlantı kapanırsa çağrı cevapsız bitebilir. Fixture: [official](../tests/fixtures/protocol/official/get-message-none.json).
 - **Ölçüldü**: mesaj gövdeleri şifresiz düz JSON idi.
+- Gövde (**kaynak**): `application/json` gövdesi olmayan başarılı bir cevap mesaj değildir. Ayrıştırılamayan bir JSON gövdesi de mesaj değildir, çünkü runner parser hatasını yok sayar. Yanlış tipte bir üye hatadır. Eksik veya null bir üye varsayılan değerini alır ([src/Sdk/WebApi/WebApi/RawHttpClientBase.cs:261-288][raw-read]).
+- Yeniden deneme (**kaynak**): runner bir mesaj bekleme çağrısını en çok beş kez gönderir ve denemeler arasında 5 ile 15 saniye bekler. 401, erişim reddi, `RunnerNotFound`, `HostedRunnerDeprovisioned` ve `RunnerSessionInvalid` yeniden denenmez ([src/Runner.Common/RunnerService.cs:85-110][retry-request], [src/Runner.Common/BrokerServer.cs:223-231][broker-retry]).
 
 ### 4.2 Mesaj türleri
 
@@ -139,10 +143,11 @@ Runner işi `messageType` değerine göre yönlendirir ([src/Runner.Listener/Run
 
 - İstek: `POST {broker}/acknowledge?sessionId&status&runnerVersion&os&architecture`, gövde `{runnerRequestId}`. Kaynak: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:215-283][broker-ack].
 - **Ölçüldü**: her job isteğinde `should_acknowledge` true idi ve her acknowledge 200 döndürdü. Fixture: [official](../tests/fixtures/protocol/official/post-acknowledge-200.json).
+- **Kaynak**: runner acknowledge çağrısını yeniden denemez ve beş saniye sonra vazgeçer ([src/Runner.Common/BrokerServer.cs:84-90][broker-ack-server], [src/Runner.Listener/BrokerMessageListener.cs:435][bml-ack]).
 
 ### 4.4 Broker hataları
 
-Başarısız bir mesaj bekleme veya acknowledge çağrısı `{source, errorKind, statusCode, errorMessage}` gövdesi taşıyabilir ([src/Sdk/RSWebApi/Contracts/BrokerError.cs][broker-error], türler [src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs][broker-kinds] dosyasında). Runner `errorKind` değerini başarısız her cevaptan okur ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:117-133][broker-errors]).
+Başarısız bir mesaj bekleme veya acknowledge çağrısı `{source, errorKind, statusCode, errorMessage}` gövdesi taşıyabilir ([src/Sdk/RSWebApi/Contracts/BrokerError.cs][broker-error], türler [src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs][broker-kinds] dosyasında). Runner `errorKind` değerini yalnızca `source` değeri `actions-broker-listener` olduğunda okur ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:285-304][broker-parse]). Mesaj bekleme çağrısı `RunnerNotFound`, `RunnerVersionTooOld`, `HostedRunnerDeprovisioned` ve `RunnerSessionInvalid` türlerini okur ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:116-134][broker-errors]). Acknowledge çağrısı `AcknowledgeJobNotFound` ve `RunnerNotFound` türlerini okur ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:271-280][broker-ack-errors]). Diğer her hata gövdesi düz bir hatadır. 401 bu adıma hiç ulaşmaz, çünkü message handler isteği daha önce bitirir ([src/Sdk/Common/Common/RawHttpMessageHandler.cs:175-214][raw-401]).
 
 | `errorKind` | Runner'ın yaptığı | Etiket | Fixture |
 | --- | --- | --- | --- |
@@ -254,7 +259,16 @@ Resmi runner şu istekleri de yaptı. Bu doküman onları kullanmaz.
 [broker-ack]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L215-L283
 [broker-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerError.cs
 [broker-kinds]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs
-[broker-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L117-L133
+[broker-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L116-L134
+[broker-parse]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L285-L304
+[broker-ack-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L271-L280
+[bml-session-new]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L107-L110
+[bml-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L252
+[bml-ack]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L435
+[raw-read]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/RawHttpClientBase.cs#L261-L288
+[retry-request]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerService.cs#L85-L110
+[broker-retry]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/BrokerServer.cs#L223-L231
+[broker-ack-server]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/BrokerServer.cs#L84-L90
 [rs-delete-agent]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerServer.cs#L251-L254
 [rs-acquire]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L70-L121
 [rs-renew]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L184-L229

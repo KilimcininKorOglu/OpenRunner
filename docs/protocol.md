@@ -102,7 +102,9 @@ The runner gets a short-lived access token with the OAuth client credentials gra
 All broker calls use `Authorization: Bearer <access token>` and the base URL `ServerUrlV2`.
 
 - Create: `POST {broker}/session`, body `{sessionId, ownerName, agent{id, name, version, osDescription, ephemeral, status, provisioningState}, useFipsEncryption, brokerSession}`. **Measured** response 201 `{sessionId, ownerName, assignmentQueued, brokerSession}`. Source: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:139-168][broker-session]. Fixture: [official](../tests/fixtures/protocol/official/post-session-201.json). **Measured** error: 401 without a body ([github-act-runner](../tests/fixtures/protocol/github-act-runner/post-session-401.json)).
-- Delete: `DELETE {broker}/session?sessionId={id}`, **measured** 204. Source: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:191-213][broker-delete]. Fixture: [official](../tests/fixtures/protocol/official/delete-session-204.json).
+- A new session sends `sessionId` as `Guid.Empty` (`00000000-0000-0000-0000-000000000000`), because the runner never sets it ([src/Runner.Listener/BrokerMessageListener.cs:107-110][bml-session-new]). **Measured** in the same fixture.
+- Create errors (**source**): 403 is access denied and 409 is a session conflict. Any other failure is a plain error ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:139-168][broker-session]).
+- Delete: `DELETE {broker}/session?sessionId={id}`, **measured** 204. Source: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:191-213][broker-delete]. Fixture: [official](../tests/fixtures/protocol/official/delete-session-204.json). The runner gives up after 30 seconds ([src/Runner.Listener/BrokerMessageListener.cs:252][bml-delete]).
 - **Measured**: the official runner opened the websocket `wss://broker.actions.githubusercontent.com/_ws/ping.sock` (101) and no frames were sent. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ping-sock-101.json).
 
 ## 4. Messages
@@ -116,6 +118,8 @@ All broker calls use `Authorization: Bearer <access token>` and the base URL `Se
 - 202: no message; the runner polls again. Fixture: [official](../tests/fixtures/protocol/official/get-message-202.json).
 - A poll can end without a response when the connection closes. Fixture: [official](../tests/fixtures/protocol/official/get-message-none.json).
 - **Measured**: message bodies were plain JSON, not encrypted.
+- Body (**source**): a success without an `application/json` body is no message. A JSON body that does not parse is no message either, because the runner ignores the parser error. A member of the wrong type is an error. A missing or null member keeps its default value ([src/Sdk/WebApi/WebApi/RawHttpClientBase.cs:261-288][raw-read]).
+- Retries (**source**): the runner sends a poll up to five times and waits 5 to 15 seconds between attempts. It does not retry a 401, an access denial, `RunnerNotFound`, `HostedRunnerDeprovisioned` or `RunnerSessionInvalid` ([src/Runner.Common/RunnerService.cs:85-110][retry-request], [src/Runner.Common/BrokerServer.cs:223-231][broker-retry]).
 
 ### 4.2 Message types
 
@@ -139,10 +143,11 @@ When `should_acknowledge` is true, the runner acknowledges the job request befor
 
 - Request: `POST {broker}/acknowledge?sessionId&status&runnerVersion&os&architecture`, body `{runnerRequestId}`. Source: [src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:215-283][broker-ack].
 - **Measured**: every job request had `should_acknowledge` true, and every acknowledge returned 200. Fixture: [official](../tests/fixtures/protocol/official/post-acknowledge-200.json).
+- **Source**: the runner does not retry an acknowledge and gives up after five seconds ([src/Runner.Common/BrokerServer.cs:84-90][broker-ack-server], [src/Runner.Listener/BrokerMessageListener.cs:435][bml-ack]).
 
 ### 4.4 Broker errors
 
-A failed poll or acknowledge can carry `{source, errorKind, statusCode, errorMessage}` ([src/Sdk/RSWebApi/Contracts/BrokerError.cs][broker-error], kinds in [src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs][broker-kinds]). The runner reads `errorKind` from any non-success response ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:117-133][broker-errors]).
+A failed poll or acknowledge can carry `{source, errorKind, statusCode, errorMessage}` ([src/Sdk/RSWebApi/Contracts/BrokerError.cs][broker-error], kinds in [src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs][broker-kinds]). The runner reads `errorKind` only when `source` is `actions-broker-listener` ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:285-304][broker-parse]). A poll reads `RunnerNotFound`, `RunnerVersionTooOld`, `HostedRunnerDeprovisioned` and `RunnerSessionInvalid` ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:116-134][broker-errors]). An acknowledge reads `AcknowledgeJobNotFound` and `RunnerNotFound` ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:271-280][broker-ack-errors]). Any other error body is a plain failure. A 401 never reaches this step, because the message handler ends the request first ([src/Sdk/Common/Common/RawHttpMessageHandler.cs:175-214][raw-401]).
 
 | `errorKind` | Runner action | Label | Fixture |
 | --- | --- | --- | --- |
@@ -254,7 +259,16 @@ The official runner also made these requests. This document does not use them.
 [broker-ack]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L215-L283
 [broker-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerError.cs
 [broker-kinds]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs
-[broker-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L117-L133
+[broker-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L116-L134
+[broker-parse]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L285-L304
+[broker-ack-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L271-L280
+[bml-session-new]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L107-L110
+[bml-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L252
+[bml-ack]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L435
+[raw-read]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/RawHttpClientBase.cs#L261-L288
+[retry-request]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerService.cs#L85-L110
+[broker-retry]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/BrokerServer.cs#L223-L231
+[broker-ack-server]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/BrokerServer.cs#L84-L90
 [rs-delete-agent]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerServer.cs#L251-L254
 [rs-acquire]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L70-L121
 [rs-renew]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L184-L229
