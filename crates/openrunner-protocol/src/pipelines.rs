@@ -305,7 +305,12 @@ pub struct Registered {
     pub agent_id: u64,
     pub name: String,
     pub client_id: String,
+    /// The URL the token request goes to.
     pub authorization_url: Url,
+    /// Set when the server turns on the token URL migration; `.credentials`
+    /// then also holds `enableAuthMigrationByDefault` and `authorizationUrlV2`
+    /// (`ConfigurationManager.cs:409-415`).
+    pub authorization_url_v2: Option<Url>,
     pub require_fips_cryptography: bool,
     pub server_url_v2: Option<Url>,
     pub use_v2_flow: bool,
@@ -578,6 +583,7 @@ fn registered(
         name: answer.name.clone(),
         client_id,
         authorization_url,
+        authorization_url_v2: properties.authorization_url_v2,
         require_fips_cryptography: properties.require_fips_cryptography,
         server_url_v2: properties.server_url_v2,
         use_v2_flow: properties.use_v2_flow,
@@ -618,10 +624,13 @@ struct Properties {
     require_fips_cryptography: bool,
     server_url_v2: Option<Url>,
     use_v2_flow: bool,
+    authorization_url_v2: Option<Url>,
 }
 
 impl Properties {
     fn read(map: &serde_json::Map<String, Value>) -> Result<Self, &'static str> {
+        let migration = flag(map, "EnableAuthMigrationByDefault", false)?;
+        let authorization_url_v2 = migration_url(map)?.filter(|_| migration);
         let server_url_v2 = match property(map, "ServerUrlV2") {
             None => None,
             Some(value) => Some(
@@ -636,7 +645,25 @@ impl Properties {
             require_fips_cryptography: flag(map, "RequireFipsCryptography", true)?,
             server_url_v2,
             use_v2_flow: flag(map, "UseV2Flow", false)?,
+            authorization_url_v2,
         })
+    }
+}
+
+/// `AuthorizationUrlV2`: the runner keeps it only when it is a non-empty
+/// string (`TryGetValue<string>` and `IsNullOrEmpty`); a value it would keep
+/// must be an https URL.
+fn migration_url(map: &serde_json::Map<String, Value>) -> Result<Option<Url>, &'static str> {
+    let refused = "AuthorizationUrlV2 is not an https URL";
+    match property(map, "AuthorizationUrlV2") {
+        None => Ok(None),
+        Some(Value::String(text)) if text.is_empty() => Ok(None),
+        Some(Value::String(text)) => Url::parse(text)
+            .ok()
+            .filter(|url| url.scheme() == "https")
+            .map(Some)
+            .ok_or(refused),
+        Some(_) => Err(refused),
     }
 }
 

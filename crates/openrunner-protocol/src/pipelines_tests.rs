@@ -601,6 +601,81 @@ async fn missing_properties_take_the_official_defaults() {
     assert_eq!(registered.server_url_v2, None);
 }
 
+// The token URL migration (ConfigurationManager.cs:409-415): both properties
+// are needed, the flag through GetValue(.., false) and the URL through
+// TryGetValue<string> with IsNullOrEmpty.
+
+const MIGRATION_URL: &str = "https://example.com/token-v2";
+
+fn with_migration(flag: Value, url: Value) -> Value {
+    let mut body = recorded_answer();
+    let properties = &mut body["properties"];
+    properties["EnableAuthMigrationByDefault"] = json!({ "$type": "System.Boolean" });
+    properties["EnableAuthMigrationByDefault"]["$value"] = flag;
+    properties["AuthorizationUrlV2"] = json!({ "$type": "System.String" });
+    properties["AuthorizationUrlV2"]["$value"] = url;
+    body
+}
+
+async fn migration_url_of(body: Value) -> Option<Url> {
+    let tls = TlsMock::start().await;
+    let agent = new_agent(false, false);
+    add_exchange(&tls, &agent, ResponseTemplate::new(200).set_body_json(body)).await;
+    let registered = pipelines(&tls).add(&client(&tls), 4, &agent).await.unwrap();
+    registered.authorization_url_v2
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_migration_keeps_the_second_token_url() {
+    let url = migration_url_of(with_migration(json!(true), json!(MIGRATION_URL))).await;
+    assert_eq!(url.as_ref().map(Url::as_str), Some(MIGRATION_URL));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_migration_needs_the_flag_and_a_url() {
+    assert_eq!(
+        migration_url_of(with_migration(json!(false), json!(MIGRATION_URL))).await,
+        None
+    );
+    assert_eq!(
+        migration_url_of(with_migration(json!(true), json!(""))).await,
+        None
+    );
+    let mut body = with_migration(json!(true), json!(MIGRATION_URL));
+    body["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("EnableAuthMigrationByDefault");
+    assert_eq!(migration_url_of(body).await, None);
+    let mut body = with_migration(json!(true), json!(MIGRATION_URL));
+    body["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("AuthorizationUrlV2");
+    assert_eq!(migration_url_of(body).await, None);
+    // The recorded answer carries neither property.
+    assert_eq!(migration_url_of(recorded_answer()).await, None);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_bad_migration_property_is_refused() {
+    let agent = new_agent(false, false);
+    let body = with_migration(json!("true"), json!(MIGRATION_URL));
+    assert_unusable(body, &agent, "a flag property is not a boolean").await;
+    for url in [
+        json!("http://example.com/token-v2"),
+        json!("not a url"),
+        json!(5),
+    ] {
+        // Refused even when the flag is off: the server sent a value no
+        // runner may use.
+        for flag in [json!(true), json!(false)] {
+            let body = with_migration(flag, url.clone());
+            assert_unusable(body, &agent, "AuthorizationUrlV2 is not an https URL").await;
+        }
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_server_that_drops_a_flag_does_not_support_it() {
     // The recorded answer echoes ephemeral and disableUpdate as false.
