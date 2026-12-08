@@ -363,7 +363,11 @@ async fn a_removed_runner_stops_and_keeps_its_session() {
     .await;
     assert!(matches!(ended, Ended::RunnerNotFound), "{ended:?}");
     assert!(!ended.deletes_session());
-    assert!(run.lines.has("The runner no longer exists on the server."));
+    // Runner.cs:825.
+    assert!(
+        run.lines
+            .has("The runner no longer exists on the server. Cleaning up local configuration.")
+    );
 }
 
 // Other poll errors (BrokerMessageListener.cs:359-397).

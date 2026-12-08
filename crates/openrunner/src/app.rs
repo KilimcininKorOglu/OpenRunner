@@ -290,6 +290,7 @@ fn to_serve(
         vec![Served {
             name: registration.settings.agent_name.clone(),
             registration,
+            dir: None,
         }]
     }))
 }
@@ -298,8 +299,13 @@ fn to_serve(
 fn load_registrations(store: &Registrations) -> Result<Vec<Served>, AppError> {
     let mut served = Vec::new();
     for name in store.names()? {
-        let registration = RegistrationDir::new(store.dir(&name)).load()?;
-        served.push(Served { name, registration });
+        let dir = store.dir(&name);
+        let registration = RegistrationDir::new(&dir).load()?;
+        served.push(Served {
+            name,
+            registration,
+            dir: Some(dir),
+        });
     }
     Ok(served)
 }

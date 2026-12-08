@@ -10,6 +10,7 @@ use crate::listener::tests::{
     Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, fixture_body, identity, json_answer, mount,
     query, registration, requests, session_answer, token_answer,
 };
+use crate::registration::{CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, RegistrationDir};
 
 const SHUTDOWN: &str =
     include_str!("../../../tests/fixtures/protocol/source/get-message-200-RunnerShutdown.json");
@@ -21,11 +22,21 @@ fn no_wait(_: Duration) -> Duration {
     Duration::ZERO
 }
 
-/// Serves the registration of `tls` with `ephemeral`; `stop` gets the
-/// shutdown sender once the listener runs.
+/// Serves the registration of `tls` with `ephemeral` and no directory;
+/// `stop` gets the shutdown sender once the listener runs.
 async fn serve_one(
     tls: &TlsMock,
     ephemeral: bool,
+    stop: impl AsyncFnOnce(watch::Sender<bool>),
+) -> (u8, Lines) {
+    serve_from(tls, ephemeral, None, stop).await
+}
+
+/// [`serve_one`] for a registration whose files are in `dir`.
+async fn serve_from(
+    tls: &TlsMock,
+    ephemeral: bool,
+    dir: Option<&Path>,
     stop: impl AsyncFnOnce(watch::Sender<bool>),
 ) -> (u8, Lines) {
     let lines = Lines::default();
@@ -41,7 +52,7 @@ async fn serve_one(
     .unwrap();
     let (sender, shutdown) = watch::channel(false);
     let both = async {
-        let serving = serve(listener, shutdown);
+        let serving = serve(listener, dir.map(Path::to_path_buf), shutdown);
         tokio::pin!(serving);
         tokio::select! {
             code = &mut serving => code,
@@ -345,6 +356,90 @@ async fn a_runner_that_is_not_one_time_listens_on_after_a_job() {
     assert_eq!(requests(&tls, "GET", "/message").await.len(), 2);
 }
 
+/// The registration of `tls` saved in a new temporary directory.
+fn registration_dir(tls: &TlsMock) -> (tempfile::TempDir, PathBuf) {
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path().join("runner");
+    std::fs::create_dir(&dir).unwrap();
+    RegistrationDir::new(&dir)
+        .save(&registration(tls, false))
+        .unwrap();
+    (data, dir)
+}
+
+fn has_files(dir: &Path) -> [bool; 3] {
+    [RUNNER_FILE, CREDENTIALS_FILE, RSA_PARAMS_FILE].map(|file| dir.join(file).exists())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_removed_runner_deletes_its_local_configuration() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let gone = json_answer(404, &fixture_body(RUNNER_NOT_FOUND));
+    mount(&tls, "GET", "/message", gone, 100).await;
+    let (_data, dir) = registration_dir(&tls);
+    let (code, lines) = serve_from(&tls, false, Some(&dir), async |sender| {
+        never_stop(sender).await;
+    })
+    .await;
+    // Runner.cs:823-829, :877-880 and DeleteLocalRunnerConfig.
+    assert_eq!(code, SUCCESS);
+    assert!(!dir.exists());
+    assert!(lines.has("Removed .credentials"));
+    assert!(lines.has("Removed .runner"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_one_time_runner_deletes_its_local_configuration_after_its_job() {
+    let tls = TlsMock::start().await;
+    one_job(&tls).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let (_data, dir) = registration_dir(&tls);
+    let (code, _) = serve_from(&tls, true, Some(&dir), async |sender| {
+        never_stop(sender).await;
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stopped_runner_keeps_its_local_configuration() {
+    let tls = TlsMock::start().await;
+    one_job(&tls).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let (_data, dir) = registration_dir(&tls);
+    let (code, _) = serve_from(&tls, false, Some(&dir), async |sender| {
+        while requests(&tls, "GET", "/message").await.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        sender.send_replace(true);
+    })
+    .await;
+    // Only a removed runner and a finished one-time runner clean up.
+    assert_eq!(code, SUCCESS);
+    assert_eq!(has_files(&dir), [true, true, true]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_file_the_cleanup_cannot_delete_fails_the_runner() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let gone = json_answer(404, &fixture_body(RUNNER_NOT_FOUND));
+    mount(&tls, "GET", "/message", gone, 100).await;
+    let (_data, dir) = registration_dir(&tls);
+    // A directory where .runner is: no file to delete, and the registration
+    // directory cannot be removed.
+    std::fs::remove_file(dir.join(RUNNER_FILE)).unwrap();
+    std::fs::create_dir(dir.join(RUNNER_FILE)).unwrap();
+    let (code, lines) = serve_from(&tls, false, Some(&dir), async |sender| {
+        never_stop(sender).await;
+    })
+    .await;
+    assert_eq!(code, TERMINATED_ERROR);
+    assert!(lines.has("error: Failed to delete the local configuration"));
+}
+
 /// The broker answer that carries `message`.
 fn fixture_body_of(message: &Message) -> Value {
     json!({
@@ -391,10 +486,12 @@ async fn one_broken_registration_fails_the_process_and_the_others_run_on() {
         Served {
             name: "first".to_owned(),
             registration: broken,
+            dir: None,
         },
         Served {
             name: "second".to_owned(),
             registration: registration(&tls, false),
+            dir: None,
         },
     ];
     let screen = Screen::default();

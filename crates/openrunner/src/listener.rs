@@ -115,6 +115,13 @@ impl Ended {
     pub fn deletes_session(&self) -> bool {
         !matches!(self, Self::RunnerNotFound | Self::Shutdown)
     }
+
+    /// The official runner deletes its local configuration after a removed
+    /// runner and after the job of a one-time runner (`Runner.cs:877-880`).
+    #[must_use]
+    pub fn deletes_local_config(&self) -> bool {
+        matches!(self, Self::RunnerNotFound | Self::RunOnceDone)
+    }
 }
 
 /// An error that tells whether the server refused the token (401).
@@ -422,8 +429,9 @@ where
         match poll_failure(&error) {
             PollFailure::SessionInvalid if !self.skip_session_recover => self.open().await,
             PollFailure::RunnerNotFound => {
-                self.output
-                    .error("The runner no longer exists on the server.")?;
+                self.output.error(
+                    "The runner no longer exists on the server. Cleaning up local configuration.",
+                )?;
                 Err(Ended::RunnerNotFound)
             }
             PollFailure::Deprovisioned => Err(Ended::Deprovisioned),

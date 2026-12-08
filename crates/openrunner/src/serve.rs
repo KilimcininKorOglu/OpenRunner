@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use crate::command::Terminal;
 use crate::job::{self, Next};
 use crate::listener::{Ended, Identity, Listener, Output};
 use crate::registration::Registration;
+use crate::remove::delete_local_config;
 use crate::retries::AcquireThrottle;
 
 /// `Constants.Runner.ReturnCode.Success`.
@@ -39,6 +41,8 @@ pub const HANDLE_LIMIT: Duration = Duration::from_secs(30);
 pub struct Served {
     pub name: String,
     pub registration: Registration,
+    /// The directory of its files; a JIT config has none.
+    pub dir: Option<PathBuf>,
 }
 
 /// The lines of one registration on the shared terminal, each with the
@@ -77,7 +81,12 @@ where
 {
     let local = LocalSet::new();
     let mut tasks = Vec::new();
-    for Served { name, registration } in served {
+    for Served {
+        name,
+        registration,
+        dir,
+    } in served
+    {
         let named = |name| Named {
             name,
             terminal: Rc::clone(&terminal),
@@ -91,7 +100,7 @@ where
             output,
             pause,
         ) {
-            Ok(listener) => local.spawn_local(serve(listener, shutdown.clone())),
+            Ok(listener) => local.spawn_local(serve(listener, dir, shutdown.clone())),
             Err(error) => {
                 local.spawn_local(async move { refuse(&mut setup_output, &error.to_string()) })
             }
@@ -123,9 +132,13 @@ fn refuse<O: Output>(output: &mut O, reason: &str) -> u8 {
 }
 
 /// Listens until the listener stops or `shutdown` turns true, then deletes
-/// the session as the `finally` of `Runner.RunAsync` does
-/// (`Runner.cs:852-881`).
-pub async fn serve<O, P>(mut listener: Listener<O, P>, mut shutdown: watch::Receiver<bool>) -> u8
+/// the session and, when the stop calls for it, the files in `dir`, as the
+/// `finally` of `Runner.RunAsync` does (`Runner.cs:852-881`).
+pub async fn serve<O, P>(
+    mut listener: Listener<O, P>,
+    dir: Option<PathBuf>,
+    mut shutdown: watch::Receiver<bool>,
+) -> u8
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
@@ -139,7 +152,34 @@ where
     if ended.as_ref().is_none_or(Ended::deletes_session) && !close(&mut listener).await {
         code = TERMINATED_ERROR;
     }
+    let deletes = ended.as_ref().is_some_and(Ended::deletes_local_config);
+    if let Some(dir) = dir.filter(|_| deletes)
+        && !clean_up(listener.output(), &dir)
+    {
+        code = TERMINATED_ERROR;
+    }
     code
+}
+
+/// `DeleteLocalRunnerConfig` on `dir`, with a line for each file.
+fn clean_up<O: Output>(output: &mut O, dir: &Path) -> bool {
+    let mut steps = Vec::new();
+    let deleted = delete_local_config(dir, &mut |step| {
+        steps.push(step);
+        Ok(())
+    });
+    let written = steps
+        .iter()
+        .try_for_each(|step| output.line(&step.to_string()));
+    match (deleted, written) {
+        (Ok(()), Ok(())) => return true,
+        (Err(error), _) => refuse(
+            output,
+            &format!("Failed to delete the local configuration: {error}"),
+        ),
+        (Ok(()), Err(error)) => refuse(output, &error.to_string()),
+    };
+    false
 }
 
 /// Deletes the session within [`CLOSE_LIMIT`]. A one-time runner ignores a
