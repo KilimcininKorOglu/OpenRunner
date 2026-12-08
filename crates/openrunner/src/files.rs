@@ -56,7 +56,9 @@ fn io_error(path: &Path, source: io::Error) -> FileError {
 
 /// Reads a UTF-8 text file of at most [`MAX_FILE_BYTES`] and strips a leading byte order mark.
 ///
-/// The checks run on the opened file, so a file swapped after the check is not read.
+/// The type is checked before opening, because opening a FIFO for reading
+/// blocks until a writer appears. All checks run again on the opened file, so
+/// a file swapped in between is not read.
 ///
 /// # Errors
 ///
@@ -64,20 +66,7 @@ fn io_error(path: &Path, source: io::Error) -> FileError {
 /// larger than [`MAX_FILE_BYTES`], is not UTF-8, or is [`Access::Private`] and
 /// grants any permission to group or others.
 pub fn read_text(path: &Path, access: Access) -> Result<String, FileError> {
-    let file = File::open(path).map_err(|e| io_error(path, e))?;
-    let meta = file.metadata().map_err(|e| io_error(path, e))?;
-    if !meta.is_file() {
-        return Err(FileError::NotRegular {
-            path: path.to_path_buf(),
-        });
-    }
-    let mode = meta.permissions().mode() & 0o777;
-    if access == Access::Private && mode & SHARED_BITS != 0 {
-        return Err(FileError::Shared {
-            path: path.to_path_buf(),
-            mode,
-        });
-    }
+    let file = open_checked(path, access)?;
     let mut bytes = Vec::new();
     // One byte past the limit tells a file that grew after the metadata check.
     file.take(MAX_FILE_BYTES + 1)
@@ -97,6 +86,33 @@ pub fn read_text(path: &Path, access: Access) -> Result<String, FileError> {
         .unwrap_or(text))
 }
 
+/// Opens `path` after checking it is a regular file, then checks type and
+/// permissions again on the opened file.
+fn open_checked(path: &Path, access: Access) -> Result<File, FileError> {
+    regular(path, &fs::metadata(path).map_err(|e| io_error(path, e))?)?;
+    let file = File::open(path).map_err(|e| io_error(path, e))?;
+    let meta = file.metadata().map_err(|e| io_error(path, e))?;
+    regular(path, &meta)?;
+    let mode = meta.permissions().mode() & 0o777;
+    if access == Access::Private && mode & SHARED_BITS != 0 {
+        return Err(FileError::Shared {
+            path: path.to_path_buf(),
+            mode,
+        });
+    }
+    Ok(file)
+}
+
+fn regular(path: &Path, meta: &fs::Metadata) -> Result<(), FileError> {
+    if meta.is_file() {
+        Ok(())
+    } else {
+        Err(FileError::NotRegular {
+            path: path.to_path_buf(),
+        })
+    }
+}
+
 /// Writes `contents` to `path` with mode 0600, atomically.
 ///
 /// The data goes to a new file in the same directory, which is synced and then
@@ -106,7 +122,9 @@ pub fn read_text(path: &Path, access: Access) -> Result<String, FileError> {
 /// # Errors
 ///
 /// Fails when `path` has no parent directory or any create, write, sync or
-/// rename step fails; `path` then keeps its old contents.
+/// rename step fails. A failure before the rename leaves `path` with its old
+/// contents; a failure to sync the directory after the rename leaves the new
+/// contents in place, possibly not yet durable.
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), FileError> {
     let dir = path.parent().ok_or_else(|| {
         io_error(
@@ -251,6 +269,29 @@ mod tests {
             read_text(&path, Access::Private),
             Err(FileError::NotRegular { .. })
         ));
+    }
+
+    #[test]
+    fn read_refuses_a_fifo_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".runner");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let refused = matches!(
+                read_text(&path, Access::Shared),
+                Err(FileError::NotRegular { .. })
+            );
+            sender.send(refused).unwrap();
+        });
+        let refused = receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("read_text blocked on a FIFO");
+        assert!(refused);
     }
 
     #[test]

@@ -63,8 +63,10 @@ issues
 unknown
 workflow_dispatch
 
-# Rust standard library names in the crate sources (std::io::ErrorKind).
+# Rust standard library names in the crate sources (std::io::ErrorKind,
+# std::process::ExitStatus).
 NotFound
+success()
 
 # Copyright holder in LICENSE-MIT, and common words of the license texts.
 KilimcininKorOglu
