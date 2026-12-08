@@ -202,6 +202,7 @@ The runner acquires the job at `run_service_url` from the job request, with `Aut
 - **Source**: when the worker cannot start, the runner completes the job with `conclusion` `failed`, null outputs and step results, and one annotation built from the issue ([src/Runner.Listener/JobDispatcher.cs:1208-1226][force-fail]). `CompleteJobRequest` leaves null members out, and Json.NET writes enum names in camel case, as the recorded `"conclusion":"succeeded"` shows.
 
 - The job message has the top-level fields `billingOwnerId, contextData, defaults, environmentVariables, fileTable, jobContainer, jobDisplayName, jobId, jobName, jobOutputs, jobServiceContainers, lockedUntil, mask, messageType` and more. Fixtures for each recorded job: [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [secrets](../tests/fixtures/protocol/official/post-acquirejob-200-secrets.json), [producer](../tests/fixtures/protocol/official/post-acquirejob-200-producer.json), [consumer](../tests/fixtures/protocol/official/post-acquirejob-200-consumer.json), [container](../tests/fixtures/protocol/official/post-acquirejob-200-container.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [pull-request](../tests/fixtures/protocol/official/post-acquirejob-200-pull-request.json).
+- **Measured**: each step carries a `condition` string, and the server writes it. A step without `if` has `success()`, `if: false` arrives as `success() && (false)`, and `if: cancelled()` arrives as `cancelled()`. The runner evaluates the text as sent and adds no default ([src/Runner.Worker/StepsRunner.cs:217-228][step-condition]). A step without `id` gets the context name `__run`, `__run_2` and so on, and a `uses: actions/checkout` step gets `__actions_checkout` (fixtures [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json)).
 - The runner renews the job every 60 seconds ([src/Runner.Listener/JobDispatcher.cs:748-852][renew-loop]). It does not start the job until the first renew succeeds ([src/Runner.Listener/JobDispatcher.cs:380-414][renew-first]).
 - **Measured** errors with github-act-runner: acquirejob 404 `job was canceled` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-404.json)), acquirejob 409 `job assignment is invalid: MissingKey` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-409.json)), renewjob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-renewjob-404.json)), completejob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-completejob-404.json)). The official runner had none of these errors.
 - **Measured** with github-act-runner: the broker sent two `RunnerJobRequest` messages for the same job, one while the runner polled with `Online` and one with `Busy`. The acquirejob call for the second message returned 409 or 404. The official runner received one job request per job.
@@ -223,6 +224,16 @@ The results service is a Twirp API on `results-receiver.actions.githubuserconten
 
 - Upload: the runner sends the log or summary with `PUT {signed URL}` and the header `x-ms-blob-type: BlockBlob`. **Measured** response 201. Fixture: [official](../tests/fixtures/protocol/official/put-root-201.json).
 - Live log: the job message names a feed URL (`FeedStreamUrl`, [src/Runner.Common/JobServerQueue.cs:132][feed]). **Measured**: the official runner opened `wss://results-receiver.actions.githubusercontent.com/_ws/ingest.sock` (101) and sent text frames `{value, stepId, startLine, count}`, where `value` is a list of log lines. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ingest-sock-101.json).
+- Log line: the runner writes `{UTC time in round-trip format} {masked text}` ([src/Runner.Common/Logging.cs:86][log-line]). **Measured** in the downloaded log of the recorded basic run: the first line starts with a byte order mark, then a time with seven fraction digits and `Z` (`yyyy-MM-ddTHH:mm:ss.fffffffZ`), a space and the text.
+- **Measured** order of the recorded basic job, seconds from the acquirejob request:
+  1. acquirejob (0.0), renewjob (1.1).
+  2. The connectivity checks `broker/health`, `run/health`, `token/ready` and `broker/_ws/ping.sock` (2.0 to 2.3). `ingest.sock` opened at 2.0.
+  3. `WorkflowStepsUpdate` (2.5).
+  4. All 9 feed frames went out between 2.191 and 2.194.
+  5. For each of the 9 steps with a log, one after the other (3.2 to 10.4): `GetStepLogsSignedBlobURL`, the blob `PUT`, `CreateStepLogsMetadata`. The steps are "Set up job", the 7 steps that ran and "Complete job". The skipped step has no log. The step summary (`GetStepSummarySignedBlobURL`, `PUT`, `CreateStepSummaryMetadata`) came after the fourth step log.
+  6. `GetJobLogsSignedBlobURL`, `PUT`, `CreateJobLogsMetadata` (10.4 to 11.0).
+  7. A second and last `WorkflowStepsUpdate` (11.0). `ingest.sock` closed at 11.3.
+  8. completejob (11.6).
 
 ## 7. Cancellation
 
@@ -332,3 +343,5 @@ The official runner also made these requests. This document does not use them.
 [am-acquire-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L745-L757
 [am-telemetry]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L924-L946
 [am-claims]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L948-L1062
+[step-condition]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Worker/StepsRunner.cs#L217-L228
+[log-line]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/Logging.cs#L86

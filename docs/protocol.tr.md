@@ -202,6 +202,7 @@ Runner job'ı, job isteğindeki `run_service_url` adresinden `Authorization: Bea
 - **Kaynak**: worker başlayamazsa runner job'ı `conclusion` `failed` ile tamamlar. Outputs ve step results null olur, issue'dan üretilen tek bir annotation gönderilir ([src/Runner.Listener/JobDispatcher.cs:1208-1226][force-fail]). `CompleteJobRequest` null alanları yazmaz. Json.NET enum adlarını camel case yazar; kaydedilen `"conclusion":"succeeded"` bunu gösterir.
 
 - Job mesajının üst düzey alanları arasında `billingOwnerId, contextData, defaults, environmentVariables, fileTable, jobContainer, jobDisplayName, jobId, jobName, jobOutputs, jobServiceContainers, lockedUntil, mask, messageType` bulunur. Kaydedilen her job için fixture: [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [secrets](../tests/fixtures/protocol/official/post-acquirejob-200-secrets.json), [producer](../tests/fixtures/protocol/official/post-acquirejob-200-producer.json), [consumer](../tests/fixtures/protocol/official/post-acquirejob-200-consumer.json), [container](../tests/fixtures/protocol/official/post-acquirejob-200-container.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [pull-request](../tests/fixtures/protocol/official/post-acquirejob-200-pull-request.json).
+- **Ölçüldü**: her adım bir `condition` metni taşır ve bu metni sunucu yazar. `if` yazmayan adımda değer `success()` olur. `if: false` `success() && (false)` olarak, `if: cancelled()` ise `cancelled()` olarak gelir. Runner metni geldiği gibi değerlendirir ve varsayılan bir koşul eklemez ([src/Runner.Worker/StepsRunner.cs:217-228][step-condition]). `id` yazmayan adımın context adı `__run`, `__run_2` diye devam eder. `uses: actions/checkout` adımının adı `__actions_checkout` olur (fixture'lar [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json)).
 - Runner job'ı 60 saniyede bir yeniler ([src/Runner.Listener/JobDispatcher.cs:748-852][renew-loop]). İlk yenileme başarılı olmadan job'ı başlatmaz ([src/Runner.Listener/JobDispatcher.cs:380-414][renew-first]).
 - github-act-runner ile **ölçülen** hatalar: acquirejob 404 `job was canceled` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-404.json)), acquirejob 409 `job assignment is invalid: MissingKey` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-409.json)), renewjob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-renewjob-404.json)), completejob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-completejob-404.json)). Resmi runner bu hataların hiçbirini almadı.
 - github-act-runner ile **ölçüldü**: broker aynı job için iki `RunnerJobRequest` mesajı gönderdi. Biri runner `Online` ile beklerken, öteki `Busy` ile beklerken geldi. İkinci mesajın acquirejob çağrısı 409 veya 404 döndürdü. Resmi runner her job için tek job isteği aldı.
@@ -223,6 +224,16 @@ Results service, `results-receiver.actions.githubusercontent.com` üzerindeki bi
 
 - Yükleme: runner log'u veya özeti `PUT {signed URL}` ve `x-ms-blob-type: BlockBlob` header'ı ile gönderir. **Ölçülen** cevap 201. Fixture: [official](../tests/fixtures/protocol/official/put-root-201.json).
 - Canlı log: job mesajı bir feed URL'si verir (`FeedStreamUrl`, [src/Runner.Common/JobServerQueue.cs:132][feed]). **Ölçüldü**: resmi runner `wss://results-receiver.actions.githubusercontent.com/_ws/ingest.sock` websocket'ini açtı (101) ve `{value, stepId, startLine, count}` biçiminde text frame'ler gönderdi. `value` log satırlarının listesidir. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ingest-sock-101.json).
+- Log satırı: runner `{round-trip biçiminde UTC zamanı} {maskelenmiş metin}` yazar ([src/Runner.Common/Logging.cs:86][log-line]). **Ölçüldü**: kaydedilen basic run'ının indirilen log'unda ilk satır bir byte order mark ile başlar, ardından yedi kesir haneli ve `Z` ile biten bir zaman (`yyyy-MM-ddTHH:mm:ss.fffffffZ`), bir boşluk ve metin gelir.
+- Kaydedilen basic job'ın **ölçülen** çağrı sırası, saniyeler acquirejob isteğinden itibaren:
+  1. acquirejob (0.0), renewjob (1.1).
+  2. Bağlantı kontrolleri `broker/health`, `run/health`, `token/ready` ve `broker/_ws/ping.sock` (2.0 ile 2.3 arası). `ingest.sock` 2.0'da açıldı.
+  3. `WorkflowStepsUpdate` (2.5).
+  4. 9 feed frame'inin hepsi 2.191 ile 2.194 arasında gönderildi.
+  5. Log'u olan 9 adımın her biri için sırayla (3.2 ile 10.4 arası): `GetStepLogsSignedBlobURL`, blob `PUT`, `CreateStepLogsMetadata`. Bu adımlar "Set up job", çalışan 7 adım ve "Complete job". Atlanan adımın log'u yok. Step summary (`GetStepSummarySignedBlobURL`, `PUT`, `CreateStepSummaryMetadata`) dördüncü adım log'undan sonra geldi.
+  6. `GetJobLogsSignedBlobURL`, `PUT`, `CreateJobLogsMetadata` (10.4 ile 11.0 arası).
+  7. İkinci ve son `WorkflowStepsUpdate` (11.0). `ingest.sock` 11.3'te kapandı.
+  8. completejob (11.6).
 
 ## 7. İptal
 
@@ -332,3 +343,5 @@ Resmi runner şu istekleri de yaptı. Bu doküman onları kullanmaz.
 [am-acquire-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L745-L757
 [am-telemetry]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L924-L946
 [am-claims]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L948-L1062
+[step-condition]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Worker/StepsRunner.cs#L217-L228
+[log-line]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/Logging.cs#L86
