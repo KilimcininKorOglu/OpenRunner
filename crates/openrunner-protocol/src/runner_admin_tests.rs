@@ -136,6 +136,61 @@ async fn the_group_call_is_tried_three_times_but_not_after_404() {
     }
 }
 
+// Removal (RunnerDotcomServer.cs:106-110, RetryRequest 112-171).
+
+const DELETE: &str =
+    include_str!("../../../tests/fixtures/protocol/source/delete-actions-runners.json");
+
+async fn delete_answered(tls: &TlsMock, body: ResponseTemplate) -> Result<(), RequestError> {
+    Mock::given(method("DELETE"))
+        .and(path(format!("{REPO_ACTIONS}/runners/7")))
+        .and(header("Authorization", remote_auth().as_str()))
+        .respond_with(body)
+        .mount(tls.server())
+        .await;
+    api(tls)
+        .delete_runner(&client(tls), &repo_url(), &token(), 7)
+        .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn delete_runner_sends_the_source_request() {
+    let exchange = fixture(DELETE);
+    assert_eq!(exchange["request"]["method"], "DELETE");
+    assert_eq!(
+        exchange["request"]["url"],
+        format!("https://api.github.com{REPO_ACTIONS}/runners/1")
+    );
+    let tls = TlsMock::start().await;
+    delete_answered(&tls, ResponseTemplate::new(204))
+        .await
+        .unwrap();
+    assert_eq!(requests(&tls).await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_success_with_a_json_body_also_ends_the_delete() {
+    let tls = TlsMock::start().await;
+    let body = ResponseTemplate::new(200).set_body_json(json!({ "id": 7 }));
+    delete_answered(&tls, body).await.unwrap();
+    assert_eq!(requests(&tls).await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_delete_is_tried_three_times_but_not_after_404() {
+    // RetryRequest: ConvertFromJson of a body that is not JSON throws, and
+    // the call is tried again like any error but NotFound.
+    for (body, calls) in [
+        (ResponseTemplate::new(500), 3),
+        (ResponseTemplate::new(200).set_body_string("not json"), 3),
+        (ResponseTemplate::new(404), 1),
+    ] {
+        let tls = TlsMock::start().await;
+        delete_answered(&tls, body).await.unwrap_err();
+        assert_eq!(requests(&tls).await.len(), calls);
+    }
+}
+
 // The name search (RunnerDotcomServer.cs:45-50).
 
 #[tokio::test(flavor = "current_thread")]

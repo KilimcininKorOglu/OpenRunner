@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::github::{self, ATTEMPTS, Api, GitHubUrl, JSON_UTF8, RequestError, Secret};
+use crate::http;
 use crate::pipelines::{self, AgentError, Label, NewAgent, Pool, Registered, Unusable};
 use crate::retry;
 
@@ -169,6 +170,43 @@ impl Api {
     ) -> Result<Registered, AgentError> {
         self.register(client, url, token, group_id, agent, Some(existing.id))
             .await
+    }
+
+    /// Deletes runner `runner_id` with a remove token (`DeleteRunnerAsync`).
+    /// Any success status ends the call; a body is read as JSON, as
+    /// `RetryRequest` does, and the call is tried again when it is not.
+    ///
+    /// # Errors
+    ///
+    /// Fails when every attempt fails and at once on 404.
+    pub async fn delete_runner(
+        &self,
+        client: &Client,
+        url: &GitHubUrl,
+        token: &Secret,
+        runner_id: u64,
+    ) -> Result<(), RequestError> {
+        let endpoint = self.endpoint(&format!("{}/actions/runners/{runner_id}", url.api_path()))?;
+        let authorization = github::remote_auth(&endpoint, token)?;
+        retry::with_retries(ATTEMPTS, self.wait, || async {
+            let response = client
+                .delete(endpoint.clone())
+                .header(AUTHORIZATION, authorization.clone())
+                .send()
+                .await
+                .map_err(|source| github::transport(&endpoint, source))?;
+            let body = http::success_body(response).await?;
+            if body.is_empty() {
+                return Ok(());
+            }
+            serde_json::from_slice::<serde_json::Value>(&body)
+                .map(drop)
+                .map_err(|source| RequestError::Json {
+                    url: endpoint.to_string(),
+                    source,
+                })
+        })
+        .await
     }
 
     async fn register(

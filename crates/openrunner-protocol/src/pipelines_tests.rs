@@ -25,6 +25,10 @@ const REPLACE: &str = include_str!(
     "../../../tests/fixtures/protocol/official/put-apis-distributedtask-pools-agents-200.json"
 );
 
+const DELETE: &str = include_str!(
+    "../../../tests/fixtures/protocol/official/delete-apis-distributedtask-pools-agents-204.json"
+);
+
 const TENANT_TOKEN: &str = "tenant-value-for-tests";
 const TENANT_PATH: &str = "/example-tenant";
 
@@ -204,6 +208,53 @@ fn rust_architectures_map_to_the_runner_labels() {
     assert_eq!(architecture_label("arm"), Some("ARM"));
     assert_eq!(architecture_label("x86"), Some("X86"));
     assert_eq!(architecture_label("riscv64"), None);
+}
+
+// delete_agent.
+
+#[tokio::test(flavor = "current_thread")]
+async fn delete_agent_sends_the_recorded_request() {
+    let tls = TlsMock::start().await;
+    let exchange = fixture(DELETE);
+    let recorded = exchange["request"]["url"].as_str().unwrap();
+    // The recorded path after the tenant: pool 0, then the agent id.
+    let tail = &recorded[recorded.find("/_apis/").unwrap()..];
+    assert_eq!(tail, "/_apis/distributedtask/pools/0/agents/1");
+    Mock::given(method("DELETE"))
+        .and(path(format!(
+            "{TENANT_PATH}/_apis/distributedtask/pools/0/agents/42"
+        )))
+        .and(header(
+            "Accept",
+            exchange["request"]["headers"]["Accept"].as_str().unwrap(),
+        ))
+        .and(header("Authorization", bearer().as_str()))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(tls.server())
+        .await;
+    pipelines(&tls)
+        .delete_agent(&client(&tls), 42)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn delete_agent_reports_a_refused_delete() {
+    let tls = TlsMock::start().await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+        .expect(1)
+        .mount(tls.server())
+        .await;
+    let error = pipelines(&tls)
+        .delete_agent(&client(&tls), 42)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, RequestError::Http(crate::http::HttpError::Status { status, .. }) if status.as_u16() == 403),
+        "{error}"
+    );
 }
 
 // connect, pools, find_agent.

@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::github::{self, RequestError, Secret, Tenant};
 use crate::guid::Guid;
+use crate::http;
 use crate::key::PublicKey;
 use crate::vss;
 
@@ -483,6 +484,30 @@ impl Pipelines {
             .await?;
         let list: AgentList = github::json(&endpoint, response).await?;
         Ok(list.value.into_iter().next())
+    }
+
+    /// Deletes runner `agent_id` (`DeleteAgentAsync`). The runner sends pool
+    /// 0; the server ignores the pool (`RunnerServer.cs:251-254`).
+    ///
+    /// # Errors
+    ///
+    /// Fails on a transport error and a non-success status.
+    pub async fn delete_agent(&self, client: &Client, agent_id: u64) -> Result<(), RequestError> {
+        let pool = ALL_POOLS.to_string();
+        let id = agent_id.to_string();
+        let endpoint = self.endpoint(
+            &["_apis", "distributedtask", "pools", &pool, "agents", &id],
+            &[],
+        );
+        let response = self
+            .send(&endpoint, || {
+                client
+                    .delete(endpoint.clone())
+                    .header(ACCEPT, ACCEPT_AGENTS)
+            })
+            .await?;
+        http::success_body(response).await?;
+        Ok(())
     }
 
     /// Adds a runner to `pool_id` (`AddAgentAsync`).
