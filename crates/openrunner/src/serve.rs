@@ -16,7 +16,7 @@ use tokio::task::LocalSet;
 use crate::command::Terminal;
 use crate::job::{self, Next};
 use crate::listener::{Ended, Identity, Listener, Output};
-use crate::registration::Registration;
+use crate::registration::{Registration, RegistrationError};
 use crate::remove::delete_local_config;
 use crate::retries::AcquireThrottle;
 
@@ -37,10 +37,11 @@ pub const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 /// worker the same way (`JobDispatcher.ShutdownAsync`).
 pub const HANDLE_LIMIT: Duration = Duration::from_secs(30);
 
-/// A registration to serve.
+/// A registration to serve. One that cannot be read is reported and the
+/// others are served.
 pub struct Served {
     pub name: String,
-    pub registration: Registration,
+    pub registration: Result<Registration, RegistrationError>,
     /// The directory of its files; a JIT config has none.
     pub dir: Option<PathBuf>,
 }
@@ -93,17 +94,21 @@ where
         };
         let mut setup_output = named(name.clone());
         let output = named(name);
-        let task = match Listener::new(
-            client.clone(),
-            &registration,
-            identity.clone(),
-            output,
-            pause,
-        ) {
+        let listener = registration
+            .map_err(|error| error.to_string())
+            .and_then(|registration| {
+                Listener::new(
+                    client.clone(),
+                    &registration,
+                    identity.clone(),
+                    output,
+                    pause,
+                )
+                .map_err(|error| error.to_string())
+            });
+        let task = match listener {
             Ok(listener) => local.spawn_local(serve(listener, dir, shutdown.clone())),
-            Err(error) => {
-                local.spawn_local(async move { refuse(&mut setup_output, &error.to_string()) })
-            }
+            Err(reason) => local.spawn_local(async move { refuse(&mut setup_output, &reason) }),
         };
         tasks.push(task);
     }

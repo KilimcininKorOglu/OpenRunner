@@ -289,18 +289,19 @@ fn to_serve(
     Ok(jit::decode(value).map(|registration| {
         vec![Served {
             name: registration.settings.agent_name.clone(),
-            registration,
+            registration: Ok(registration),
             dir: None,
         }]
     }))
 }
 
-/// Every registration of the store, in name order.
+/// Every registration of the store, in name order. One that cannot be read
+/// keeps its error, so the others are still served.
 fn load_registrations(store: &Registrations) -> Result<Vec<Served>, AppError> {
     let mut served = Vec::new();
     for name in store.names()? {
         let dir = store.dir(&name);
-        let registration = RegistrationDir::new(&dir).load()?;
+        let registration = RegistrationDir::new(&dir).load();
         served.push(Served {
             name,
             registration,

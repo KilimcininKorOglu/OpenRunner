@@ -106,16 +106,23 @@ fn run_without_a_registration_fails_like_an_unconfigured_runner() {
 }
 
 #[test]
-fn run_refuses_a_registration_it_cannot_read() {
+fn run_reports_a_registration_it_cannot_read_and_fails() {
+    // One unreadable registration does not keep the others from being
+    // served; it is reported under its name and fails the process.
     let (dir, path) = config();
     let broken = dir.path().join("data/registrations/broken");
     fs::create_dir_all(&broken).unwrap();
     fs::write(broken.join(".runner"), "{ not json").unwrap();
     let terminal = Recorder::default();
-    let error = run(words(&["run"]), Vec::new(), &path, terminal.clone()).unwrap_err();
-    assert!(matches!(error, AppError::Registration(_)), "{error:?}");
-    // Nothing was started, so nothing was written.
-    assert_eq!(terminal.output(), "");
+    let result = run(words(&["run"]), Vec::new(), &path, terminal.clone());
+    assert_eq!(result.unwrap(), TERMINATED_ERROR);
+    let errors = terminal.errors();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("[broken] "), "{errors:?}");
+    assert!(errors[0].contains(".runner"), "{errors:?}");
+    // The file is left as it was.
+    let kept = fs::read_to_string(broken.join(".runner")).unwrap();
+    assert_eq!(kept, "{ not json");
 }
 
 #[test]
@@ -144,12 +151,14 @@ fn a_jit_config_is_served_alone_and_the_store_is_not_read() {
     let broken = store.root().join("broken");
     fs::create_dir_all(&broken).unwrap();
     fs::write(broken.join(".runner"), "{ not json").unwrap();
-    assert!(to_serve(None, &store).is_err());
+    let from_store = to_serve(None, &store).unwrap().unwrap();
+    assert!(from_store[0].registration.is_err());
     let value = crate::jit::tests::encode_owned(&crate::jit::tests::valid_files());
     let served = to_serve(Some(&value), &store).unwrap().unwrap();
     assert_eq!(served.len(), 1);
     assert_eq!(served[0].name, "example-runner");
-    assert!(served[0].registration.settings.options.ephemeral);
+    let registration = served[0].registration.as_ref().unwrap();
+    assert!(registration.settings.options.ephemeral);
 }
 
 #[test]

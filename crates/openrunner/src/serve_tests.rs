@@ -7,10 +7,12 @@ use wiremock::{Mock, ResponseTemplate};
 use super::*;
 use crate::job::tests::{job_message, job_request, renewed};
 use crate::listener::tests::{
-    Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, fixture_body, identity, json_answer, mount,
-    query, registration, requests, session_answer, token_answer,
+    Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, identity, json_answer,
+    mount, query, registration, requests, session_answer, token_answer,
 };
-use crate::registration::{CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, RegistrationDir};
+use crate::registration::{
+    CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, RegistrationDir, invalid,
+};
 
 const SHUTDOWN: &str =
     include_str!("../../../tests/fixtures/protocol/source/get-message-200-RunnerShutdown.json");
@@ -474,6 +476,37 @@ impl Terminal for Screen {
     }
 }
 
+/// Serves `served` with [`serve_all`]; `stop` gets the shutdown sender.
+/// Returns the exit code and every write, error lines prefixed `error: `.
+async fn serve_many(
+    tls: &TlsMock,
+    served: Vec<Served>,
+    stop: impl AsyncFnOnce(watch::Sender<bool>),
+) -> (u8, Vec<String>) {
+    let screen = Screen::default();
+    let terminal = Rc::new(RefCell::new(screen.clone()));
+    let (sender, shutdown) = watch::channel(false);
+    let client = tls.trusting_client();
+    let identity = identity();
+    let both = async {
+        let serving = serve_all(served, &client, &identity, terminal, &shutdown, no_wait);
+        tokio::pin!(serving);
+        tokio::select! {
+            code = &mut serving => code,
+            () = stop(sender) => serving.await,
+        }
+    };
+    let Ok(code) = tokio::time::timeout(TEST_LIMIT, both).await else {
+        let shown = screen.0.borrow().clone();
+        panic!(
+            "serve_all did not stop; requests {:?}, shown {shown:?}",
+            arrivals(tls).await
+        );
+    };
+    let shown = screen.0.borrow().clone();
+    (code, shown)
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn one_broken_registration_fails_the_process_and_the_others_run_on() {
     let tls = TlsMock::start().await;
@@ -482,36 +515,160 @@ async fn one_broken_registration_fails_the_process_and_the_others_run_on() {
     delete_answer(&tls, 204).await;
     let mut broken = registration(&tls, false);
     broken.settings.server_url_v2 = None;
+    let unreadable = invalid(Path::new("/data/unreadable/.runner"), "not JSON");
     let served = vec![
         Served {
             name: "first".to_owned(),
-            registration: broken,
+            registration: Ok(broken),
             dir: None,
         },
         Served {
             name: "second".to_owned(),
-            registration: registration(&tls, false),
+            registration: Err(unreadable),
+            dir: None,
+        },
+        Served {
+            name: "third".to_owned(),
+            registration: Ok(registration(&tls, false)),
             dir: None,
         },
     ];
-    let screen = Screen::default();
-    let terminal = Rc::new(RefCell::new(screen.clone()));
-    let (sender, shutdown) = watch::channel(false);
-    let client = tls.trusting_client();
-    let identity = identity();
-    let serving = serve_all(served, &client, &identity, terminal, &shutdown, no_wait);
-    let both = async { tokio::join!(serving, stop_while_polling(&tls, sender)).0 };
-    let code = tokio::time::timeout(TEST_LIMIT, both).await.unwrap();
+    let (code, shown) = serve_many(&tls, served, async |sender| {
+        stop_while_polling(&tls, sender).await;
+    })
+    .await;
     assert_eq!(code, TERMINATED_ERROR);
-    let shown = screen.0.borrow().clone();
-    assert!(
-        shown.contains(&"error: [first] ServerUrlV2 is not set".to_owned()),
-        "{shown:?}"
-    );
-    assert!(
-        shown.contains(&"[second] Listening for Jobs\n".to_owned()),
-        "{shown:?}"
-    );
-    // The second registration ran until the stop and closed its session.
+    for refused in [
+        "error: [first] ServerUrlV2 is not set",
+        "error: [second] /data/unreadable/.runner: not JSON",
+        "[third] Listening for Jobs\n",
+    ] {
+        assert!(shown.contains(&refused.to_owned()), "{shown:?}");
+    }
+    // The third registration ran until the stop and closed its session.
     assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+}
+
+const NAMES: [&str; 3] = ["a", "b", "c"];
+
+/// The registration `name`, whose broker and token service are under
+/// `/{name}/` on `tls`.
+fn prefixed(tls: &TlsMock, name: &str) -> Served {
+    let mut registration = registration(tls, false);
+    registration.settings.agent_name = name.to_owned();
+    registration.settings.server_url_v2 = Some(tls.url(&format!("/{name}/")));
+    registration.credentials.authorization_url = tls.url(&format!("/{name}/token"));
+    Served {
+        name: name.to_owned(),
+        registration: Ok(registration),
+        dir: None,
+    }
+}
+
+/// The session id the broker of `name` hands out; `name` is one hex digit.
+fn session_of(name: &str) -> String {
+    format!("00000000-0000-4000-8000-00000000000{name}")
+}
+
+/// The token service and broker of registration `name`: its own token and
+/// session, `polls` for each poll, and session deletion.
+async fn broker_of(tls: &TlsMock, name: &str, polls: ResponseTemplate) {
+    let token = token_answer(&format!("token-{name}"));
+    mount(tls, "POST", &format!("/{name}/token"), token, 100).await;
+    let session = session_answer(&session_of(name));
+    mount(tls, "POST", &format!("/{name}/session"), session, 1).await;
+    mount(tls, "GET", &format!("/{name}/message"), polls, 100).await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("/{name}/session")))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(tls.server())
+        .await;
+}
+
+async fn polls_of(tls: &TlsMock, name: &str) -> Vec<wiremock::Request> {
+    requests(tls, "GET", &format!("/{name}/message")).await
+}
+
+/// Waits until each of `names` has polled at least `count` times.
+async fn until_polled(tls: &TlsMock, names: &[&str], count: usize) {
+    for name in names {
+        while polls_of(tls, name).await.len() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn every_registration_keeps_its_own_token_and_session() {
+    let tls = TlsMock::start().await;
+    for name in NAMES {
+        broker_of(&tls, name, held_poll()).await;
+    }
+    let served = NAMES.map(|name| prefixed(&tls, name)).into();
+    let (code, shown) = serve_many(&tls, served, async |sender| {
+        until_polled(&tls, &NAMES, 1).await;
+        sender.send_replace(true);
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    for name in NAMES {
+        let deletes = requests(&tls, "DELETE", &format!("/{name}/session")).await;
+        assert_eq!(deletes.len(), 1, "{name}");
+        assert_eq!(query(&deletes[0], "sessionId"), session_of(name));
+        for poll in polls_of(&tls, name).await {
+            assert_eq!(bearer(&poll), format!("Bearer token-{name}"));
+        }
+        let listening = format!("[{name}] Listening for Jobs\n");
+        assert!(shown.contains(&listening), "{shown:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_registration_that_ends_leaves_the_others_listening() {
+    let tls = TlsMock::start().await;
+    let shutdown = json_answer(200, &fixture_body(SHUTDOWN));
+    broker_of(&tls, "a", shutdown).await;
+    for name in ["b", "c"] {
+        // The first poll comes back empty after `a` has ended.
+        let empty = ResponseTemplate::new(202).set_delay(Duration::from_millis(300));
+        mount(&tls, "GET", &format!("/{name}/message"), empty, 1).await;
+        broker_of(&tls, name, held_poll()).await;
+    }
+    let served = NAMES.map(|name| prefixed(&tls, name)).into();
+    let (code, _) = serve_many(&tls, served, async |sender| {
+        until_polled(&tls, &["b", "c"], 2).await;
+        sender.send_replace(true);
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    // `a` keeps its session (Runner.cs:783-790); the others closed theirs
+    // at the stop.
+    assert_eq!(requests(&tls, "DELETE", "/a/session").await.len(), 0);
+    assert_eq!(polls_of(&tls, "a").await.len(), 1);
+    for name in ["b", "c"] {
+        let deletes = requests(&tls, "DELETE", &format!("/{name}/session")).await;
+        assert_eq!(deletes.len(), 1, "{name}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_exit_code_is_that_of_the_first_failed_registration_in_order() {
+    let tls = TlsMock::start().await;
+    mount(&tls, "POST", "/a/token", token_answer("token-a"), 100).await;
+    let conflict = ResponseTemplate::new(409);
+    mount(&tls, "POST", "/a/session", conflict, 100).await;
+    let unreadable = invalid(Path::new("/data/b/.runner"), "not JSON");
+    let served = vec![
+        prefixed(&tls, "a"),
+        Served {
+            name: "b".to_owned(),
+            registration: Err(unreadable),
+            dir: None,
+        },
+    ];
+    // `b` fails at once, `a` only after its session conflicts.
+    let (code, shown) = serve_many(&tls, served, async |sender| never_stop(sender).await).await;
+    assert_eq!(code, SESSION_CONFLICT);
+    let refused = "error: [b] /data/b/.runner: not JSON".to_owned();
+    assert!(shown.contains(&refused), "{shown:?}");
 }

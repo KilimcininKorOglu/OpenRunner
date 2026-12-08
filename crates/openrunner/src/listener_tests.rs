@@ -177,7 +177,7 @@ pub(crate) async fn requests(tls: &TlsMock, verb: &str, route: &str) -> Vec<wire
         .collect()
 }
 
-fn bearer(request: &wiremock::Request) -> String {
+pub(crate) fn bearer(request: &wiremock::Request) -> String {
     request.headers["authorization"]
         .to_str()
         .unwrap()
