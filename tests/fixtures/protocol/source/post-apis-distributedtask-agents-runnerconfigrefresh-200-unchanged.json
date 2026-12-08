@@ -6,10 +6,11 @@
     "refs": [
       "src/Runner.Listener/RunnerConfigUpdater.cs:90-96",
       "src/Runner.Listener/RunnerConfigUpdater.cs:159-165",
-      "src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:785-792"
+      "src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:764-792",
+      "src/Sdk/WebApi/WebApi/VssJsonCollectionWrapper.cs:93-107"
     ]
   },
-  "notes": "The answer when the file has not changed: an empty JSON string. The runner treats an empty string, a JSON null and an answer without content the same way and keeps its file.",
+  "notes": "The answer when the file has not changed: the {count, value} wrapper with an empty string. The runner treats an empty value, a null or missing value and an answer without content the same way and keeps its file. Not seen on github.com: there the server answered with the same file instead (see the refresh fixture).",
   "request": {
     "method": "POST",
     "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/_apis/distributedtask/agents/1/runnerconfigrefresh/credentials",
@@ -23,7 +24,7 @@
   "response": {
     "status": 200,
     "headers": {"Content-Type": "application/json; charset=utf-8"},
-    "body": ""
+    "body": {"count": 0, "value": ""}
   },
   "websocket_messages": []
 }

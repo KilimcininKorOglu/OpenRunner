@@ -6,6 +6,7 @@
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Response, Url};
+use serde_json::{Map, Value};
 
 use crate::github::RequestError;
 use crate::http;
@@ -43,10 +44,12 @@ impl ConfigType {
 
 impl Pipelines {
     /// `RefreshRunnerConfigAsync`: sends `encoded`, the base64 of the current
-    /// file, and returns the base64 of the new one. `None` means the file
-    /// has not changed: an answer without content, a JSON null and an empty
-    /// string all say so (`VssHttpClientBase.cs:785-792`,
-    /// `RunnerConfigUpdater.cs:92-96`).
+    /// file, and returns the base64 of the new one. The SDK reads a string
+    /// answer as a collection, so the string comes in the `value` member of
+    /// a `{count, value}` wrapper (`VssHttpClientBase.cs:764-771`); github.com
+    /// answers that way. `None` means the file has not changed: an answer
+    /// without content, a missing or null `value` and an empty one all say
+    /// so (`VssHttpClientBase.cs:785-792`, `RunnerConfigUpdater.cs:92-96`).
     ///
     /// The runner casts the agent id to a 32-bit number; ids above that
     /// range would wrap there, and are sent as they are here.
@@ -54,7 +57,8 @@ impl Pipelines {
     /// # Errors
     ///
     /// Fails on a transport error, a non-success status, an answer over the
-    /// body limit, and an answer with content that is not a JSON string.
+    /// body limit, and an answer with content that is not a JSON object
+    /// whose `value` is a string or null.
     pub async fn refresh_config(
         &self,
         client: &Client,
@@ -149,12 +153,24 @@ async fn refreshed(endpoint: &Url, response: Response) -> Result<Option<String>,
             reason: "the answer is not JSON",
         });
     }
-    let text: Option<String> =
+    let wrapper: Map<String, Value> =
         serde_json::from_slice(&body).map_err(|source| RequestError::Json {
             url: endpoint.to_string(),
             source,
         })?;
-    Ok(text.filter(|text| !text.is_empty()))
+    // Json.NET matches member names without case.
+    let value = wrapper
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("value"))
+        .map(|(_, value)| value);
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone()).filter(|text| !text.is_empty())),
+        Some(_) => Err(RequestError::Invalid {
+            url: endpoint.to_string(),
+            reason: "the value of the answer is not a string",
+        }),
+    }
 }
 
 #[cfg(test)]

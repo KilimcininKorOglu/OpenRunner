@@ -7,12 +7,13 @@
       "src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:840-860",
       "src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:756-793",
       "src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:970-995",
+      "src/Sdk/WebApi/WebApi/VssJsonCollectionWrapper.cs:93-107",
       "src/Runner.Listener/RunnerConfigUpdater.cs:76-130",
       "src/Runner.Listener/RunnerConfigUpdater.cs:240-266",
       "src/Runner.Common/RunnerServer.cs:327-332"
     ]
   },
-  "notes": "Config refresh exchange of a RunnerRefreshConfig message on the pipelines connection (ServerUrl, the token of .credentials). The route comes from the recorded location data: resource runnerconfigrefresh with the agent id and the config type as route values, versions 6.0 with releasedVersion 0.0, so the version is a preview. configType is runner or credentials. The body is the base64 of the current file as a JSON string; the answer is the base64 of the new file as a JSON string. The file contents are example values.",
+  "notes": "Config refresh exchange of a RunnerRefreshConfig message on the pipelines connection (ServerUrl, the token of .credentials). The route comes from the recorded location data: resource runnerconfigrefresh with the agent id and the config type as route values, versions 6.0 with releasedVersion 0.0, so the version is a preview. configType is runner or credentials. The body is the base64 of the current file as a JSON string. The SDK reads a string answer as a collection, so the base64 of the new file comes in the value member of a {count, value} wrapper. Measured on github.com with OpenRunner on a repository runner: status 200, Content-Type application/json; charset=utf-8, the wrapper with count equal to the length of value, and value the same base64 as the request for both runner and credentials. The file contents here are example values.",
   "request": {
     "method": "POST",
     "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/_apis/distributedtask/agents/1/runnerconfigrefresh/runner",
@@ -26,7 +27,7 @@
   "response": {
     "status": 200,
     "headers": {"Content-Type": "application/json; charset=utf-8"},
-    "body": "eyJhZ2VudElkIjogMSwgImFnZW50TmFtZSI6ICJleGFtcGxlLXJ1bm5lciIsICJzZXJ2ZXJVcmwiOiAiaHR0cHM6Ly9waXBlbGluZXNnaHViZXVzMTAuYWN0aW9ucy5naXRodWJ1c2VyY29udGVudC5jb20vZXhhbXBsZS0zZTQ0ZDQzNjM1ZWUvIn0="
+    "body": {"count": 60, "value": "eyJhZ2VudElkIjogMSwgImFnZW50TmFtZSI6ICJleGFtcGxlLXJ1bm5lciJ9"}
   },
   "websocket_messages": []
 }

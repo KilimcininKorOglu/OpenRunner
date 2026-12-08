@@ -165,11 +165,13 @@ A `RunnerRefreshConfig` message makes the runner exchange `.runner` or `.credent
 
 | Step | Request | Response | Fixture |
 | --- | --- | --- | --- |
-| Refresh | `POST {tenant}/_apis/distributedtask/agents/{agentId}/runnerconfigrefresh/{runner\|credentials}`, body: the base64 of the current file as a JSON string ([src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:840-860][refresh-call]) | the base64 of the new file as a JSON string | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200.json) |
-| No change | the same request | an empty string; a JSON null or an answer without content means the same ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:756-793][vss-read]) | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200-unchanged.json) |
+| Refresh | `POST {tenant}/_apis/distributedtask/agents/{agentId}/runnerconfigrefresh/{runner\|credentials}`, body: the base64 of the current file as a JSON string ([src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:840-860][refresh-call]) | `{count, value}`, `value` the base64 of the new file; the SDK reads a string answer as a collection ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:756-793][vss-read]) | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200.json) |
+| No change | the same request | an empty `value`; a null or missing `value` or an answer without content means the same | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200-unchanged.json) |
 | Telemetry | `PUT {tenant}/_apis/distributedtask/pools/{poolId}/agents/{agentId}/updates?currentState=RefreshConfig&updateTrace={text}`, no body; the query values are escaped like `Uri.EscapeDataString` ([src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:805-829][updates-call]) | the runner (`TaskAgent`) | [source](../tests/fixtures/protocol/source/put-apis-distributedtask-pools-agents-updates-200.json) |
 
 Both calls ask for a preview API version, because neither location has a released version ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:970-995][vss-negotiate]); the fixtures carry the exact headers. An answer with content must be `application/json`.
+
+**Measured** (github.com, OpenRunner on a repository runner, both calls sent without a `RunnerRefreshConfig` message): the update-state call returned a success. The refresh call returned 200 with `application/json; charset=utf-8` and the `{count, value}` wrapper, `count` the length of `value`. For both `runner` and `credentials`, `value` was the base64 of the file that was sent, byte for byte; the credentials had no `authorizationUrlV2`.
 
 ## 5. Job
 

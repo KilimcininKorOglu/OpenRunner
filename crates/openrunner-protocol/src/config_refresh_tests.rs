@@ -97,7 +97,10 @@ async fn a_refresh_sends_the_file_as_a_json_string_and_reads_the_new_one() {
     let exchange = fixture(REFRESH);
     answer_with(&tls, json_answer(&exchange["response"]["body"])).await;
     let new = refresh(&tls, ConfigType::Runner).await.unwrap();
-    assert_eq!(new.as_deref(), exchange["response"]["body"].as_str());
+    assert_eq!(
+        new.as_deref(),
+        exchange["response"]["body"]["value"].as_str()
+    );
     let sent = &requests(&tls).await[0];
     let recorded = &exchange["request"];
     assert_eq!(sent.method.as_str(), recorded["method"]);
@@ -116,11 +119,21 @@ async fn a_refresh_sends_the_file_as_a_json_string_and_reads_the_new_one() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_empty_string_a_null_and_no_content_mean_no_change() {
+async fn the_value_member_is_matched_without_case() {
+    // Json.NET matches member names without case.
+    let tls = TlsMock::start().await;
+    answer_with(&tls, json_answer(&json!({ "Count": 4, "VALUE": "e30=" }))).await;
+    let new = refresh(&tls, ConfigType::Runner).await.unwrap();
+    assert_eq!(new.as_deref(), Some("e30="));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_empty_or_null_value_and_no_content_mean_no_change() {
     let exchange = fixture(UNCHANGED);
     let answers = [
         json_answer(&exchange["response"]["body"]),
-        json_answer(&Value::Null),
+        json_answer(&json!({ "count": 0, "value": null })),
+        json_answer(&json!({ "count": 0 })),
         ResponseTemplate::new(200),
     ];
     for answer in answers {
@@ -133,14 +146,16 @@ async fn an_empty_string_a_null_and_no_content_mean_no_change() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_answer_that_is_not_a_json_string_is_refused() {
+async fn an_answer_that_is_not_a_wrapped_string_is_refused() {
     let answers = [
-        // A JSON string under another media type: the SDK reads only
+        // A good wrapper under another media type: the SDK reads only
         // application/json (VssHttpClientBase.cs:1106-1117).
-        ResponseTemplate::new(200).set_body_raw("\"eyJhIjoxfQ==\"", "text/plain"),
-        json_answer(&json!({ "value": "eyJhIjoxfQ==" })),
-        json_answer(&json!(7)),
-        ResponseTemplate::new(200).set_body_raw("\"unclosed", "application/json"),
+        ResponseTemplate::new(200).set_body_raw(r#"{"count":4,"value":"e30="}"#, "text/plain"),
+        // A bare string is not the wrapper the SDK reads.
+        json_answer(&json!("e30=")),
+        json_answer(&json!({ "count": 1, "value": 7 })),
+        json_answer(&json!({ "count": 1, "value": ["e30="] })),
+        ResponseTemplate::new(200).set_body_raw("{\"value\":", "application/json"),
     ];
     for answer in answers {
         let tls = TlsMock::start().await;
@@ -159,7 +174,7 @@ async fn an_answer_that_is_not_a_json_string_is_refused() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_over_the_body_limit_is_refused() {
     let tls = TlsMock::start().await;
-    let large = json!("A".repeat(MAX_BODY_BYTES));
+    let large = json!({ "count": MAX_BODY_BYTES, "value": "A".repeat(MAX_BODY_BYTES) });
     answer_with(&tls, json_answer(&large)).await;
     let error = refresh(&tls, ConfigType::Runner).await.unwrap_err();
     assert!(
@@ -189,7 +204,7 @@ async fn a_refresh_is_tried_again_after_503_with_the_same_body() {
         .up_to_n_times(1)
         .mount(tls.server())
         .await;
-    answer_with(&tls, json_answer(&json!(""))).await;
+    answer_with(&tls, json_answer(&json!({ "count": 0, "value": "" }))).await;
     assert_eq!(refresh(&tls, ConfigType::Runner).await.unwrap(), None);
     let sent = requests(&tls).await;
     assert_eq!(sent.len(), 2);

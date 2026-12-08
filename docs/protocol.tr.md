@@ -165,11 +165,13 @@ Başarısız bir mesaj bekleme veya acknowledge çağrısı `{source, errorKind,
 
 | Adım | İstek | Cevap | Fixture |
 | --- | --- | --- | --- |
-| Yenileme | `POST {tenant}/_apis/distributedtask/agents/{agentId}/runnerconfigrefresh/{runner\|credentials}`, gövde: mevcut dosyanın base64'ü, JSON string olarak ([src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:840-860][refresh-call]) | yeni dosyanın base64'ü, JSON string olarak | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200.json) |
-| Değişiklik yok | aynı istek | boş string; JSON null veya içeriksiz cevap da aynı anlamdadır ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:756-793][vss-read]) | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200-unchanged.json) |
+| Yenileme | `POST {tenant}/_apis/distributedtask/agents/{agentId}/runnerconfigrefresh/{runner\|credentials}`, gövde: mevcut dosyanın base64'ü, JSON string olarak ([src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:840-860][refresh-call]) | `{count, value}`; `value` yeni dosyanın base64'üdür. SDK string cevabı koleksiyon olarak okur ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:756-793][vss-read]) | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200.json) |
+| Değişiklik yok | aynı istek | boş `value`; null veya eksik `value` ya da içeriksiz cevap da aynı anlamdadır | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200-unchanged.json) |
 | Telemetri | `PUT {tenant}/_apis/distributedtask/pools/{poolId}/agents/{agentId}/updates?currentState=RefreshConfig&updateTrace={metin}`, gövde yok; sorgu değerleri `Uri.EscapeDataString` gibi kodlanır ([src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:805-829][updates-call]) | runner (`TaskAgent`) | [source](../tests/fixtures/protocol/source/put-apis-distributedtask-pools-agents-updates-200.json) |
 
 İki çağrı da preview API sürümü ister, çünkü iki location kaydının da yayımlanmış sürümü yoktur ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:970-995][vss-negotiate]); header'ların tam değerleri fixture'lardadır. İçeriği olan bir cevap `application/json` olmalıdır.
+
+**Ölçüldü** (github.com, repo runner'ı olarak OpenRunner, iki çağrı `RunnerRefreshConfig` mesajı gelmeden gönderildi): update-state çağrısı başarılı döndü. Yenileme çağrısı `application/json; charset=utf-8` ile 200 ve `{count, value}` zarfını döndürdü; `count`, `value` uzunluğuna eşitti. `runner` ve `credentials` için `value`, gönderilen dosyanın base64'ünün bayt bayt aynısıydı. Credentials içinde `authorizationUrlV2` yoktu.
 
 ## 5. Job
 
