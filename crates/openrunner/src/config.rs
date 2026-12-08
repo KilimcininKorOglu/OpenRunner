@@ -67,9 +67,9 @@ pub struct Config {
     pub log_level: LogLevel,
 }
 
-/// The keys of `config.toml`, all optional.
+/// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
+/// file written for a newer `OpenRunner` still loads.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct FileValues {
     data_dir: Option<String>,
     reported_version: Option<String>,
@@ -255,12 +255,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_key_is_refused() {
-        let (_dir, path) = config_file("data_dri = \"/srv/openrunner\"\n");
-        assert!(matches!(
-            Config::load(&path, true, &no_env),
-            Err(ConfigError::Toml { .. })
-        ));
+    fn an_unknown_key_is_ignored() {
+        let (_dir, path) = config_file("data_dri = \"/srv/openrunner\"\nlog_level = \"debug\"\n");
+        let config = Config::load(&path, true, &no_env).unwrap();
+        assert_eq!(config.data_dir, PathBuf::from("/var/lib/openrunner"));
+        assert_eq!(config.log_level, LogLevel::Debug);
     }
 
     #[test]
