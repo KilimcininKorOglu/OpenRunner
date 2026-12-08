@@ -80,9 +80,11 @@ success()
 00000000-0000-0000-0000-000000000000
 0001-01-01T00:00:00
 
-# Copyright holder in LICENSE-MIT, and common words of the license texts.
+# Copyright holder in LICENSE-MIT, and common words of the license texts
+# (LICENSE-ICU: "contributors may be used to endorse").
 KilimcininKorOglu
 contents
+contributors
 failure
 
 # Commit of the public actions/checkout release pinned in the capture workflows.

@@ -1,0 +1,79 @@
+//! Links the static ICU4C archives that `tools/icu/build.sh` builds.
+//!
+//! The archives of a target are in `$OPENRUNNER_ICU_DIR/<target>/lib`
+//! (default `~/.cache/openrunner-icu/<target>/lib`). The build stops when they
+//! are missing or were built by another version of the script or the data
+//! filter. It never fetches or compiles ICU itself.
+
+use std::env;
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
+    let tools = manifest.join("../../tools/icu");
+    let target = env::var("TARGET")?;
+    let dir = icu_dir()?.join(&target);
+
+    println!("cargo:rerun-if-env-changed=OPENRUNNER_ICU_DIR");
+    println!(
+        "cargo:rerun-if-changed={}",
+        tools.join("build.sh").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        tools.join("filter.json").display()
+    );
+    println!("cargo:rerun-if-changed={}", dir.join("build.sh").display());
+    check_build(&tools, &dir, &target)?;
+
+    println!(
+        "cargo:rustc-link-search=native={}",
+        dir.join("lib").display()
+    );
+    for library in ["icui18n", "icuuc", "icudata"] {
+        println!("cargo:rustc-link-lib=static={library}");
+    }
+    println!("cargo:rustc-link-lib={}", cxx_runtime()?);
+    Ok(())
+}
+
+fn icu_dir() -> Result<PathBuf, Box<dyn Error>> {
+    if let Some(dir) = env::var_os("OPENRUNNER_ICU_DIR") {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = env::var_os("HOME").ok_or("HOME is not set; set OPENRUNNER_ICU_DIR")?;
+    Ok(PathBuf::from(home).join(".cache/openrunner-icu"))
+}
+
+/// Refuses archives that are missing or that another script or filter built.
+fn check_build(tools: &Path, dir: &Path, target: &str) -> Result<(), Box<dyn Error>> {
+    let advice = format!("run tools/icu/build.sh {target}");
+    if !dir.join("lib/libicudata.a").is_file() {
+        return Err(format!("no ICU archives in {}; {advice}", dir.display()).into());
+    }
+    for file in ["build.sh", "filter.json"] {
+        let built = fs::read(dir.join(file)).unwrap_or_default();
+        if built != fs::read(tools.join(file))? {
+            return Err(format!(
+                "the ICU archives in {} were built by another {file}; {advice}",
+                dir.display()
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// The C++ runtime the archives need: libstdc++ where the system compiler is
+/// GCC (Linux with glibc), libc++ for Apple clang and for zig (musl).
+fn cxx_runtime() -> Result<&'static str, Box<dyn Error>> {
+    let os = env::var("CARGO_CFG_TARGET_OS")?;
+    let target_env = env::var("CARGO_CFG_TARGET_ENV")?;
+    match (os.as_str(), target_env.as_str()) {
+        ("linux", "gnu") => Ok("stdc++"),
+        ("linux", "musl") | ("macos", _) => Ok("c++"),
+        _ => Err(format!("no ICU build is defined for {os} {target_env}").into()),
+    }
+}

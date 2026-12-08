@@ -53,7 +53,7 @@ jobs:
               echo "$1=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          area rust '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|Makefile$|\.github/workflows/ci\.yml$)'
+          area rust '^(crates/|tools/icu/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|Makefile$|\.github/workflows/ci\.yml$)'
           area capture '^(tools/capture/|pyrightconfig\.json$|Makefile$|\.github/workflows/ci\.yml$)'
 
   rust:
@@ -67,6 +67,14 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      # The ICU archives only change with the build script or the data filter.
+      - name: Restore the ICU archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/openrunner-icu/x86_64-unknown-linux-gnu
+          key: icu-${{ runner.os }}-x86_64-unknown-linux-gnu-${{ hashFiles('tools/icu/build.sh', 'tools/icu/filter.json') }}
+      - name: Build ICU
+        run: tools/icu/build.sh x86_64-unknown-linux-gnu
       - run: make lint
       - run: make test
 
@@ -89,6 +97,15 @@ jobs:
         run: |
           pip install "ziglang==${ZIG_VERSION}"
           cargo install --locked cargo-zigbuild --version "${CARGO_ZIGBUILD_VERSION}"
+      - name: Restore the ICU archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/openrunner-icu/${{ matrix.target }}
+          key: icu-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('tools/icu/build.sh', 'tools/icu/filter.json') }}
+      - name: Build ICU
+        env:
+          ZIG: python3 -m ziglang
+        run: tools/icu/build.sh "${{ matrix.target }}"
       - name: Build
         run: cargo zigbuild --release --target "${{ matrix.target }}"
       - name: Check that the binary is static

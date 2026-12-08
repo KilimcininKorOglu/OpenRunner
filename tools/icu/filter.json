@@ -1,0 +1,19 @@
+{
+  "localeFilter": {
+    "filterType": "locale",
+    "includeChildren": false,
+    "includelist": ["root"]
+  },
+  "featureFilters": {
+    "conversion_mappings": {"filterType": "exclude"},
+    "brkitr_dictionaries": {"filterType": "exclude"},
+    "brkitr_lstm": {"filterType": "exclude"},
+    "brkitr_rules": {"filterType": "exclude"},
+    "brkitr_tree": {"filterType": "exclude"},
+    "confusables": {"filterType": "exclude"},
+    "translit": {"filterType": "exclude"},
+    "rbnf_tree": {"filterType": "exclude"},
+    "stringprep": {"filterType": "exclude"},
+    "unames": {"filterType": "exclude"}
+  }
+}
