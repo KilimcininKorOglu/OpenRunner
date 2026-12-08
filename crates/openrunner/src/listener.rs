@@ -98,6 +98,9 @@ pub enum Ended {
     /// (`Runner.cs:783-790`).
     #[error("the service asked the runner to shut down")]
     Shutdown,
+    /// A one-time runner has taken its job (`Runner.cs:568-602`).
+    #[error("the one-time runner is done")]
+    RunOnceDone,
     #[error("failed to get the next message: {0}")]
     PollFailed(CallError),
     #[error("cannot write the runner output: {0}")]
@@ -207,6 +210,7 @@ pub struct Listener<O, P> {
     identity: Identity,
     disable_update: bool,
     skip_session_recover: bool,
+    run_once: bool,
     session: Option<String>,
     session_retries: SessionRetries,
     poll_retries: PollRetries,
@@ -255,6 +259,7 @@ where
             identity,
             disable_update: settings.options.disable_update,
             skip_session_recover: settings.skip_session_recover,
+            run_once: settings.options.ephemeral,
             session: None,
             session_retries: SessionRetries::default(),
             poll_retries: PollRetries::default(),
@@ -505,6 +510,13 @@ where
     /// (`RefreshListenerTokenAsync`).
     pub fn refresh_token(&mut self) {
         self.tokens.reset();
+    }
+
+    /// `runOnce`: an ephemeral registration takes one job and stops
+    /// (`Runner.cs:331`).
+    #[must_use]
+    pub fn run_once(&self) -> bool {
+        self.run_once
     }
 
     /// The client the listener's calls share.

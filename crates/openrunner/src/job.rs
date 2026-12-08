@@ -37,6 +37,8 @@ pub enum Next {
     Listen,
     /// `RunnerShutdown`: stop with success and keep the session.
     Shutdown,
+    /// A one-time (ephemeral) runner is done: stop with success.
+    RunOnceDone,
 }
 
 /// `RunnerJobRequestRef`. Json.NET leaves a missing or null member at its
@@ -87,7 +89,7 @@ where
 {
     let name = message.message_type.as_str();
     match kind_of(name) {
-        Kind::JobRequest => run_job(listener, &message.body, throttle).await?,
+        Kind::JobRequest => return run_job(listener, &message.body, throttle).await,
         Kind::Shutdown => return Ok(Next::Shutdown),
         Kind::TokenRefresh => listener.refresh_token(),
         // No job runs while a message is read, so nothing is cancelled.
@@ -141,20 +143,39 @@ async fn run_job<O, P>(
     listener: &mut Listener<O, P>,
     body: &str,
     throttle: &mut AcquireThrottle,
-) -> io::Result<()>
+) -> io::Result<Next>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
     let Some(job) = job_ref(listener, body)? else {
-        return Ok(());
+        return Ok(Next::Listen);
     };
+    if !acknowledged(listener, &job).await? {
+        return Ok(Next::RunOnceDone);
+    }
     let Some(acquired) = acquire(listener, &job, throttle).await? else {
-        return Ok(());
+        return Ok(Next::Listen);
     };
+    dispatch(listener, &acquired).await?;
+    // A dispatched job ends a one-time runner, whatever its result
+    // (`Runner.cs:568-602`).
+    Ok(if listener.run_once() {
+        Next::RunOnceDone
+    } else {
+        Next::Listen
+    })
+}
+
+/// Runs the acquired job, which in stage 1 means closing it.
+async fn dispatch<O, P>(listener: &mut Listener<O, P>, acquired: &AcquiredJob) -> io::Result<()>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
     let name = printable(&acquired.display_name);
     listener.output().line(&format!("Running job: {name}"))?;
-    match close(listener, &acquired).await? {
+    match close(listener, acquired).await? {
         Outcome::Failed => listener.output().line(&format!(
             "Job {name} completed with result: {}",
             Outcome::Failed.name()
@@ -200,7 +221,7 @@ where
     Ok(None)
 }
 
-/// Acknowledges and acquires the job; `None` after the job was skipped.
+/// Acquires the job; `None` after the job was skipped.
 async fn acquire<O, P>(
     listener: &mut Listener<O, P>,
     job: &JobRef,
@@ -211,12 +232,6 @@ where
     P: FnMut(Duration) -> Duration + Copy,
 {
     let id = job.runner_request_id.as_deref().unwrap_or_default();
-    if job.should_acknowledge.unwrap_or(false) {
-        // Best effort: a failed acknowledge does not stop the acquire.
-        if let Err(error) = listener.acknowledge(id).await {
-            acknowledge_failed(listener, &error)?;
-        }
-    }
     let url = job.run_service_url.as_deref().unwrap_or_default();
     let service = match RunService::new(url) {
         Ok(service) => service,
@@ -251,11 +266,21 @@ where
     }
 }
 
-fn acknowledge_failed<O, P>(listener: &mut Listener<O, P>, error: &CallError) -> io::Result<()>
+/// Acknowledges the job request when the message asks for it, as a best
+/// effort. Returns false when a one-time runner learns that its job is
+/// gone, which ends it (`Runner.cs:692-709`).
+async fn acknowledged<O, P>(listener: &mut Listener<O, P>, job: &JobRef) -> io::Result<bool>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
+    if !job.should_acknowledge.unwrap_or(false) {
+        return Ok(true);
+    }
+    let id = job.runner_request_id.as_deref().unwrap_or_default();
+    let Err(error) = listener.acknowledge(id).await else {
+        return Ok(true);
+    };
     let gone = matches!(
         error,
         CallError::Broker(BrokerError::Broker {
@@ -263,6 +288,12 @@ where
             ..
         })
     );
+    if gone && listener.run_once() {
+        listener
+            .output()
+            .line("The job request is gone; the one-time runner stops.")?;
+        return Ok(false);
+    }
     let what = if gone {
         "the job request is gone"
     } else {
@@ -271,7 +302,8 @@ where
     listener.output().error(&format!(
         "Best-effort acknowledge failed ({what}): {}",
         printable(&error.to_string())
-    ))
+    ))?;
+    Ok(true)
 }
 
 fn skip<O, P>(listener: &mut Listener<O, P>, reason: &str) -> io::Result<Option<AcquiredJob>>

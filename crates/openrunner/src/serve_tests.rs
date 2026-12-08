@@ -29,9 +29,11 @@ async fn serve_one(
     stop: impl AsyncFnOnce(watch::Sender<bool>),
 ) -> (u8, Lines) {
     let lines = Lines::default();
+    let mut registration = registration(tls, false);
+    registration.settings.options.ephemeral = ephemeral;
     let listener = Listener::new(
         tls.trusting_client(),
-        &registration(tls, false),
+        &registration,
         identity(),
         lines.clone(),
         no_wait as fn(Duration) -> Duration,
@@ -39,7 +41,7 @@ async fn serve_one(
     .unwrap();
     let (sender, shutdown) = watch::channel(false);
     let both = async {
-        let serving = serve(listener, ephemeral, shutdown);
+        let serving = serve(listener, shutdown);
         tokio::pin!(serving);
         tokio::select! {
             code = &mut serving => code,
@@ -234,6 +236,113 @@ async fn a_stop_during_a_job_completes_it_before_the_session_is_deleted() {
         "{order:?}"
     );
     assert!(lines.has("Job basic completed with result: Failed"));
+}
+
+/// A broker that hands out the recorded job request once, then holds the
+/// polls; the run service hands out, renews and completes the job.
+async fn one_job(tls: &TlsMock) {
+    session_and_token(tls).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(tls)));
+    mount(tls, "GET", "/message", job, 1).await;
+    mount(tls, "GET", "/message", held_poll(), 100).await;
+    mount(
+        tls,
+        "POST",
+        "/run/acquirejob",
+        json_answer(200, &job_message(tls, "basic")),
+        100,
+    )
+    .await;
+    mount(tls, "POST", "/job/renewjob", renewed(), 100).await;
+    mount(
+        tls,
+        "POST",
+        "/job/completejob",
+        ResponseTemplate::new(204),
+        100,
+    )
+    .await;
+    delete_answer(tls, 204).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_one_time_runner_stops_after_its_job_and_deletes_its_session() {
+    let tls = TlsMock::start().await;
+    one_job(&tls).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let (code, _) = serve_one(&tls, true, async |sender| never_stop(sender).await).await;
+    // Runner.cs:568-602: Success once the run-once job has finished.
+    assert_eq!(code, SUCCESS);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    assert_eq!(requests(&tls, "GET", "/message").await.len(), 1);
+    assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_one_time_runner_whose_job_is_gone_stops_before_the_acquire() {
+    let tls = TlsMock::start().await;
+    one_job(&tls).await;
+    let gone = json_answer(
+        404,
+        &json!({
+            "source": "actions-broker-listener",
+            "errorKind": "AcknowledgeJobNotFound",
+            "statusCode": 404,
+            "errorMessage": "Assigned job no longer exists",
+        }),
+    );
+    mount(&tls, "POST", "/acknowledge", gone, 1).await;
+    let (code, _) = serve_one(&tls, true, async |sender| never_stop(sender).await).await;
+    // Runner.cs:699-703 and BrokerHttpClientL0: Success, no acquire.
+    assert_eq!(code, SUCCESS);
+    assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 0);
+    assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_one_time_runner_listens_on_after_a_skipped_job() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/message", job, 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    mount(
+        &tls,
+        "POST",
+        "/run/acquirejob",
+        ResponseTemplate::new(409),
+        1,
+    )
+    .await;
+    delete_answer(&tls, 204).await;
+    let (code, _) = serve_one(&tls, true, async |sender| {
+        while requests(&tls, "GET", "/message").await.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        sender.send_replace(true);
+    })
+    .await;
+    // A skipped job is no dispatched job (Runner.cs:735-741).
+    assert_eq!(code, SUCCESS);
+    assert_eq!(requests(&tls, "GET", "/message").await.len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_runner_that_is_not_one_time_listens_on_after_a_job() {
+    let tls = TlsMock::start().await;
+    one_job(&tls).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let (code, _) = serve_one(&tls, false, async |sender| {
+        while requests(&tls, "GET", "/message").await.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        sender.send_replace(true);
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    assert_eq!(requests(&tls, "GET", "/message").await.len(), 2);
 }
 
 /// The broker answer that carries `message`.

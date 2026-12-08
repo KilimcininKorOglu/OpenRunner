@@ -83,7 +83,6 @@ where
             terminal: Rc::clone(&terminal),
         };
         let mut setup_output = named(name.clone());
-        let ephemeral = registration.settings.options.ephemeral;
         let output = named(name);
         let task = match Listener::new(
             client.clone(),
@@ -92,7 +91,7 @@ where
             output,
             pause,
         ) {
-            Ok(listener) => local.spawn_local(serve(listener, ephemeral, shutdown.clone())),
+            Ok(listener) => local.spawn_local(serve(listener, shutdown.clone())),
             Err(error) => {
                 local.spawn_local(async move { refuse(&mut setup_output, &error.to_string()) })
             }
@@ -126,11 +125,7 @@ fn refuse<O: Output>(output: &mut O, reason: &str) -> u8 {
 /// Listens until the listener stops or `shutdown` turns true, then deletes
 /// the session as the `finally` of `Runner.RunAsync` does
 /// (`Runner.cs:852-881`).
-pub async fn serve<O, P>(
-    mut listener: Listener<O, P>,
-    ephemeral: bool,
-    mut shutdown: watch::Receiver<bool>,
-) -> u8
+pub async fn serve<O, P>(mut listener: Listener<O, P>, mut shutdown: watch::Receiver<bool>) -> u8
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
@@ -141,16 +136,16 @@ where
     if let Some(ended @ (Ended::PollFailed(_) | Ended::Output(_))) = &ended {
         code = refuse(listener.output(), &ended.to_string());
     }
-    if ended.as_ref().is_none_or(Ended::deletes_session) && !close(&mut listener, ephemeral).await {
+    if ended.as_ref().is_none_or(Ended::deletes_session) && !close(&mut listener).await {
         code = TERMINATED_ERROR;
     }
     code
 }
 
-/// Deletes the session within [`CLOSE_LIMIT`]. An ephemeral runner ignores
-/// a failure, since the server may have deleted the runner already
+/// Deletes the session within [`CLOSE_LIMIT`]. A one-time runner ignores a
+/// failure, since the server may have deleted the runner already
 /// (`Runner.cs:867-872`).
-async fn close<O, P>(listener: &mut Listener<O, P>, ephemeral: bool) -> bool
+async fn close<O, P>(listener: &mut Listener<O, P>) -> bool
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
@@ -160,7 +155,7 @@ where
         Ok(Err(error)) => error.to_string(),
         Err(_) => format!("no answer within {} seconds", CLOSE_LIMIT.as_secs()),
     };
-    if ephemeral {
+    if listener.run_once() {
         return true;
     }
     refuse(
@@ -200,8 +195,10 @@ where
             next = job::handle(listener, &message, &mut throttle) => next?,
             () = after_stop(shutdown) => return Ok(()),
         };
-        if next == Next::Shutdown {
-            return Err(Ended::Shutdown);
+        match next {
+            Next::Listen => {}
+            Next::Shutdown => return Err(Ended::Shutdown),
+            Next::RunOnceDone => return Err(Ended::RunOnceDone),
         }
     }
 }
@@ -220,12 +217,15 @@ async fn stopped(shutdown: &mut watch::Receiver<bool>) {
 }
 
 /// The exit code of a stop: a removed runner leaves the message loop, and a
-/// deprovisioned runner and a shutdown request stop it, all with success
-/// (`Runner.cs:477-485`, `:783-790`, `:823-829`, `:894-899`).
+/// deprovisioned runner, a shutdown request and a finished one-time runner
+/// stop it, all with success (`Runner.cs:477-485`, `:602`, `:783-790`,
+/// `:823-829`, `:894-899`).
 fn exit_code(ended: &Ended) -> u8 {
     match ended {
         Ended::SessionConflict => SESSION_CONFLICT,
-        Ended::RunnerNotFound | Ended::Deprovisioned | Ended::Shutdown => SUCCESS,
+        Ended::RunnerNotFound | Ended::Deprovisioned | Ended::Shutdown | Ended::RunOnceDone => {
+            SUCCESS
+        }
         _ => TERMINATED_ERROR,
     }
 }
