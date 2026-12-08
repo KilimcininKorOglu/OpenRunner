@@ -19,7 +19,7 @@
   "response": {
     "status": null,
     "headers": {"Content-Type": "application/json"},
-    "body": {"source": "example-source", "errorKind": "RunnerNotFound", "statusCode": 0, "errorMessage": "example message"}
+    "body": {"source": "actions-broker-listener", "errorKind": "RunnerNotFound", "statusCode": 0, "errorMessage": "example message"}
   },
   "websocket_messages": []
 }

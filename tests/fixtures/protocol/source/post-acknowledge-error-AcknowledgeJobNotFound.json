@@ -18,7 +18,7 @@
   "response": {
     "status": null,
     "headers": {"Content-Type": "application/json"},
-    "body": {"source": "example-source", "errorKind": "AcknowledgeJobNotFound", "statusCode": 0, "errorMessage": "example message"}
+    "body": {"source": "actions-broker-listener", "errorKind": "AcknowledgeJobNotFound", "statusCode": 0, "errorMessage": "example message"}
   },
   "websocket_messages": []
 }

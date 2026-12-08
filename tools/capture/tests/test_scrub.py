@@ -110,6 +110,13 @@ class ScrubberTest(unittest.TestCase):
         self.assertRegex(self.scrubber.url(url), r"/pools/0/agents/(?!3$)\d+$")
         self.assertEqual(self.scrubber.value("", {"id": 0, "poolId": 0}), {"id": 0, "poolId": 0})
 
+    def test_the_error_source_stays_because_the_runner_compares_it(self) -> None:
+        # Source: BrokerHttpClient.cs:292 reads errorKind only when source is
+        # "actions-broker-listener"; the run service names itself "actions-run-service".
+        for source in ("actions-broker-listener", "actions-run-service"):
+            body = {"source": source, "errorKind": "RunnerSessionInvalid"}
+            self.assertEqual(self.scrubber.value("", body), body)
+
     def test_the_empty_guid_stays_because_it_means_no_session_yet(self) -> None:
         # Source: BrokerMessageListener.cs:107-110 builds the session request without a
         # SessionId, so TaskAgentSession.SessionId is Guid.Empty on the wire.

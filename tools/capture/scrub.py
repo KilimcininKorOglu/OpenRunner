@@ -63,6 +63,9 @@ KEEP_STRING_KEYS = {
     "scheme",
     "Scheme",
     "serviceType",
+    # The service that wrote an error body; the runner compares it
+    # (BrokerHttpClient.cs:292).
+    "source",
     "status",
     "token_schema",
     "token_type",

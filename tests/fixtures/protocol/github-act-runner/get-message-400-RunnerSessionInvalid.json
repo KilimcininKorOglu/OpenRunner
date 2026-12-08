@@ -19,7 +19,7 @@
       "Content-Type": "application/json"
     },
     "body": {
-      "source": "example-d66606f83669",
+      "source": "actions-broker-listener",
       "errorMessage": "Runner session is invalid",
       "errorKind": "RunnerSessionInvalid",
       "statusCode": 400

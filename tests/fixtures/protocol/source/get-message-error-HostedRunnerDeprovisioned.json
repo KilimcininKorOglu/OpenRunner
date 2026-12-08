@@ -18,7 +18,7 @@
   "response": {
     "status": null,
     "headers": {"Content-Type": "application/json"},
-    "body": {"source": "example-source", "errorKind": "HostedRunnerDeprovisioned", "statusCode": 0, "errorMessage": "example message"}
+    "body": {"source": "actions-broker-listener", "errorKind": "HostedRunnerDeprovisioned", "statusCode": 0, "errorMessage": "example message"}
   },
   "websocket_messages": []
 }
