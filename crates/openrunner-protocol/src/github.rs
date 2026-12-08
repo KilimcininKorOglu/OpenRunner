@@ -377,7 +377,7 @@ fn non_empty(
         .ok_or_else(|| invalid(endpoint, reason))
 }
 
-fn invalid(endpoint: &Url, reason: &'static str) -> RequestError {
+pub(crate) fn invalid(endpoint: &Url, reason: &'static str) -> RequestError {
     RequestError::Invalid {
         url: endpoint.to_string(),
         reason,
@@ -391,7 +391,7 @@ fn transport(endpoint: &Url, source: reqwest::Error) -> RequestError {
     })
 }
 
-async fn json<T: for<'de> Deserialize<'de>>(
+pub(crate) async fn json<T: for<'de> Deserialize<'de>>(
     endpoint: &Url,
     response: reqwest::Response,
 ) -> Result<T, RequestError> {
