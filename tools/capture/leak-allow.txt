@@ -55,6 +55,14 @@ success
 actions-results
 cancelled()
 
+# GitHub Actions and Rust target words in the workflows, the Makefile and rust-toolchain.toml.
+artifacts
+branch
+compare
+issues
+unknown
+workflow_dispatch
+
 # Copyright holder in LICENSE-MIT, and common words of the license texts.
 KilimcininKorOglu
 contents

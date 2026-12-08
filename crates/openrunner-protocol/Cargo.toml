@@ -1,0 +1,12 @@
+[package]
+name = "openrunner-protocol"
+description = "Client for the GitHub Actions runner protocol used by OpenRunner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

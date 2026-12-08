@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/openrunner", "crates/openrunner-protocol"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/KilimcininKorOglu/OpenRunner"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Outside tests, errors go up through Result; clippy.toml allows both in tests.
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

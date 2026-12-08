@@ -1,0 +1,4 @@
+//! Client for the GitHub Actions runner protocol: registration, OAuth access
+//! tokens, the broker session and messages, and the run service.
+//!
+//! The protocol is described in `docs/protocol.md`.
