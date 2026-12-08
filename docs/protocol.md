@@ -173,9 +173,23 @@ Both calls ask for a preview API version, because neither location has a release
 
 **Measured** (github.com, OpenRunner on a repository runner, both calls sent without a `RunnerRefreshConfig` message): the update-state call returned a success. The refresh call returned 200 with `application/json; charset=utf-8` and the `{count, value}` wrapper, `count` the length of `value`. For both `runner` and `credentials`, `value` was the base64 of the file that was sent, byte for byte; the credentials had no `authorizationUrlV2`.
 
+### 4.6 Auth migration (source)
+
+The runner can take its broker tokens from a second token URL, `authorizationUrlV2` in `.credentials`. No recorded traffic carries this key or `EnableAuthMigrationByDefault`, so this section is source only.
+
+- State: the migration starts off. It is allowed from the start when the OAuth `.credentials` has the key `EnableAuthMigrationByDefault`; only the key is read, not its value ([src/Runner.Listener/Runner.cs:318-325][am-start]). A config refresh of `.credentials` allows it when the new file has `authorizationUrlV2` and defers it for 365 days otherwise ([src/Runner.Listener/RunnerConfigUpdater.cs][config-updater]).
+- Deferral: a deferral turns the migration off until its time has passed. After the first allow, a timer checks every 60 seconds and allows the migration again once the deferral time has passed ([src/Runner.Common/HostContext.cs:225-287][am-state]).
+- Credentials: with the migration allowed and a non-empty `authorizationUrlV2`, that URL replaces `authorizationUrl`: it becomes the JWT audience and, without `oauthEndpointUrl`, the token URL ([src/Runner.Listener/Configuration/OAuthCredential.cs:25-52][oauth-cred]). A `.credentials_migrated` with the OAuth scheme replaces `.credentials` for this ([src/Runner.Listener/Configuration/CredentialManager.cs:53-58][am-migrated]).
+- Who uses which: the broker session and polls, and the job acquire, use the V2 credentials; the pipelines server keeps the V1 credentials ([src/Runner.Listener/BrokerMessageListener.cs:94-124][am-creds], [src/Runner.Listener/Runner.cs:726-731][am-acquire]). The broker reloads the V2 credentials before the next poll after each change of the state, once its first session is open ([src/Runner.Listener/BrokerMessageListener.cs:146-153, 290-298, 545-551][am-reload]).
+- Failures with the migration allowed: a failed session or poll is retried and defers the migration for 60 minutes, and the stop rules for 401, access denial, `RunnerNotFound` and `invalid_client` do not apply. `HostedRunnerDeprovisioned` still stops the runner. A failed acquire other than 404, 409 or 422 defers it too ([src/Runner.Listener/BrokerMessageListener.cs:189-236, 329-393][am-errors], [src/Runner.Listener/Runner.cs:745-757][am-acquire-error]).
+- Telemetry: each change is queued as `"{UTC time, format O}: {trace}"`. From 60 seconds after the first change, the queue is sent one entry at a time, 10 seconds apart, with the telemetry call of 4.5; a failed entry goes back to the end of the queue ([src/Runner.Listener/Runner.cs:924-946, 1064-1114][am-telemetry]).
+- Claims check: every 100 minutes after the first change, with the migration allowed and two different token URLs, the runner gets a token from each URL and compares the JWT claims `owner_id`, `runner_id`, `runner_group_id`, `scale_set_id`, `is_ephemeral` and `labels`, names without regard to case. A claim that the V1 token has with a value and the V2 token does not have with the same value defers the migration for 60 minutes ([src/Runner.Listener/Runner.cs:948-1062][am-claims]).
+
 ## 5. Job
 
 The runner acquires the job at `run_service_url` from the job request, with `Authorization: Bearer <access token>`. Renew and complete go to the URL of the job message's `SystemVssConnection` endpoint, with the `AccessToken` parameter of that endpoint as the bearer token ([src/Runner.Listener/JobDispatcher.cs:1244-1250][job-connection]). In the recorded job both URLs are the same.
+
+**Measured**: the official runner requested a new access token before each of its 11 acquire calls, because it loads the credentials anew for each acquire ([src/Runner.Listener/Runner.cs:726-731][am-acquire]).
 
 | Call | Request body | Response | Source | Fixture |
 | --- | --- | --- | --- | --- |
@@ -308,3 +322,13 @@ The official runner also made these requests. This document does not use them.
 [vss-read]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssHttpClientBase.cs#L756-L793
 [updates-call]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs#L805-L829
 [vss-negotiate]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssHttpClientBase.cs#L970-L995
+[am-start]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L318-L325
+[am-state]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/HostContext.cs#L225-L287
+[am-migrated]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/CredentialManager.cs#L53-L58
+[am-creds]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L94-L124
+[am-acquire]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L726-L731
+[am-reload]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L146-L153
+[am-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L189-L236
+[am-acquire-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L745-L757
+[am-telemetry]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L924-L946
+[am-claims]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L948-L1062

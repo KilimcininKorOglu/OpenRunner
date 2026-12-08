@@ -171,11 +171,25 @@ Başarısız bir mesaj bekleme veya acknowledge çağrısı `{source, errorKind,
 
 İki çağrı da preview API sürümü ister, çünkü iki location kaydının da yayımlanmış sürümü yoktur ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:970-995][vss-negotiate]); header'ların tam değerleri fixture'lardadır. İçeriği olan bir cevap `application/json` olmalıdır.
 
-**Ölçüldü** (github.com, repo runner'ı olarak OpenRunner, iki çağrı `RunnerRefreshConfig` mesajı gelmeden gönderildi): update-state çağrısı başarılı döndü. Yenileme çağrısı `application/json; charset=utf-8` ile 200 ve `{count, value}` zarfını döndürdü; `count`, `value` uzunluğuna eşitti. `runner` ve `credentials` için `value`, gönderilen dosyanın base64'ünün bayt bayt aynısıydı. Credentials içinde `authorizationUrlV2` yoktu.
+**Ölçüldü** (github.com, repo runner'ı olarak OpenRunner, iki çağrı `RunnerRefreshConfig` mesajı gelmeden gönderildi): update-state çağrısı başarılı döndü. Yenileme çağrısı `application/json; charset=utf-8` ile 200 ve `{count, value}` wrapper'ını döndürdü; `count`, `value` uzunluğuna eşitti. `runner` ve `credentials` için `value`, gönderilen dosyanın base64'ünün bayt bayt aynısıydı. Credentials içinde `authorizationUrlV2` yoktu.
+
+### 4.6 Auth migration (kaynak)
+
+Runner broker token'larını ikinci bir token URL'sinden, `.credentials` içindeki `authorizationUrlV2` adresinden alabilir. Kayıtlı trafiğin hiçbirinde bu key veya `EnableAuthMigrationByDefault` yok. Bu yüzden bu bölüm yalnız kaynağa dayanır.
+
+- Durum: migration kapalı başlar. OAuth `.credentials` içinde `EnableAuthMigrationByDefault` key'i varsa baştan açılır. Yalnız key'in varlığına bakılır, değerine bakılmaz ([src/Runner.Listener/Runner.cs:318-325][am-start]). `.credentials` için gelen bir config yenilemesi, yeni dosyada `authorizationUrlV2` varsa migration'ı açar, yoksa 365 gün erteler ([src/Runner.Listener/RunnerConfigUpdater.cs][config-updater]).
+- Erteleme: erteleme migration'ı süresi dolana kadar kapatır. İlk açılıştan sonra bir zamanlayıcı 60 saniyede bir kontrol eder ve süre dolunca migration'ı yeniden açar ([src/Runner.Common/HostContext.cs:225-287][am-state]).
+- Kimlik bilgisi: migration açıkken ve `authorizationUrlV2` boş değilken bu URL `authorizationUrl` yerine geçer. JWT audience'ı olur, `oauthEndpointUrl` yoksa token URL'si de olur ([src/Runner.Listener/Configuration/OAuthCredential.cs:25-52][oauth-cred]). OAuth şemalı bir `.credentials_migrated` dosyası bunun için `.credentials` yerine geçer ([src/Runner.Listener/Configuration/CredentialManager.cs:53-58][am-migrated]).
+- Kim neyi kullanır: broker session'ı ve poll'lar ile job acquire V2 kimlik bilgisini kullanır. Pipelines sunucusu V1 kimlik bilgisinde kalır ([src/Runner.Listener/BrokerMessageListener.cs:94-124][am-creds], [src/Runner.Listener/Runner.cs:726-731][am-acquire]). İlk session'ı açıldıktan sonra broker, durumdaki her değişiklikten sonra sıradaki poll'dan önce V2 kimlik bilgisini yeniden yükler ([src/Runner.Listener/BrokerMessageListener.cs:146-153, 290-298, 545-551][am-reload]).
+- Migration açıkken hatalar: başarısız bir session veya poll yeniden denenir ve migration'ı 60 dakika erteler. 401, erişim reddi, `RunnerNotFound` ve `invalid_client` için durdurma kuralları uygulanmaz. `HostedRunnerDeprovisioned` runner'ı yine durdurur. 404, 409 veya 422 dışında başarısız bir acquire de migration'ı erteler ([src/Runner.Listener/BrokerMessageListener.cs:189-236, 329-393][am-errors], [src/Runner.Listener/Runner.cs:745-757][am-acquire-error]).
+- Telemetri: her değişiklik `"{UTC zaman, O biçimi}: {trace}"` olarak kuyruğa girer. İlk değişiklikten 60 saniye sonra kuyruk, 4.5'teki telemetri çağrısıyla tek tek ve 10 saniye arayla gönderilir. Başarısız bir kayıt kuyruğun sonuna döner ([src/Runner.Listener/Runner.cs:924-946, 1064-1114][am-telemetry]).
+- Claim kontrolü: ilk değişiklikten sonra 100 dakikada bir, migration açıkken ve iki token URL'si farklıyken runner her URL'den bir token alır. JWT claim'lerinden `owner_id`, `runner_id`, `runner_group_id`, `scale_set_id`, `is_ephemeral` ve `labels` değerlerini karşılaştırır. Adlarda büyük-küçük harf ayrımı yapılmaz. V1 token'ında değeri olan bir claim V2 token'ında aynı değerle yoksa migration 60 dakika ertelenir ([src/Runner.Listener/Runner.cs:948-1062][am-claims]).
 
 ## 5. Job
 
 Runner job'ı, job isteğindeki `run_service_url` adresinden `Authorization: Bearer <access token>` ile alır. Yenileme ve tamamlama çağrıları job mesajındaki `SystemVssConnection` endpoint'inin URL'sine gider. Bearer token olarak bu endpoint'in `AccessToken` parametresi kullanılır ([src/Runner.Listener/JobDispatcher.cs:1244-1250][job-connection]). Kaydedilen job'da iki URL aynıdır.
+
+**Ölçüldü**: resmi runner 11 acquire çağrısının her birinden önce yeni bir access token istedi, çünkü her acquire için kimlik bilgisini yeniden yükler ([src/Runner.Listener/Runner.cs:726-731][am-acquire]).
 
 | Çağrı | İstek gövdesi | Cevap | Kaynak | Fixture |
 | --- | --- | --- | --- | --- |
@@ -308,3 +322,13 @@ Resmi runner şu istekleri de yaptı. Bu doküman onları kullanmaz.
 [vss-read]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssHttpClientBase.cs#L756-L793
 [updates-call]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs#L805-L829
 [vss-negotiate]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssHttpClientBase.cs#L970-L995
+[am-start]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L318-L325
+[am-state]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/HostContext.cs#L225-L287
+[am-migrated]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/CredentialManager.cs#L53-L58
+[am-creds]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L94-L124
+[am-acquire]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L726-L731
+[am-reload]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L146-L153
+[am-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/BrokerMessageListener.cs#L189-L236
+[am-acquire-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L745-L757
+[am-telemetry]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L924-L946
+[am-claims]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Runner.cs#L948-L1062
