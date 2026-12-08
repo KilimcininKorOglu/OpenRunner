@@ -1,0 +1,291 @@
+//! Bounded reads and atomic, private writes for settings and credential files.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Largest settings or credential file `OpenRunner` reads.
+pub const MAX_FILE_BYTES: u64 = 64 * 1024;
+
+/// Mode of every file `OpenRunner` writes.
+const PRIVATE_MODE: u32 = 0o600;
+
+/// Permission bits that let a group or other users touch a file.
+const SHARED_BITS: u32 = 0o077;
+
+/// UTF-8 byte order mark. The official runner writes it at the start of its files.
+const UTF8_BOM: &str = "\u{feff}";
+
+#[derive(Debug, thiserror::Error)]
+pub enum FileError {
+    #[error("{path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+    #[error("{path}: not a regular file")]
+    NotRegular { path: PathBuf },
+    #[error("{path}: larger than {MAX_FILE_BYTES} bytes")]
+    TooLarge { path: PathBuf },
+    #[error("{path}: other users can read it (mode {mode:o}); run `chmod 600 {path}`")]
+    Shared { path: PathBuf, mode: u32 },
+    #[error("{path}: not UTF-8 text")]
+    NotUtf8 { path: PathBuf },
+    #[error("{cause}; the temporary file {temp} could not be removed: {cleanup}")]
+    Leftover {
+        cause: Box<FileError>,
+        temp: PathBuf,
+        cleanup: io::Error,
+    },
+}
+
+/// Whether a file must be private to its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Holds a secret: the read fails unless the mode grants nothing to group or others.
+    Private,
+    /// Holds no secret.
+    Shared,
+}
+
+fn io_error(path: &Path, source: io::Error) -> FileError {
+    FileError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// Reads a UTF-8 text file of at most [`MAX_FILE_BYTES`] and strips a leading byte order mark.
+///
+/// The checks run on the opened file, so a file swapped after the check is not read.
+///
+/// # Errors
+///
+/// Fails when the file cannot be opened or read, is not a regular file, is
+/// larger than [`MAX_FILE_BYTES`], is not UTF-8, or is [`Access::Private`] and
+/// grants any permission to group or others.
+pub fn read_text(path: &Path, access: Access) -> Result<String, FileError> {
+    let file = File::open(path).map_err(|e| io_error(path, e))?;
+    let meta = file.metadata().map_err(|e| io_error(path, e))?;
+    if !meta.is_file() {
+        return Err(FileError::NotRegular {
+            path: path.to_path_buf(),
+        });
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if access == Access::Private && mode & SHARED_BITS != 0 {
+        return Err(FileError::Shared {
+            path: path.to_path_buf(),
+            mode,
+        });
+    }
+    let mut bytes = Vec::new();
+    // One byte past the limit tells a file that grew after the metadata check.
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| io_error(path, e))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(FileError::TooLarge {
+            path: path.to_path_buf(),
+        });
+    }
+    let text = String::from_utf8(bytes).map_err(|_| FileError::NotUtf8 {
+        path: path.to_path_buf(),
+    })?;
+    Ok(text
+        .strip_prefix(UTF8_BOM)
+        .map(str::to_owned)
+        .unwrap_or(text))
+}
+
+/// Writes `contents` to `path` with mode 0600, atomically.
+///
+/// The data goes to a new file in the same directory, which is synced and then
+/// renamed over `path`; the directory is synced last. A reader sees the old
+/// file or the new one, never a part of either.
+///
+/// # Errors
+///
+/// Fails when `path` has no parent directory or any create, write, sync or
+/// rename step fails; `path` then keeps its old contents.
+pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), FileError> {
+    let dir = path.parent().ok_or_else(|| {
+        io_error(
+            path,
+            io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory"),
+        )
+    })?;
+    let temp = temp_path(path);
+    let result = write_new(&temp, contents).and_then(|()| {
+        fs::rename(&temp, path).map_err(|e| io_error(path, e))?;
+        File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| io_error(dir, e))
+    });
+    let Err(cause) = result else {
+        return Ok(());
+    };
+    // After a successful rename the temp file no longer exists.
+    match fs::remove_file(&temp) {
+        Ok(()) => Err(cause),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(cause),
+        Err(cleanup) => Err(FileError::Leftover {
+            cause: Box::new(cause),
+            temp,
+            cleanup,
+        }),
+    }
+}
+
+fn write_new(temp: &Path, contents: &[u8]) -> Result<(), FileError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(PRIVATE_MODE)
+        .open(temp)
+        .map_err(|e| io_error(temp, e))?;
+    file.write_all(contents).map_err(|e| io_error(temp, e))?;
+    file.sync_all().map_err(|e| io_error(temp, e))
+}
+
+fn temp_path(path: &Path) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
+    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.tmp-{}-{unique}", std::process::id()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_with_mode(path: &Path, contents: &[u8], mode: u32) {
+        fs::write(path, contents).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn private_read_refuses_a_file_others_can_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".credentials");
+        write_with_mode(&path, b"{}", 0o644);
+        let err = read_text(&path, Access::Private).unwrap_err();
+        assert!(matches!(err, FileError::Shared { mode: 0o644, .. }));
+        assert!(err.to_string().contains("chmod 600"));
+    }
+
+    #[test]
+    fn private_read_refuses_group_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".runner");
+        write_with_mode(&path, b"{}", 0o620);
+        assert!(matches!(
+            read_text(&path, Access::Private),
+            Err(FileError::Shared { .. })
+        ));
+    }
+
+    #[test]
+    fn private_read_accepts_mode_0600() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".runner");
+        write_with_mode(&path, b"{}", 0o600);
+        assert_eq!(read_text(&path, Access::Private).unwrap(), "{}");
+    }
+
+    #[test]
+    fn shared_read_accepts_mode_0644() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        write_with_mode(&path, b"log_level = \"info\"", 0o644);
+        assert_eq!(
+            read_text(&path, Access::Shared).unwrap(),
+            "log_level = \"info\""
+        );
+    }
+
+    #[test]
+    fn read_accepts_exactly_the_limit_and_refuses_one_byte_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let limit = usize::try_from(MAX_FILE_BYTES).unwrap();
+        write_with_mode(&path, &vec![b'#'; limit], 0o600);
+        assert_eq!(read_text(&path, Access::Private).unwrap().len(), limit);
+        write_with_mode(&path, &vec![b'#'; limit + 1], 0o600);
+        assert!(matches!(
+            read_text(&path, Access::Private),
+            Err(FileError::TooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn read_strips_the_byte_order_mark_the_official_runner_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".runner");
+        write_with_mode(&path, b"\xef\xbb\xbf{\"AgentId\": 1}", 0o600);
+        assert_eq!(
+            read_text(&path, Access::Private).unwrap(),
+            "{\"AgentId\": 1}"
+        );
+    }
+
+    #[test]
+    fn read_refuses_invalid_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".runner");
+        write_with_mode(&path, b"{\"AgentName\": \"\xff\"}", 0o600);
+        assert!(matches!(
+            read_text(&path, Access::Private),
+            Err(FileError::NotUtf8 { .. })
+        ));
+    }
+
+    #[test]
+    fn read_refuses_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".runner");
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(
+            read_text(&path, Access::Private),
+            Err(FileError::NotRegular { .. })
+        ));
+    }
+
+    #[test]
+    fn write_private_creates_mode_0600_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".credentials");
+        write_private(&path, b"first").unwrap();
+        write_private(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(".credentials")]);
+    }
+
+    #[test]
+    fn write_private_replaces_a_shared_file_with_a_private_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".runner");
+        write_with_mode(&path, b"old", 0o644);
+        write_private(&path, b"new").unwrap();
+        assert_eq!(read_text(&path, Access::Private).unwrap(), "new");
+    }
+
+    #[test]
+    fn write_private_fails_without_touching_the_target_when_the_directory_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing").join(".runner");
+        assert!(matches!(
+            write_private(&path, b"data"),
+            Err(FileError::Io { .. })
+        ));
+        assert!(!path.exists());
+    }
+}

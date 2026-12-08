@@ -63,6 +63,9 @@ issues
 unknown
 workflow_dispatch
 
+# Rust standard library names in the crate sources (std::io::ErrorKind).
+NotFound
+
 # Copyright holder in LICENSE-MIT, and common words of the license texts.
 KilimcininKorOglu
 contents
