@@ -12,6 +12,7 @@ pub mod jwt;
 pub mod key;
 pub mod oauth;
 pub mod pipelines;
+pub mod proxy;
 pub mod retry;
 pub mod run_service;
 pub mod runner_admin;

@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use openrunner_protocol::github::Api;
 use openrunner_protocol::http::{self, HttpError};
+use openrunner_protocol::proxy::Proxies;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
@@ -32,6 +33,9 @@ pub const TERMINATED_ERROR: u8 = 1;
 
 /// The prefixes of the environment values `OpenRunner` reads.
 const READ_PREFIXES: [&str; 2] = ["ACTIONS_RUNNER_INPUT_", "OPENRUNNER_"];
+
+/// The proxy variables `OpenRunner` reads, in either case.
+const PROXY_VARIABLES: [&str; 3] = ["https_proxy", "http_proxy", "no_proxy"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -134,18 +138,37 @@ fn environment(
 }
 
 fn is_read(name: &str) -> bool {
-    READ_PREFIXES.iter().any(|prefix| {
+    let prefixed = READ_PREFIXES.iter().any(|prefix| {
         name.get(..prefix.len())
             .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
-    })
+    });
+    prefixed
+        || PROXY_VARIABLES
+            .iter()
+            .any(|proxy| name.eq_ignore_ascii_case(proxy))
+}
+
+fn lookup(env: &[(String, String)], name: &str) -> Option<String> {
+    env.iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
 }
 
 fn load_config(config_path: &Path, env: &[(String, String)]) -> Result<Config, ConfigError> {
-    Config::load(config_path, false, &|name: &str| {
-        env.iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.clone())
-    })
+    Config::load(config_path, false, &|name: &str| lookup(env, name))
+}
+
+/// The client with the proxy of the environment (`RunnerWebProxy`). Each
+/// proxy variable that cannot be used is written by name.
+fn client<T: Terminal>(
+    env: &[(String, String)],
+    terminal: &mut T,
+) -> Result<reqwest::Client, AppError> {
+    let (proxies, unusable) = Proxies::from_env(&|name| lookup(env, name));
+    for variable in unusable {
+        terminal.write_error(&variable.to_string())?;
+    }
+    Ok(http::client(&proxies)?)
 }
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
@@ -158,13 +181,14 @@ fn remove<T: Terminal>(
     line: CommandLine,
     env: Vec<(String, String)>,
     config_path: &Path,
-    terminal: T,
+    mut terminal: T,
 ) -> Result<u8, AppError> {
     let config = load_config(config_path, &env)?;
+    let client = client(&env, &mut terminal)?;
     let remove = Remove {
         command: CommandSettings::new(line.args, line.flags, env, terminal),
         api: Api::github(),
-        client: http::client()?,
+        client,
         store: Registrations::new(&config.data_dir),
         pause: |wait| wait,
     };
@@ -176,11 +200,11 @@ fn configure<T: Terminal>(
     line: CommandLine,
     env: Vec<(String, String)>,
     config_path: &Path,
-    terminal: T,
+    mut terminal: T,
 ) -> Result<u8, AppError> {
     let config = load_config(config_path, &env)?;
     let host = host::detect(&config)?;
-    let client = http::client()?;
+    let client = client(&env, &mut terminal)?;
     let command = CommandSettings::new(line.args, line.flags, env, terminal);
     let configure = Configure {
         registration: command.get_registration(),
@@ -209,7 +233,7 @@ fn run_registrations<T: Terminal + 'static>(
         return Ok(TERMINATED_ERROR);
     };
     let identity = identity(&config)?;
-    let client = http::client()?;
+    let client = client(env, &mut terminal)?;
     serve_until_stopped(served, &client, &identity, &Rc::new(RefCell::new(terminal)))
 }
 

@@ -237,12 +237,17 @@ async fn a_refused_connection_is_not_tried_again() {
         listener.local_addr().unwrap().port()
     );
     drop(listener);
-    let (result, sent) = count_sends(&crate::http::client().unwrap(), &url).await;
+    let (result, sent) = count_sends(&production_client(), &url).await;
     assert!(
         matches!(result, Err(HttpError::Transport { .. })),
         "{result:?}"
     );
     assert_eq!(sent, 1);
+}
+
+/// The production client with no proxy.
+fn production_client() -> reqwest::Client {
+    crate::http::client(&crate::proxy::Proxies::default()).unwrap()
 }
 
 /// Accepts four connections and closes each with the `ClientHello` unread,
@@ -263,7 +268,7 @@ fn resetting_server() -> u16 {
 #[tokio::test(flavor = "current_thread")]
 async fn a_reset_connection_is_tried_four_times() {
     let url = format!("https://127.0.0.1:{}/item", resetting_server());
-    let (result, sent) = count_sends(&crate::http::client().unwrap(), &url).await;
+    let (result, sent) = count_sends(&production_client(), &url).await;
     assert!(
         matches!(result, Err(HttpError::Transport { .. })),
         "{result:?}"
@@ -297,7 +302,7 @@ async fn a_failed_name_lookup_is_tried_four_times() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_untrusted_certificate_is_not_tried_again() {
     let tls = TlsMock::start().await;
-    let (result, sent) = count_sends(&crate::http::client().unwrap(), &tls.url("/item")).await;
+    let (result, sent) = count_sends(&production_client(), &tls.url("/item")).await;
     assert!(
         matches!(result, Err(HttpError::Transport { .. })),
         "{result:?}"

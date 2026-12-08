@@ -15,15 +15,21 @@
 )]
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use wiremock::MockServer;
 
 /// The host name the certificate is issued for.
 pub const HOST: &str = "localhost";
+
+/// A second name on the certificate. It is not a loopback name, so a proxy
+/// is not bypassed for it, and it never resolves (RFC 2606): only a proxy
+/// that tunnels to this endpoint reaches it.
+pub const PROXIED_HOST: &str = "broker.example";
 
 /// A wiremock server behind a TLS endpoint on `localhost`.
 pub struct TlsMock {
@@ -36,8 +42,9 @@ impl TlsMock {
     /// Starts wiremock and the TLS endpoint in front of it.
     pub async fn start() -> Self {
         let server = MockServer::start().await;
-        let certified = rcgen::generate_simple_self_signed(vec![HOST.to_owned()])
-            .expect("generate the test certificate");
+        let names = vec![HOST.to_owned(), PROXIED_HOST.to_owned()];
+        let certified =
+            rcgen::generate_simple_self_signed(names).expect("generate the test certificate");
         let root = reqwest::Certificate::from_pem(certified.cert.pem().as_bytes())
             .expect("read the test certificate");
         let acceptor = acceptor(
@@ -62,6 +69,12 @@ impl TlsMock {
     #[must_use]
     pub fn url(&self, path: &str) -> String {
         format!("https://{HOST}:{}{path}", self.port)
+    }
+
+    /// The port of the TLS endpoint.
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     /// The certificate a client must trust to reach this endpoint.
@@ -121,4 +134,74 @@ async fn forward_one(acceptor: TlsAcceptor, socket: TcpStream, upstream: SocketA
     if let Err(error) = tokio::io::copy_bidirectional(&mut tls, &mut plain).await {
         eprintln!("testkit: forwarding ended: {error}");
     }
+}
+
+/// An HTTP proxy that takes `CONNECT` requests, keeps each request head and
+/// tunnels every one to the same local port, whatever host it names.
+pub struct ConnectProxy {
+    port: u16,
+    heads: Arc<Mutex<Vec<String>>>,
+}
+
+impl ConnectProxy {
+    /// Starts the proxy; every tunnel goes to `localhost:target`.
+    pub async fn start(target: u16) -> Self {
+        let listener = TcpListener::bind((HOST, 0)).await.expect("bind the proxy");
+        let port = listener.local_addr().expect("proxy address").port();
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        tokio::spawn(tunnel(listener, Arc::clone(&heads), target));
+        Self { port, heads }
+    }
+
+    /// `http://localhost:<port>`.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{HOST}:{}", self.port)
+    }
+
+    /// The request heads received so far, each up to its blank line.
+    #[must_use]
+    pub fn heads(&self) -> Vec<String> {
+        self.heads.lock().expect("proxy heads").clone()
+    }
+}
+
+async fn tunnel(listener: TcpListener, heads: Arc<Mutex<Vec<String>>>, target: u16) {
+    loop {
+        match listener.accept().await {
+            Ok((socket, _)) => {
+                tokio::spawn(tunnel_one(socket, Arc::clone(&heads), target));
+            }
+            Err(error) => eprintln!("testkit: proxy accept failed: {error}"),
+        }
+    }
+}
+
+async fn tunnel_one(mut socket: TcpStream, heads: Arc<Mutex<Vec<String>>>, target: u16) {
+    let head = match read_head(&mut socket).await {
+        Ok(head) => head,
+        Err(error) => return eprintln!("testkit: proxy read failed: {error}"),
+    };
+    heads.lock().expect("proxy heads").push(head);
+    let mut upstream = match TcpStream::connect((HOST, target)).await {
+        Ok(upstream) => upstream,
+        Err(error) => return eprintln!("testkit: proxy connect failed: {error}"),
+    };
+    let established = b"HTTP/1.1 200 Connection Established\r\n\r\n";
+    if let Err(error) = socket.write_all(established).await {
+        return eprintln!("testkit: proxy answer failed: {error}");
+    }
+    if let Err(error) = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await {
+        eprintln!("testkit: proxy tunnel ended: {error}");
+    }
+}
+
+/// The bytes up to and including the first blank line, read one at a time
+/// so nothing of the tunnelled stream is taken.
+async fn read_head(socket: &mut TcpStream) -> std::io::Result<String> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(socket.read_u8().await?);
+    }
+    Ok(String::from_utf8_lossy(&head).into_owned())
 }

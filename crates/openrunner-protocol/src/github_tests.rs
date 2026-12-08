@@ -485,7 +485,7 @@ async fn errors_and_answers_never_show_a_token() {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let api = Api::with_base(format!("https://127.0.0.1:{port}/"), no_wait);
-    let client = crate::http::client().unwrap();
+    let client = crate::http::client(&crate::proxy::Proxies::default()).unwrap();
     let pat = Secret::new(PAT.to_owned());
     let error = api
         .runner_token(&client, &repo_url(), &pat, TokenKind::Registration)

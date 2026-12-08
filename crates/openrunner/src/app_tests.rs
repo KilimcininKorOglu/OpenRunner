@@ -126,6 +126,30 @@ fn run_reports_a_registration_it_cannot_read_and_fails() {
 }
 
 #[test]
+fn a_proxy_that_cannot_be_used_is_reported_without_its_value() {
+    let (dir, path) = config();
+    let broken = dir.path().join("data/registrations/broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join(".runner"), "{ not json").unwrap();
+    let terminal = Recorder::default();
+    let proxy = vars(&[(
+        "https_proxy",
+        "socks5://user:secret-value@proxy.example:1080",
+    )]);
+    let result = run(words(&["run"]), proxy, &path, terminal.clone());
+    assert_eq!(result.unwrap(), TERMINATED_ERROR);
+    let errors = terminal.errors();
+    assert_eq!(
+        errors[0],
+        "https_proxy does not hold an http or https proxy URL; requests go without this proxy."
+    );
+    assert!(
+        errors.iter().all(|line| !line.contains("secret-value")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn run_reports_a_jit_config_it_cannot_read_and_fails() {
     // Runner.cs:262-266: the error message, then TerminatedError. The value
     // comes from the command line or ACTIONS_RUNNER_INPUT_JITCONFIG.
@@ -194,6 +218,14 @@ fn an_environment_value_that_is_read_must_be_text() {
     );
     let (result, _) = run_with(&["--help"], bad("OPENRUNNER_DATA_DIR"));
     assert!(matches!(result, Err(AppError::Environment(_))));
+    // A proxy that is not text is refused, not left out without a word.
+    for name in ["https_proxy", "HTTP_PROXY", "No_Proxy"] {
+        let (result, _) = run_with(&["--help"], bad(name));
+        assert!(
+            matches!(&result, Err(AppError::Environment(read)) if read == name),
+            "{name}: {result:?}"
+        );
+    }
     // A value OpenRunner never reads does not matter.
     let (result, _) = run_with(&["--help"], bad("LANG"));
     assert_eq!(result.unwrap(), 0);
