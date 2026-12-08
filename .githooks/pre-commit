@@ -1,0 +1,44 @@
+#!/bin/bash
+# OpenRunner pre-commit: format, complexity and leak check of the staged
+# files. Clippy and the tests run in `make check` before each commit and in
+# CI; they take too long for every commit.
+set -euo pipefail
+
+echo "openrunner pre-commit: checking the staged files"
+
+files=()
+while IFS= read -r -d '' file; do
+    files+=("$file")
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+if [ "${#files[@]}" -eq 0 ]; then
+    exit 0
+fi
+
+rust=0
+code=()
+python=()
+for file in "${files[@]}"; do
+    case $file in
+    *.rs)
+        rust=1
+        code+=("$file")
+        ;;
+    *.py)
+        code+=("$file")
+        python+=("$file")
+        ;;
+    esac
+done
+
+if [ "$rust" -eq 1 ]; then
+    cargo fmt --all --check
+fi
+if [ "${#python[@]}" -gt 0 ]; then
+    uv run --project tools/capture ruff format --check "${python[@]}"
+    uv run --project tools/capture ruff check "${python[@]}"
+fi
+if [ "${#code[@]}" -gt 0 ]; then
+    lizard -C 10 -w "${code[@]}"
+fi
+
+tools/hooks/leakcheck.sh "${files[@]}"
