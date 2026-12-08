@@ -274,7 +274,17 @@ fn a_value_member_left_out_is_its_default() {
             json!({ "type": 5, "file": 1, "line": 9, "col": 4 }),
             Token::Boolean(false),
         ),
-        (json!({ "type": 6, "num": null }), Token::Number(0.0)),
+        (json!({ "type": 6 }), Token::Number(0.0)),
+        // A null string is kept by Json.NET; its text is empty (measured
+        // with the runner's JsonUtility and LiteralToken.ToString).
+        (
+            json!({ "type": 0, "lit": null }),
+            Token::String(String::new()),
+        ),
+        (
+            json!({ "type": 3, "expr": null }),
+            Token::Expression(String::new()),
+        ),
     ];
     for (value, expected) in tokens {
         assert_eq!(
@@ -290,6 +300,24 @@ fn a_value_member_left_out_is_its_default() {
     ];
     for (value, expected) in values {
         assert_eq!(context_of(&value).unwrap(), Some(expected), "{value}");
+    }
+}
+
+#[test]
+fn a_null_boolean_or_number_value_is_refused() {
+    // Measured with the runner's JsonUtility: Json.NET throws
+    // "Error converting value {null} to type 'System.Boolean'" (or
+    // 'System.Double') for each of these members.
+    let tokens = [
+        (json!({ "type": 5, "bool": null }), ".bool"),
+        (json!({ "type": 6, "num": null }), ".num"),
+    ];
+    for (value, member) in tokens {
+        let error = inputs_of(&with_inputs(&value)).unwrap_err();
+        assert!(error.path.ends_with(member), "{value}: {error}");
+    }
+    for value in [json!({ "t": 3, "b": null }), json!({ "t": 4, "n": null })] {
+        assert!(context_of(&value).is_err(), "{value}");
     }
 }
 

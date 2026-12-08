@@ -295,16 +295,31 @@ fn optional_at<T>(
 /// The value member `name` of a token or context value at `path`. Those
 /// members carry `EmitDefaultValue = false` (`StringToken`, `BooleanToken`,
 /// `NumberToken`, `BasicExpressionToken`, `StringContextData`,
-/// `BooleanContextData`, `NumberContextData`): a missing or `null` member is
-/// the default value (empty, false, 0), as `ReadJson` builds the value with
-/// it before `Populate`. A member of the wrong kind is refused.
+/// `BooleanContextData`, `NumberContextData`): a missing member is the
+/// default value, as `ReadJson` builds the value with it before `Populate`.
+/// `null` goes to `read`: Json.NET cannot convert it to a `Boolean` or a
+/// `Double` and throws `JsonSerializationException` (measured with the
+/// runner's `JsonUtility`). A member of the wrong kind is refused.
 fn defaulted<T: Default>(
     fields: &mut Fields,
     path: &str,
     name: &str,
     read: fn(Node, &str) -> Result<T, JobMessageError>,
 ) -> Result<T, JobMessageError> {
-    optional_at(fields, path, name, read).map(Option::unwrap_or_default)
+    match fields.take(name) {
+        None => Ok(T::default()),
+        Some(node) => read(node, &child(path, name)),
+    }
+}
+
+/// A string value member that may be `null`: `StringToken` and
+/// `BasicExpressionToken` keep a null string, whose text is empty
+/// (`LiteralToken.ToString`, measured).
+fn nullable_string(node: Node, path: &str) -> Result<String, JobMessageError> {
+    match node {
+        Node::Null => Ok(String::new()),
+        other => string(other, path),
+    }
 }
 
 /// The member `name` of an object at `path`; missing or `null` is refused.
@@ -383,10 +398,10 @@ fn token(node: Node, path: &str) -> Result<Token, JobMessageError> {
 fn token_object(members: Vec<(String, Node)>, path: &str) -> Result<Token, JobMessageError> {
     let mut fields = object(Node::Object(members), path)?;
     match kind_number(fields.take("type"), &child(path, "type"))? {
-        0 => defaulted(&mut fields, path, "lit", string).map(Token::String),
+        0 => defaulted(&mut fields, path, "lit", nullable_string).map(Token::String),
         1 => items_of(&mut fields, path, "seq", token).map(Token::Sequence),
         2 => items_of(&mut fields, path, "map", mapping_pair).map(Token::Mapping),
-        3 => defaulted(&mut fields, path, "expr", string).map(Token::Expression),
+        3 => defaulted(&mut fields, path, "expr", nullable_string).map(Token::Expression),
         4 => Ok(Token::Insert),
         5 => defaulted(&mut fields, path, "bool", boolean).map(Token::Boolean),
         6 => defaulted(&mut fields, path, "num", number).map(Token::Number),
@@ -427,7 +442,7 @@ fn context_object(
 ) -> Result<ContextData, JobMessageError> {
     let mut fields = object(Node::Object(members), path)?;
     match kind_number(fields.take("t"), &child(path, "t"))? {
-        0 => defaulted(&mut fields, path, "s", string).map(ContextData::String),
+        0 => defaulted(&mut fields, path, "s", nullable_string).map(ContextData::String),
         1 => items_of(&mut fields, path, "a", context).map(ContextData::Array),
         2 => dictionary(&mut fields, path).map(ContextData::Dictionary),
         3 => defaulted(&mut fields, path, "b", boolean).map(ContextData::Boolean),
