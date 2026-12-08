@@ -972,6 +972,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "httpdate",
  "openrunner-testkit",
  "reqwest",
  "serde",

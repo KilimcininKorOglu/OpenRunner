@@ -58,8 +58,14 @@ where
 /// keys, which is enough to spread retries and cannot fail.
 #[must_use]
 pub fn random_wait() -> Duration {
-    let random = RandomState::new().hash_one(());
-    Duration::from_millis(MIN_WAIT_MS + random % (MAX_WAIT_MS - MIN_WAIT_MS + 1))
+    Duration::from_millis(random_millis(MIN_WAIT_MS, MAX_WAIT_MS + 1))
+}
+
+/// A random number of milliseconds in `low..high` (`low` when the range is
+/// empty), like .NET `Random.Next(low, high)`.
+pub(crate) fn random_millis(low: u64, high: u64) -> u64 {
+    let span = high.saturating_sub(low).max(1);
+    low + RandomState::new().hash_one(()) % span
 }
 
 #[cfg(test)]
@@ -135,5 +141,16 @@ mod tests {
         // GetRandomBackoff picks a new random value for every attempt.
         let waits: HashSet<Duration> = (0..50).map(|_| random_wait()).collect();
         assert!(waits.len() > 10, "{waits:?}");
+    }
+
+    #[test]
+    fn random_millis_stays_in_the_half_open_range() {
+        // .NET Random.Next(min, max): min <= result < max, and min when the
+        // range is empty.
+        for _ in 0..1_000 {
+            let value = random_millis(800, 1_200);
+            assert!((800..1_200).contains(&value), "{value}");
+        }
+        assert_eq!(random_millis(5, 5), 5);
     }
 }

@@ -9,6 +9,7 @@ pub mod http;
 pub mod jwt;
 pub mod key;
 pub mod retry;
+pub mod vss;
 
 #[cfg(test)]
 mod test_key;
