@@ -25,6 +25,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// `.credentials_rsaparams`: the components of the RSA private key.
+pub use openrunner_protocol::key::RsaParameters;
+
 use crate::files::{self, Access, FileError};
 
 pub const RUNNER_FILE: &str = ".runner";
@@ -143,28 +146,6 @@ impl OAuthCredentials {
         self.oauth_endpoint_url
             .as_deref()
             .unwrap_or(&self.authorization_url)
-    }
-}
-
-/// `.credentials_rsaparams`: the components of the RSA private key.
-#[derive(Clone, PartialEq, Eq)]
-pub struct RsaParameters {
-    pub modulus: Vec<u8>,
-    pub exponent: Vec<u8>,
-    pub d: Vec<u8>,
-    pub p: Vec<u8>,
-    pub q: Vec<u8>,
-    pub dp: Vec<u8>,
-    pub dq: Vec<u8>,
-    pub inverse_q: Vec<u8>,
-}
-
-impl fmt::Debug for RsaParameters {
-    // Private key material never reaches a log line.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RsaParameters")
-            .field("modulus_bytes", &self.modulus.len())
-            .finish_non_exhaustive()
     }
 }
 
