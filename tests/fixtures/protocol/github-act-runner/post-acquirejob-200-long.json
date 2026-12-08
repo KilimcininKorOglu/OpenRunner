@@ -373,20 +373,20 @@
       "messageType": "RunnerJobRequest",
       "plan": {
         "planType": "example-6ff0b2891e02",
-        "version": 2,
+        "version": 0,
         "planId": "159ae0b2-3a95-4deb-872f-6cd97f60091f",
         "artifactUri": "example-32f0fff44c35",
         "artifactLocation": "example-32f0fff44c35"
       },
       "timeline": {
         "id": "159ae0b2-3a95-4deb-872f-6cd97f60091f",
-        "changeId": 2,
+        "changeId": 0,
         "location": null
       },
       "jobId": "df8b11a2-72d9-4aa7-80d0-6685ad20e642",
       "jobDisplayName": "long",
       "jobName": "__default",
-      "requestId": 2,
+      "requestId": 0,
       "lockedUntil": "example-379ae5d73037",
       "environmentVariables": [],
       "defaults": [],
@@ -840,15 +840,15 @@
                         },
                         {
                           "k": "size",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "stargazers_count",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "watchers_count",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "language",
@@ -880,7 +880,7 @@
                         },
                         {
                           "k": "forks_count",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "mirror_url",
@@ -896,7 +896,7 @@
                         },
                         {
                           "k": "open_issues_count",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "license",
@@ -935,15 +935,15 @@
                         },
                         {
                           "k": "forks",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "open_issues",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "watchers",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "default_branch",
@@ -1104,7 +1104,7 @@
             },
             {
               "k": "job-index",
-              "v": 2
+              "v": 0
             },
             {
               "k": "job-total",

@@ -358,20 +358,20 @@
       "messageType": "RunnerJobRequest",
       "plan": {
         "planType": "example-6ff0b2891e02",
-        "version": 2,
+        "version": 0,
         "planId": "acfe4fcc-d7bc-413f-80b7-5880032f2b3e",
         "artifactUri": "example-32f0fff44c35",
         "artifactLocation": "example-32f0fff44c35"
       },
       "timeline": {
         "id": "acfe4fcc-d7bc-413f-80b7-5880032f2b3e",
-        "changeId": 2,
+        "changeId": 0,
         "location": null
       },
       "jobId": "6af768fd-4f3e-4224-8824-7fa128870921",
       "jobDisplayName": "action",
       "jobName": "__default",
-      "requestId": 2,
+      "requestId": 0,
       "lockedUntil": "example-379ae5d73037",
       "environmentVariables": [],
       "defaults": [],
@@ -825,15 +825,15 @@
                         },
                         {
                           "k": "size",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "stargazers_count",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "watchers_count",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "language",
@@ -865,7 +865,7 @@
                         },
                         {
                           "k": "forks_count",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "mirror_url",
@@ -920,7 +920,7 @@
                         },
                         {
                           "k": "forks",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "open_issues",
@@ -928,7 +928,7 @@
                         },
                         {
                           "k": "watchers",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "default_branch",
@@ -1089,7 +1089,7 @@
             },
             {
               "k": "job-index",
-              "v": 2
+              "v": 0
             },
             {
               "k": "job-total",

@@ -336,20 +336,20 @@
       "messageType": "RunnerJobRequest",
       "plan": {
         "planType": "example-6ff0b2891e02",
-        "version": 2,
+        "version": 0,
         "planId": "485670b3-e7f7-4d4a-8741-dfe7a1a74044",
         "artifactUri": "example-32f0fff44c35",
         "artifactLocation": "example-32f0fff44c35"
       },
       "timeline": {
         "id": "485670b3-e7f7-4d4a-8741-dfe7a1a74044",
-        "changeId": 2,
+        "changeId": 0,
         "location": null
       },
       "jobId": "132eba1b-c158-47af-8772-616d92968d21",
       "jobDisplayName": "pull-request",
       "jobName": "__default",
-      "requestId": 2,
+      "requestId": 0,
       "lockedUntil": "example-379ae5d73037",
       "environmentVariables": [],
       "defaults": [],
@@ -764,11 +764,11 @@
                                     },
                                     {
                                       "k": "forks",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "forks_count",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "forks_url",
@@ -1020,7 +1020,7 @@
                                     },
                                     {
                                       "k": "size",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "squash_merge_commit_message",
@@ -1036,7 +1036,7 @@
                                     },
                                     {
                                       "k": "stargazers_count",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "stargazers_url",
@@ -1095,11 +1095,11 @@
                                     },
                                     {
                                       "k": "watchers",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "watchers_count",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "web_commit_signoff_required",
@@ -1213,7 +1213,7 @@
                         },
                         {
                           "k": "comments",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "comments_url",
@@ -1233,7 +1233,7 @@
                         },
                         {
                           "k": "deletions",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "diff_url",
@@ -1371,11 +1371,11 @@
                                     },
                                     {
                                       "k": "forks",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "forks_count",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "forks_url",
@@ -1627,7 +1627,7 @@
                                     },
                                     {
                                       "k": "size",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "squash_merge_commit_message",
@@ -1643,7 +1643,7 @@
                                     },
                                     {
                                       "k": "stargazers_count",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "stargazers_url",
@@ -1702,11 +1702,11 @@
                                     },
                                     {
                                       "k": "watchers",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "watchers_count",
-                                      "v": 2
+                                      "v": 0
                                     },
                                     {
                                       "k": "web_commit_signoff_required",
@@ -1897,7 +1897,7 @@
                         },
                         {
                           "k": "review_comments",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "review_comments_url",
@@ -2101,11 +2101,11 @@
                         },
                         {
                           "k": "forks",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "forks_count",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "forks_url",
@@ -2349,7 +2349,7 @@
                         },
                         {
                           "k": "size",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "ssh_url",
@@ -2357,7 +2357,7 @@
                         },
                         {
                           "k": "stargazers_count",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "stargazers_url",
@@ -2412,11 +2412,11 @@
                         },
                         {
                           "k": "watchers",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "watchers_count",
-                          "v": 2
+                          "v": 0
                         },
                         {
                           "k": "web_commit_signoff_required",
@@ -2573,7 +2573,7 @@
             },
             {
               "k": "job-index",
-              "v": 2
+              "v": 0
             },
             {
               "k": "job-total",

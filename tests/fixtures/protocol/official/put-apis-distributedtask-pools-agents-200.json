@@ -15,22 +15,22 @@
     "body": {
       "labels": [
         {
-          "id": 2,
+          "id": 0,
           "name": "example-b4da404feecc",
           "type": "system"
         },
         {
-          "id": 2,
+          "id": 0,
           "name": "example-7b5e6c73d7af",
           "type": "system"
         },
         {
-          "id": 2,
+          "id": 0,
           "name": "example-c71001f78c12",
           "type": "system"
         },
         {
-          "id": 2,
+          "id": 0,
           "name": "example-70f1306c21cf",
           "type": "user"
         }

@@ -21,28 +21,28 @@
       },
       "Labels": [
         {
-          "ID": 2,
+          "ID": 0,
           "Name": "example-b4da404feecc",
           "Type": "example-9b87c8cc1e5e"
         },
         {
-          "ID": 2,
+          "ID": 0,
           "Name": "example-bfc53337ae81",
           "Type": "example-9b87c8cc1e5e"
         },
         {
-          "ID": 2,
+          "ID": 0,
           "Name": "example-fcc332947221",
           "Type": "example-9b87c8cc1e5e"
         },
         {
-          "ID": 2,
+          "ID": 0,
           "Name": "example-70f1306c21cf",
           "Type": "example-3b31985e9a24"
         }
       ],
       "MaxParallelism": 4,
-      "ID": 2,
+      "ID": 0,
       "Name": "example-1e2f6797afd7",
       "Version": "example-3c19189ed9fe",
       "OSDescription": "example-b0b66e209161",

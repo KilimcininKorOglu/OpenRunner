@@ -103,6 +103,13 @@ class ScrubberTest(unittest.TestCase):
         self.assertIn("/_apis/distributedtask/pools/", result)
         self.assertTrue(result.endswith("/agents"))
 
+    def test_zero_stays_because_it_means_any_pool_or_no_id(self) -> None:
+        # Source: RunnerServer.cs GetAgentsAsync(0, name) and DeleteAgentAsync(0, id) send pool 0
+        # for "all pools"; a new TaskAgent is sent with id 0.
+        url = "https://pipelinesghubeus10.actions.githubusercontent.com/t/_apis/distributedtask/pools/0/agents/3"
+        self.assertRegex(self.scrubber.url(url), r"/pools/0/agents/(?!3$)\d+$")
+        self.assertEqual(self.scrubber.value("", {"id": 0, "poolId": 0}), {"id": 0, "poolId": 0})
+
     def test_same_value_maps_to_the_same_fake(self) -> None:
         first = self.scrubber.value("repository", "owner/repo")
         second = self.scrubber.value("full_name", "owner/repo")

@@ -5,7 +5,7 @@
   },
   "request": {
     "method": "DELETE",
-    "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/_apis/distributedtask/pools/2/agents/1",
+    "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/_apis/distributedtask/pools/0/agents/1",
     "headers": {
       "Accept": "application/json; api-version=6.0-preview.2",
       "User-Agent": "VSServices/2.338.2.0",

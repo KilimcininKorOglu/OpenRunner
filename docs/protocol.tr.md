@@ -54,9 +54,9 @@ Bütün çağrılar 1.1'deki tenant URL'sine `Authorization: Bearer <1.1'deki to
 | --- | --- | --- | --- |
 | Bağlantı kontrolü | `GET {tenant}/_apis/connectionData?connectOptions&lastChangeId&lastChangeId64` | 200, `{deploymentId, deploymentType, instanceId, locationServiceData}` | [official](../tests/fixtures/protocol/official/get-apis-connectionData-200.json) |
 | Runner grupları | `GET {tenant}/_apis/distributedtask/pools?poolType=Automation` | 200, `{count, value}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-200.json) |
-| Mevcut runner | `GET {tenant}/_apis/distributedtask/pools/{pool}/agents?agentName&includeCapabilities` | 200, `{count, value}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200.json) |
+| Mevcut runner (pool `0` bütün pool'larda arar) | `GET {tenant}/_apis/distributedtask/pools/0/agents?agentName&includeCapabilities` | 200, `{count, value}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200.json) |
 | Runner ekleme | `POST {tenant}/_apis/distributedtask/pools/{pool}/agents` | 200, agent | [official](../tests/fixtures/protocol/official/post-apis-distributedtask-pools-agents-200.json) |
-| Mevcut runner bulundu (`--replace`) | `GET {tenant}/_apis/distributedtask/pools/{pool}/agents?agentName&includeCapabilities` | 200, `{count: 1, value: [agent]}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200-existing.json) |
+| Mevcut runner bulundu (`--replace`) | `GET {tenant}/_apis/distributedtask/pools/0/agents?agentName&includeCapabilities` | 200, `{count: 1, value: [agent]}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200-existing.json) |
 | Runner değiştirme (`--replace`) | `PUT {tenant}/_apis/distributedtask/pools/{pool}/agents/{id}` | 200, agent | [official](../tests/fixtures/protocol/official/put-apis-distributedtask-pools-agents-200.json) |
 
 - Runner ekleme isteğinin gövdesi: `labels, maxParallelism, createdOn, authorization.publicKey{exponent, modulus}, id, name, version, osDescription, ephemeral, disableUpdate, status, provisioningState`.
@@ -190,7 +190,7 @@ Results service, `results-receiver.actions.githubusercontent.com` üzerindeki bi
 
 ## 8. Kaydı silme
 
-- Pipelines yolu (**ölçüldü**): `runner_event=remove` ile runner-registration (1.1), ardından `DELETE {tenant}/_apis/distributedtask/pools/{pool}/agents/{id}`, cevap 204. Fixture: [official](../tests/fixtures/protocol/official/delete-apis-distributedtask-pools-agents-204.json).
+- Pipelines yolu (**ölçüldü**): `runner_event=remove` ile runner-registration (1.1), ardından `DELETE {tenant}/_apis/distributedtask/pools/0/agents/{id}`, cevap 204. Runner pool olarak `0` gönderir; sunucu pool değerini dikkate almaz ([src/Runner.Common/RunnerServer.cs:251-254][rs-delete-agent]). Fixture: [official](../tests/fixtures/protocol/official/delete-apis-distributedtask-pools-agents-204.json).
 - Runner-admin yolu (**kaynak**): remove token ile `DELETE {entity}/runners/{id}` ([src/Runner.Common/RunnerDotcomServer.cs:106-110][dot-delete], [src/Runner.Listener/Configuration/ConfigurationManager.cs:558-563][cm-remove]). Fixture: [source](../tests/fixtures/protocol/source/delete-actions-runners.json).
 
 ## Kaydedilen öteki trafik
@@ -246,6 +246,7 @@ Resmi runner şu istekleri de yaptı. Bu doküman onları kullanmaz.
 [broker-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerError.cs
 [broker-kinds]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs
 [broker-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L117-L133
+[rs-delete-agent]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerServer.cs#L251-L254
 [rs-acquire]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L70-L121
 [rs-renew]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L184-L229
 [rs-complete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L123-L182

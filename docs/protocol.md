@@ -54,9 +54,9 @@ All calls go to the tenant URL from 1.1 with `Authorization: Bearer <token from 
 | --- | --- | --- | --- |
 | Connection check | `GET {tenant}/_apis/connectionData?connectOptions&lastChangeId&lastChangeId64` | 200, `{deploymentId, deploymentType, instanceId, locationServiceData}` | [official](../tests/fixtures/protocol/official/get-apis-connectionData-200.json) |
 | Runner groups | `GET {tenant}/_apis/distributedtask/pools?poolType=Automation` | 200, `{count, value}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-200.json) |
-| Existing runner | `GET {tenant}/_apis/distributedtask/pools/{pool}/agents?agentName&includeCapabilities` | 200, `{count, value}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200.json) |
+| Existing runner (pool `0` searches every pool) | `GET {tenant}/_apis/distributedtask/pools/0/agents?agentName&includeCapabilities` | 200, `{count, value}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200.json) |
 | Add runner | `POST {tenant}/_apis/distributedtask/pools/{pool}/agents` | 200, the agent | [official](../tests/fixtures/protocol/official/post-apis-distributedtask-pools-agents-200.json) |
-| Existing runner found (`--replace`) | `GET {tenant}/_apis/distributedtask/pools/{pool}/agents?agentName&includeCapabilities` | 200, `{count: 1, value: [agent]}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200-existing.json) |
+| Existing runner found (`--replace`) | `GET {tenant}/_apis/distributedtask/pools/0/agents?agentName&includeCapabilities` | 200, `{count: 1, value: [agent]}` | [official](../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200-existing.json) |
 | Replace runner (`--replace`) | `PUT {tenant}/_apis/distributedtask/pools/{pool}/agents/{id}` | 200, the agent | [official](../tests/fixtures/protocol/official/put-apis-distributedtask-pools-agents-200.json) |
 
 - Add runner request body: `labels, maxParallelism, createdOn, authorization.publicKey{exponent, modulus}, id, name, version, osDescription, ephemeral, disableUpdate, status, provisioningState`.
@@ -190,7 +190,7 @@ The results service is a Twirp API on `results-receiver.actions.githubuserconten
 
 ## 8. Removal
 
-- Pipelines path (**measured**): runner-registration with `runner_event=remove` (1.1), then `DELETE {tenant}/_apis/distributedtask/pools/{pool}/agents/{id}`, response 204. Fixture: [official](../tests/fixtures/protocol/official/delete-apis-distributedtask-pools-agents-204.json).
+- Pipelines path (**measured**): runner-registration with `runner_event=remove` (1.1), then `DELETE {tenant}/_apis/distributedtask/pools/0/agents/{id}`, response 204. The runner sends pool `0`; the server ignores the pool ([src/Runner.Common/RunnerServer.cs:251-254][rs-delete-agent]). Fixture: [official](../tests/fixtures/protocol/official/delete-apis-distributedtask-pools-agents-204.json).
 - Runner-admin path (**source**): `DELETE {entity}/runners/{id}` with a remove token ([src/Runner.Common/RunnerDotcomServer.cs:106-110][dot-delete], [src/Runner.Listener/Configuration/ConfigurationManager.cs:558-563][cm-remove]). Fixture: [source](../tests/fixtures/protocol/source/delete-actions-runners.json).
 
 ## Other recorded traffic
@@ -246,6 +246,7 @@ The official runner also made these requests. This document does not use them.
 [broker-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerError.cs
 [broker-kinds]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/Contracts/BrokerErrorKind.cs
 [broker-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/BrokerHttpClient.cs#L117-L133
+[rs-delete-agent]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerServer.cs#L251-L254
 [rs-acquire]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L70-L121
 [rs-renew]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L184-L229
 [rs-complete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L123-L182

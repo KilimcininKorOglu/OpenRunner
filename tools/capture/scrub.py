@@ -184,6 +184,10 @@ class Faker:
         return f"{d[:8]}-{d[8:12]}-4{d[13:16]}-8{d[17:20]}-{d[20:32]}"
 
     def number(self, value: int) -> int:
+        # 0 identifies nothing: the protocol uses it for "any pool" and "no id yet"
+        # (RunnerServer.cs GetAgentsAsync(0, name), DeleteAgentAsync(0, id)).
+        if value == 0:
+            return 0
         width = max(len(str(abs(value))), 1)
         fake = int(self.digest(str(value))[:15], 16) % (10**width)
         return max(fake, 10 ** (width - 1))
