@@ -589,3 +589,32 @@ async fn message_values_cannot_forge_lines_and_must_be_text() {
     );
     assert_eq!(traces(&tls).await.len(), 1);
 }
+
+/// Whether `body` restarts the session, with the files of `store`.
+async fn restarts(tls: &TlsMock, store: ConfigStore, body: &str) -> bool {
+    let (restart, _) = with_listener_for(tls, &served(tls), store, async |listener| {
+        refresh(listener, body, Duration::from_millis(300))
+            .await
+            .unwrap()
+    })
+    .await;
+    restart
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_runner_message_restarts_the_session_whatever_the_update_gave() {
+    // Runner.cs:808-816 sets the flag after the updater, comparing the
+    // type without case; the updater's outcome does not count.
+    let (tls, dir) = setup().await;
+    mount(&tls, "PUT", UPDATES, ResponseTemplate::new(400), 10).await;
+    let on_disk = || ConfigStore::Dir(dir.path().to_path_buf());
+    let refused = message(&tls, "Runner", "other").to_string();
+    assert!(restarts(&tls, on_disk(), &refused).await);
+    let credentials = message(&tls, "credentials", "other").to_string();
+    assert!(!restarts(&tls, on_disk(), &credentials).await);
+    // .runner cannot be read: no update, still a restart.
+    let empty = ConfigStore::memory(String::new(), String::new());
+    assert!(restarts(&tls, empty, &refused).await);
+    // A body that cannot be read names no type.
+    assert!(!restarts(&tls, on_disk(), "[1]").await);
+}

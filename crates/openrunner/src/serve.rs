@@ -153,22 +153,50 @@ fn refuse<O: Output>(output: &mut O, reason: &str) -> u8 {
     }
 }
 
+/// How a listening ended without a stop of the listener.
+#[derive(Debug, PartialEq, Eq)]
+enum Listened {
+    /// `shutdown` turned true.
+    Stopped,
+    /// `RunnerConfigurationRefreshed`: the session is deleted and `RunAsync`
+    /// runs again (`Runner.cs:884-918`).
+    Restart,
+}
+
 /// Listens until the listener stops or `shutdown` turns true, then deletes
 /// the session and, when the stop calls for it, the files in the
 /// registration directory, as the `finally` of `Runner.RunAsync` does
-/// (`Runner.cs:852-881`).
+/// (`Runner.cs:852-881`). After a config refresh the session is deleted and
+/// a new one opened; a failed delete stops the runner, as the exception out
+/// of the `finally` does.
 pub async fn serve<O, P>(mut listener: Listener<O, P>, mut shutdown: watch::Receiver<bool>) -> u8
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    let ended = listen(&mut listener, &mut shutdown).await.err();
+    loop {
+        let ended = match listen(&mut listener, &mut shutdown).await {
+            Ok(Listened::Restart) if close(&mut listener).await => continue,
+            Ok(Listened::Restart) => return TERMINATED_ERROR,
+            Ok(Listened::Stopped) => None,
+            Err(ended) => Some(ended),
+        };
+        return finish(&mut listener, ended).await;
+    }
+}
+
+/// The `finally` of `Runner.RunAsync` after `ended`, or after a shutdown.
+async fn finish<O, P>(listener: &mut Listener<O, P>, ended: Option<Ended>) -> u8
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
     let mut code = ended.as_ref().map_or(SUCCESS, exit_code);
     // The other stops have written their own lines already.
-    if let Some(ended @ (Ended::PollFailed(_) | Ended::Output(_))) = &ended {
+    if let Some(ended @ (Ended::PollFailed(_) | Ended::Files(_) | Ended::Output(_))) = &ended {
         code = refuse(listener.output(), &ended.to_string());
     }
-    if ended.as_ref().is_none_or(Ended::deletes_session) && !close(&mut listener).await {
+    if ended.as_ref().is_none_or(Ended::deletes_session) && !close(listener).await {
         code = TERMINATED_ERROR;
     }
     let deletes = ended.as_ref().is_some_and(Ended::deletes_local_config);
@@ -225,20 +253,20 @@ where
     false
 }
 
-/// Opens a session and handles messages until the listener stops (`Err`)
-/// or `shutdown` turns true (`Ok`). A stop interrupts the session and the
-/// poll, but a received message is handled to its end within
-/// [`HANDLE_LIMIT`] of the stop.
+/// Opens a session and handles messages until the listener stops (`Err`),
+/// `shutdown` turns true or the session is to be opened anew (`Ok`). A stop
+/// interrupts the session and the poll, but a received message is handled
+/// to its end within [`HANDLE_LIMIT`] of the stop.
 async fn listen<O, P>(
     listener: &mut Listener<O, P>,
     shutdown: &mut watch::Receiver<bool>,
-) -> Result<(), Ended>
+) -> Result<Listened, Ended>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
     tokio::select! {
-        () = stopped(shutdown) => return Ok(()),
+        () = stopped(shutdown) => return Ok(Listened::Stopped),
         opened = listener.open() => opened?,
     }
     let version = listener.version().to_owned();
@@ -248,17 +276,18 @@ where
     let mut throttle = AcquireThrottle::default();
     loop {
         let message = tokio::select! {
-            () = stopped(shutdown) => return Ok(()),
+            () = stopped(shutdown) => return Ok(Listened::Stopped),
             message = listener.next_message() => message?,
         };
         let next = tokio::select! {
             next = job::handle(listener, &message, &mut throttle) => next?,
-            () = after_stop(shutdown) => return Ok(()),
+            () = after_stop(shutdown) => return Ok(Listened::Stopped),
         };
         match next {
             Next::Listen => {}
             Next::Shutdown => return Err(Ended::Shutdown),
             Next::RunOnceDone => return Err(Ended::RunOnceDone),
+            Next::RestartSession => return Ok(Listened::Restart),
         }
     }
 }

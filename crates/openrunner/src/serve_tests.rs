@@ -202,6 +202,160 @@ async fn a_shutdown_request_ends_with_success_and_keeps_the_session() {
 }
 
 /// The paths of the received requests, in the order they came.
+const SESSION_C: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+
+/// A `RunnerRefreshConfig` message for `config_type`.
+fn refresh_message(config_type: &str) -> ResponseTemplate {
+    let body = json!({
+        "runnerQualifiedId": "/example-org/example-repo/runners/7",
+        "configType": config_type,
+        "serviceType": "pipelines",
+        "configRefreshURL": "https://example.com/config"
+    });
+    let message = json!({
+        "messageId": 1,
+        "messageType": "RunnerRefreshConfig",
+        "body": body.to_string()
+    });
+    json_answer(200, &message)
+}
+
+/// The broker calls in the order they came, without the token requests.
+async fn broker_calls(tls: &TlsMock) -> Vec<String> {
+    tls.server()
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() != "/token")
+        .map(|request| format!("{} {}", request.method, request.url.path()))
+        .collect()
+}
+
+/// Sends the stop once `count` polls have reached the broker.
+async fn stop_after_polls(tls: &TlsMock, count: usize, sender: watch::Sender<bool>) {
+    while requests(tls, "GET", "/message").await.len() < count {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    sender.send_replace(true);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_runner_refresh_deletes_the_session_and_opens_a_new_one() {
+    // Runner.cs:518-524, :860-866, :884-918.
+    let tls = TlsMock::start().await;
+    mount(&tls, "POST", "/token", token_answer("token-1"), 100).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_C), 1).await;
+    mount(&tls, "GET", "/message", refresh_message("Runner"), 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 1).await;
+    delete_answer(&tls, 204).await;
+    let (code, lines) = serve_one(&tls, false, async |sender| {
+        stop_after_polls(&tls, 2, sender).await;
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    let calls = [
+        "POST /session",
+        "GET /message",
+        "DELETE /session",
+        "POST /session",
+        "GET /message",
+        "DELETE /session",
+    ];
+    assert_eq!(broker_calls(&tls).await, calls);
+    let deleted: Vec<String> = requests(&tls, "DELETE", "/session")
+        .await
+        .iter()
+        .map(|request| query(request, "sessionId"))
+        .collect();
+    assert_eq!(deleted, [SESSION_A, SESSION_C]);
+    assert_eq!(
+        query(&requests(&tls, "GET", "/message").await[1], "sessionId"),
+        SESSION_C
+    );
+    // RunAsync writes its lines again.
+    assert_eq!(lines.count("Listening for Jobs"), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_credentials_refresh_keeps_the_session() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(&tls, "GET", "/message", refresh_message("credentials"), 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 1).await;
+    delete_answer(&tls, 204).await;
+    let (code, _) = serve_one(&tls, false, async |sender| {
+        stop_after_polls(&tls, 2, sender).await;
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    let calls = [
+        "POST /session",
+        "GET /message",
+        "GET /message",
+        "DELETE /session",
+    ];
+    assert_eq!(broker_calls(&tls).await, calls);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_delete_before_the_restart_fails_the_runner() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(&tls, "GET", "/message", refresh_message("runner"), 1).await;
+    delete_answer(&tls, 500).await;
+    let (code, lines) = serve_one(&tls, false, async |sender| {
+        never_stop(sender).await;
+    })
+    .await;
+    assert_eq!(code, TERMINATED_ERROR);
+    assert!(lines.has("error: Failed to delete the session: "));
+    assert_eq!(requests(&tls, "POST", "/session").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_during_the_restart_opens_no_session_and_deletes_none_twice() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(&tls, "GET", "/message", refresh_message("runner"), 1).await;
+    let slow = ResponseTemplate::new(204).set_delay(Duration::from_millis(300));
+    Mock::given(method("DELETE"))
+        .and(path("/session"))
+        .respond_with(slow)
+        .mount(tls.server())
+        .await;
+    let (code, _) = serve_one(&tls, false, async |sender| {
+        while requests(&tls, "DELETE", "/session").await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        sender.send_replace(true);
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    let calls = ["POST /session", "GET /message", "DELETE /session"];
+    assert_eq!(broker_calls(&tls).await, calls);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unreadable_migrated_credentials_fail_the_runner_with_a_line() {
+    // LoadCredentials throws out of RunAsync (CredentialManager.cs:43-58).
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let (_data, dir) = registration_dir(&tls);
+    let file = dir.join(".credentials_migrated");
+    std::fs::write(&file, "{").unwrap();
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&file, private).unwrap();
+    let (code, lines) = serve_from(&tls, false, Some(&dir), async |sender| {
+        never_stop(sender).await;
+    })
+    .await;
+    assert_eq!(code, TERMINATED_ERROR);
+    assert!(lines.has("error: cannot read the credentials: "));
+    assert!(tls.server().received_requests().await.unwrap().is_empty());
+}
+
 async fn arrivals(tls: &TlsMock) -> Vec<String> {
     tls.server()
         .received_requests()

@@ -21,7 +21,7 @@ use openrunner_protocol::run_service::{AcquiredJob, JobRequest, RunService, RunS
 use reqwest::{Client, StatusCode, Url};
 
 use crate::config_store::ConfigStore;
-use crate::registration::{OAuthCredentials, Registration, RunnerSettings};
+use crate::registration::{OAuthCredentials, Registration, RegistrationError, RunnerSettings};
 use crate::retries::{
     PollRetries, PollStep, SESSION_RETRY_WAIT, SessionFailure, SessionRetries, SessionStep,
 };
@@ -115,6 +115,10 @@ pub enum Ended {
     RunOnceDone,
     #[error("failed to get the next message: {0}")]
     PollFailed(CallError),
+    /// `LoadCredentials` throws out of the message loop
+    /// (`CredentialManager.cs:43-58`).
+    #[error("cannot read the credentials: {0}")]
+    Files(RegistrationError),
     #[error("cannot write the runner output: {0}")]
     Output(#[from] io::Error),
 }
@@ -230,23 +234,77 @@ where
     }
 }
 
+/// `_maxMigratedSettingsRetries` (`BrokerMessageListener.cs:42`).
+const MIGRATED_RETRIES: u32 = 3;
+
+/// What a session takes from the settings it is opened with
+/// (`BrokerMessageListener` keeps its `RunnerSettings`).
+#[derive(Clone)]
+struct Connection {
+    broker: Broker,
+    /// The runner server (`ServerUrl`), when the settings give one.
+    pipelines_url: Option<Url>,
+    agent: Agent,
+    disable_update: bool,
+    skip_session_recover: bool,
+}
+
+impl Connection {
+    fn new(settings: &RunnerSettings, identity: &Identity) -> Result<Self, SetupError> {
+        let server_url_v2 = settings
+            .server_url_v2
+            .as_deref()
+            .filter(|url| !url.is_empty())
+            .ok_or(SetupError::NoBroker)?;
+        Ok(Self {
+            broker: Broker::new(server_url_v2)?,
+            pipelines_url: pipelines_url(settings)?,
+            agent: Agent {
+                id: settings.agent_id,
+                name: settings.agent_name.clone(),
+                version: identity.version.clone(),
+                os_description: identity.os_description.clone(),
+            },
+            disable_update: settings.options.disable_update,
+            skip_session_recover: settings.skip_session_recover,
+        })
+    }
+}
+
+/// How an opening ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Opening {
+    Opened,
+    /// The migrated settings failed; the original ones are next.
+    FellBack,
+}
+
+/// What follows a failed session attempt.
+enum Step {
+    Retry,
+    FallBack,
+}
+
 /// The listener of one registration. `pause` turns each wait into the time
 /// actually slept, so tests need not wait. Clones of one [`Client`] share
 /// its connections, so every listener of a process takes a clone.
 pub struct Listener<O, P> {
     client: Client,
-    broker: Broker,
-    /// The runner server (`ServerUrl`), when the settings give one.
-    pipelines_url: Option<Url>,
+    /// The settings of the open session.
+    connection: Connection,
+    /// The settings of `.runner`, which `LoadSettings` keeps
+    /// (`ConfigurationStore.cs:280-297`).
+    original: Connection,
+    /// The credentials of `.credentials`.
+    credentials: OAuthCredentials,
     tokens: Tokens,
     store: ConfigStore,
-    agent: Agent,
     identity: Identity,
-    disable_update: bool,
-    skip_session_recover: bool,
     run_once: bool,
     session: Option<String>,
     session_retries: SessionRetries,
+    /// The failed attempts with `.runner_migrated`; `None` with `.runner`.
+    migrated: Option<u32>,
     poll_retries: PollRetries,
     output: O,
     pause: P,
@@ -272,16 +330,13 @@ where
         pause: P,
     ) -> Result<Self, SetupError> {
         let settings = &registration.settings;
-        let server_url_v2 = settings
-            .server_url_v2
-            .as_deref()
-            .filter(|url| !url.is_empty())
-            .ok_or(SetupError::NoBroker)?;
+        let original = Connection::new(settings, &identity)?;
         let key = RunnerKey::from_parameters(registration.rsa.clone())?;
         Ok(Self {
             client: client.clone(),
-            broker: Broker::new(server_url_v2)?,
-            pipelines_url: pipelines_url(settings)?,
+            connection: original.clone(),
+            original,
+            credentials: registration.credentials.clone(),
             tokens: Tokens {
                 client,
                 key: Arc::new(key),
@@ -289,40 +344,112 @@ where
                 cached: None,
             },
             store,
-            agent: Agent {
-                id: settings.agent_id,
-                name: settings.agent_name.clone(),
-                version: identity.version.clone(),
-                os_description: identity.os_description.clone(),
-            },
             identity,
-            disable_update: settings.options.disable_update,
-            skip_session_recover: settings.skip_session_recover,
             run_once: settings.options.ephemeral,
             session: None,
             session_retries: SessionRetries::default(),
+            migrated: None,
             poll_retries: PollRetries::default(),
             output,
             pause,
         })
     }
 
-    /// Opens a session, retrying like `CreateSessionAsync`.
+    /// Opens a session as `RunAsync` does: with `.runner_migrated` first
+    /// when there is one, else or after its failure with `.runner`
+    /// (`Runner.cs:428-485`). Each attempt retries like `CreateSessionAsync`.
     ///
     /// # Errors
     ///
-    /// Stops when a failure is not worth another try.
+    /// Stops when a failure with `.runner` is not worth another try.
     pub async fn open(&mut self) -> Result<(), Ended> {
+        if self.open_migrated().await? == Opening::Opened {
+            return Ok(());
+        }
+        self.start(self.original.clone(), None);
+        self.open_session().await.map(drop)
+    }
+
+    /// A session with `.runner_migrated`; `FellBack` when there is none.
+    async fn open_migrated(&mut self) -> Result<Opening, Ended> {
+        let Some(connection) = self.migrated_connection()? else {
+            return Ok(Opening::FellBack);
+        };
+        self.start(connection, Some(0));
+        self.open_session().await
+    }
+
+    /// The settings of `.runner_migrated`. One that cannot be read or used
+    /// leaves `.runner`; the source traces it, this listener writes it.
+    fn migrated_connection(&mut self) -> io::Result<Option<Connection>> {
+        let settings = match self.store.migrated_settings() {
+            Ok(Some(settings)) => settings,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                self.output
+                    .error(&format!("Failed to load migrated settings: {error}"))?;
+                return Ok(None);
+            }
+        };
+        match Connection::new(&settings, &self.identity) {
+            Ok(connection) => Ok(Some(connection)),
+            Err(error) => {
+                self.output
+                    .error(&format!("Cannot use the migrated settings: {error}"))?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// A new `BrokerMessageListener` for `connection`: its retry counts
+    /// start anew.
+    fn start(&mut self, connection: Connection, migrated: Option<u32>) {
+        self.connection = connection;
+        self.migrated = migrated;
+        self.session_retries = SessionRetries::default();
+    }
+
+    /// `CreateSessionAsync` with the settings of the open mode.
+    async fn open_session(&mut self) -> Result<Opening, Ended> {
         let mut failing = false;
         loop {
             // Each attempt connects anew and so gets a new token.
-            self.tokens.reset();
+            if let Err(error) = self.reload_credentials() {
+                return self.fall_back(Ended::Files(error));
+            }
             self.output.line("\u{221a} Connected to GitHub")?;
-            match self.create_session().await {
-                Ok(session) => return self.opened(session, failing),
-                Err(error) => self.session_failed(error, &mut failing).await?,
+            let error = match self.create_session().await {
+                Ok(session) => return self.opened(session, failing).map(|()| Opening::Opened),
+                Err(error) => error,
+            };
+            match self.session_failed(error, &mut failing).await {
+                Ok(Step::Retry) => {}
+                Ok(Step::FallBack) => return Ok(Opening::FellBack),
+                Err(ended) => return self.fall_back(ended),
             }
         }
+    }
+
+    /// With `.runner_migrated` every result but `Success` leads to
+    /// `.runner` (`Runner.cs:461-470`); a failed output stops either way.
+    fn fall_back(&self, ended: Ended) -> Result<Opening, Ended> {
+        if self.migrated.is_some() && !matches!(ended, Ended::Output(_)) {
+            Ok(Opening::FellBack)
+        } else {
+            Err(ended)
+        }
+    }
+
+    /// `LoadCredentials`: the OAuth `.credentials_migrated` when there is
+    /// one, else `.credentials` (`CredentialManager.cs:43-58`); the next call
+    /// gets a new token.
+    fn reload_credentials(&mut self) -> Result<(), RegistrationError> {
+        self.tokens.credentials = self
+            .store
+            .migrated_credentials()?
+            .unwrap_or_else(|| self.credentials.clone());
+        self.tokens.reset();
+        Ok(())
     }
 
     fn opened(&mut self, session: String, failing: bool) -> Result<(), Ended> {
@@ -335,7 +462,8 @@ where
     }
 
     async fn create_session(&mut self) -> Result<String, CallError> {
-        let (broker, client, agent) = (&self.broker, &self.client, &self.agent);
+        let (broker, agent) = (&self.connection.broker, &self.connection.agent);
+        let client = &self.client;
         let owner_name = &self.identity.owner_name;
         authorized(&mut self.tokens, self.pause, async |token| {
             broker
@@ -345,13 +473,20 @@ where
         .await
     }
 
-    /// Reports `error`, then waits for the next attempt or stops.
-    async fn session_failed(&mut self, error: CallError, failing: &mut bool) -> Result<(), Ended> {
+    /// Reports `error`, then waits for the next attempt, falls back or stops.
+    async fn session_failed(
+        &mut self,
+        error: CallError,
+        failing: &mut bool,
+    ) -> Result<Step, Ended> {
+        let failure = session_failure(&error);
+        if self.migrated_retries_spent(failure) {
+            return Ok(Step::FallBack);
+        }
         if self.registration_deleted(&error).await {
             self.output.error("Failed to create a session. The runner registration has been deleted from the server, please re-configure. Runner registrations are automatically deleted for runners that have not connected to the service recently.")?;
             return Err(Ended::RegistrationDeleted);
         }
-        let failure = session_failure(&error);
         self.explain(failure)?;
         if self.session_retries.failed(failure) == SessionStep::GiveUp {
             return Err(self.give_up_session(failure, error)?);
@@ -363,7 +498,21 @@ where
             *failing = true;
         }
         tokio::time::sleep((self.pause)(SESSION_RETRY_WAIT)).await;
-        Ok(())
+        Ok(Step::Retry)
+    }
+
+    /// With `.runner_migrated` every failure but a conflict counts, and the
+    /// third leads to `.runner` at once, before any line or wait
+    /// (`BrokerMessageListener.cs:177-187`).
+    fn migrated_retries_spent(&mut self, failure: SessionFailure) -> bool {
+        let Some(count) = self.migrated.as_mut() else {
+            return false;
+        };
+        if matches!(failure, SessionFailure::Conflict) {
+            return false;
+        }
+        *count += 1;
+        *count >= MIGRATED_RETRIES
     }
 
     /// `invalid_client` from the token server, at once or when the
@@ -446,8 +595,8 @@ where
             os: &self.identity.os,
             architecture: &self.identity.architecture,
         };
-        let (broker, client, pause) = (&self.broker, &self.client, self.pause);
-        let disable_update = self.disable_update;
+        let (broker, client, pause) = (&self.connection.broker, &self.client, self.pause);
+        let disable_update = self.connection.disable_update;
         authorized(&mut self.tokens, pause, async |token| {
             broker
                 .poll(client, token, &report, disable_update, pause)
@@ -456,10 +605,18 @@ where
         .await
     }
 
-    /// Opens a new session, stops, or waits before the next poll.
+    /// Opens a new session, stops, or waits before the next poll. A new
+    /// session keeps the settings of the open one; when it fails with
+    /// `.runner_migrated` the poll error stops the listener
+    /// (`BrokerMessageListener.cs:348-357`).
     async fn poll_failed(&mut self, error: CallError) -> Result<(), Ended> {
         match poll_failure(&error) {
-            PollFailure::SessionInvalid if !self.skip_session_recover => self.open().await,
+            PollFailure::SessionInvalid if !self.connection.skip_session_recover => {
+                match self.open_session().await? {
+                    Opening::Opened => Ok(()),
+                    Opening::FellBack => Err(Ended::PollFailed(error)),
+                }
+            }
             PollFailure::RunnerNotFound => {
                 self.output.error(
                     "The runner no longer exists on the server. Cleaning up local configuration.",
@@ -482,8 +639,9 @@ where
                 "Runner connect error: {error}. Retrying until reconnected."
             ))?;
         }
-        // The connection is created anew before the next poll.
-        self.tokens.reset();
+        // The connection is created anew before the next poll
+        // (`RefreshBrokerConnectionAsync`).
+        self.reload_credentials().map_err(Ended::Files)?;
         tokio::time::sleep((self.pause)(wait)).await;
         Ok(())
     }
@@ -497,7 +655,7 @@ where
         let Some(session) = self.session.take() else {
             return Ok(());
         };
-        let (broker, client) = (&self.broker, &self.client);
+        let (broker, client) = (&self.connection.broker, &self.client);
         authorized(&mut self.tokens, self.pause, async |token| {
             broker.delete_session(client, token, &session).await
         })
@@ -519,7 +677,7 @@ where
             os: &self.identity.os,
             architecture: &self.identity.architecture,
         };
-        let (broker, client) = (&self.broker, &self.client);
+        let (broker, client) = (&self.connection.broker, &self.client);
         authorized(&mut self.tokens, self.pause, async |token| {
             broker
                 .acknowledge(client, token, runner_request_id, &report)
@@ -556,7 +714,7 @@ where
         &mut self,
         call: impl AsyncFn(&Pipelines, &Client) -> Result<T, RequestError>,
     ) -> Result<T, CallError> {
-        let Some(url) = &self.pipelines_url else {
+        let Some(url) = &self.connection.pipelines_url else {
             return Err(CallError::NoPipelines);
         };
         let client = &self.client;
@@ -576,10 +734,14 @@ where
         &mut self.store
     }
 
-    /// `ForceTokenRefresh`: the next call gets a new access token
-    /// (`RefreshListenerTokenAsync`).
-    pub fn refresh_token(&mut self) {
-        self.tokens.reset();
+    /// `ForceTokenRefresh`: the credentials are read again and the next call
+    /// gets a new access token (`RefreshListenerTokenAsync`).
+    ///
+    /// # Errors
+    ///
+    /// Stops when the credentials cannot be read.
+    pub fn refresh_token(&mut self) -> Result<(), Ended> {
+        self.reload_credentials().map_err(Ended::Files)
     }
 
     /// `runOnce`: an ephemeral registration takes one job and stops
@@ -680,3 +842,7 @@ fn poll_failure(error: &CallError) -> PollFailure {
 #[cfg(test)]
 #[path = "listener_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "listener_migrated_tests.rs"]
+mod migrated_tests;

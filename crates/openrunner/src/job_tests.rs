@@ -475,6 +475,19 @@ async fn a_token_refresh_request_gets_a_new_token_for_the_next_call() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_runner_config_refresh_restarts_the_session() {
+    // Runner.cs:808-816: restartSessionPending for the "runner" type.
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let refresh = |config_type: &str| {
+        let body = json!({ "configType": config_type, "runnerQualifiedId": "x" });
+        message(json!({ "messageType": "RunnerRefreshConfig", "body": body.to_string() }))
+    };
+    let (nexts, _) = handle_all(&tls, &[refresh("Runner"), refresh("credentials")]).await;
+    assert_eq!(nexts, [Next::RestartSession, Next::Listen]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_config_refresh_request_goes_to_the_config_updater() {
     // Runner.cs:796-800: the type compares with case, the message goes to
     // the updater and the loop listens on. The updater has its own tests.

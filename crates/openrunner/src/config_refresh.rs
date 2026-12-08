@@ -108,7 +108,8 @@ enum Exchanged {
 }
 
 /// Handles one `RunnerRefreshConfig` message; `limit` bounds the exchange
-/// and each report.
+/// and each report. Gives whether the session restarts: after a `runner`
+/// message, whatever the updater did (`Runner.cs:808-816`).
 ///
 /// # Errors
 ///
@@ -117,7 +118,7 @@ pub async fn refresh<O, P>(
     listener: &mut Listener<O, P>,
     body: &str,
     limit: Duration,
-) -> io::Result<()>
+) -> io::Result<bool>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
@@ -125,22 +126,24 @@ where
     let request = match Request::parse(body) {
         Ok(request) => request,
         Err(reason) => {
-            return listener.output().error(&format!(
+            listener.output().error(&format!(
                 "Cannot read the RunnerRefreshConfig message: {reason}."
-            ));
+            ))?;
+            return Ok(false);
         }
     };
     listener.output().line(&format!(
         "Received RunnerRefreshConfigMessage for '{}' config file",
         printable(&request.config_type)
     ))?;
+    let restart = request.config_type.eq_ignore_ascii_case("runner");
     let Some((runner, settings)) = original_settings(listener)? else {
-        return Ok(());
+        return Ok(restart);
     };
     if let Some(trace) = update(listener, &request, &runner, &settings, limit).await? {
         report(listener, &settings, &trace, limit).await?;
     }
-    Ok(())
+    Ok(restart)
 }
 
 /// The text of `.runner` and its settings, which the updater reads when it

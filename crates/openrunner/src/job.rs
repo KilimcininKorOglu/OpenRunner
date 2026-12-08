@@ -20,7 +20,7 @@ use openrunner_protocol::run_service::{
 use serde::Deserialize;
 
 use crate::config_refresh;
-use crate::listener::{CallError, Listener, Output};
+use crate::listener::{CallError, Ended, Listener, Output};
 use crate::retries::AcquireThrottle;
 
 /// The message of the failed job.
@@ -40,6 +40,10 @@ pub enum Next {
     Shutdown,
     /// A one-time (ephemeral) runner is done: stop with success.
     RunOnceDone,
+    /// The runner settings were refreshed: delete the session and open a
+    /// new one once no job runs (`Runner.cs:518-524`). No job runs while a
+    /// message is read, so that is at once.
+    RestartSession,
 }
 
 /// `RunnerJobRequestRef`. Json.NET leaves a missing or null member at its
@@ -78,21 +82,22 @@ pub fn printable(text: &str) -> String {
 ///
 /// # Errors
 ///
-/// Fails when the output cannot be written.
+/// Fails when the output cannot be written or the credentials cannot be
+/// read again.
 pub async fn handle<O, P>(
     listener: &mut Listener<O, P>,
     message: &Message,
     throttle: &mut AcquireThrottle,
-) -> io::Result<Next>
+) -> Result<Next, Ended>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
     let name = message.message_type.as_str();
     match kind_of(name) {
-        Kind::JobRequest => return run_job(listener, &message.body, throttle).await,
+        Kind::JobRequest => return Ok(run_job(listener, &message.body, throttle).await?),
         Kind::Shutdown => return Ok(Next::Shutdown),
-        Kind::TokenRefresh => listener.refresh_token(),
+        Kind::TokenRefresh => listener.refresh_token()?,
         // No job runs while a message is read, so nothing is cancelled.
         Kind::Cancellation => {}
         Kind::Refresh => listener.output().line(&format!(
@@ -100,7 +105,10 @@ where
             printable(name)
         ))?,
         Kind::RefreshConfig => {
-            config_refresh::refresh(listener, &message.body, config_refresh::REFRESH_LIMIT).await?;
+            let limit = config_refresh::REFRESH_LIMIT;
+            if config_refresh::refresh(listener, &message.body, limit).await? {
+                return Ok(Next::RestartSession);
+            }
         }
         Kind::Unsupported => listener.output().error(&format!(
             "Received message {} with unsupported message type {}.",
