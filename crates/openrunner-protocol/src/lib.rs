@@ -3,6 +3,7 @@
 //!
 //! The protocol is described in `docs/protocol.md`.
 
+pub mod broker;
 mod der;
 pub mod github;
 mod guid;
