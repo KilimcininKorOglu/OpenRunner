@@ -4,6 +4,7 @@
 //! The protocol is described in `docs/protocol.md`.
 
 mod der;
+pub mod http;
 pub mod jwt;
 pub mod key;
 
