@@ -33,15 +33,36 @@ async fn a_body_one_byte_over_the_limit_is_refused() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_error_status_is_refused_with_the_status() {
-    let tls = mock(404, b"{}".to_vec()).await;
-    assert!(matches!(
-        fetch(&tls).await,
-        Err(HttpError::Status {
-            status: StatusCode::NOT_FOUND,
-            ..
-        })
-    ));
+async fn an_error_status_is_refused_with_the_status_and_the_body() {
+    // The official runner prints the error body (ConfigurationManager.cs:806-808).
+    let answer = r#"{"message":"Not Found"}"#;
+    let tls = mock(404, answer.as_bytes().to_vec()).await;
+    match fetch(&tls).await {
+        Err(HttpError::Status { status, body, .. }) => {
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body, answer);
+        }
+        other => panic!("expected a status error, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_error_body_over_the_limit_is_refused() {
+    let tls = mock(500, vec![b'a'; MAX_BODY_BYTES + 1]).await;
+    assert!(matches!(fetch(&tls).await, Err(HttpError::TooLarge { .. })));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_plain_http_url_is_refused_before_any_request() {
+    let server = wiremock::MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let client = client_builder().build().unwrap();
+    let result = client.get(format!("{}/item", server.uri())).send().await;
+    assert!(result.is_err(), "{result:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]

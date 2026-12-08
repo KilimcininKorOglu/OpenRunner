@@ -22,16 +22,24 @@ pub enum HttpError {
         #[source]
         source: reqwest::Error,
     },
-    #[error("{url} answered {status}")]
-    Status { url: String, status: StatusCode },
+    /// The official runner prints the error body of the answer
+    /// (`ConfigurationManager.cs:806-808`).
+    #[error("{url} answered {status}: {body}")]
+    Status {
+        url: String,
+        status: StatusCode,
+        body: String,
+    },
     #[error("the answer from {url} is larger than {MAX_BODY_BYTES} bytes")]
     TooLarge { url: String },
 }
 
 /// The builder for the client, with the request policy applied. Tests add
-/// their own root certificate before building.
+/// their own root certificate before building. Plain `http://` URLs are
+/// refused, so a token never travels unencrypted.
 pub fn client_builder() -> ClientBuilder {
     Client::builder()
+        .https_only(true)
         .redirect(redirect::Policy::none())
         .timeout(REQUEST_TIMEOUT)
         .user_agent(concat!("OpenRunner/", env!("CARGO_PKG_VERSION")))
@@ -52,25 +60,33 @@ pub fn client() -> Result<Client, HttpError> {
 ///
 /// # Errors
 ///
-/// Fails on a non-success status, on a transport error and on a body over the
-/// limit.
-pub async fn success_body(mut response: Response) -> Result<Vec<u8>, HttpError> {
+/// Fails on a non-success status (with the body of the answer), on a
+/// transport error and on a body over the limit.
+pub async fn success_body(response: Response) -> Result<Vec<u8>, HttpError> {
     let url = response.url().to_string();
     let status = response.status();
+    let body = capped_body(response, &url).await?;
     if !status.is_success() {
-        return Err(HttpError::Status { url, status });
+        let body = String::from_utf8_lossy(&body).into_owned();
+        return Err(HttpError::Status { url, status, body });
     }
+    Ok(body)
+}
+
+async fn capped_body(mut response: Response, url: &str) -> Result<Vec<u8>, HttpError> {
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|source| HttpError::Transport {
-            url: url.clone(),
+            url: url.to_owned(),
             source,
         })?
     {
         if body.len() + chunk.len() > MAX_BODY_BYTES {
-            return Err(HttpError::TooLarge { url });
+            return Err(HttpError::TooLarge {
+                url: url.to_owned(),
+            });
         }
         body.extend_from_slice(&chunk);
     }
