@@ -112,7 +112,7 @@ fn clamp(asked: Duration) -> Duration {
 }
 
 fn spread_above(edge: Duration) -> Duration {
-    edge + Duration::from_millis(random_millis(0, SPREAD_MS))
+    edge + Duration::from_millis(random_millis(0..SPREAD_MS))
 }
 
 fn is_retryable(policy: Policy, response: &Response) -> bool {
@@ -196,7 +196,7 @@ fn next_wait(
         .and_then(|value: &HeaderValue| value.to_str().ok())
         .and_then(|value| retry_after(value, SystemTime::now()));
     Some(asked.unwrap_or_else(|| {
-        exponential_backoff(attempt, random_millis(DELTA_LOW_MS, DELTA_HIGH_MS))
+        exponential_backoff(attempt, random_millis(DELTA_LOW_MS..DELTA_HIGH_MS))
     }))
 }
 

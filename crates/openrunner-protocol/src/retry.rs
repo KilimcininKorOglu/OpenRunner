@@ -5,15 +5,17 @@
 
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
+use std::ops::Range;
 use std::time::Duration;
 
-const MIN_WAIT_MS: u64 = 1_000;
-const MAX_WAIT_MS: u64 = 5_000;
+/// The wait between attempts in milliseconds,
+/// `BackoffTimerHelper.GetRandomBackoff(1 s, 5 s)`: `Random.Next(min, max)`
+/// never returns `max`.
+const WAIT_MS: Range<u64> = 1_000..5_000;
 
-/// The shortest and longest wait between attempts
-/// (`BackoffTimerHelper.GetRandomBackoff(1 s, 5 s)`).
-pub const MIN_WAIT: Duration = Duration::from_millis(MIN_WAIT_MS);
-pub const MAX_WAIT: Duration = Duration::from_millis(MAX_WAIT_MS);
+/// The shortest wait between attempts, and the bound every wait stays below.
+pub const MIN_WAIT: Duration = Duration::from_millis(WAIT_MS.start);
+pub const MAX_WAIT: Duration = Duration::from_millis(WAIT_MS.end);
 
 /// An error that tells whether another attempt can help.
 pub trait Retryable {
@@ -53,19 +55,20 @@ where
     }
 }
 
-/// A random wait between [`MIN_WAIT`] and [`MAX_WAIT`], to the millisecond.
-/// The randomness comes from the standard library's per-process random hash
-/// keys, which is enough to spread retries and cannot fail.
+/// A random wait from [`MIN_WAIT`] up to, not including, [`MAX_WAIT`], to the
+/// millisecond. The randomness comes from the standard library's per-process
+/// random hash keys, which is enough to spread retries and cannot fail.
 #[must_use]
 pub fn random_wait() -> Duration {
-    Duration::from_millis(random_millis(MIN_WAIT_MS, MAX_WAIT_MS + 1))
+    Duration::from_millis(random_millis(WAIT_MS))
 }
 
-/// A random number of milliseconds in `low..high` (`low` when the range is
-/// empty), like .NET `Random.Next(low, high)`.
-pub(crate) fn random_millis(low: u64, high: u64) -> u64 {
-    let span = high.saturating_sub(low).max(1);
-    low + RandomState::new().hash_one(()) % span
+/// A random number in `range` (`range.start` when it is empty), like .NET
+/// `Random.Next(min, max)`.
+#[must_use]
+pub fn random_millis(range: Range<u64>) -> u64 {
+    let span = range.end.saturating_sub(range.start).max(1);
+    range.start + RandomState::new().hash_one(()) % span
 }
 
 #[cfg(test)]
@@ -132,8 +135,14 @@ mod tests {
             let started = tokio::time::Instant::now();
             run(2, &[Err(Failure(500)), Ok(1)]).await.0.unwrap();
             let waited = started.elapsed();
-            assert!((MIN_WAIT..=MAX_WAIT).contains(&waited), "{waited:?}");
+            assert!((MIN_WAIT..MAX_WAIT).contains(&waited), "{waited:?}");
         }
+    }
+
+    #[test]
+    fn the_wait_never_reaches_five_seconds() {
+        // GetRandomBackoff(1 s, 5 s) calls Random.Next(1000, 5000).
+        assert_eq!(WAIT_MS, 1_000..5_000);
     }
 
     #[test]
@@ -148,9 +157,9 @@ mod tests {
         // .NET Random.Next(min, max): min <= result < max, and min when the
         // range is empty.
         for _ in 0..1_000 {
-            let value = random_millis(800, 1_200);
+            let value = random_millis(800..1_200);
             assert!((800..1_200).contains(&value), "{value}");
         }
-        assert_eq!(random_millis(5, 5), 5);
+        assert_eq!(random_millis(5..5), 5);
     }
 }

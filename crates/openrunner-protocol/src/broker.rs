@@ -334,8 +334,7 @@ impl Broker {
         loop {
             match self.poll_once(client, token, report, disable_update).await {
                 Err(error) if error.is_retryable() && attempt < POLL_ATTEMPTS => {
-                    let wait =
-                        Duration::from_millis(random_millis(POLL_WAIT_MS.start, POLL_WAIT_MS.end));
+                    let wait = Duration::from_millis(random_millis(POLL_WAIT_MS));
                     tokio::time::sleep(pause(wait)).await;
                     attempt += 1;
                 }
