@@ -1,0 +1,29 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Runner.Listener/RunnerConfigUpdater.cs:90-96",
+      "src/Runner.Listener/RunnerConfigUpdater.cs:159-165",
+      "src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:785-792"
+    ]
+  },
+  "notes": "The answer when the file has not changed: an empty JSON string. The runner treats an empty string, a JSON null and an answer without content the same way and keeps its file.",
+  "request": {
+    "method": "POST",
+    "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/_apis/distributedtask/agents/1/runnerconfigrefresh/credentials",
+    "headers": {
+      "Accept": "application/json; api-version=6.0-preview.1",
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8; api-version=6.0-preview.1"
+    },
+    "body": "eyJhZ2VudElkIjogMSwgImFnZW50TmFtZSI6ICJleGFtcGxlLXJ1bm5lciJ9"
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json; charset=utf-8"},
+    "body": ""
+  },
+  "websocket_messages": []
+}

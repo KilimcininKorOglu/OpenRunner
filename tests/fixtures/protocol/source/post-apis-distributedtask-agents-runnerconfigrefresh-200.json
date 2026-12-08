@@ -1,0 +1,32 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:840-860",
+      "src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:756-793",
+      "src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:970-995",
+      "src/Runner.Listener/RunnerConfigUpdater.cs:76-130",
+      "src/Runner.Listener/RunnerConfigUpdater.cs:240-266",
+      "src/Runner.Common/RunnerServer.cs:327-332"
+    ]
+  },
+  "notes": "Config refresh exchange of a RunnerRefreshConfig message on the pipelines connection (ServerUrl, the token of .credentials). The route comes from the recorded location data: resource runnerconfigrefresh with the agent id and the config type as route values, versions 6.0 with releasedVersion 0.0, so the version is a preview. configType is runner or credentials. The body is the base64 of the current file as a JSON string; the answer is the base64 of the new file as a JSON string. The file contents are example values.",
+  "request": {
+    "method": "POST",
+    "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/_apis/distributedtask/agents/1/runnerconfigrefresh/runner",
+    "headers": {
+      "Accept": "application/json; api-version=6.0-preview.1",
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json; charset=utf-8; api-version=6.0-preview.1"
+    },
+    "body": "eyJhZ2VudElkIjogMSwgImFnZW50TmFtZSI6ICJleGFtcGxlLXJ1bm5lciJ9"
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json; charset=utf-8"},
+    "body": "eyJhZ2VudElkIjogMSwgImFnZW50TmFtZSI6ICJleGFtcGxlLXJ1bm5lciIsICJzZXJ2ZXJVcmwiOiAiaHR0cHM6Ly9waXBlbGluZXNnaHViZXVzMTAuYWN0aW9ucy5naXRodWJ1c2VyY29udGVudC5jb20vZXhhbXBsZS0zZTQ0ZDQzNjM1ZWUvIn0="
+  },
+  "websocket_messages": []
+}

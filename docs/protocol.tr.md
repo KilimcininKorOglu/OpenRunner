@@ -159,6 +159,18 @@ Başarısız bir mesaj bekleme veya acknowledge çağrısı `{source, errorKind,
 
 **Ölçüldü**: süresi dolmuş token ile yapılan mesaj bekleme çağrısı gövdesiz 401 döndürdü ([github-act-runner](../tests/fixtures/protocol/github-act-runner/get-message-401.json)).
 
+### 4.5 Config yenileme (kaynak)
+
+`RunnerRefreshConfig` mesajı gelince runner `.runner` veya `.credentials` dosyasını yeni sürümüyle değiştirir ([src/Runner.Listener/RunnerConfigUpdater.cs][config-updater]). İki çağrı da kaydın token'ı ile pipelines sunucusuna (`ServerUrl`) gider ([src/Runner.Common/RunnerServer.cs:321-332][refresh-server]). Runner `configRefreshURL` adresine hiç istek göndermez. Yollar kayıtlı location verisinden alınmıştır.
+
+| Adım | İstek | Cevap | Fixture |
+| --- | --- | --- | --- |
+| Yenileme | `POST {tenant}/_apis/distributedtask/agents/{agentId}/runnerconfigrefresh/{runner\|credentials}`, gövde: mevcut dosyanın base64'ü, JSON string olarak ([src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:840-860][refresh-call]) | yeni dosyanın base64'ü, JSON string olarak | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200.json) |
+| Değişiklik yok | aynı istek | boş string; JSON null veya içeriksiz cevap da aynı anlamdadır ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:756-793][vss-read]) | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200-unchanged.json) |
+| Telemetri | `PUT {tenant}/_apis/distributedtask/pools/{poolId}/agents/{agentId}/updates?currentState=RefreshConfig&updateTrace={metin}`, gövde yok; sorgu değerleri `Uri.EscapeDataString` gibi kodlanır ([src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:805-829][updates-call]) | runner (`TaskAgent`) | [source](../tests/fixtures/protocol/source/put-apis-distributedtask-pools-agents-updates-200.json) |
+
+İki çağrı da preview API sürümü ister, çünkü iki location kaydının da yayımlanmış sürümü yoktur ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:970-995][vss-negotiate]); header'ların tam değerleri fixture'lardadır. İçeriği olan bir cevap `application/json` olmalıdır.
+
 ## 5. Job
 
 Runner job'ı, job isteğindeki `run_service_url` adresinden `Authorization: Bearer <access token>` ile alır. Yenileme ve tamamlama çağrıları job mesajındaki `SystemVssConnection` endpoint'inin URL'sine gider. Bearer token olarak bu endpoint'in `AccessToken` parametresi kullanılır ([src/Runner.Listener/JobDispatcher.cs:1244-1250][job-connection]). Kaydedilen job'da iki URL aynıdır.
@@ -288,3 +300,9 @@ Resmi runner şu istekleri de yaptı. Bu doküman onları kullanmaz.
 [results-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L125-L138
 [dot-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L106-L110
 [cm-remove]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L558-L563
+[config-updater]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/RunnerConfigUpdater.cs
+[refresh-server]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerServer.cs#L321-L332
+[refresh-call]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs#L840-L860
+[vss-read]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssHttpClientBase.cs#L756-L793
+[updates-call]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs#L805-L829
+[vss-negotiate]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssHttpClientBase.cs#L970-L995

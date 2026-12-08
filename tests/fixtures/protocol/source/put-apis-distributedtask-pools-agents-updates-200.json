@@ -1,0 +1,30 @@
+{
+  "measured": false,
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "refs": [
+      "src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:805-829",
+      "src/Sdk/Common/Common/Utility/UriExtensions.cs:149-158",
+      "src/Runner.Listener/RunnerConfigUpdater.cs:268-285",
+      "src/Runner.Listener/Runner.cs:1064-1114",
+      "src/Runner.Common/RunnerServer.cs:321-325"
+    ]
+  },
+  "notes": "Telemetry of a config refresh and of auth migration changes, sent on the pipelines connection. The route comes from the recorded location data: resource updates with the pool id and the agent id as route values, versions 3.2 to 6.0 with releasedVersion 0.0; the client asks for 5.1, so the version is a preview. currentState is always RefreshConfig; updateTrace is the text, escaped like Uri.EscapeDataString. There is no body. The answer is the runner (TaskAgent); its members are example values.",
+  "request": {
+    "method": "PUT",
+    "url": "https://pipelinesghubeus10.actions.githubusercontent.com/example-3e44d43635ee/_apis/distributedtask/pools/1/agents/1/updates?currentState=RefreshConfig&updateTrace=Runner%20settings%20updated%20successfully.",
+    "headers": {
+      "Accept": "application/json; api-version=5.1-preview.1",
+      "Authorization": "Bearer <redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": "application/json; charset=utf-8"},
+    "body": {"id": 1, "name": "example-runner"}
+  },
+  "websocket_messages": []
+}

@@ -152,7 +152,7 @@ fn token_from(url: &str, answer: TokenAnswer) -> Result<Secret, TokenError> {
     }
 }
 
-fn is_json(value: Option<&HeaderValue>) -> bool {
+pub(crate) fn is_json(value: Option<&HeaderValue>) -> bool {
     value
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())

@@ -360,7 +360,7 @@ fn legacy_url(value: Option<&str>) -> Result<Option<Url>, &'static str> {
 
 /// `Uri.EscapeDataString`: every byte of the UTF-8 text but the RFC 3986
 /// unreserved characters becomes `%XX` with upper-case digits.
-fn escape_data_string(text: &str) -> String {
+pub(crate) fn escape_data_string(text: &str) -> String {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let mut escaped = String::with_capacity(text.len());
     for byte in text.bytes() {

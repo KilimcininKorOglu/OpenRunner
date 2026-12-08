@@ -396,7 +396,7 @@ impl Pipelines {
         }
     }
 
-    fn endpoint(&self, segments: &[&str], query: &[(&str, &str)]) -> Url {
+    pub(crate) fn endpoint(&self, segments: &[&str], query: &[(&str, &str)]) -> Url {
         let mut url = self.base.clone();
         if let Ok(mut path) = url.path_segments_mut() {
             path.pop_if_empty().extend(segments);
@@ -407,7 +407,11 @@ impl Pipelines {
         url
     }
 
-    async fn send<B>(&self, endpoint: &Url, build: B) -> Result<reqwest::Response, RequestError>
+    pub(crate) async fn send<B>(
+        &self,
+        endpoint: &Url,
+        build: B,
+    ) -> Result<reqwest::Response, RequestError>
     where
         B: Fn() -> RequestBuilder,
     {

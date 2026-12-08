@@ -159,6 +159,18 @@ A failed poll or acknowledge can carry `{source, errorKind, statusCode, errorMes
 
 **Measured**: a poll with an expired token returned 401 without a body ([github-act-runner](../tests/fixtures/protocol/github-act-runner/get-message-401.json)).
 
+### 4.5 Config refresh (source)
+
+A `RunnerRefreshConfig` message makes the runner exchange `.runner` or `.credentials` for a new version ([src/Runner.Listener/RunnerConfigUpdater.cs][config-updater]). Both calls go to the pipelines server (`ServerUrl`) with the token of the registration ([src/Runner.Common/RunnerServer.cs:321-332][refresh-server]). The runner never requests `configRefreshURL`. The routes come from the recorded location data.
+
+| Step | Request | Response | Fixture |
+| --- | --- | --- | --- |
+| Refresh | `POST {tenant}/_apis/distributedtask/agents/{agentId}/runnerconfigrefresh/{runner\|credentials}`, body: the base64 of the current file as a JSON string ([src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:840-860][refresh-call]) | the base64 of the new file as a JSON string | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200.json) |
+| No change | the same request | an empty string; a JSON null or an answer without content means the same ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:756-793][vss-read]) | [source](../tests/fixtures/protocol/source/post-apis-distributedtask-agents-runnerconfigrefresh-200-unchanged.json) |
+| Telemetry | `PUT {tenant}/_apis/distributedtask/pools/{poolId}/agents/{agentId}/updates?currentState=RefreshConfig&updateTrace={text}`, no body; the query values are escaped like `Uri.EscapeDataString` ([src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs:805-829][updates-call]) | the runner (`TaskAgent`) | [source](../tests/fixtures/protocol/source/put-apis-distributedtask-pools-agents-updates-200.json) |
+
+Both calls ask for a preview API version, because neither location has a released version ([src/Sdk/WebApi/WebApi/VssHttpClientBase.cs:970-995][vss-negotiate]); the fixtures carry the exact headers. An answer with content must be `application/json`.
+
 ## 5. Job
 
 The runner acquires the job at `run_service_url` from the job request, with `Authorization: Bearer <access token>`. Renew and complete go to the URL of the job message's `SystemVssConnection` endpoint, with the `AccessToken` parameter of that endpoint as the bearer token ([src/Runner.Listener/JobDispatcher.cs:1244-1250][job-connection]). In the recorded job both URLs are the same.
@@ -288,3 +300,9 @@ The official runner also made these requests. This document does not use them.
 [results-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L125-L138
 [dot-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L106-L110
 [cm-remove]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L558-L563
+[config-updater]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/RunnerConfigUpdater.cs
+[refresh-server]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerServer.cs#L321-L332
+[refresh-call]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs#L840-L860
+[vss-read]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssHttpClientBase.cs#L756-L793
+[updates-call]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/DTGenerated/Generated/TaskAgentHttpClientBase.cs#L805-L829
+[vss-negotiate]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/VssHttpClientBase.cs#L970-L995

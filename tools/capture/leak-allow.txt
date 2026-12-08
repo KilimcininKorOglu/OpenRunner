@@ -52,6 +52,11 @@ openrunner-capture
 Default
 jitconfig
 opened
+
+# Resource names of the pipelines location data (displayName of the config
+# refresh and runner update-state routes), used in the source fixtures.
+runnerconfigrefresh
+updates
 requests
 success
 actions-results

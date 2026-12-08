@@ -4,6 +4,7 @@
 //! The protocol is described in `docs/protocol.md`.
 
 pub mod broker;
+pub mod config_refresh;
 mod der;
 pub mod github;
 mod guid;
