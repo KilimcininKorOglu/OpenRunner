@@ -362,10 +362,17 @@ async fn a_kind_from_another_source_is_a_plain_error_and_retried_five_times() {
     assert_eq!(waits.len(), 4);
     for wait in waits {
         assert!(
-            (Duration::from_secs(5)..=Duration::from_secs(15)).contains(&wait),
+            (Duration::from_secs(5)..Duration::from_secs(15)).contains(&wait),
             "{wait:?}"
         );
     }
+}
+
+#[test]
+fn the_poll_wait_never_reaches_fifteen_seconds() {
+    // RunnerService.cs:105 asks GetRandomBackoff(5 s, 15 s), which calls
+    // Random.Next(5000, 15000): the upper bound is never returned.
+    assert_eq!(POLL_WAIT_MS, 5_000..15_000);
 }
 
 #[tokio::test(flavor = "current_thread")]

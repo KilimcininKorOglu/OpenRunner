@@ -6,6 +6,7 @@
 //! after [`BrokerError::Unauthorized`] and decides what each error means for
 //! the session (`BrokerMessageListener`).
 
+use std::ops::Range;
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
@@ -39,8 +40,9 @@ pub const DELETE_TIMEOUT: Duration = Duration::from_secs(30);
 /// `RetryRequest` sends a poll at most five times, waiting five to fifteen
 /// seconds between attempts (`RunnerService.cs:85-110`).
 pub const POLL_ATTEMPTS: u32 = 5;
-const POLL_WAIT_LOW_MS: u64 = 5_000;
-const POLL_WAIT_HIGH_MS: u64 = 15_000;
+/// The wait in milliseconds: `BackoffTimerHelper.GetRandomBackoff` calls
+/// `Random.Next(min, max)`, which never returns `max`.
+const POLL_WAIT_MS: Range<u64> = 5_000..15_000;
 
 /// `TaskAgentStatus` as the poll and acknowledge queries name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,10 +334,8 @@ impl Broker {
         loop {
             match self.poll_once(client, token, report, disable_update).await {
                 Err(error) if error.is_retryable() && attempt < POLL_ATTEMPTS => {
-                    let wait = Duration::from_millis(random_millis(
-                        POLL_WAIT_LOW_MS,
-                        POLL_WAIT_HIGH_MS + 1,
-                    ));
+                    let wait =
+                        Duration::from_millis(random_millis(POLL_WAIT_MS.start, POLL_WAIT_MS.end));
                     tokio::time::sleep(pause(wait)).await;
                     attempt += 1;
                 }
