@@ -1,0 +1,195 @@
+use std::cell::RefCell;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use super::*;
+use crate::command::PromptError;
+use crate::registrations::StoreError;
+
+/// Records what is written; the input is closed.
+#[derive(Clone, Default)]
+struct Recorder {
+    output: Rc<RefCell<String>>,
+    errors: Rc<RefCell<Vec<String>>>,
+}
+
+impl Recorder {
+    fn output(&self) -> String {
+        self.output.borrow().clone()
+    }
+
+    fn errors(&self) -> Vec<String> {
+        self.errors.borrow().clone()
+    }
+}
+
+impl Terminal for Recorder {
+    fn write(&mut self, text: &str) -> io::Result<()> {
+        self.output.borrow_mut().push_str(text);
+        Ok(())
+    }
+
+    fn write_error(&mut self, line: &str) -> io::Result<()> {
+        self.errors.borrow_mut().push(line.to_owned());
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn read_secret(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+/// A config file whose data directory is inside the returned directory.
+fn config() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let data = dir.path().join("data");
+    fs::write(
+        &path,
+        format!("data_dir = {:?}\n", data.display().to_string()),
+    )
+    .unwrap();
+    (dir, path)
+}
+
+fn words(items: &[&str]) -> Vec<OsString> {
+    items.iter().map(OsString::from).collect()
+}
+
+fn vars(items: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+    items
+        .iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .collect()
+}
+
+fn run_with(items: &[&str], env: Vec<(OsString, OsString)>) -> (Result<u8, AppError>, Recorder) {
+    let (_dir, path) = config();
+    let terminal = Recorder::default();
+    let result = run(words(items), env, &path, terminal.clone());
+    (result, terminal)
+}
+
+#[test]
+fn help_prints_the_usage() {
+    for flag in ["--help", "/?"] {
+        let (result, terminal) = run_with(&["configure", flag], Vec::new());
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(terminal.output(), cli::USAGE);
+    }
+}
+
+#[test]
+fn version_prints_the_openrunner_version() {
+    let (result, terminal) = run_with(&["--version"], Vec::new());
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(
+        terminal.output(),
+        format!("{}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn without_a_known_command_the_usage_is_printed_and_the_run_fails() {
+    let (result, terminal) = run_with(&[], Vec::new());
+    assert_eq!(result.unwrap(), TERMINATED_ERROR);
+    assert_eq!(terminal.output(), cli::USAGE);
+    let (result, terminal) = run_with(&["warmup"], Vec::new());
+    assert_eq!(result.unwrap(), TERMINATED_ERROR);
+    assert_eq!(
+        terminal.errors(),
+        [
+            "This command does not recognize the command-line input arguments: 'warmup'. For usage refer to: openrunner --help"
+        ]
+    );
+}
+
+#[test]
+fn an_argument_that_is_not_text_is_refused() {
+    let (_dir, path) = config();
+    let items = vec![OsString::from("configure"), OsString::from_vec(vec![0xff])];
+    let error = run(items, Vec::new(), &path, Recorder::default()).unwrap_err();
+    assert!(matches!(error, AppError::Arguments(_)), "{error}");
+}
+
+#[test]
+fn an_environment_value_that_is_read_must_be_text() {
+    let bad = |name: &str| vec![(OsString::from(name), OsString::from_vec(vec![0xff]))];
+    let (result, _) = run_with(&["--help"], bad("actions_runner_input_URL"));
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "the environment variable actions_runner_input_URL is not UTF-8 text"
+    );
+    let (result, _) = run_with(&["--help"], bad("OPENRUNNER_DATA_DIR"));
+    assert!(matches!(result, Err(AppError::Environment(_))));
+    // A value OpenRunner never reads does not matter.
+    let (result, _) = run_with(&["--help"], bad("LANG"));
+    assert_eq!(result.unwrap(), 0);
+}
+
+#[test]
+fn unattended_without_a_url_ends_with_the_official_message() {
+    // Program.cs:117 for the run option, then PromptManager.cs:76-79.
+    let (result, terminal) = run_with(
+        &[
+            "configure",
+            "--unattended",
+            "--jitconfig",
+            "value-for-tests",
+        ],
+        Vec::new(),
+    );
+    let error = result.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            AppError::Configure(ConfigureError::Prompt(PromptError::Unattended("url")))
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Invalid configuration provided for url. Terminating unattended configuration."
+    );
+    assert_eq!(
+        terminal.errors(),
+        [
+            "Unrecognized command-line input arguments for command configure: 'jitconfig'. For usage refer to: openrunner --help"
+        ]
+    );
+    assert_eq!(terminal.output(), "\n# Authentication\n\n");
+}
+
+#[test]
+fn a_bad_setting_stops_the_configure_before_any_prompt() {
+    let (result, terminal) = run_with(
+        &["configure", "--unattended"],
+        vars(&[("OPENRUNNER_LABEL", "a,b")]),
+    );
+    assert!(matches!(result, Err(AppError::Config(_))), "{result:?}");
+    assert_eq!(terminal.output(), "");
+}
+
+#[test]
+fn the_registration_argument_names_the_directory() {
+    let (dir, path) = config();
+    fs::create_dir_all(dir.path().join("data/registrations/repo-a")).unwrap();
+    let terminal = Recorder::default();
+    let items = words(&["configure", "--registration", "repo-a"]);
+    let error = run(items, Vec::new(), &path, terminal.clone()).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            AppError::Configure(ConfigureError::Store(StoreError::Exists { .. }))
+        ),
+        "{error}"
+    );
+    assert_eq!(terminal.output(), "");
+}
