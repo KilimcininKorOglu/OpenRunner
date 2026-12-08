@@ -243,7 +243,7 @@ impl<'a> AddBody<'a> {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExistingAgent {
-    pub id: i32,
+    pub id: u64,
     pub name: String,
     #[serde(default)]
     created_on: Value,
@@ -264,7 +264,7 @@ struct ReplaceBody<'a> {
     #[serde(skip_serializing_if = "Value::is_null")]
     created_on: &'a Value,
     authorization: WireAuthorization,
-    id: i32,
+    id: u64,
     name: &'a str,
     version: &'a str,
     os_description: &'a str,
@@ -302,7 +302,7 @@ impl<'a> ReplaceBody<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registered {
     pub pool_id: i32,
-    pub agent_id: i32,
+    pub agent_id: u64,
     pub name: String,
     pub client_id: String,
     pub authorization_url: Url,
@@ -314,7 +314,7 @@ pub struct Registered {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentAnswer {
-    id: i32,
+    id: u64,
     name: String,
     #[serde(default)]
     ephemeral: bool,
@@ -352,7 +352,7 @@ struct PoolList {
 )]
 pub struct Unusable {
     pub pool_id: i32,
-    pub agent_id: i32,
+    pub agent_id: u64,
     pub name: String,
     pub reason: &'static str,
 }

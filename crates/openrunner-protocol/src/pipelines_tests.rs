@@ -391,6 +391,50 @@ async fn replace_sends_the_found_runner_with_the_new_fields() {
     assert_eq!(registered.agent_id, 36);
 }
 
+/// An id above both `i32` and `u32` (`TaskAgentReference.Id` is a `ulong`).
+const WIDE_ID: u64 = 4_294_967_297;
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_runner_id_wider_than_32_bits_goes_through_replace() {
+    let tls = TlsMock::start().await;
+    let agent = new_agent(false, false);
+    let mut found = fixture(EXISTING)["response"]["body"]["value"][0].clone();
+    found["id"] = json!(WIDE_ID);
+    let existing: ExistingAgent = serde_json::from_value(found).unwrap();
+    let exchange = fixture(REPLACE);
+    let mut body = recorded_body(&exchange, &agent);
+    body["id"] = json!(WIDE_ID);
+    let mut reply = exchange["response"]["body"].clone();
+    reply["id"] = json!(WIDE_ID);
+    Mock::given(method("PUT"))
+        .and(path(format!(
+            "{TENANT_PATH}/_apis/distributedtask/pools/4/agents/{WIDE_ID}"
+        )))
+        .and(body_json(body))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .expect(1)
+        .mount(tls.server())
+        .await;
+    let registered = pipelines(&tls)
+        .replace(&client(&tls), 4, &existing, &agent)
+        .await
+        .unwrap();
+    assert_eq!(registered.agent_id, WIDE_ID);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_negative_runner_id_is_refused() {
+    let tls = TlsMock::start().await;
+    let mut exchange = fixture(EXISTING);
+    exchange["response"]["body"]["value"][0]["id"] = json!(-36);
+    agent_search(&tls, &exchange).await;
+    let error = pipelines(&tls)
+        .find_agent(&client(&tls), "example-runner")
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RequestError::Json { .. }), "{error}");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn an_overloaded_server_gets_the_add_again() {
     let tls = TlsMock::start().await;
