@@ -18,6 +18,25 @@ pub fn round_trip_utc(time: SystemTime) -> String {
     )
 }
 
+/// `DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffK")`, the time format
+/// of the results service (`ResultsHttpClient.cs:613`):
+/// `2026-12-08T20:44:00.123Z`. `fff` keeps the first three fraction digits;
+/// it does not round.
+#[must_use]
+pub fn millisecond_utc(time: SystemTime) -> String {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seconds = since.as_secs();
+    let (year, month, day) = civil_from_days(seconds / 86_400);
+    let rest = seconds % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60,
+        since.subsec_millis()
+    )
+}
+
 /// The date of `days` after 1970-01-01 (the `civil_from_days` algorithm of
 /// Howard Hinnant's date library).
 fn civil_from_days(days: u64) -> (u64, u64, u64) {
