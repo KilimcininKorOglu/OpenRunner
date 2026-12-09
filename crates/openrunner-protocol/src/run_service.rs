@@ -375,8 +375,9 @@ impl RunService {
 }
 
 /// `lockedUntil` of a renew answer, found in any case as Json.NET finds a
-/// member. An answer that is not an object, repeats the member, or holds
-/// anything but a readable time fails as Json.NET does.
+/// member. An answer that is not an object or holds anything but a readable
+/// time fails as Json.NET does. A repeated member is refused, where Json.NET
+/// keeps the last value.
 fn locked_until(url: &Url, text: &str) -> Result<Option<SystemTime>, RunServiceError> {
     let refused = |reason| RunServiceError::RenewAnswer {
         url: url.to_string(),
