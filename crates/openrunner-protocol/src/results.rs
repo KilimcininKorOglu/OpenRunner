@@ -14,6 +14,7 @@
 //! that is not a success is an error at once, and its body is never kept: it
 //! can carry a signed URL.
 
+use std::cell::Cell;
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -154,8 +155,10 @@ pub struct Results {
     policy: vss::Policy,
     pause: fn(Duration) -> Duration,
     /// `m_changeIdCounter`: starts at 1 and is taken by each step update
-    /// before it is sent (`ResultsHttpClient.cs:34`, `:592`).
-    next_change: i64,
+    /// before it is sent (`ResultsHttpClient.cs:34`, `:592`). A `Cell`, so
+    /// the step update and the log uploads of a job share one client, as the
+    /// runner's queues do (`JobServerQueue.cs:168-181`).
+    next_change: Cell<i64>,
 }
 
 impl Results {
@@ -180,7 +183,7 @@ impl Results {
             token,
             policy,
             pause,
-            next_change: 1,
+            next_change: Cell::new(1),
         })
     }
 
@@ -278,13 +281,13 @@ impl Results {
     ///
     /// Fails on a failed call and on an answer that is not `ok`.
     pub async fn update_steps(
-        &mut self,
+        &self,
         client: &Client,
         job: JobIds<'_>,
         steps: &[Step<'_>],
     ) -> Result<(), ResultsError> {
-        let change_order = self.next_change;
-        self.next_change = self.next_change.saturating_add(1);
+        let change_order = self.next_change.get();
+        self.next_change.set(change_order.saturating_add(1));
         let body = StepsUpdate {
             steps: steps.iter().map(StepBody::from).collect(),
             change_order,

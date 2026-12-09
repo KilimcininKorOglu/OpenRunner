@@ -315,7 +315,7 @@ async fn a_retried_update_keeps_its_change_order_and_the_next_takes_the_next() {
         .mount(tls.server())
         .await;
     mount(&tls, &route(&recorded), ok()).await;
-    let mut results = results_at(&tls.url("/"));
+    let results = results_at(&tls.url("/"));
     let client = tls.trusting_client();
     let job = job_ids(&recorded["request"]["body"]);
     results.update_steps(&client, job, &[]).await.unwrap();
@@ -333,7 +333,7 @@ async fn a_failed_update_uses_its_change_order_up() {
         .mount(tls.server())
         .await;
     mount(&tls, &route(&recorded), ok()).await;
-    let mut results = results_at(&tls.url("/"));
+    let results = results_at(&tls.url("/"));
     let client = tls.trusting_client();
     let job = job_ids(&recorded["request"]["body"]);
     assert!(results.update_steps(&client, job, &[]).await.is_err());
