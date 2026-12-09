@@ -217,6 +217,69 @@ fn a_proxy_that_is_not_http_is_reported_by_name_only() {
     }
 }
 
+// The job container's variables (ContainerInfo.cs:253-271).
+
+#[test]
+fn a_job_container_gets_each_proxy_as_written_under_both_cases() {
+    // The address is trimmed and keeps its credentials (OriginalString,
+    // RunnerWebProxy.cs:62-82); no_proxy goes as the environment holds it
+    // (RunnerWebProxy.cs:140-145). The measured order of the official
+    // container job: HTTP, HTTPS, then NO_PROXY, upper case first.
+    let proxies = proxies(&[
+        ("https_proxy", " http://user:p%40ss@proxy.example:3128 "),
+        ("HTTP_PROXY", "http://proxy.example:8080"),
+        ("no_proxy", " localhost,.example.com "),
+    ]);
+    assert_eq!(
+        proxies.container_env(),
+        [
+            ("HTTP_PROXY", "http://proxy.example:8080"),
+            ("http_proxy", "http://proxy.example:8080"),
+            ("HTTPS_PROXY", "http://user:p%40ss@proxy.example:3128"),
+            ("https_proxy", "http://user:p%40ss@proxy.example:3128"),
+            ("NO_PROXY", " localhost,.example.com "),
+            ("no_proxy", " localhost,.example.com "),
+        ]
+    );
+}
+
+#[test]
+fn a_job_container_gets_http_added_to_an_address_without_a_scheme() {
+    // PrependHttpIfMissing (RunnerWebProxy.cs:252-265).
+    let proxies = proxies(&[("http_proxy", "192.0.2.1:3128")]);
+    assert_eq!(
+        proxies.container_env(),
+        [
+            ("HTTP_PROXY", "http://192.0.2.1:3128"),
+            ("http_proxy", "http://192.0.2.1:3128"),
+        ]
+    );
+}
+
+#[test]
+fn a_job_container_gets_no_bypass_list_without_a_proxy() {
+    // The constructor returns before no_proxy when neither proxy is set
+    // (RunnerWebProxy.cs:67-70).
+    assert_eq!(proxies(&[("no_proxy", "localhost")]).container_env(), []);
+    assert_eq!(proxies(&[]).container_env(), []);
+}
+
+#[test]
+fn a_job_container_takes_the_upper_case_bypass_list_when_the_lower_is_empty() {
+    let proxies = proxies(&[
+        ("http_proxy", "http://proxy.example:8080"),
+        ("no_proxy", ""),
+        ("NO_PROXY", "internal.example"),
+    ]);
+    assert_eq!(
+        proxies.container_env()[2..],
+        [
+            ("NO_PROXY", "internal.example"),
+            ("no_proxy", "internal.example")
+        ]
+    );
+}
+
 // Through a client.
 
 async fn mounted() -> TlsMock {

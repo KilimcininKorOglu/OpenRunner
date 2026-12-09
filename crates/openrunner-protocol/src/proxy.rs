@@ -25,14 +25,17 @@ pub struct Proxies {
     https: Option<Address>,
     http: Option<Address>,
     bypass: Vec<Bypass>,
+    /// The `no_proxy` value as the environment holds it, not trimmed.
+    no_proxy: Option<String>,
 }
 
-/// A proxy URL without its user information, and the Basic credentials
-/// taken from it.
+/// A proxy URL without its user information, the Basic credentials taken
+/// from it, and the address as written, credentials included.
 #[derive(Clone)]
 struct Address {
     url: Url,
     credentials: Option<(String, String)>,
+    text: String,
 }
 
 /// A `no_proxy` entry: a host, or `.suffix`, or `*`, and an optional port.
@@ -73,17 +76,49 @@ impl Proxies {
         };
         let http = address(HTTP_NAMES);
         let https = address(HTTPS_NAMES);
-        let bypass = if http.is_some() || https.is_some() {
-            read(variable, NO_PROXY_NAMES).map_or_else(Vec::new, |(_, value)| bypass_list(&value))
+        let no_proxy = if http.is_some() || https.is_some() {
+            NO_PROXY_NAMES
+                .into_iter()
+                .find_map(|name| variable(name).filter(|value| !value.is_empty()))
         } else {
-            Vec::new()
+            None
         };
+        let bypass = no_proxy.as_deref().map_or_else(Vec::new, bypass_list);
         let proxies = Self {
             https,
             http,
             bypass,
+            no_proxy,
         };
         (proxies, unusable)
+    }
+
+    /// The proxy variables the runner gives a job container
+    /// (`ContainerInfo.cs:253-271`), in its order: each proxy address as
+    /// written, credentials included, under both cases, then the `no_proxy`
+    /// value as the environment holds it (`RunnerWebProxy.cs:76-145`).
+    #[must_use]
+    pub fn container_env(&self) -> Vec<(&'static str, &str)> {
+        let mut env = Vec::new();
+        let addresses = [
+            ("HTTP_PROXY", "http_proxy", &self.http),
+            ("HTTPS_PROXY", "https_proxy", &self.https),
+        ];
+        for (upper, lower, address) in addresses {
+            if let Some(address) = address {
+                env.extend([
+                    (upper, address.text.as_str()),
+                    (lower, address.text.as_str()),
+                ]);
+            }
+        }
+        if let Some(no_proxy) = &self.no_proxy {
+            env.extend([
+                ("NO_PROXY", no_proxy.as_str()),
+                ("no_proxy", no_proxy.as_str()),
+            ]);
+        }
+        env
     }
 
     /// The proxy for `destination`, or `None` when it goes direct
@@ -185,7 +220,11 @@ fn parse_address(value: &str) -> Option<Address> {
     let credentials = credentials(&url);
     url.set_username("").ok()?;
     url.set_password(None).ok()?;
-    Some(Address { url, credentials })
+    Some(Address {
+        url,
+        credentials,
+        text,
+    })
 }
 
 /// The user information unescaped and split at its first colon, empty
