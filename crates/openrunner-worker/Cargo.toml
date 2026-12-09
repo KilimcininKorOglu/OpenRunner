@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aws-lc-rs = "1.19"
 base64 = "0.23"
 openrunner-icu = { path = "../openrunner-icu" }
 openrunner-protocol = { path = "../openrunner-protocol" }

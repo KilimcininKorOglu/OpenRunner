@@ -144,6 +144,13 @@ __run_7
 __actions_checkout
 success() && (false)
 
+# Variables the runner gives every job container
+# (src/Runner.Worker/ContainerOperationProvider.cs:314,
+# src/Runner.Worker/Container/DockerCommandManager.cs:146-153).
+HOME=/github/home
+GITHUB_ACTIONS=true
+CI=true
+
 # Names of the runner's own job steps, as shown in every job log and in the
 # runner's tests (src/Test/L0/Worker/JobExecutionViewL0.cs:27).
 Set up job
