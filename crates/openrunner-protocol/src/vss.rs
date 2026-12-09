@@ -1,7 +1,8 @@
 //! The retry policy of the VSS HTTP client, which the official runner uses
 //! for every pipelines call (`VssHttpRetryMessageHandler`): 429, 502, 503 and
 //! 504 answers and the transient network errors of `VssNetworkHelper` are
-//! retried, up to four attempts, with an exponential wait or the server's
+//! retried, up to `GITHUB_ACTIONS_RUNNER_HTTP_RETRY` retries plus the first
+//! attempt (four attempts by default), with an exponential wait or the server's
 //! `Retry-After`. Any other status, an answer marked host offline, a refused
 //! connection, a TLS failure and a client timeout end the call at once.
 
