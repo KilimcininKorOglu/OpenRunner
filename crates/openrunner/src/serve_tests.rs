@@ -678,6 +678,141 @@ async fn a_job_that_ends_while_a_message_is_handled_lets_the_pending_restart_go_
     assert_eq!(query(&polls[3], "sessionId"), SESSION_C);
 }
 
+const CANCELLATION: &str =
+    include_str!("../../../tests/fixtures/protocol/official/get-message-200-JobCancellation.json");
+
+/// The body of the recorded cancellation; it names another job than the
+/// recorded `basic` job.
+fn recorded_cancellation() -> Value {
+    serde_json::from_str(fixture_body(CANCELLATION)["body"].as_str().unwrap()).unwrap()
+}
+
+/// The recorded cancellation message with `body` as its body.
+fn cancellation(body: &str) -> ResponseTemplate {
+    let mut message = fixture_body(CANCELLATION);
+    message["body"] = json!(body);
+    json_answer(200, &message)
+}
+
+/// The id of the job the run service of `tls` hands out.
+fn basic_job_id(tls: &TlsMock) -> String {
+    job_message(tls, "basic")["jobId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The recorded job request, then `cancellation`, then held polls. The
+/// first renew answers after 500 ms, so a job the cancellation misses is
+/// completed before the poll goes back to `Online`.
+async fn job_then(tls: &TlsMock, cancellation: ResponseTemplate) {
+    session_and_token(tls).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(tls)));
+    mount(tls, "GET", "/message", job, 1).await;
+    mount(tls, "GET", "/message", cancellation, 1).await;
+    mount(tls, "GET", "/message", held_poll(), 100).await;
+    mount(tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let slow_renew = renewed().set_delay(Duration::from_millis(500));
+    run_service_with(tls, slow_renew, ResponseTemplate::new(204)).await;
+    delete_answer(tls, 204).await;
+}
+
+/// Sends the stop once a poll after the cancellation reports `Online`, that
+/// is once the job has ended.
+async fn stop_once_online_again(tls: &TlsMock, sender: watch::Sender<bool>) {
+    while !statuses(tls, "GET", "/message")
+        .await
+        .iter()
+        .skip(2)
+        .any(|status| status == "Online")
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    sender.send_replace(true);
+}
+
+/// Serves [`job_then`] with a cancellation of `body` until the job has
+/// ended; returns the lines and the bodies of the completejob calls.
+async fn served_with_cancellation(tls: &TlsMock, body: &str) -> (Lines, Vec<Value>) {
+    job_then(tls, cancellation(body)).await;
+    let (code, lines) = serve_one(tls, false, async |sender| {
+        stop_once_online_again(tls, sender).await;
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    let completes = requests(tls, "POST", "/job/completejob").await;
+    let sent = completes
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    (lines, sent)
+}
+
+/// The job went on to its end: completed once as failed.
+fn assert_completed_as_failed(sent: &[Value], lines: &Lines) {
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["conclusion"], "failed");
+    assert!(lines.has("Job basic completed with result: Failed"));
+}
+
+const NOT_APPLIED: &str = "A job cancellation was not applied";
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancellation_of_the_running_job_ends_it_without_completing_it() {
+    let tls = TlsMock::start().await;
+    // JobDispatcher.cs:145 compares Guid values, so another form of the id
+    // names the same job.
+    let mut body = recorded_cancellation();
+    body["jobId"] = json!(format!("{{{}}}", basic_job_id(&tls).to_uppercase()));
+    let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
+    // Runner.cs:772-776, JobDispatcher.cs:140-159: the cancellation came on
+    // a Busy poll and ended the wait for the first renew; the listener
+    // completes no run service job (:407-417, :1124-1128).
+    assert_eq!(statuses(&tls, "GET", "/message").await[1], "Busy");
+    assert_eq!(sent.len(), 0);
+    assert!(lines.has("Running job: basic"));
+    assert!(!lines.has("completed with result"));
+    assert!(!lines.has(NOT_APPLIED));
+    // The session stays until the stop, which came after the job ended.
+    let order = arrivals(&tls).await;
+    assert_eq!(order.last().map(String::as_str), Some("DELETE /session"));
+    assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancellation_of_another_job_leaves_the_running_one() {
+    let tls = TlsMock::start().await;
+    let body = recorded_cancellation();
+    assert_ne!(body["jobId"].as_str(), Some(basic_job_id(&tls).as_str()));
+    let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
+    // JobDispatcher.cs:145-149: an unknown job id is ignored.
+    assert_completed_as_failed(&sent, &lines);
+    assert!(!lines.has(NOT_APPLIED));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancellation_without_a_job_id_leaves_the_running_job() {
+    let tls = TlsMock::start().await;
+    let mut body = recorded_cancellation();
+    body.as_object_mut().unwrap().remove("jobId").unwrap();
+    let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
+    // Json.NET leaves Guid.Empty, which names no running job.
+    assert_completed_as_failed(&sent, &lines);
+    assert!(!lines.has(NOT_APPLIED));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_cancellation_is_reported_and_leaves_the_running_job() {
+    let tls = TlsMock::start().await;
+    let mut body = recorded_cancellation();
+    body["jobId"] = json!(7);
+    let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
+    // The runner would throw here and stop; OpenRunner reports it once and
+    // the job goes on.
+    assert_completed_as_failed(&sent, &lines);
+    assert_eq!(lines.count(NOT_APPLIED), 1);
+}
+
 /// The registration of `tls` saved in a new temporary directory.
 fn registration_dir(tls: &TlsMock) -> (tempfile::TempDir, PathBuf) {
     let data = tempfile::tempdir().unwrap();

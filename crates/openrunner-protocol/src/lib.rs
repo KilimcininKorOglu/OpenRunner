@@ -11,6 +11,7 @@ pub mod feed;
 pub mod github;
 pub mod guid;
 pub mod http;
+pub mod job_cancel;
 pub mod job_message;
 mod json_tree;
 pub mod jwt;

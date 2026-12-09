@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use openrunner_protocol::broker::{BrokerError, ErrorKind, Message};
+use openrunner_protocol::job_cancel;
 use openrunner_protocol::retry::random_millis;
 use openrunner_protocol::run_service::{
     AcquiredJob, Annotation, AnnotationLevel, Completion, Conclusion, JobRequest, RunService,
@@ -129,8 +130,7 @@ where
         Kind::JobRequest => return run_job(listener, &message.body, throttle, dispatcher).await,
         Kind::Shutdown => return Ok(Next::Shutdown),
         Kind::TokenRefresh => listener.refresh_token()?,
-        // The body is read in the next commit of this stage.
-        Kind::Cancellation => {}
+        Kind::Cancellation => cancel_job(listener, &message.body, dispatcher)?,
         Kind::Refresh => listener.output().line(&format!(
             "Received a {} message; OpenRunner does not update itself or its settings from the service",
             printable(name)
@@ -181,6 +181,29 @@ fn kind_of(name: &str) -> Kind {
         .into_iter()
         .find(|(known, _)| name.eq_ignore_ascii_case(known))
         .map_or(Kind::Unsupported, |(_, kind)| kind)
+}
+
+/// `JobCancellation` (`Runner.cs:772-782`): cancels the running job when the
+/// message names it. A body the runner cannot read throws and stops the
+/// runner; here it writes an error line and the job goes on.
+fn cancel_job<O, P>(
+    listener: &mut Listener<O, P>,
+    body: &str,
+    dispatcher: &Dispatcher,
+) -> io::Result<()>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    match job_cancel::cancelled_job(body) {
+        Ok(job_id) => {
+            dispatcher.cancel(&job_id);
+            Ok(())
+        }
+        Err(reason) => listener.output().error(&format!(
+            "A job cancellation was not applied: its body cannot be read: {reason}"
+        )),
+    }
 }
 
 /// Acknowledges and acquires the job; the acquired job goes to `dispatcher`,

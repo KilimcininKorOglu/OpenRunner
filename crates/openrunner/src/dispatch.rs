@@ -30,6 +30,8 @@ pub struct Dispatcher {
 
 /// A started job.
 struct Running {
+    /// The job id in the lower-case `D` form.
+    job_id: String,
     cancel: watch::Sender<bool>,
     task: JoinHandle<io::Result<()>>,
 }
@@ -73,6 +75,7 @@ impl Dispatcher {
     pub fn start<O: Output + 'static>(&mut self, inputs: JobInputs<O>, job: AcquiredJob) {
         let previous = self.running.take();
         let (cancel, cancelled) = watch::channel(false);
+        let job_id = job.job_id.clone();
         let task = tokio::task::spawn_local(async move {
             if let Some(previous) = previous {
                 previous.cancel.send_replace(true);
@@ -80,7 +83,11 @@ impl Dispatcher {
             }
             job::run(inputs, job, cancelled).await
         });
-        self.running = Some(Running { cancel, task });
+        self.running = Some(Running {
+            job_id,
+            cancel,
+            task,
+        });
         self.started = true;
         self.busy.send_replace(true);
     }
@@ -116,6 +123,20 @@ impl Dispatcher {
         self.running = None;
         self.busy.send_replace(false);
         finished(result).map_err(Ended::Job)
+    }
+
+    /// `JobDispatcher.Cancel`: cancels the running job when it is `job_id`,
+    /// in the lower-case `D` form, and ignores any other id
+    /// (`JobDispatcher.cs:140-159`). The job registers when it starts, so a
+    /// job still waiting for the one before it can be cancelled too.
+    pub fn cancel(&self, job_id: &str) {
+        if let Some(running) = self
+            .running
+            .as_ref()
+            .filter(|running| running.job_id == job_id)
+        {
+            running.cancel.send_replace(true);
+        }
     }
 
     /// `ShutdownAsync`: cancels the running job and waits for it, without a
