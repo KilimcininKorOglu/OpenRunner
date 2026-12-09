@@ -12,6 +12,7 @@ fixtures=$(cd "$here/../../tests/fixtures/expressions" && pwd)
 masking=$(cd "$here/../../tests/fixtures/masking" && pwd)
 blob=$(cd "$here/../../tests/fixtures/blob" && pwd)
 feed=$(cd "$here/../../tests/fixtures/feed" && pwd)
+unicode=$(cd "$here/../../tests/fixtures/unicode" && pwd)
 image=mcr.microsoft.com/dotnet/sdk:8.0@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5
 
 docker run --rm \
@@ -21,6 +22,7 @@ docker run --rm \
     -v "$masking:/masking" \
     -v "$blob:/blob" \
     -v "$feed:/feed" \
+    -v "$unicode:/unicode" \
     "$image" sh -ec '
         mkdir -p /tmp/runner /tmp/probe
         cp -R /runner/Sdk /runner/Directory.Build.props /tmp/runner/
@@ -44,4 +46,6 @@ docker run --rm \
         dotnet /tmp/out/Test.dll upload > plain-upload.jsonl
         cd /feed
         dotnet /tmp/out/Test.dll feed cases.jsonl > frames.jsonl
+        cd /unicode
+        dotnet /tmp/out/Test.dll lower > lower-invariant.txt
     '

@@ -22,61 +22,71 @@ using Newtonsoft.Json.Linq;
 //   Test search-corpus <ranges> full|sample <count>  IndexOf and LastIndexOf results
 //   Test upload                                    see UploadProbe.cs
 //   Test feed <cases.jsonl>                        see FeedProbe.cs
+//   Test lower                                     what ToLowerInvariant changes
 //
 // A case line is "<job status>\t<expression as a JSON string>".
 public static class Program
 {
+    private static readonly Dictionary<string, Action<string[]>> Modes = new()
+    {
+        ["encode"] = args => MaskProbe.Encode(args[1]),
+        ["search-corpus"] = args =>
+            MaskProbe.SearchCorpus(args[1], args[2], int.Parse(args[3], CultureInfo.InvariantCulture)),
+        ["ampersand"] = _ => MaskProbe.AmpersandSearch(),
+        ["words"] = _ => MaskProbe.WordCharacters(),
+        ["class"] = args => MaskProbe.ClassCharacters(args[1]),
+        ["mask"] = args => MaskProbe.Mask(args[1]),
+        ["upload"] = _ => UploadProbe.Run(),
+        ["feed"] = args => FeedProbe.Run(args[1]),
+        ["tokens"] = args => PrintTokens(args[1]),
+        ["lower"] = _ => LowerInvariant(),
+    };
+
     public static int Main(string[] args)
     {
-        if (args[0] == "encode")
+        if (Modes.TryGetValue(args[0], out var mode))
         {
-            MaskProbe.Encode(args[1]);
+            mode(args);
             return 0;
         }
-        if (args[0] == "search-corpus")
-        {
-            MaskProbe.SearchCorpus(args[1], args[2], int.Parse(args[3], CultureInfo.InvariantCulture));
-            return 0;
-        }
-        if (args[0] == "ampersand")
-        {
-            MaskProbe.AmpersandSearch();
-            return 0;
-        }
-        if (args[0] == "words")
-        {
-            MaskProbe.WordCharacters();
-            return 0;
-        }
-        if (args[0] == "class")
-        {
-            MaskProbe.ClassCharacters(args[1]);
-            return 0;
-        }
-        if (args[0] == "mask")
-        {
-            MaskProbe.Mask(args[1]);
-            return 0;
-        }
-        if (args[0] == "upload")
-        {
-            UploadProbe.Run();
-            return 0;
-        }
-        if (args[0] == "feed")
-        {
-            FeedProbe.Run(args[1]);
-            return 0;
-        }
-        if (args[0] == "tokens")
-        {
-            foreach (var line in File.ReadAllLines(args[1]).Where(x => x.Length > 0))
-            {
-                Console.WriteLine(ReadToken(line));
-            }
-            return 0;
-        }
+        RunExpressions(args);
+        return 0;
+    }
 
+    private static void PrintTokens(string path)
+    {
+        foreach (var line in File.ReadAllLines(path).Where(x => x.Length > 0))
+        {
+            Console.WriteLine(ReadToken(line));
+        }
+    }
+
+    // Prints every Unicode scalar value that string.ToLowerInvariant changes,
+    // as "code point;lowered code points" in hexadecimal. The runner hashes
+    // the lowered .runner text for its container label (IOUtil.GetSha256Hash).
+    private static void LowerInvariant()
+    {
+        Console.WriteLine("# string.ToLowerInvariant of each Unicode scalar value it changes.");
+        Console.WriteLine("# Recorded by tools/expr-probe (Test lower) in the .NET SDK image of run.sh.");
+        Console.WriteLine("# Format: code point;lowered code points (hexadecimal).");
+        for (var point = 0; point <= 0x10FFFF; point++)
+        {
+            if (point >= 0xD800 && point <= 0xDFFF)
+            {
+                continue;
+            }
+            var text = char.ConvertFromUtf32(point);
+            var lowered = text.ToLowerInvariant();
+            if (lowered != text)
+            {
+                var points = lowered.EnumerateRunes().Select(rune => rune.Value.ToString("X4", CultureInfo.InvariantCulture));
+                Console.WriteLine($"{point:X4};{string.Join(" ", points)}");
+            }
+        }
+    }
+
+    private static void RunExpressions(string[] args)
+    {
         // A ".typed.json" file holds context data in the job message form ({"t":..}).
         var context = args[0].EndsWith(".typed.json", StringComparison.Ordinal)
             ? JsonUtility.FromString<PipelineContextData>(File.ReadAllText(args[0])) as DictionaryContextData
@@ -103,7 +113,6 @@ public static class Program
                 Console.WriteLine(output.ToString(Formatting.None));
             }
         }
-        return 0;
     }
 
     // Long cases are rebuilt by name in the Rust test instead of being stored.
