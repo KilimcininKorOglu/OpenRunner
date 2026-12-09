@@ -62,6 +62,21 @@ async fn a_slot_freed_while_a_job_waits_keeps_the_slots_full() {
 }
 
 #[tokio::test]
+async fn a_job_that_stops_waiting_after_a_slot_went_to_it_frees_the_slots() {
+    let slots = Slots::new(1);
+    let full = slots.full();
+    let held = slots.take().await.unwrap();
+    let mut waiter = Box::pin(slots.take());
+    assert!(tokio::time::timeout(SETTLE, &mut waiter).await.is_err());
+    // The freed slot goes to the waiter, which is cancelled before it runs
+    // again; tokio gives the slot back to the semaphore.
+    drop(held);
+    drop(waiter);
+    assert_eq!(slots.permits.available_permits(), 1);
+    assert!(!*full.borrow(), "no job runs, yet the slots stay full");
+}
+
+#[tokio::test]
 async fn the_jobs_that_wait_get_the_slots_in_the_order_they_asked() {
     let slots = Slots::new(1);
     let held = slots.take().await.unwrap();

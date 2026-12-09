@@ -35,16 +35,21 @@ impl Slots {
 
     /// Waits for a free slot and takes it.
     ///
+    /// Dropping the future before it ends is safe: a slot already handed to
+    /// it goes back to the semaphore, and the full state follows.
+    ///
     /// # Errors
     ///
     /// Fails only when the slots were closed, which nothing does.
     pub async fn take(&self) -> io::Result<Slot<'_>> {
+        // Declared before the statement that awaits the permit, so it is
+        // dropped after the pending acquire on every path.
+        let _refresh = Refresh(self);
         let permit = self
             .permits
             .acquire()
             .await
             .map_err(|error| io::Error::other(format!("no job slot: {error}")))?;
-        self.refresh();
         Ok(Slot {
             permit: Some(permit),
             slots: self,
@@ -66,6 +71,15 @@ impl Slots {
             *state = full;
             changed
         });
+    }
+}
+
+/// Sends the full state when [`Slots::take`] ends, taken or dropped.
+struct Refresh<'a>(&'a Slots);
+
+impl Drop for Refresh<'_> {
+    fn drop(&mut self) {
+        self.0.refresh();
     }
 }
 
