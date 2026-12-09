@@ -21,6 +21,7 @@ using Newtonsoft.Json.Linq;
 //   Test ampersand                                 the code points that change IndexOf("&+")
 //   Test search-corpus <ranges> full|sample <count>  IndexOf and LastIndexOf results
 //   Test upload                                    see UploadProbe.cs
+//   Test feed <cases.jsonl>                        see FeedProbe.cs
 //
 // A case line is "<job status>\t<expression as a JSON string>".
 public static class Program
@@ -60,6 +61,11 @@ public static class Program
         if (args[0] == "upload")
         {
             UploadProbe.Run();
+            return 0;
+        }
+        if (args[0] == "feed")
+        {
+            FeedProbe.Run(args[1]);
             return 0;
         }
         if (args[0] == "tokens")

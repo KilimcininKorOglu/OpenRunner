@@ -4,7 +4,8 @@ The probe runs cases through the `Sdk` library of actions/runner and writes the 
 
 - expressions (`src/Sdk/DTExpressions2`) to `tests/fixtures/expressions/`; the `openrunner-expr` tests compare every result with OpenRunner;
 - secret masking (`src/Sdk/DTLogging/Logging`: `SecretMasker`, `ValueEncoders`) to `tests/fixtures/masking/`;
-- the step log upload of `ResultsHttpClient` (`src/Sdk/WebApi/WebApi`) without the Azure SDK to `tests/fixtures/blob/`.
+- the step log upload of `ResultsHttpClient` (`src/Sdk/WebApi/WebApi`) without the Azure SDK to `tests/fixtures/blob/`;
+- the live console feed message (`TimelineRecordFeedLinesWrapper`, `src/Sdk/DTWebApi/WebApi`) to `tests/fixtures/feed/`.
 
 The actions/runner commit is in `.github/upstream-runner.sha`.
 
@@ -12,6 +13,7 @@ The actions/runner commit is in `.github/upstream-runner.sha`.
 
 - `MaskProbe.cs`: the masking modes (`encode`, `mask`, `words`, `class`, `ampersand`, `search-corpus`).
 - `UploadProbe.cs`: the `upload` mode. It gives `ResultsHttpClient` a local HTTP handler that records each request and answers it, so nothing leaves the process.
+- `FeedProbe.cs`: the `feed` mode. It keeps each line as `JobServerQueue.QueueWebConsoleLine` does, serializes the message as `StringUtil.ConvertToJson` does and splits its UTF-8 bytes into the 1024-byte websocket fragments of `ResultServer.AppendLiveConsoleFeedAsync`. Those two runner classes are outside the Sdk project, so the probe copies their few lines and cites them.
 - `Program.cs`: reads a context and a case file and prints one JSON line per case. `ContextValue` and `Status` are ports of the runner's `ContextValueNode` and status functions; each cites its source file.
 - `Probe.csproj`: the .NET project. Its assembly name is `Test`, because the Sdk project gives `InternalsVisibleTo("Test")` and `ParseException.Kind` is internal. It targets the .NET release of the runner.
 - `run.sh`: builds the probe in the .NET SDK container that the script names by digest, and writes the result files.
@@ -47,6 +49,8 @@ Results escape every non-ASCII character, so a lone surrogate that the .NET engi
 
 In `tests/fixtures/blob/` (`UploadProbe.cs`), `plain-upload.jsonl` holds one line per case: a blob storage type (`BLOB_STORAGE_TYPE_AZURE` or `BLOB_STORAGE_TYPE_UNSPECIFIED`) and the `firstBlock` and `finalize` flags of `UploadLogFile`. Each line lists the requests the client sent, with their headers, content headers and body, and the exception the upload ended with. A content header that the HTTP transport adds later, such as a computed `Content-Length`, is not in the list. The metadata body's `uploaded_at` time is replaced with `<time>`.
 
+In `tests/fixtures/feed/` (`FeedProbe.cs`), `cases.jsonl` holds one case per line: a name, a step id, a start line and the lines. A line is a string, `{"text", "times"}` for a repeated text, or an array of these parts joined. `frames.jsonl` holds, for each case, the websocket fragments of the message as base64 of their bytes, so a split UTF-8 sequence and the bytes .NET writes for a lone surrogate stay exact.
+
 `tests/fixtures/unicode/simple-uppercase.txt` holds the simple uppercase mappings of the Unicode data that the runner's .NET release and its ICU library use. Its header names the source file.
 
 ## Run
@@ -59,4 +63,4 @@ git -C ../actions-runner checkout "$(cat .github/upstream-runner.sha)"
 orb -m openrunner-arm64 sh tools/expr-probe/run.sh ../actions-runner
 ```
 
-Check the changed result lines with `git diff tests/fixtures/expressions tests/fixtures/masking tests/fixtures/blob`.
+Check the changed result lines with `git diff tests/fixtures/expressions tests/fixtures/masking tests/fixtures/blob tests/fixtures/feed`.

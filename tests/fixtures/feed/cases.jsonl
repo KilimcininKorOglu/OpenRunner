@@ -1,0 +1,9 @@
+{"name": "seven-lines", "stepId": "00000000-0000-0000-0000-000000000003", "startLine": 1, "lines": ["line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7"]}
+{"name": "escapes", "stepId": "00000000-0000-0000-0000-000000000003", "startLine": 42, "lines": ["quote \" backslash \\ tab \t", "cr \r bell \u0007 escape \u001b del \u007f", "nel \u0085 ls   ps  ", "turkish çğışöü check ✓ face 😀", "multi\nline", "</script> & < > ' 2000-02-29T12:34:56Z"]}
+{"name": "empty-dropped", "stepId": "00000000-0000-0000-0000-000000000003", "startLine": 5, "lines": ["a", "", "b"]}
+{"name": "truncated", "stepId": "00000000-0000-0000-0000-000000000003", "startLine": 1, "lines": [{"text": "x", "times": 1024}, {"text": "y", "times": 1025}, {"text": "z", "times": 2000}]}
+{"name": "split-pair", "stepId": "00000000-0000-0000-0000-000000000003", "startLine": 1, "lines": [[{"text": "a", "times": 1023}, "😀tail"]]}
+{"name": "pair-at-limit", "stepId": "00000000-0000-0000-0000-000000000003", "startLine": 1, "lines": [[{"text": "a", "times": 1022}, "😀tail"]]}
+{"name": "uppercase-step", "stepId": "ABCDEF01-2345-6789-ABCD-EF0123456789", "startLine": 7, "lines": ["upper"]}
+{"name": "fragment-in-char", "stepId": "00000000-0000-0000-0000-000000000003", "startLine": 3, "lines": [{"text": "ç", "times": 700}]}
+{"name": "large-start-line", "stepId": "00000000-0000-0000-0000-000000000003", "startLine": 9007199254740993, "lines": ["late"]}

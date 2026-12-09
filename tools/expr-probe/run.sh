@@ -1,7 +1,7 @@
 #!/bin/sh
-# Records the expression, masking and blob upload fixtures with the
-# actions/runner Sdk library (Expressions2, SecretMasker, ValueEncoders,
-# ResultsHttpClient).
+# Records the expression, masking, blob upload and live feed fixtures with
+# the actions/runner Sdk library (Expressions2, SecretMasker, ValueEncoders,
+# ResultsHttpClient, TimelineRecordFeedLinesWrapper).
 # Usage: tools/expr-probe/run.sh RUNNER_CHECKOUT
 # Run it where docker runs Linux containers; the paths must be visible to docker.
 set -eu
@@ -11,6 +11,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 fixtures=$(cd "$here/../../tests/fixtures/expressions" && pwd)
 masking=$(cd "$here/../../tests/fixtures/masking" && pwd)
 blob=$(cd "$here/../../tests/fixtures/blob" && pwd)
+feed=$(cd "$here/../../tests/fixtures/feed" && pwd)
 image=mcr.microsoft.com/dotnet/sdk:8.0@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5
 
 docker run --rm \
@@ -19,10 +20,11 @@ docker run --rm \
     -v "$fixtures:/fixtures" \
     -v "$masking:/masking" \
     -v "$blob:/blob" \
+    -v "$feed:/feed" \
     "$image" sh -ec '
         mkdir -p /tmp/runner /tmp/probe
         cp -R /runner/Sdk /runner/Directory.Build.props /tmp/runner/
-        cp /probe/Program.cs /probe/MaskProbe.cs /probe/UploadProbe.cs /probe/Probe.csproj /tmp/probe/
+        cp /probe/Program.cs /probe/MaskProbe.cs /probe/UploadProbe.cs /probe/FeedProbe.cs /probe/Probe.csproj /tmp/probe/
         dotnet build -c Release -o /tmp/out /tmp/probe/Probe.csproj > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
         cd /fixtures
         dotnet /tmp/out/Test.dll context.json cases.tsv > results.jsonl
@@ -40,4 +42,6 @@ docker run --rm \
         dpkg-query -W -f "\${Package} \${Version}\n" "libicu[0-9]*" > icu-version.txt
         cd /blob
         dotnet /tmp/out/Test.dll upload > plain-upload.jsonl
+        cd /feed
+        dotnet /tmp/out/Test.dll feed cases.jsonl > frames.jsonl
     '
