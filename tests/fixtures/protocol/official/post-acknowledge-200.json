@@ -18,7 +18,9 @@
   },
   "response": {
     "status": 200,
-    "headers": {},
+    "headers": {
+      "Content-Length": "0"
+    },
     "body": null
   },
   "websocket_messages": []

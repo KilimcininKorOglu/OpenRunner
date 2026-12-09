@@ -14,13 +14,15 @@
       "Accept": "application/xml",
       "x-ms-client-request-id": "b2762d3a-ab51-4cbd-816f-883ed99ee395",
       "x-ms-return-client-request-id": "true",
-      "User-Agent": "azsdk-net-Storage.Blobs/12.30.0"
+      "User-Agent": "azsdk-net-Storage.Blobs/12.30.0",
+      "Content-Length": "0"
     },
     "body": null
   },
   "response": {
     "status": 201,
     "headers": {
+      "Content-Length": "0",
       "x-ms-client-request-id": "b2762d3a-ab51-4cbd-816f-883ed99ee395",
       "x-ms-version": "2026-10-06"
     },

@@ -14,7 +14,9 @@
   },
   "response": {
     "status": 401,
-    "headers": {},
+    "headers": {
+      "Content-Length": "0"
+    },
     "body": null
   },
   "websocket_messages": []

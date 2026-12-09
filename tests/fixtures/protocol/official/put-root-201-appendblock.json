@@ -19,6 +19,7 @@
   "response": {
     "status": 201,
     "headers": {
+      "Content-Length": "0",
       "x-ms-client-request-id": "0486588a-ee4f-4be0-8be7-6008726a9f4f",
       "x-ms-version": "2026-10-06"
     },
