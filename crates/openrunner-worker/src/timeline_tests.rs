@@ -1,0 +1,372 @@
+use std::cell::RefCell;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use openrunner_protocol::results::{Step, StepConclusion, StepStatus};
+
+use super::*;
+use crate::log::LogError;
+use crate::queue::{QueueError, Queues, Sender, Upload};
+
+const JOB: &str = "0f6a2c1e-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
+const SETUP: &str = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f";
+const SECOND: &str = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
+const SECRET: &str = "hunter2-value";
+
+/// The time of the first line of the official run log the plan measured.
+fn clock() -> SystemTime {
+    UNIX_EPOCH + Duration::new(1_796_667_413, 614_763_600)
+}
+
+/// `{time:O} ` of `clock`.
+const PREFIX: &str = "2026-12-07T18:16:53.6147636Z ";
+
+const BOM: &str = "\u{feff}";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Sent {
+    /// The record id and the text of the block file.
+    Upload(String, String),
+    Update(String, Vec<Sent2>),
+    StartFeed,
+    Feed(String, Vec<String>, i64),
+    CloseFeed,
+}
+
+/// The fields of one step of an update.
+#[derive(Debug, PartialEq, Eq)]
+struct Sent2 {
+    id: String,
+    number: i32,
+    name: String,
+    status: StepStatus,
+    conclusion: StepConclusion,
+    started_at: Option<SystemTime>,
+    completed_at: Option<SystemTime>,
+}
+
+#[derive(Default)]
+struct Fake {
+    sent: RefCell<Vec<Sent>>,
+    failures: RefCell<Vec<String>>,
+}
+
+impl Sender for Fake {
+    async fn upload(&self, upload: &Upload) -> Result<(), QueueError> {
+        // A real send gives the other loops their turn.
+        tokio::task::yield_now().await;
+        let text = fs::read_to_string(&upload.block.path).map_err(QueueError::Read)?;
+        let sent = Sent::Upload(upload.record_id.clone(), text);
+        self.sent.borrow_mut().push(sent);
+        Ok(())
+    }
+
+    async fn update(&self, parent_id: &str, steps: &[Step<'_>]) -> Result<(), QueueError> {
+        tokio::task::yield_now().await;
+        let steps = steps.iter().map(sent_step).collect();
+        let sent = Sent::Update(parent_id.to_owned(), steps);
+        self.sent.borrow_mut().push(sent);
+        Ok(())
+    }
+
+    async fn start_feed(&self) -> Vec<QueueError> {
+        tokio::task::yield_now().await;
+        self.sent.borrow_mut().push(Sent::StartFeed);
+        Vec::new()
+    }
+
+    async fn feed(&self, step_id: &str, lines: &[&str], start_line: i64) -> Vec<QueueError> {
+        tokio::task::yield_now().await;
+        let lines = lines.iter().map(|line| (*line).to_owned()).collect();
+        let sent = Sent::Feed(step_id.to_owned(), lines, start_line);
+        self.sent.borrow_mut().push(sent);
+        Vec::new()
+    }
+
+    fn close_feed(&self) -> Option<QueueError> {
+        self.sent.borrow_mut().push(Sent::CloseFeed);
+        None
+    }
+
+    fn failed(&self, error: &QueueError) {
+        self.failures.borrow_mut().push(error.to_string());
+    }
+}
+
+fn sent_step(step: &Step<'_>) -> Sent2 {
+    Sent2 {
+        id: step.external_id.to_owned(),
+        number: step.number,
+        name: step.name.to_owned(),
+        status: step.status,
+        conclusion: step.conclusion,
+        started_at: step.started_at,
+        completed_at: step.completed_at,
+    }
+}
+
+/// A fresh directory for one test's block files.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(test: &str) -> Self {
+        let name = format!("openrunner-timeline-{}-{test}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        if path.exists() {
+            fs::remove_dir_all(&path).expect("remove an old test directory");
+        }
+        fs::create_dir(&path).expect("create the test directory");
+        Self(path)
+    }
+
+    fn remove(self) {
+        fs::remove_dir_all(&self.0).expect("remove the test directory");
+    }
+}
+
+fn masker() -> SecretMasker {
+    let mut masker = SecretMasker::new();
+    masker.add_value(SECRET).expect("add the secret");
+    masker
+}
+
+fn runner(group: Option<&'static str>) -> RunnerLines<'static> {
+    RunnerLines {
+        version: "3.0.0",
+        name: "runner-a",
+        group,
+        machine: "machine-a",
+    }
+}
+
+/// Runs `fail_setup` inside `Queues::serve` and returns what was sent.
+async fn failed_setup(test: &str, group: Option<&'static str>, error: &str) -> Vec<Sent> {
+    let dir = Dir::new(test);
+    let queues = Queues::new(Fake::default());
+    let timeline = Timeline::new(&queues, masker(), &dir.0, JOB, clock).expect("a GUID job id");
+    let runner = runner(group);
+    queues
+        .serve(async { fail_setup(timeline, SETUP, &runner, error) })
+        .await
+        .expect("the setup record is written");
+    assert!(queues.sender().failures.borrow().is_empty());
+    dir.remove();
+    queues.sender().sent.take()
+}
+
+/// The text of a block file holding `lines`.
+fn block(lines: &[&str]) -> String {
+    let lines = lines.iter().flat_map(|line| [PREFIX, line, "\n"]);
+    std::iter::once(BOM).chain(lines).collect()
+}
+
+fn uploads(sent: &[Sent]) -> Vec<(&str, &str)> {
+    sent.iter()
+        .filter_map(|sent| match sent {
+            Sent::Upload(id, text) => Some((id.as_str(), text.as_str())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn feeds(sent: &[Sent]) -> Vec<(&str, Vec<String>, i64)> {
+    sent.iter()
+        .filter_map(|sent| match sent {
+            Sent::Feed(id, lines, start) => Some((id.as_str(), lines.clone(), *start)),
+            _ => None,
+        })
+        .collect()
+}
+
+const LINES: [&str; 5] = [
+    "Current runner version: '3.0.0'",
+    "Runner name: 'runner-a'",
+    "Runner group name: 'group-a'",
+    "Machine name: 'machine-a'",
+    "##[error]The job cannot run.",
+];
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_setup_sends_one_failed_task_record_under_the_job() {
+    // JobExtension.cs:70 creates "Set up job" as the first child, so
+    // InitializeTimelineRecord gives it order 1 and the job id as parent;
+    // Start, then Complete with Result Failed (JobExtension.cs:714-736). The
+    // three queued copies merge into one step of the job.
+    let sent = failed_setup("record", Some("group-a"), "The job cannot run.").await;
+    let updates: Vec<&Sent> = sent
+        .iter()
+        .filter(|sent| matches!(sent, Sent::Update(..)))
+        .collect();
+    let step = Sent2 {
+        id: SETUP.to_owned(),
+        number: 1,
+        name: "Set up job".to_owned(),
+        status: StepStatus::Completed,
+        conclusion: StepConclusion::Failure,
+        started_at: Some(clock()),
+        completed_at: Some(clock()),
+    };
+    assert_eq!(updates, [&Sent::Update(JOB.to_owned(), vec![step])]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_step_log_ends_before_the_job_log_and_both_hold_every_line() {
+    // ExecutionContext.Write writes each line to the step log and to the job
+    // log (:1099-1117); the step completes, then CompleteJobAsync completes
+    // the job context, so the step's last block is queued first.
+    let sent = failed_setup("logs", Some("group-a"), "The job cannot run.").await;
+    let text = block(&LINES);
+    assert_eq!(
+        uploads(&sent),
+        [(SETUP, text.as_str()), (JOB, text.as_str())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_feed_numbers_the_lines_from_the_first_line_of_the_step_log() {
+    // QueueWebConsoleLine(_record.Id, msg, TotalLines + 1) for each line
+    // (ExecutionContext.cs:1105, :1118): the batch starts at line 1.
+    let sent = failed_setup("feed", Some("group-a"), "The job cannot run.").await;
+    let lines = LINES.iter().map(|line| (*line).to_owned()).collect();
+    assert_eq!(feeds(&sent), [(SETUP, lines, 1)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_feed_starts_first_and_closes_last() {
+    // JobServerQueue.ShutdownAsync drains the lines, the uploads and the
+    // records, then disposes the results server (:201-226).
+    let sent = failed_setup("order", None, "The job cannot run.").await;
+    assert_eq!(sent.first(), Some(&Sent::StartFeed));
+    assert_eq!(sent.last(), Some(&Sent::CloseFeed));
+    let kinds: Vec<&str> = sent[1..sent.len() - 1]
+        .iter()
+        .map(|sent| match sent {
+            Sent::Feed(..) => "feed",
+            Sent::Upload(..) => "upload",
+            Sent::Update(..) => "update",
+            Sent::StartFeed | Sent::CloseFeed => "feed socket",
+        })
+        .collect();
+    assert_eq!(kinds, ["feed", "upload", "upload", "update"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_group_variable_no_group_line_is_written() {
+    // JobExtension.cs:94-97: the line needs `system.runnerGroupName`.
+    let sent = failed_setup("group", None, "The job cannot run.").await;
+    let lines = [LINES[0], LINES[1], LINES[3], LINES[4]];
+    assert_eq!(uploads(&sent)[0], (SETUP, block(&lines).as_str()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_secret_in_a_server_value_is_masked_in_both_logs_and_the_feed() {
+    // Write masks `{tag}{message}` once and sends that text everywhere
+    // (ExecutionContext.cs:1101); the group name comes from the server.
+    let group = "group-hunter2-value";
+    let sent = failed_setup("mask", Some(group), "The job cannot run.").await;
+    let masked = "Runner group name: 'group-***'";
+    let lines = [LINES[0], LINES[1], masked, LINES[3], LINES[4]];
+    let text = block(&lines);
+    assert_eq!(
+        uploads(&sent),
+        [(SETUP, text.as_str()), (JOB, text.as_str())]
+    );
+    assert_eq!(feeds(&sent)[0].1[2], masked);
+    let all = format!("{sent:?}");
+    assert!(!all.contains(SECRET), "{all}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_is_masked_before_it_is_cut() {
+    // AddIssue masks the message, then keeps its first 4096 units
+    // (ExecutionContext.cs:801-805). A secret across the cut is masked
+    // whole; cutting first would leave its start in the log.
+    let message = format!("{}{SECRET}", "a".repeat(4094));
+    let sent = failed_setup("cut", None, &message).await;
+    let line = format!("##[error]{}**", "a".repeat(4094));
+    let lines = [LINES[0], LINES[1], LINES[3], line.as_str()];
+    assert_eq!(uploads(&sent)[0], (SETUP, block(&lines).as_str()));
+}
+
+#[test]
+fn a_cut_counts_utf16_units_and_drops_a_split_pair() {
+    // `issue.Message[..4096]` counts UTF-16 units; a character of two units
+    // across the limit cannot be kept as one half.
+    let message = format!("{}é😀z", "a".repeat(4094));
+    assert_eq!(
+        utf16_prefix(&message, 4096),
+        format!("{}é", "a".repeat(4094))
+    );
+    // `é` is one unit, so 4096 of them are kept whole and one more is cut.
+    let full = "é".repeat(4096);
+    assert_eq!(utf16_prefix(&full, 4096), full);
+    assert_eq!(utf16_prefix(&format!("{full}é"), 4096), full);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_step_takes_the_next_order() {
+    // `++_childTimelineRecordOrder` for each child (ExecutionContext.cs:479).
+    let dir = Dir::new("order-two");
+    let queues = Queues::new(Fake::default());
+    let mut timeline = Timeline::new(&queues, masker(), &dir.0, JOB, clock).expect("job");
+    let first = timeline.step(SETUP, "first").expect("first step");
+    let second = timeline.step(SECOND, "second").expect("second step");
+    assert_eq!((first.record.order, second.record.order), (1, 2));
+    dir.remove();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_id_that_is_not_a_guid_is_refused_and_queues_nothing() {
+    let dir = Dir::new("bad-step");
+    let queues = Queues::new(Fake::default());
+    let mut timeline = Timeline::new(&queues, masker(), &dir.0, JOB, clock).expect("job");
+    for id in ["../escape", "7C8D9E0F-1A2B-4C3D-9E4F-5A6B7C8D9E0F", ""] {
+        assert!(matches!(timeline.step(id, "bad"), Err(LogError::RecordId)));
+    }
+    let next = timeline.step(SECOND, "next").expect("a GUID step");
+    assert_eq!(next.record.order, 1);
+    queues.drain().await;
+    let sent = queues.sender().sent.take();
+    let ids: Vec<&str> = sent
+        .iter()
+        .flat_map(|sent| match sent {
+            Sent::Update(_, steps) => steps.iter().map(|step| step.id.as_str()).collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(ids, [SECOND]);
+    assert_eq!(fs::read_dir(&dir.0).expect("list").count(), 0);
+    dir.remove();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_id_that_is_not_a_guid_is_refused() {
+    let dir = Dir::new("bad-job");
+    let queues = Queues::new(Fake::default());
+    let refused = Timeline::new(&queues, masker(), &dir.0, "../job", clock);
+    assert!(matches!(refused, Err(LogError::RecordId)));
+    queues.drain().await;
+    assert_eq!(queues.sender().sent.take(), [Sent::CloseFeed]);
+    dir.remove();
+}
+
+#[tokio::test(start_paused = true)]
+async fn serve_returns_the_work_value_after_the_drain() {
+    // ShutdownQueue runs once the job is done and before the job is
+    // completed (JobRunner.cs:293-295): whatever the work queued has gone
+    // out when serve returns.
+    let queues = Queues::new(Fake::default());
+    let value = queues
+        .serve(async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            queues.queue_line(SETUP, "late line", 7);
+            42
+        })
+        .await;
+    assert_eq!(value, 42);
+    let sent = queues.sender().sent.take();
+    let line = Sent::Feed(SETUP.to_owned(), vec!["late line".to_owned()], 7);
+    assert!(sent.contains(&line), "{sent:?}");
+    assert_eq!(sent.last(), Some(&Sent::CloseFeed));
+}

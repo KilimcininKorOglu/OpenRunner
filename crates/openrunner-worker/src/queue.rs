@@ -231,6 +231,19 @@ impl<S: Sender> Queues<S> {
         tokio::join!(self.feed_loop(), self.upload_loop(), self.record_loop());
     }
 
+    /// The queues of a job from `Start` to `ShutdownQueue`: the loops run
+    /// while `work` runs, stop once it is done, and the queues are drained
+    /// (`JobRunner.cs:83-84`, `:290-295`).
+    pub async fn serve<T>(&self, work: impl Future<Output = T>) -> T {
+        let ((), value) = tokio::join!(self.run(), async {
+            let value = work.await;
+            self.stop();
+            value
+        });
+        self.drain().await;
+        value
+    }
+
     /// `_jobCompletionSource.TrySetResult`: the loops end after their delay.
     pub fn stop(&self) {
         self.stopping.set(true);

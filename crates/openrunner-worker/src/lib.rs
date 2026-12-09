@@ -4,4 +4,5 @@ pub mod feed;
 pub mod log;
 pub mod mask;
 pub mod queue;
+pub mod timeline;
 pub mod upload;
