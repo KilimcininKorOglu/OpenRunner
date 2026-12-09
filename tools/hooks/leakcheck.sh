@@ -12,7 +12,7 @@ capture=${OPENRUNNER_CAPTURE_DIR:-$HOME/.cache/openrunner-capture}
 python=$root/tools/capture/.venv/bin/python
 allow=$root/tools/capture/leak-allow.txt
 terms_file=$capture/leak-terms.txt
-raws=("$capture/raw/official.jsonl" "$capture/raw/gar.jsonl" "$capture/raw/replace.jsonl")
+raws=("$capture/raw/official.jsonl" "$capture/raw/gar.jsonl" "$capture/raw/replace.jsonl" "$capture/raw/append.jsonl")
 
 for input in "$python" "$allow" "$terms_file" "${raws[@]}"; do
     if [ ! -f "$input" ]; then
