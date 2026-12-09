@@ -70,6 +70,20 @@ These tools turn recorded runner traffic into the public protocol fixtures in `t
 
 3. Run the leak check on both files.
 
+## Image reference recording
+
+`tests/fixtures/docker/references.jsonl` holds how the docker CLI reads an image reference in `docker pull` (the runner's `DockerPull`, `DockerCommandManager.cs:96-100`). `docker_refprobe.py` runs `docker pull` for each case against a stand-in daemon on a Unix socket. The daemon answers the version ping, records every request and answers the pull with an empty stream, so no registry is contacted. The cases come from the test tables of distribution/reference and go-digest, and from casing, length, digest and whitespace edges.
+
+1. On a test machine with the docker CLI and the system Python (the file must not exist):
+
+   ```sh
+   python3 docker_refprobe.py /tmp/openrunner-refprobe.jsonl
+   ```
+
+2. Copy the file to `tests/fixtures/docker/references.jsonl` and run the leak check on it.
+
+The first line holds the client version, API version and Go version. Every other line holds the reference, the CLI's stdout, stderr and exit code, and the requests the CLI sent.
+
 ## Checks
 
 ```sh
