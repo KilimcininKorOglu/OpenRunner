@@ -161,6 +161,9 @@ docker.io/library/ubuntu:24.04
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # A field name of the Docker network inspect answer.
 Containers
+# The Docker API version as `docker version --format '...'` prints it for the
+# runner's version check (DockerCommandManager.cs:57).
+'1.57'
 
 # Names of the runner's own job steps, as shown in every job log and in the
 # runner's tests (src/Test/L0/Worker/JobExecutionViewL0.cs:27).

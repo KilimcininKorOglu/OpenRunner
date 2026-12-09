@@ -4,9 +4,9 @@
 # ContainerOperationProvider.cs, DockerCommandManager.cs, StepHost.cs:237-266),
 # through docker_record.py, on a test machine. Every name, label and path is
 # synthetic. Then the commands of the runner's stop step on a container and a
-# network that do not exist, a pull of an image that does not exist, and the
-# busybox pulls for the output of a tagged, an untagged, a digest and a tag
-# with digest pull; the busybox images are removed afterwards.
+# network that do not exist, pulls of a repository and of a tag that do not
+# exist, and the busybox pulls for the output of a tagged, an untagged, a
+# digest and a tag with digest pull; the busybox images are removed afterwards.
 #
 #     sh docker_sequence.sh DIRECTORY
 #
@@ -43,8 +43,10 @@ run() {
     echo $? > "$out.code"
 }
 
-run docker version --format '{{.Server.APIVersion}}'
-run docker version --format '{{.Client.APIVersion}}'
+# The runner passes these single quotes to docker (.NET does not treat them as
+# quotes), so docker prints the version between them.
+run docker version --format "'{{.Server.APIVersion}}'"
+run docker version --format "'{{.Client.APIVersion}}'"
 run docker ps --all --quiet --no-trunc --filter "label=$label"
 run docker network prune --force --filter "label=$label"
 run docker network create --label "$label" "$network"
@@ -66,6 +68,7 @@ run docker network rm "$network"
 run docker rm --force "$id"
 run docker network rm "$network"
 run docker pull openrunner-example/absent:1
+run docker pull busybox:openrunner-absent
 run docker pull busybox:1.37
 run docker pull busybox
 digest=$(env -u DOCKER_HOST docker image inspect --format '{{index .RepoDigests 0}}' busybox:1.37)
