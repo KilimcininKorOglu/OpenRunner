@@ -14,7 +14,15 @@ openrunner-icu = { path = "../openrunner-icu" }
 openrunner-protocol = { path = "../openrunner-protocol" }
 regex = "1.13.2"
 regex-syntax = "0.8.12"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 thiserror = "2.0"
+tokio = { version = "1.54", features = ["macros", "rt", "time"] }
+
+[dev-dependencies]
+openrunner-testkit = { path = "../openrunner-testkit" }
+serde_json = "1.0"
+tokio = { version = "1.54", features = ["macros", "rt", "test-util"] }
+wiremock = "0.6"
 
 [lints]
 workspace = true

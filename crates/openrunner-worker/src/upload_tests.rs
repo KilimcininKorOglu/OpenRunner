@@ -1,0 +1,327 @@
+use std::cell::RefCell;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::UNIX_EPOCH;
+
+use openrunner_protocol::github::Secret;
+use openrunner_protocol::results::{StepConclusion, StepStatus};
+use openrunner_testkit::TlsMock;
+use serde_json::{Value, json};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
+
+use super::*;
+use crate::log::Block;
+
+const PLAN: &str = "3a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const JOB: &str = "5b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e";
+const STEP: &str = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f";
+
+const STEP_URL: &str = "/twirp/results.services.receiver.Receiver/GetStepLogsSignedBlobURL";
+const STEP_METADATA: &str = "/twirp/results.services.receiver.Receiver/CreateStepLogsMetadata";
+const JOB_URL: &str = "/twirp/results.services.receiver.Receiver/GetJobLogsSignedBlobURL";
+const JOB_METADATA: &str = "/twirp/results.services.receiver.Receiver/CreateJobLogsMetadata";
+const STEPS_UPDATE: &str =
+    "/twirp/github.actions.results.api.v1.WorkflowStepUpdateService/WorkflowStepsUpdate";
+const BLOB: &str = "/blob";
+
+const CONTENT: &[u8] = b"\xEF\xBB\xBF2000-02-29T12:34:56.7899999Z line\n";
+
+/// 2000-02-29T12:34:56.789 UTC with digits after the milliseconds.
+fn clock() -> SystemTime {
+    UNIX_EPOCH + Duration::new(951_827_696, 789_999_900)
+}
+
+const UPLOADED_AT: &str = "2000-02-29T12:34:56.789Z";
+
+fn no_pause(_: Duration) -> Duration {
+    Duration::ZERO
+}
+
+/// A fresh directory for one test's block files.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(test: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("openrunner-upload-{}-{test}", std::process::id()));
+        if path.exists() {
+            fs::remove_dir_all(&path).expect("remove an old test directory");
+        }
+        fs::create_dir(&path).expect("create the test directory");
+        Self(path)
+    }
+
+    fn block(&self, record_id: &str, first: bool, last: bool) -> Upload {
+        let path = self.0.join(format!("{record_id}.1"));
+        fs::write(&path, CONTENT).expect("write a block file");
+        Upload {
+            record_id: record_id.to_owned(),
+            block: Block {
+                path,
+                first,
+                last,
+                total_lines: 3,
+            },
+        }
+    }
+
+    fn mode(&self, mode: u32) {
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(mode))
+            .expect("set the test directory mode");
+    }
+
+    fn remove(self) {
+        fs::remove_dir_all(&self.0).expect("remove the test directory");
+    }
+}
+
+/// A results service and blob store that answer with `put` for each blob
+/// request and with `metadata` for each metadata call.
+async fn serving(put: u16, metadata: u16) -> TlsMock {
+    let tls = TlsMock::start().await;
+    let logs = json!({
+        "logs_url": tls.url(&format!("{BLOB}?sp=cw&sig=signed")),
+        "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE",
+    });
+    for at in [STEP_URL, JOB_URL] {
+        mount(
+            &tls,
+            "POST",
+            at,
+            ResponseTemplate::new(200).set_body_json(&logs),
+        )
+        .await;
+    }
+    let ok = ResponseTemplate::new(metadata).set_body_json(json!({ "ok": true }));
+    for at in [STEP_METADATA, JOB_METADATA, STEPS_UPDATE] {
+        mount(&tls, "POST", at, ok.clone()).await;
+    }
+    mount(&tls, "PUT", BLOB, ResponseTemplate::new(put)).await;
+    tls
+}
+
+async fn mount(tls: &TlsMock, verb: &str, at: &str, template: ResponseTemplate) {
+    Mock::given(method(verb))
+        .and(path(at))
+        .respond_with(template)
+        .mount(tls.server())
+        .await;
+}
+
+/// A sender for `tls` whose reports are counted in `reports`.
+fn sender(tls: &TlsMock, reports: &Rc<RefCell<u32>>) -> ResultsSender {
+    let token = Secret::new("access-token".to_owned());
+    let reports = Rc::clone(reports);
+    ResultsSender {
+        client: tls.trusting_client(),
+        results: Results::new(&tls.url("/"), token, vss::CONNECTION, no_pause).unwrap(),
+        plan_id: PLAN.to_owned(),
+        job_id: JOB.to_owned(),
+        use_sdk: false,
+        policy: vss::CONNECTION,
+        pause: no_pause,
+        clock,
+        report: Box::new(move |_| *reports.borrow_mut() += 1),
+    }
+}
+
+async fn requests(tls: &TlsMock) -> Vec<wiremock::Request> {
+    tls.server().received_requests().await.unwrap_or_default()
+}
+
+/// Each request as `METHOD path?query`.
+async fn calls(tls: &TlsMock) -> Vec<String> {
+    requests(tls)
+        .await
+        .iter()
+        .map(|request| {
+            let query = request.url.query().map(|query| format!("?{query}"));
+            format!(
+                "{} {}{}",
+                request.method,
+                request.url.path(),
+                query.unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+async fn body_of(tls: &TlsMock, at: &str) -> Value {
+    let requests = requests(tls).await;
+    let request = requests
+        .iter()
+        .find(|request| request.url.path() == at)
+        .unwrap();
+    request.body_json().unwrap()
+}
+
+fn header<'a>(request: &'a wiremock::Request, name: &str) -> Option<&'a str> {
+    request
+        .headers
+        .get(name)
+        .map(|value| value.to_str().unwrap())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_single_block_step_log_gets_its_url_blob_and_metadata_then_goes() {
+    // UploadResultsStepLogAsync (ResultsHttpClient.cs:453-476): URL, the
+    // one block as a block blob with text/plain, metadata with the lines.
+    let tls = serving(201, 200).await;
+    let dir = Dir::new("single");
+    let upload = dir.block(STEP, true, true);
+    let reports = Rc::new(RefCell::new(0));
+    sender(&tls, &reports).upload(&upload).await.unwrap();
+    assert_eq!(
+        calls(&tls).await,
+        [
+            format!("POST {STEP_URL}"),
+            format!("PUT {BLOB}?sp=cw&sig=signed"),
+            format!("POST {STEP_METADATA}"),
+        ]
+    );
+    assert_eq!(
+        body_of(&tls, STEP_URL).await,
+        json!({ "workflow_job_run_backend_id": JOB, "workflow_run_backend_id": PLAN, "step_backend_id": STEP })
+    );
+    let put = &requests(&tls).await[1];
+    assert_eq!(put.body, CONTENT);
+    assert_eq!(header(put, "content-type"), Some("text/plain"));
+    assert_eq!(header(put, "x-ms-blob-type"), Some("BlockBlob"));
+    assert_eq!(
+        body_of(&tls, STEP_METADATA).await,
+        json!({
+            "workflow_run_backend_id": PLAN,
+            "workflow_job_run_backend_id": JOB,
+            "step_backend_id": STEP,
+            "uploaded_at": UPLOADED_AT,
+            "line_count": 3,
+        })
+    );
+    assert!(!upload.block.path.exists());
+    assert_eq!(*reports.borrow(), 0);
+    dir.remove();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_block_of_the_job_record_goes_to_the_job_log_calls() {
+    // JobServerQueue.cs:566-575: the job's own record id is the job log.
+    let tls = serving(201, 200).await;
+    let dir = Dir::new("job");
+    let upload = dir.block(JOB, true, true);
+    let reports = Rc::new(RefCell::new(0));
+    sender(&tls, &reports).upload(&upload).await.unwrap();
+    assert_eq!(
+        calls(&tls).await,
+        [
+            format!("POST {JOB_URL}"),
+            format!("PUT {BLOB}?sp=cw&sig=signed"),
+            format!("POST {JOB_METADATA}"),
+        ]
+    );
+    assert_eq!(
+        body_of(&tls, JOB_METADATA).await,
+        json!({
+            "workflow_run_backend_id": PLAN,
+            "workflow_job_run_backend_id": JOB,
+            "uploaded_at": UPLOADED_AT,
+            "line_count": 3,
+        })
+    );
+    dir.remove();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_first_block_that_is_not_the_last_starts_an_append_blob_without_metadata() {
+    // UploadLogFile (ResultsHttpClient.cs:437-449) and `if (finalize)` (:471).
+    let tls = serving(201, 200).await;
+    let dir = Dir::new("first");
+    let upload = dir.block(STEP, true, false);
+    let reports = Rc::new(RefCell::new(0));
+    sender(&tls, &reports).upload(&upload).await.unwrap();
+    assert_eq!(
+        calls(&tls).await,
+        [
+            format!("POST {STEP_URL}"),
+            format!("PUT {BLOB}?sp=cw&sig=signed"),
+            format!("PUT {BLOB}?sp=cw&sig=signed&comp=appendblock"),
+        ]
+    );
+    assert!(!upload.block.path.exists());
+    dir.remove();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_blob_upload_keeps_the_block_file_and_sends_no_metadata() {
+    // UploadResultsFile deletes only after the handler succeeded
+    // (JobServerQueue.cs:986-1006).
+    let tls = serving(403, 200).await;
+    let dir = Dir::new("failed-blob");
+    let upload = dir.block(STEP, true, true);
+    let reports = Rc::new(RefCell::new(0));
+    assert!(sender(&tls, &reports).upload(&upload).await.is_err());
+    assert_eq!(
+        calls(&tls).await,
+        [
+            format!("POST {STEP_URL}"),
+            format!("PUT {BLOB}?sp=cw&sig=signed")
+        ]
+    );
+    assert_eq!(fs::read(&upload.block.path).unwrap(), CONTENT);
+    dir.remove();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_metadata_call_keeps_the_block_file() {
+    let tls = serving(201, 400).await;
+    let dir = Dir::new("failed-metadata");
+    let upload = dir.block(STEP, true, true);
+    let reports = Rc::new(RefCell::new(0));
+    assert!(sender(&tls, &reports).upload(&upload).await.is_err());
+    assert_eq!(fs::read(&upload.block.path).unwrap(), CONTENT);
+    dir.remove();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_block_file_that_cannot_be_removed_is_reported_and_the_upload_stands() {
+    // The delete sits in its own try after a successful upload
+    // (JobServerQueue.cs:994-1005).
+    let tls = serving(201, 200).await;
+    let dir = Dir::new("kept");
+    let upload = dir.block(STEP, true, true);
+    dir.mode(0o500);
+    let reports = Rc::new(RefCell::new(0));
+    let result = sender(&tls, &reports).upload(&upload).await;
+    dir.mode(0o700);
+    result.unwrap();
+    assert_eq!(*reports.borrow(), 1);
+    assert_eq!(calls(&tls).await.len(), 3);
+    assert!(upload.block.path.exists());
+    dir.remove();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_step_update_names_the_parent_as_the_job() {
+    // WorkflowJobRunBackendId = the ParentId group key (ResultsHttpClient.cs:588-593).
+    let tls = serving(201, 200).await;
+    let reports = Rc::new(RefCell::new(0));
+    let step = Step {
+        external_id: STEP,
+        number: 1,
+        name: "Run",
+        status: StepStatus::InProgress,
+        started_at: None,
+        completed_at: None,
+        conclusion: StepConclusion::Unknown,
+    };
+    sender(&tls, &reports)
+        .update("parent-record", &[step])
+        .await
+        .unwrap();
+    let body = body_of(&tls, STEPS_UPDATE).await;
+    assert_eq!(body["workflow_job_run_backend_id"], "parent-record");
+    assert_eq!(body["workflow_run_backend_id"], PLAN);
+    assert_eq!(body["steps"][0]["external_id"], STEP);
+}
