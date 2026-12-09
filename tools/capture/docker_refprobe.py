@@ -270,12 +270,15 @@ def references() -> list[str]:
     return NORMALIZE + PARSE + ["busybox@" + digest for digest in DIGESTS] + EDGES
 
 
-def route(path: str) -> tuple[int, str, bytes]:
-    """The status, content type and body the stand-in daemon gives for a path."""
+def route(path: str, pull: tuple[int, bytes]) -> tuple[int, str, bytes]:
+    """The status, content type and body the stand-in daemon gives for a path.
+
+    `pull` is the status and body of the image pull answer.
+    """
     if path == "/_ping":
         return 200, "text/plain; charset=utf-8", b"OK"
     if path.endswith("/images/create"):
-        return 200, "application/json", b""
+        return pull[0], "application/json", pull[1]
     if path.endswith("/version"):
         return 200, "application/json", json.dumps({"ApiVersion": API_VERSION}).encode()
     return 404, "application/json", b'{"message":"page not found"}\n'
@@ -309,7 +312,7 @@ class Daemon(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         query = urllib.parse.parse_qsl(url.query, keep_blank_values=True)
         self.server.requests.append({"method": self.command, "path": url.path, "query": query})  # type: ignore[attr-defined]
-        status, content_type, body = route(url.path.removeprefix("/v" + API_VERSION))
+        status, content_type, body = route(url.path.removeprefix("/v" + API_VERSION), self.server.pull)  # type: ignore[attr-defined]
         self.send_response(status)
         self.send_header("Api-Version", API_VERSION)
         self.send_header("Content-Type", content_type)
@@ -322,6 +325,7 @@ class Daemon(http.server.BaseHTTPRequestHandler):
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     requests: list[dict[str, object]]
+    pull: tuple[int, bytes] = (200, b"")
 
 
 def client_env(socket_path: str, config: str) -> dict[str, str]:
