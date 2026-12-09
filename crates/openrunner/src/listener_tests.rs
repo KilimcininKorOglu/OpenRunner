@@ -77,6 +77,7 @@ pub(crate) fn no_results() -> JobSettings {
         host_secrets: Vec::new(),
         policy: vss::CONNECTION,
         pause: |_| Duration::ZERO,
+        renew_interval: crate::job::RENEW_INTERVAL,
         clock: SystemTime::now,
         machine_name: "machine".to_owned(),
     }

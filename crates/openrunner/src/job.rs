@@ -1,16 +1,18 @@
 //! What the runner does with a broker message (`Runner.cs:606-822`), and
-//! the job close of stage 1: a job request is acknowledged and acquired,
-//! its lock is renewed once like `JobDispatcher.RunAsync` does before it
-//! starts a worker, and the job is completed as failed the way
-//! `JobDispatcher.ForceFailJob` completes a job whose worker cannot start.
+//! the job close of stage 2: a job request is acknowledged and acquired,
+//! its lock is renewed before the work starts and then every 60 s while the
+//! work runs (`JobDispatcher.RenewJobRequestAsync`), and the job is
+//! completed as failed the way `JobDispatcher.ForceFailJob` completes a job
+//! whose worker cannot start.
 //!
 //! Every text from the server is written with control characters escaped,
 //! so a job name cannot forge another line.
 
+use std::cell::Cell;
 use std::io;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use openrunner_protocol::broker::{BrokerError, ErrorKind, Message};
 use openrunner_protocol::job_cancel;
@@ -41,6 +43,17 @@ pub const UNREADABLE: &str = "The job was closed without running: the job messag
 const FIRST_RENEW_RETRIES: u32 = 5;
 /// `GetRandomBackoff(1 s, 10 s)` before each of those tries.
 const FIRST_RENEW_WAIT_MS: Range<u64> = 1_000..10_000;
+/// The wait after each renew that succeeded (`JobDispatcher.cs:775`).
+pub const RENEW_INTERVAL: Duration = Duration::from_secs(60);
+/// A failed renew is tried again until the last `lockedUntil` plus this
+/// (`JobDispatcher.cs:806-809`).
+const LOCK_GRACE: Duration = Duration::from_mins(5);
+/// `GetRandomBackoff(5 s, 15 s)` before a renew is tried again, and
+/// `GetRandomBackoff(15 s, 30 s)` once more than [`RENEW_SHORT_ERRORS`]
+/// renews failed in a row (`JobDispatcher.cs:822-830`).
+const RENEW_WAIT_MS: Range<u64> = 5_000..15_000;
+const RENEW_LONG_WAIT_MS: Range<u64> = 15_000..30_000;
+const RENEW_SHORT_ERRORS: u32 = 5;
 
 /// What the message loop does next.
 #[derive(Debug, PartialEq, Eq)]
@@ -76,6 +89,10 @@ enum Outcome {
     /// Canceled and, for a run service job, completes nothing
     /// (`JobDispatcher.cs:407-417`, `:1124-1128`).
     Cancelled,
+    /// The renew ended before the work and before a cancel: the run service
+    /// no longer knows the job, or the retries ran out
+    /// (`JobDispatcher.cs:612-615`, `:700-702`).
+    LockLost,
 }
 
 /// The `TaskResult` name of `conclusion`.
@@ -247,11 +264,15 @@ pub async fn run<O: Output>(
 ) -> io::Result<()> {
     let name = printable(&acquired.display_name);
     inputs.output.line(&format!("Running job: {name}"))?;
-    match close(&mut inputs, &acquired, &mut cancel).await? {
-        Outcome::Completed(conclusion) => inputs.output.line(&format!(
+    let completed = |conclusion| {
+        format!(
             "Job {name} completed with result: {}",
             result_name(conclusion)
-        )),
+        )
+    };
+    match close(&mut inputs, &acquired, &mut cancel).await? {
+        Outcome::Completed(conclusion) => inputs.output.line(&completed(conclusion)),
+        Outcome::LockLost => inputs.output.line(&completed(Conclusion::Abandoned)),
         Outcome::Abandoned => inputs.output.error(&format!(
             "Unable to renew job request for job {name} for the first time, stop dispatching job to worker."
         )),
@@ -403,26 +424,40 @@ where
     Ok(None)
 }
 
-/// Renews the job lock once, sends the failed "Set up job" step of a
-/// readable job, then completes the job: as canceled when `cancel` turned
-/// true before, else as failed. Without a first renew the job is abandoned
-/// and not completed; a cancel during it ends the job at once
-/// (`JobDispatcher.cs:399-417`).
+/// Renews the job lock, sends the failed "Set up job" step of a readable
+/// job while the lock is renewed, then completes the job: as canceled when
+/// `cancel` turned true or the lock was lost before, else as failed.
+/// Without a first renew the job is abandoned and not completed; a cancel
+/// during it ends the job at once (`JobDispatcher.cs:399-417`).
 async fn close<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
     cancel: &mut watch::Receiver<bool>,
 ) -> io::Result<Outcome> {
-    tokio::select! {
-        renewed = first_renew(inputs, job) => if !renewed {
-            return Ok(Outcome::Abandoned);
+    let renewal = Renewal {
+        client: inputs.client.clone(),
+        settings: Rc::clone(&inputs.settings),
+        job,
+    };
+    let locked = tokio::select! {
+        locked = first_renew(&renewal) => match locked {
+            Some(locked) => locked,
+            None => return Ok(Outcome::Abandoned),
         },
         () = signalled(cancel) => return Ok(Outcome::Cancelled),
-    }
+    };
     // The setup step is sent to its end, so its queues drain and its log
-    // directory is removed; the cancel is read when the job is completed.
-    let conclusion = complete(inputs, job, cancel).await?;
-    Ok(Outcome::Completed(conclusion))
+    // directory is removed; the cancel and the lost lock are read when the
+    // job is completed. The work is boxed, so the job's future holds a
+    // pointer to it and not the work itself.
+    let (cancel, lost) = (&*cancel, Cell::new(false));
+    let work = Box::pin(complete(inputs, job, cancel, &lost));
+    let conclusion = while_renewing(&renewal, locked, cancel, &lost, work).await?;
+    Ok(if lost.get() {
+        Outcome::LockLost
+    } else {
+        Outcome::Completed(conclusion)
+    })
 }
 
 /// Waits until `signal` turns true; without a sender, forever.
@@ -438,6 +473,7 @@ async fn complete<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
     cancel: &watch::Receiver<bool>,
+    lost: &Cell<bool>,
 ) -> io::Result<Conclusion> {
     // The job is completed even when a line of the step cannot be written.
     let (sent, message) = match &job.body {
@@ -451,7 +487,8 @@ async fn complete<O: Output>(
         level: AnnotationLevel::Failure,
         message: &message,
     }];
-    let conclusion = if *cancel.borrow() {
+    // A lost lock sends the worker a cancel (`JobDispatcher.cs:617-640`).
+    let conclusion = if lost.get() || *cancel.borrow() {
         Conclusion::Canceled
     } else {
         Conclusion::Failed
@@ -479,28 +516,124 @@ async fn complete<O: Output>(
     Ok(conclusion)
 }
 
-/// The first renew with the job token: tried again up to
-/// [`FIRST_RENEW_RETRIES`] times, but not after the run service answered
-/// that the job is gone.
-async fn first_renew<O>(inputs: &JobInputs<O>, job: &AcquiredJob) -> bool {
-    let connection = &job.connection;
-    let (client, pause) = (&inputs.client, inputs.settings.pause);
+/// What renewing the lock of a job takes, apart from the job's inputs, so
+/// that the renew runs next to the job's work.
+struct Renewal<'a> {
+    client: Client,
+    settings: Rc<JobSettings>,
+    job: &'a AcquiredJob,
+}
+
+impl Renewal<'_> {
+    /// One `RenewJobAsync` with the job token: `lockedUntil`, `None` when
+    /// the answer leaves it out.
+    async fn renew(&self) -> Result<Option<SystemTime>, RunServiceError> {
+        let (job, connection) = (self.job, &self.job.connection);
+        connection
+            .service
+            .renew_job(
+                &self.client,
+                &connection.token,
+                &job.plan_id,
+                &job.job_id,
+                self.settings.pause,
+            )
+            .await
+    }
+}
+
+/// The `lockedUntil` of the last renew that succeeded.
+struct Locked(Option<SystemTime>);
+
+/// The first renew: tried again up to [`FIRST_RENEW_RETRIES`] times, but
+/// not after the run service answered that the job is gone.
+async fn first_renew(renewal: &Renewal<'_>) -> Option<Locked> {
     for retry in 0..=FIRST_RENEW_RETRIES {
         if retry > 0 {
             let wait = Duration::from_millis(random_millis(FIRST_RENEW_WAIT_MS));
-            tokio::time::sleep(pause(wait)).await;
+            tokio::time::sleep((renewal.settings.pause)(wait)).await;
         }
-        match connection
-            .service
-            .renew_job(client, &connection.token, &job.plan_id, &job.job_id, pause)
-            .await
-        {
-            Ok(_) => return true,
-            Err(RunServiceError::JobNotFound { .. }) => return false,
+        match renewal.renew().await {
+            Ok(until) => return Some(Locked(until)),
+            Err(RunServiceError::JobNotFound { .. }) => return None,
             Err(_) => {}
         }
     }
-    false
+    None
+}
+
+/// Runs `work` while the job lock is renewed, and returns what `work`
+/// returns. The renew stops with `work`. When the renew ends first and no
+/// cancel came before, `lost` turns true and `work` goes on, as the worker
+/// goes on after its cancel message (`JobDispatcher.cs:612-640`).
+async fn while_renewing<T>(
+    renewal: &Renewal<'_>,
+    locked: Locked,
+    cancel: &watch::Receiver<bool>,
+    lost: &Cell<bool>,
+    work: impl Future<Output = T>,
+) -> T {
+    let renew = async {
+        keep_renewing(renewal, locked).await;
+        if !*cancel.borrow() {
+            lost.set(true);
+        }
+        std::future::pending::<T>().await
+    };
+    tokio::select! {
+        output = work => output,
+        never = renew => never,
+    }
+}
+
+/// Renews the lock every [`JobSettings::renew_interval`] and returns when
+/// the run service no longer knows the job, or when a renew failed after
+/// the last `lockedUntil` plus [`LOCK_GRACE`]. A success resets the error
+/// count (`JobDispatcher.cs:748-850`).
+async fn keep_renewing(renewal: &Renewal<'_>, mut locked: Locked) {
+    let settings = &renewal.settings;
+    let mut errors = 0_u32;
+    let mut wait = settings.renew_interval;
+    loop {
+        tokio::time::sleep(wait).await;
+        match renewal.renew().await {
+            Ok(until) => {
+                locked = Locked(until);
+                errors = 0;
+                wait = settings.renew_interval;
+            }
+            Err(RunServiceError::JobNotFound { .. }) => return,
+            Err(_) => {
+                errors = errors.saturating_add(1);
+                if !may_retry(&locked, (settings.clock)()) {
+                    return;
+                }
+                let backoff = Duration::from_millis(random_millis(renew_wait_ms(errors)));
+                wait = (settings.pause)(backoff);
+            }
+        }
+    }
+}
+
+/// The wait before a renew is tried again after `errors` failed renews in
+/// a row.
+fn renew_wait_ms(errors: u32) -> Range<u64> {
+    if errors > RENEW_SHORT_ERRORS {
+        RENEW_LONG_WAIT_MS
+    } else {
+        RENEW_WAIT_MS
+    }
+}
+
+/// Whether a failed renew is tried again at `now`: while `lockedUntil`
+/// plus [`LOCK_GRACE`] is later than `now`. A lock without `lockedUntil` is
+/// already over, as Json.NET leaves `DateTime.MinValue`.
+fn may_retry(locked: &Locked, now: SystemTime) -> bool {
+    let Some(until) = locked.0 else {
+        return false;
+    };
+    now.checked_sub(LOCK_GRACE)
+        .is_none_or(|start| until > start)
 }
 
 #[cfg(test)]

@@ -21,13 +21,13 @@ use crate::config::{Config, ConfigError};
 use crate::config_store::ConfigStore;
 use crate::configure::{Configure, ConfigureError};
 use crate::host::{self, HostError};
-use crate::jit;
 use crate::listener::{Host, Identity};
 use crate::registration::{RegistrationDir, RegistrationError};
 use crate::registrations::{Registrations, StoreError};
 use crate::remove::{Remove, RemoveError};
 use crate::serve::{Served, serve_all};
 use crate::setup::JobSettings;
+use crate::{jit, job};
 
 /// `VarUtil.OS` on Linux, the only system `OpenRunner` runs on.
 const OS: &str = "Linux";
@@ -310,6 +310,7 @@ fn runner_host(config: &Config, proxies: &Proxies, policy: vss::Policy) -> Resul
         host_secrets: proxies.passwords().into_iter().map(str::to_owned).collect(),
         policy,
         pause: |wait| wait,
+        renew_interval: job::RENEW_INTERVAL,
         clock: SystemTime::now,
         machine_name: detected.default_name,
     };

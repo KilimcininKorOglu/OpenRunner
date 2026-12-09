@@ -1,3 +1,4 @@
+use openrunner_protocol::vss;
 use openrunner_testkit::TlsMock;
 use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
@@ -6,8 +7,9 @@ use super::*;
 use crate::config_store::ConfigStore;
 use crate::listener::migration_tests::{both_tokens, migrating, queued};
 use crate::listener::tests::{
-    Run, SESSION_A, fixture_body, json_answer, mount, no_files, query, registration, requests,
-    session_answer, token_answer, with_listener, with_listener_for,
+    Run, SESSION_A, fixture_body, hosting, json_answer, mount, no_files, no_results, query,
+    registration, requests, session_answer, token_answer, with_host, with_listener,
+    with_listener_for,
 };
 
 const JOB_REQUEST: &str =
@@ -91,6 +93,18 @@ async fn run_service(tls: &TlsMock, display_name: &str) {
 
 pub(crate) fn renewed() -> ResponseTemplate {
     json_answer(200, &json!({ "lockedUntil": "2026-01-01T00:00:00Z" }))
+}
+
+/// A renew answer whose `lockedUntil` is far in the future.
+fn renewed_for_long() -> ResponseTemplate {
+    json_answer(200, &json!({ "lockedUntil": "2099-01-01T00:00:00Z" }))
+}
+
+/// The recorded renew answer for a job the run service no longer knows.
+pub(crate) fn renew_gone() -> ResponseTemplate {
+    let gone = recorded(RENEW_404);
+    let status = u16::try_from(gone["response"]["status"].as_u64().unwrap()).unwrap();
+    json_answer(status, &gone["response"]["body"])
 }
 
 async fn session_and_token(tls: &TlsMock) {
@@ -321,10 +335,7 @@ async fn a_first_renew_that_finds_no_job_abandons_it_without_completing() {
     .await;
     let job = json_answer(200, &job_message(&tls, "basic"));
     mount(&tls, "POST", "/run/acquirejob", job, 100).await;
-    let gone = recorded(RENEW_404);
-    let status = u16::try_from(gone["response"]["status"].as_u64().unwrap()).unwrap();
-    let gone = json_answer(status, &gone["response"]["body"]);
-    mount(&tls, "POST", "/job/renewjob", gone, 100).await;
+    mount(&tls, "POST", "/job/renewjob", renew_gone(), 100).await;
     mount(
         &tls,
         "POST",
@@ -725,4 +736,128 @@ async fn an_unknown_message_type_is_reported_and_skipped() {
             .has("error: Received message 9 with unsupported message type Made\\nUp.")
     );
     assert!(run.lines.has("unsupported message type BrokerMigration."));
+}
+
+/// A run service whose renews answer `renews` in order, each the number of
+/// times beside it, and whose completion answers after `held`.
+async fn held_job(tls: &TlsMock, renews: Vec<(ResponseTemplate, u64)>, held: Duration) {
+    session_and_token(tls).await;
+    mount(tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let job = json_answer(200, &job_message(tls, "basic"));
+    mount(tls, "POST", "/run/acquirejob", job, 1).await;
+    for (answer, times) in renews {
+        mount(tls, "POST", "/job/renewjob", answer, times).await;
+    }
+    let completed = ResponseTemplate::new(204).set_delay(held);
+    mount(tls, "POST", "/job/completejob", completed, 1).await;
+}
+
+/// Handles the job request with jobs that renew their lock every 100 ms.
+async fn run_renewing(tls: &TlsMock) -> Run {
+    let settings = JobSettings {
+        renew_interval: Duration::from_millis(100),
+        ..no_results()
+    };
+    let message = job_request(tls);
+    let registration = registration(tls, false);
+    let host = hosting(settings);
+    let (next, run) = with_host(
+        tls,
+        &registration,
+        no_files(),
+        vss::CONNECTION,
+        host,
+        async |listener| {
+            listener.open().await.unwrap();
+            handle_and_run(listener, &message, &mut AcquireThrottle::default()).await
+        },
+    )
+    .await;
+    assert_eq!(next.unwrap(), Next::Listen);
+    run
+}
+
+async fn renews(tls: &TlsMock) -> usize {
+    requests(tls, "POST", "/job/renewjob").await.len()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_lock_is_renewed_while_the_job_runs_and_not_after_it() {
+    // JobDispatcher.cs:756-775: renew, then again after each interval, until
+    // the job ends and lockRenewalTokenSource is cancelled (:592-597).
+    let tls = TlsMock::start().await;
+    held_job(&tls, vec![(renewed(), 100)], Duration::from_millis(600)).await;
+    let run = run_renewing(&tls).await;
+    let renewed = renews(&tls).await;
+    assert!(renewed >= 3, "{renewed}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(renews(&tls).await, renewed);
+    assert!(run.lines.has("Job basic completed with result: Failed"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_the_run_service_loses_while_it_runs_ends_as_abandoned() {
+    // JobDispatcher.cs:778-783: a 404 stops the renew at once; :612-615 and
+    // :700-702: the job then ends with result Abandoned.
+    let tls = TlsMock::start().await;
+    let answers = vec![(renewed_for_long(), 1), (renew_gone(), 100)];
+    held_job(&tls, answers, Duration::from_millis(600)).await;
+    let run = run_renewing(&tls).await;
+    assert_eq!(renews(&tls).await, 2);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    assert!(run.lines.has("Job basic completed with result: Abandoned"));
+    assert!(!run.lines.has("completed with result: Failed"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_renew_that_fails_after_the_lock_and_its_grace_ends_the_job_as_abandoned() {
+    // renewed() answers a lockedUntil more than five minutes ago, so the
+    // first failed renew, RetryRequest's five calls, is not tried again.
+    let tls = TlsMock::start().await;
+    let answers = vec![(renewed(), 1), (ResponseTemplate::new(500), 100)];
+    held_job(&tls, answers, Duration::from_millis(600)).await;
+    let run = run_renewing(&tls).await;
+    assert_eq!(renews(&tls).await, 1 + 5);
+    assert!(run.lines.has("Job basic completed with result: Abandoned"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_renew_within_the_lock_is_tried_again_and_the_job_goes_on() {
+    let tls = TlsMock::start().await;
+    let answers = vec![
+        (renewed_for_long(), 1),
+        (ResponseTemplate::new(500), 5),
+        (renewed(), 100),
+    ];
+    held_job(&tls, answers, Duration::from_millis(600)).await;
+    let run = run_renewing(&tls).await;
+    // The first renew, one failed RenewJobAsync, and a renew that succeeded.
+    assert!(renews(&tls).await > 1 + 5, "{}", renews(&tls).await);
+    assert!(run.lines.has("Job basic completed with result: Failed"));
+}
+
+#[test]
+fn a_failed_renew_waits_longer_after_its_fifth_error_in_a_row() {
+    // JobDispatcher.cs:793, :822-830: encounteringError counts up first.
+    for errors in 1..=5 {
+        assert_eq!(renew_wait_ms(errors), 5_000..15_000, "{errors}");
+    }
+    for errors in [6, 7, u32::MAX] {
+        assert_eq!(renew_wait_ms(errors), 15_000..30_000, "{errors}");
+    }
+}
+
+#[test]
+fn a_failed_renew_is_tried_again_until_five_minutes_after_the_lock() {
+    // JobDispatcher.cs:806-812: remainingTime = lockedUntil + 5 min - now,
+    // tried again only while it is above zero.
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let at = |seconds_ago: u64| Locked(Some(now - Duration::from_secs(seconds_ago)));
+    assert!(may_retry(&at(299), now));
+    assert!(!may_retry(&at(300), now));
+    assert!(!may_retry(&at(301), now));
+    let later = Locked(Some(now + Duration::from_secs(3_600)));
+    assert!(may_retry(&later, now));
+    // A missing lockedUntil is DateTime.MinValue: the lock is long over.
+    assert!(!may_retry(&Locked(None), now));
 }

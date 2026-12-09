@@ -15,7 +15,8 @@ use tokio::sync::watch;
 
 use crate::dispatch::Dispatcher;
 use crate::job::tests::{
-    RESULTS_ENDPOINT as ENDPOINT_VARIABLE, handle_and_run, job_message, job_request, renewed,
+    RESULTS_ENDPOINT as ENDPOINT_VARIABLE, handle_and_run, job_message, job_request, renew_gone,
+    renewed,
 };
 use crate::job::{handle, run};
 use crate::listener::tests::{
@@ -59,6 +60,7 @@ fn settings(pages: &Path) -> JobSettings {
         host_secrets: vec!["proxy-pass".to_owned()],
         policy: vss::CONNECTION,
         pause: |_| Duration::ZERO,
+        renew_interval: crate::job::RENEW_INTERVAL,
         clock: SystemTime::now,
         machine_name: "proxy-pass-box".to_owned(),
     }
@@ -198,6 +200,33 @@ async fn a_readable_job_sends_its_failed_set_up_step_before_it_completes() {
     // ExecutionContext.Write: every step line goes to the job log too.
     assert_eq!(uploaded(&tls, JOB_BLOB).await, SETUP_LINES);
     assert_eq!(entries(pages.path()), Some(Vec::new()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_lock_lost_while_the_step_is_sent_completes_the_job_as_canceled() {
+    // JobDispatcher.cs:612-640: a renew that ends sends the worker a cancel,
+    // which completes the job as canceled; the listener writes Abandoned
+    // (:700-702). The steps update is held, so the 404 comes before the
+    // job is completed. These mocks come first, so they answer first.
+    let tls = TlsMock::start().await;
+    mount(&tls, "POST", "/job/renewjob", renewed(), 1).await;
+    mount(&tls, "POST", "/job/renewjob", renew_gone(), 100).await;
+    let held = json_answer(200, &json!({ "ok": true })).set_delay(Duration::from_millis(600));
+    mount(&tls, "POST", STEPS_UPDATE, held, 100).await;
+    serving(&tls, &job_body(&tls)).await;
+    blobs(&tls, 201).await;
+    let pages = TempDir::new().unwrap();
+    let jobs = JobSettings {
+        renew_interval: Duration::from_millis(50),
+        ..settings(pages.path())
+    };
+    let lines = run_job(&tls, hosting(jobs)).await;
+    assert_eq!(requests(&tls, "POST", "/job/renewjob").await.len(), 2);
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
+    assert_eq!(sent["conclusion"], "canceled");
+    assert!(lines.has("Job basic completed with result: Abandoned"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -446,11 +475,56 @@ async fn a_cancel_after_the_first_renew_completes_the_job_as_canceled_after_its_
     serving(&tls, &job_body(&tls)).await;
     blobs(&tls, 201).await;
     let pages = TempDir::new().unwrap();
-    let message = job_request(&tls);
     let host = hosting(settings(pages.path()));
-    let registration = registration(&tls, false);
+    let lines = run_cancelled_after(&tls, host, STEPS_UPDATE, 1).await;
+    // The step is sent to its end and its logs go up (JobRunner.cs:290-295);
+    // the job completes with TaskResult.Canceled, which Json.NET writes in
+    // camel case.
+    for call in [STEP_METADATA, JOB_METADATA] {
+        assert_eq!(requests(&tls, "POST", call).await.len(), 1, "{call}");
+    }
+    assert_eq!(uploaded(&tls, STEP_BLOB).await, SETUP_LINES);
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
+    assert_eq!(sent["conclusion"], "canceled");
+    assert!(lines.has("Job basic completed with result: Canceled"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_lock_lost_after_a_cancel_leaves_the_job_canceled() {
+    // JobDispatcher.cs:612-619: the task that ends first names the result,
+    // so a renew that ends after the cancel does not make it Abandoned. The
+    // second renew answers late; the cancel comes while it is sent.
+    let tls = TlsMock::start().await;
+    mount(&tls, "POST", "/job/renewjob", renewed(), 1).await;
+    let late_gone = renew_gone().set_delay(Duration::from_millis(300));
+    mount(&tls, "POST", "/job/renewjob", late_gone, 100).await;
+    let held = json_answer(200, &json!({ "ok": true })).set_delay(Duration::from_millis(900));
+    mount(&tls, "POST", STEPS_UPDATE, held, 100).await;
+    serving(&tls, &job_body(&tls)).await;
+    blobs(&tls, 201).await;
+    let pages = TempDir::new().unwrap();
+    let jobs = JobSettings {
+        renew_interval: Duration::from_millis(50),
+        ..settings(pages.path())
+    };
+    let lines = run_cancelled_after(&tls, hosting(jobs), "/job/renewjob", 2).await;
+    assert_eq!(requests(&tls, "POST", "/job/renewjob").await.len(), 2);
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
+    assert_eq!(sent["conclusion"], "canceled");
+    assert!(lines.has("Job basic completed with result: Canceled"));
+    assert!(!lines.has("Abandoned"));
+}
+
+/// Handles the job request and runs its job, cancelled once `route` got
+/// `count` requests; the lines it wrote.
+async fn run_cancelled_after(tls: &TlsMock, host: Host, route: &str, count: usize) -> Lines {
+    let message = job_request(tls);
+    let registration = registration(tls, false);
     let (ran, run) = with_host(
-        &tls,
+        tls,
         &registration,
         no_files(),
         vss::CONNECTION,
@@ -465,7 +539,7 @@ async fn a_cancel_after_the_first_renew_completes_the_job_as_canceled_after_its_
             let job = dispatcher.take_acquired().unwrap();
             let (cancel, cancelled) = watch::channel(false);
             let cancelling = async {
-                while requests(&tls, "POST", STEPS_UPDATE).await.is_empty() {
+                while requests(tls, "POST", route).await.len() < count {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 cancel.send_replace(true);
@@ -476,18 +550,7 @@ async fn a_cancel_after_the_first_renew_completes_the_job_as_canceled_after_its_
     )
     .await;
     assert!(ran.is_ok(), "{ran:?}");
-    // The step is sent to its end and its logs go up (JobRunner.cs:290-295);
-    // the job completes with TaskResult.Canceled, which Json.NET writes in
-    // camel case.
-    for call in [STEP_METADATA, JOB_METADATA] {
-        assert_eq!(requests(&tls, "POST", call).await.len(), 1, "{call}");
-    }
-    assert_eq!(uploaded(&tls, STEP_BLOB).await, SETUP_LINES);
-    let completes = requests(&tls, "POST", "/job/completejob").await;
-    assert_eq!(completes.len(), 1);
-    let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
-    assert_eq!(sent["conclusion"], "canceled");
-    assert!(run.lines.has("Job basic completed with result: Canceled"));
+    run.lines
 }
 
 #[test]

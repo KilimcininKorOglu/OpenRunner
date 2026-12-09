@@ -53,7 +53,10 @@ pub struct JobSettings {
     /// The retries of the results calls and the log uploads.
     pub policy: vss::Policy,
     pub pause: fn(Duration) -> Duration,
-    /// The time of each log line and record.
+    /// The wait between two renews of a running job's lock:
+    /// [`crate::job::RENEW_INTERVAL`] outside tests.
+    pub renew_interval: Duration,
+    /// The time of each log line and record, and of a renew's deadline.
     pub clock: fn() -> SystemTime,
     /// `Environment.MachineName`.
     pub machine_name: String,
