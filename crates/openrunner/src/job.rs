@@ -414,7 +414,7 @@ where
             .renew_job(&client, &connection.token, &job.plan_id, &job.job_id, pause)
             .await
         {
-            Ok(()) => return true,
+            Ok(_) => return true,
             Err(RunServiceError::JobNotFound { .. }) => return false,
             Err(_) => {}
         }

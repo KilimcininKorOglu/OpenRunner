@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
@@ -18,7 +18,8 @@ use crate::github::Secret;
 use crate::guid::Guid;
 use crate::http::{self, HttpError};
 use crate::job_message::{self, JobBody, JobMessageError};
-use crate::retry;
+use crate::json_tree::{Fields, Node};
+use crate::{retry, timestamp};
 
 /// The run service answers only errors from itself
 /// (`RunServiceHttpClient.TryParseErrorBody`).
@@ -65,6 +66,11 @@ pub enum RunServiceError {
     },
     #[error("the answer from {url} is refused: {reason}")]
     Invalid { url: String, reason: &'static str },
+    /// A renew answer Json.NET cannot read into `RenewJobResponse`; the
+    /// call is tried again like any other failure but 404. The reason
+    /// never quotes a value.
+    #[error("the renew answer from {url} cannot be read: {reason}")]
+    RenewAnswer { url: String, reason: &'static str },
 }
 
 impl RunServiceError {
@@ -301,7 +307,9 @@ impl RunService {
         .await
     }
 
-    /// Renews the lock of the job, with `RetryRequest`.
+    /// Renews the lock of the job, with `RetryRequest`, and returns
+    /// `RenewJobResponse.LockedUntil`. `None` when the answer leaves it out:
+    /// Json.NET then keeps `DateTime.MinValue`, a lock already over.
     ///
     /// # Errors
     ///
@@ -313,16 +321,15 @@ impl RunService {
         plan_id: &str,
         job_id: &str,
         pause: P,
-    ) -> Result<(), RunServiceError>
+    ) -> Result<Option<SystemTime>, RunServiceError>
     where
         P: FnMut(Duration) -> Duration,
     {
         let url = self.endpoint("renewjob")?;
         let body = JobIds { plan_id, job_id };
         retry::retry_request(RunServiceError::renew_is_retryable, pause, || async {
-            post(client, token, &url, &body, http::MAX_BODY_BYTES)
-                .await
-                .map(drop)
+            let text = post(client, token, &url, &body, http::MAX_BODY_BYTES).await?;
+            locked_until(&url, &text)
         })
         .await
     }
@@ -368,6 +375,27 @@ impl RunService {
 }
 
 /// Sends `body` and returns the text of a successful answer.
+/// `lockedUntil` of a renew answer, found in any case as Json.NET finds a
+/// member. An answer that is not an object, repeats the member, or holds
+/// anything but a readable time fails as Json.NET does.
+fn locked_until(url: &Url, text: &str) -> Result<Option<SystemTime>, RunServiceError> {
+    let refused = |reason| RunServiceError::RenewAnswer {
+        url: url.to_string(),
+        reason,
+    };
+    let Ok(Node::Object(members)) = serde_json::from_str::<Node>(text) else {
+        return Err(refused("it is not a JSON object"));
+    };
+    let mut fields = Fields::new(members).map_err(|_| refused("a member appears twice"))?;
+    match fields.take("lockedUntil") {
+        None => Ok(None),
+        Some(Node::String(value)) => timestamp::parse_utc(&value)
+            .map(Some)
+            .ok_or_else(|| refused("lockedUntil is not a time")),
+        Some(_) => Err(refused("lockedUntil is not a string")),
+    }
+}
+
 async fn post<T: Serialize>(
     client: &Client,
     token: &Secret,

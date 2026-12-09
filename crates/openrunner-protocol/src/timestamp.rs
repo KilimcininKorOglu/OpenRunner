@@ -1,6 +1,6 @@
-//! UTC times in the text forms the official runner sends.
+//! UTC times in the text forms the official runner sends and reads.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// `DateTime.UtcNow.ToString("O")`: `2026-12-08T20:44:00.1234567Z`.
 #[must_use]
@@ -35,6 +35,118 @@ pub fn millisecond_utc(time: SystemTime) -> String {
         rest % 60,
         since.subsec_millis()
     )
+}
+
+/// An ISO 8601 time as Json.NET reads it into a `DateTime`, in the form the
+/// run service writes (measured: `2026-12-09T15:07:00.123456789Z`): date,
+/// `T`, time with an optional fraction of any length (digits past the
+/// ninth are dropped), then `Z`, an offset `±HH:mm` or no zone, which
+/// counts as UTC. `None` for any other text or a date that does not exist.
+#[must_use]
+pub fn parse_utc(text: &str) -> Option<SystemTime> {
+    let (date, time) = text.split_once('T')?;
+    let (clock, offset) = split_zone(time)?;
+    let (seconds, nanos) = clock_time(clock)?;
+    let total = date_days(date)? * 86_400 + seconds - offset;
+    let whole = Duration::from_secs(total.unsigned_abs());
+    let start = if total < 0 {
+        UNIX_EPOCH.checked_sub(whole)?
+    } else {
+        UNIX_EPOCH.checked_add(whole)?
+    };
+    start.checked_add(Duration::from_nanos(u64::from(nanos)))
+}
+
+/// The time without its zone, and the zone's offset from UTC in seconds.
+/// .NET offsets reach 14 hours.
+fn split_zone(time: &str) -> Option<(&str, i64)> {
+    if let Some(clock) = time.strip_suffix('Z') {
+        return Some((clock, 0));
+    }
+    let at = time.len().saturating_sub(6);
+    let (clock, zone) = (time.get(..at)?, time.get(at..)?);
+    let [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] = *zone.as_bytes() else {
+        return Some((time, 0));
+    };
+    let (hours, minutes) = (two_digits(h1, h2)?, two_digits(m1, m2)?);
+    if hours > 14 || minutes > 59 {
+        return None;
+    }
+    let offset = i64::from(hours * 3_600 + minutes * 60);
+    Some((clock, if sign == b'-' { -offset } else { offset }))
+}
+
+/// `HH:mm:ss` with an optional fraction: seconds into the day and
+/// nanoseconds.
+fn clock_time(clock: &str) -> Option<(i64, u32)> {
+    let (whole, fraction) = match clock.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (clock, None),
+    };
+    let [h1, h2, b':', m1, m2, b':', s1, s2] = *whole.as_bytes() else {
+        return None;
+    };
+    let (hours, minutes) = (two_digits(h1, h2)?, two_digits(m1, m2)?);
+    let seconds = two_digits(s1, s2)?;
+    if hours > 23 || minutes > 59 || seconds > 59 {
+        return None;
+    }
+    let nanos = fraction.map_or(Some(0), nanoseconds)?;
+    Some((i64::from(hours * 3_600 + minutes * 60 + seconds), nanos))
+}
+
+/// The first nine digits of a fraction of a second, as nanoseconds.
+fn nanoseconds(fraction: &str) -> Option<u32> {
+    if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let nine = fraction.bytes().chain(std::iter::repeat(b'0')).take(9);
+    Some(nine.fold(0, |nanos, digit| nanos * 10 + u32::from(digit - b'0')))
+}
+
+/// Days from 1970-01-01 to a `yyyy-MM-dd` date of the years `DateTime`
+/// holds (1 to 9999).
+fn date_days(date: &str) -> Option<i64> {
+    let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = *date.as_bytes() else {
+        return None;
+    };
+    let year = two_digits(y1, y2)? * 100 + two_digits(y3, y4)?;
+    let (month, day) = (two_digits(m1, m2)?, two_digits(d1, d2)?);
+    if year == 0 || !(1..=12).contains(&month) || day == 0 || day > month_days(year, month) {
+        return None;
+    }
+    Some(days_from_civil(
+        i64::from(year),
+        i64::from(month),
+        i64::from(day),
+    ))
+}
+
+fn month_days(year: u32, month: u32) -> u32 {
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    match month {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Two ASCII digits as a number.
+fn two_digits(tens: u8, ones: u8) -> Option<u32> {
+    (tens.is_ascii_digit() && ones.is_ascii_digit())
+        .then(|| u32::from(tens - b'0') * 10 + u32::from(ones - b'0'))
+}
+
+/// Days from 1970-01-01 to a date (the `days_from_civil` algorithm of
+/// Howard Hinnant's date library).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_index = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 /// The date of `days` after 1970-01-01 (the `civil_from_days` algorithm of

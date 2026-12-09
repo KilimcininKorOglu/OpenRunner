@@ -117,7 +117,8 @@ async fn call_job(tls: &TlsMock, call: &str) -> Result<(), RunServiceError> {
     if call == "renewjob" {
         return service
             .renew_job(&client, &job, plan_id, job_id, no_wait)
-            .await;
+            .await
+            .map(drop);
     }
     let annotations = [Annotation {
         level: AnnotationLevel::Failure,
@@ -286,20 +287,53 @@ async fn a_job_message_larger_than_other_answers_is_read() {
 
 // Renew (RunServiceHttpClient.RenewJobAsync, recorded post-renewjob-200).
 
+/// A renew answer in the measured form: the recorded body, whose scrubbed
+/// `lockedUntil` gets a time with nine fraction digits and `Z`.
+const LOCKED_UNTIL: &str = "2000-02-29T12:34:56.789123456Z";
+
+/// Renews once against an answer of `status` with `body` and returns the
+/// outcome; the call is expected `times` times.
+async fn renew_answering(
+    status: u16,
+    body: &str,
+    times: u64,
+) -> Result<Option<SystemTime>, RunServiceError> {
+    let tls = TlsMock::start().await;
+    Mock::given(method("POST"))
+        .and(path("/renewjob"))
+        .respond_with(ResponseTemplate::new(status).set_body_raw(body, "application/json"))
+        .expect(times)
+        .mount(tls.server())
+        .await;
+    RunService::new(&tls.url("/"))
+        .unwrap()
+        .renew_job(
+            &tls.trusting_client(),
+            &Secret::new("job-token".to_owned()),
+            "plan",
+            "job",
+            |_| Duration::ZERO,
+        )
+        .await
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn the_renew_request_matches_the_recorded_one() {
+async fn the_renew_request_matches_the_recorded_one_and_returns_the_lock_end() {
     let recorded = fixture(RENEW);
+    let mut body = recorded["response"]["body"].clone();
+    assert!(body["lockedUntil"].is_string());
+    body["lockedUntil"] = json!(LOCKED_UNTIL);
     let tls = TlsMock::start().await;
     Mock::given(method("POST"))
         .and(path("/renewjob"))
         .and(header("Authorization", "Bearer job-token"))
         .and(body_json(&recorded["request"]["body"]))
-        .respond_with(answer(200, &recorded["response"]["body"]))
+        .respond_with(answer(200, &body))
         .expect(1)
         .mount(tls.server())
         .await;
     let sent = &recorded["request"]["body"];
-    RunService::new(&tls.url("/"))
+    let locked = RunService::new(&tls.url("/"))
         .unwrap()
         .renew_job(
             &tls.trusting_client(),
@@ -310,6 +344,43 @@ async fn the_renew_request_matches_the_recorded_one() {
         )
         .await
         .unwrap();
+    assert_eq!(locked, timestamp::parse_utc(LOCKED_UNTIL));
+    assert!(locked.is_some());
+}
+
+// Json.NET finds a member in any case and leaves a missing DateTime at
+// DateTime.MinValue: a lock that is already over.
+#[tokio::test(flavor = "current_thread")]
+async fn a_renew_answer_without_the_member_has_no_lock_end_and_any_case_is_read() {
+    assert_eq!(renew_answering(200, "{}", 1).await.unwrap(), None);
+    let upper = format!(r#"{{"LOCKEDUNTIL":"{LOCKED_UNTIL}"}}"#);
+    let locked = renew_answering(200, &upper, 1).await.unwrap();
+    assert_eq!(locked, timestamp::parse_utc(LOCKED_UNTIL));
+}
+
+// A renew answer Json.NET cannot read fails the call, which RetryRequest
+// tries five times; the error never quotes the value.
+#[tokio::test(flavor = "current_thread")]
+async fn a_renew_answer_that_cannot_be_read_is_tried_five_times_and_not_quoted() {
+    let planted = "planted-renew-value";
+    let answers = [
+        format!(r#"{{"lockedUntil":"{planted}"}}"#),
+        r#"{"lockedUntil":null}"#.to_owned(),
+        r#"{"lockedUntil":20000229}"#.to_owned(),
+        format!(r#"{{"lockedUntil":"{LOCKED_UNTIL}","LockedUntil":"{LOCKED_UNTIL}"}}"#),
+        format!(r#"["{planted}"]"#),
+        planted.to_owned(),
+        String::new(),
+    ];
+    for body in answers {
+        let error = renew_answering(200, &body, 5).await.unwrap_err();
+        assert!(
+            matches!(error, RunServiceError::RenewAnswer { .. }),
+            "{body}: {error:?}"
+        );
+        assert!(!error.to_string().contains(planted), "{error}");
+        assert!(!format!("{error:?}").contains(planted), "{error:?}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
