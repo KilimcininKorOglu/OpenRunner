@@ -172,6 +172,36 @@ fn the_credentials_leave_the_proxy_url() {
 }
 
 #[test]
+fn the_masked_passwords_are_the_http_one_then_the_https_one() {
+    // HostContext.cs:178-212: the http proxy first, each password unescaped.
+    let both = proxies(&[
+        ("https_proxy", "http://user:https%2Dpass@proxy.example:3128"),
+        ("http_proxy", "http://user:http-pass@proxy.example:3128"),
+    ]);
+    assert_eq!(both.passwords(), ["http-pass", "https-pass"]);
+}
+
+#[test]
+fn a_proxy_without_a_password_adds_none() {
+    for value in [
+        "http://user@proxy.example:3128",
+        "http://user:@proxy.example:3128",
+        "http://proxy.example:3128",
+    ] {
+        let proxies = proxies(&[("https_proxy", value)]);
+        assert_eq!(proxies.passwords(), Vec::<&str>::new(), "{value}");
+    }
+    assert_eq!(proxies(&[]).passwords(), Vec::<&str>::new());
+}
+
+#[test]
+fn a_proxy_that_cannot_be_used_adds_no_password() {
+    let (proxies, unusable) = from(&[("https_proxy", "socks5://user:secret-value@proxy.example")]);
+    assert_eq!(unusable, [Unusable("https_proxy")]);
+    assert_eq!(proxies.passwords(), Vec::<&str>::new());
+}
+
+#[test]
 fn a_proxy_that_is_not_http_is_reported_by_name_only() {
     for value in [
         "socks5://user:secret-value@proxy.example:1080",

@@ -101,6 +101,20 @@ impl Proxies {
         Some(&address.url)
     }
 
+    /// The proxy passwords the runner adds to its secret masker: the http
+    /// proxy's, then the https proxy's, each only when it is not empty
+    /// (`HostContext.cs:178-212`).
+    #[must_use]
+    pub fn passwords(&self) -> Vec<&str> {
+        [&self.http, &self.https]
+            .into_iter()
+            .flatten()
+            .filter_map(|address| address.credentials.as_ref())
+            .map(|(_, password)| password.as_str())
+            .filter(|password| !password.is_empty())
+            .collect()
+    }
+
     /// `builder` with these proxies added. A builder from
     /// [`crate::http::client_builder`] has no other: reqwest's own reading
     /// of the environment, `ALL_PROXY` included, is turned off there.
