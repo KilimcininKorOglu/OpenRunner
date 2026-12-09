@@ -226,9 +226,32 @@ fn an_environment_value_that_is_read_must_be_text() {
             "{name}: {result:?}"
         );
     }
+    // So is a request setting; its name is read as it is written.
+    for name in [http::RETRY_VARIABLE, http::TIMEOUT_VARIABLE] {
+        let (result, _) = run_with(&["--help"], bad(name));
+        assert!(
+            matches!(&result, Err(AppError::Environment(read)) if read == name),
+            "{name}: {result:?}"
+        );
+    }
     // A value OpenRunner never reads does not matter.
-    let (result, _) = run_with(&["--help"], bad("LANG"));
-    assert_eq!(result.unwrap(), 0);
+    for name in ["LANG", "github_actions_runner_http_retry"] {
+        let (result, _) = run_with(&["--help"], bad(name));
+        assert_eq!(result.unwrap(), 0, "{name}");
+    }
+}
+
+#[test]
+fn the_retry_variable_sets_the_policy_of_the_pipelines_calls() {
+    // VssUtil.CreateConnection reads GITHUB_ACTIONS_RUNNER_HTTP_RETRY for
+    // every VSS connection; 10 retries are 11 attempts.
+    let env = [(http::RETRY_VARIABLE.to_owned(), "10".to_owned())];
+    let (_, policy) = client(&env, &mut Recorder::default()).unwrap();
+    assert_eq!(policy.max_attempts, 11);
+    assert!(!policy.server_error);
+    let (_, policy) = client(&[], &mut Recorder::default()).unwrap();
+    assert_eq!(policy, vss::CONNECTION);
+    assert_eq!(policy.max_attempts, 4);
 }
 
 #[test]

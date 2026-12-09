@@ -49,6 +49,7 @@ async fn serve_from(
     let store = dir.map_or_else(no_files, |dir| ConfigStore::Dir(dir.to_path_buf()));
     let listener = Listener::new(
         tls.trusting_client(),
+        vss::CONNECTION,
         &registration,
         store,
         identity(),
@@ -647,7 +648,15 @@ async fn serve_many(
     let client = tls.trusting_client();
     let identity = identity();
     let both = async {
-        let serving = serve_all(served, &client, &identity, terminal, &shutdown, no_wait);
+        let serving = serve_all(
+            served,
+            &client,
+            vss::CONNECTION,
+            &identity,
+            terminal,
+            &shutdown,
+            no_wait,
+        );
         tokio::pin!(serving);
         tokio::select! {
             code = &mut serving => code,

@@ -130,6 +130,7 @@ pub(crate) async fn with_listener_for<T>(
     let pause: &dyn Fn(Duration) -> Duration = &record;
     let mut listener = Listener::new(
         client,
+        vss::CONNECTION,
         registration,
         store,
         identity(),
@@ -556,6 +557,7 @@ async fn a_registration_without_an_https_broker_is_refused() {
     registration.settings.server_url_v2 = None;
     let error = Listener::new(
         client.clone(),
+        vss::CONNECTION,
         &registration,
         no_files(),
         identity(),
@@ -568,6 +570,7 @@ async fn a_registration_without_an_https_broker_is_refused() {
     registration.settings.server_url_v2 = Some("http://broker.example.com/".to_owned());
     let error = Listener::new(
         client,
+        vss::CONNECTION,
         &registration,
         no_files(),
         identity(),

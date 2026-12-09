@@ -174,6 +174,7 @@ fn configure(
         store: Registrations::new(data),
         host: host(),
         registration: None,
+        policy: openrunner_protocol::vss::CONNECTION,
         pause: no_pause,
     };
     (configure, console)

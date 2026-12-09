@@ -19,6 +19,7 @@ use openrunner_protocol::pipelines::{
     self, AgentError, ExistingAgent, NewAgent, NoLabels, Pipelines, Pool, PoolError, Registered,
 };
 use openrunner_protocol::runner_admin::ExistingRunner;
+use openrunner_protocol::vss;
 use reqwest::Client;
 
 use crate::command::{CommandSettings, PromptError, Terminal};
@@ -89,6 +90,8 @@ pub struct Configure<T> {
     pub host: Host,
     /// The registration directory name; the runner name when absent.
     pub registration: Option<String>,
+    /// The retries of the pipelines connection.
+    pub policy: vss::Policy,
     /// Turns each pipelines retry wait into the time slept; tests sleep zero.
     pub pause: fn(Duration) -> Duration,
 }
@@ -132,7 +135,11 @@ impl<T: Terminal> Configure<T> {
             };
             self.register(&server, &connection, &key).await
         } else {
-            let server = PipelinesServer(Pipelines::with_pause(&connection.tenant, self.pause));
+            let server = PipelinesServer(Pipelines::with_pause(
+                &connection.tenant,
+                self.policy,
+                self.pause,
+            ));
             self.register(&server, &connection, &key).await
         }
     }
@@ -196,7 +203,7 @@ impl<T: Terminal> Configure<T> {
         if tenant.use_runner_admin_flow {
             return Ok(());
         }
-        Pipelines::with_pause(tenant, self.pause)
+        Pipelines::with_pause(tenant, self.policy, self.pause)
             .connect(&self.client)
             .await
     }

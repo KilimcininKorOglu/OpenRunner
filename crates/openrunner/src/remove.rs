@@ -15,6 +15,7 @@ use openrunner_protocol::github::{
     Api, GitHubUrl, RequestError, RunnerEvent, Secret, TokenKind, UrlError,
 };
 use openrunner_protocol::pipelines::Pipelines;
+use openrunner_protocol::vss;
 use reqwest::Client;
 
 use crate::command::{CommandSettings, PromptError, Terminal};
@@ -66,6 +67,8 @@ pub struct Remove<T> {
     pub api: Api,
     pub client: Client,
     pub store: Registrations,
+    /// The retries of the pipelines connection.
+    pub policy: vss::Policy,
     /// Turns each pipelines retry wait into the time slept; tests sleep zero.
     pub pause: fn(Duration) -> Duration,
 }
@@ -150,7 +153,7 @@ impl<T: Terminal> Remove<T> {
             .api
             .tenant(&self.client, url, token, RunnerEvent::Remove)
             .await?;
-        let pipelines = Pipelines::with_pause(&tenant, self.pause);
+        let pipelines = Pipelines::with_pause(&tenant, self.policy, self.pause);
         pipelines.connect(&self.client).await?;
         // The search only decides whether to delete; the delete takes the
         // id of the settings (`ConfigurationManager.cs:588-598`).

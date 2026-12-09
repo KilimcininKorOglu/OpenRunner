@@ -377,21 +377,28 @@ pub struct Pipelines {
     /// The tenant URL, with or without a closing `/`.
     base: Url,
     token: Secret,
+    /// The retries of the connection (`GITHUB_ACTIONS_RUNNER_HTTP_RETRY`).
+    policy: vss::Policy,
     /// Turns each retry wait into the time slept; tests sleep zero.
     pause: fn(Duration) -> Duration,
 }
 
 impl Pipelines {
     #[must_use]
-    pub fn new(tenant: &Tenant) -> Self {
-        Self::with_pause(tenant, |wait| wait)
+    pub fn new(tenant: &Tenant, policy: vss::Policy) -> Self {
+        Self::with_pause(tenant, policy, |wait| wait)
     }
 
     #[must_use]
-    pub fn with_pause(tenant: &Tenant, pause: fn(Duration) -> Duration) -> Self {
+    pub fn with_pause(
+        tenant: &Tenant,
+        policy: vss::Policy,
+        pause: fn(Duration) -> Duration,
+    ) -> Self {
         Self {
             base: tenant.url.clone(),
             token: tenant.token.clone(),
+            policy,
             pause,
         }
     }
@@ -415,7 +422,8 @@ impl Pipelines {
     where
         B: Fn() -> RequestBuilder,
     {
-        let response = vss::send(
+        let response = vss::send_with(
+            self.policy,
             endpoint.as_str(),
             || build().bearer_auth(self.token.expose()),
             self.pause,

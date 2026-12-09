@@ -104,7 +104,8 @@ async fn answering(tls: &TlsMock, statuses: &[u16]) {
 async fn post(tls: &TlsMock, waits: &RefCell<Vec<Duration>>) -> Result<Response, HttpError> {
     let client = tls.trusting(crate::http::client_builder()).build().unwrap();
     let url = tls.url("/item");
-    send(
+    send_with(
+        CONNECTION,
         &url,
         || client.post(&url).body("payload"),
         |wait| {
@@ -141,6 +142,29 @@ async fn four_attempts_end_with_the_last_answer() {
         let high = Duration::from_millis(10_000 + steps * 1_200);
         assert!((low..high).contains(wait), "attempt {attempt}: {wait:?}");
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_connection_policy_sends_the_request_and_each_retry() {
+    // VssHttpRetryMessageHandler(MaxRetryRequest) sends the request and then
+    // up to MaxRetryRequest retries; GITHUB_ACTIONS_RUNNER_HTTP_RETRY allows 10.
+    let tls = TlsMock::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(11)
+        .mount(tls.server())
+        .await;
+    let client = tls.trusting(crate::http::client_builder()).build().unwrap();
+    let url = tls.url("/item");
+    let response = send_with(
+        Policy::connection(10),
+        &url,
+        || client.post(&url),
+        |_| Duration::ZERO,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), 503);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -216,7 +240,8 @@ async fn an_unreadable_retry_after_falls_back_to_the_exponential_wait() {
 
 async fn count_sends(client: &reqwest::Client, url: &str) -> (Result<Response, HttpError>, u32) {
     let sent = Cell::new(0);
-    let result = send(
+    let result = send_with(
+        CONNECTION,
         url,
         || {
             sent.set(sent.get() + 1);
@@ -247,7 +272,11 @@ async fn a_refused_connection_is_not_tried_again() {
 
 /// The production client with no proxy.
 fn production_client() -> reqwest::Client {
-    crate::http::client(&crate::proxy::Proxies::default()).unwrap()
+    crate::http::client(
+        &crate::proxy::Proxies::default(),
+        &crate::http::Settings::default(),
+    )
+    .unwrap()
 }
 
 /// Accepts four connections and closes each with the `ClientHello` unread,

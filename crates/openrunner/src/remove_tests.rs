@@ -124,6 +124,7 @@ fn remover(
             .build()
             .unwrap(),
         store: Registrations::new(data),
+        policy: openrunner_protocol::vss::CONNECTION,
         pause: no_pause,
     };
     (remove, console)

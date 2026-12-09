@@ -9,6 +9,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
+use openrunner_protocol::vss;
 use reqwest::Client;
 use tokio::sync::watch;
 use tokio::task::LocalSet;
@@ -83,10 +84,11 @@ fn one_line(text: &str) -> String {
 
 /// Serves every registration until each one ends or `shutdown` turns true;
 /// returns the exit code of the first registration that failed, else
-/// success.
+/// success. Runner server calls retry as `policy` says.
 pub async fn serve_all<T, P>(
     served: Vec<Served>,
     client: &Client,
+    policy: vss::Policy,
     identity: &Identity,
     terminal: Rc<RefCell<T>>,
     shutdown: &watch::Receiver<bool>,
@@ -115,6 +117,7 @@ where
             .and_then(|registration| {
                 Listener::new(
                     client.clone(),
+                    policy,
                     &registration,
                     store,
                     identity.clone(),

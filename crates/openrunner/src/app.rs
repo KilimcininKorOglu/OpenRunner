@@ -10,6 +10,7 @@ use std::rc::Rc;
 use openrunner_protocol::github::Api;
 use openrunner_protocol::http::{self, HttpError};
 use openrunner_protocol::proxy::Proxies;
+use openrunner_protocol::vss;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
@@ -37,6 +38,9 @@ const READ_PREFIXES: [&str; 2] = ["ACTIONS_RUNNER_INPUT_", "OPENRUNNER_"];
 
 /// The proxy variables `OpenRunner` reads, in either case.
 const PROXY_VARIABLES: [&str; 3] = ["https_proxy", "http_proxy", "no_proxy"];
+
+/// The request setting variables `OpenRunner` reads, by their exact names.
+const HTTP_VARIABLES: [&str; 2] = [http::RETRY_VARIABLE, http::TIMEOUT_VARIABLE];
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -144,6 +148,7 @@ fn is_read(name: &str) -> bool {
             .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
     });
     prefixed
+        || HTTP_VARIABLES.contains(&name)
         || PROXY_VARIABLES
             .iter()
             .any(|proxy| name.eq_ignore_ascii_case(proxy))
@@ -159,17 +164,20 @@ fn load_config(config_path: &Path, env: &[(String, String)]) -> Result<Config, C
     Config::load(config_path, false, &|name: &str| lookup(env, name))
 }
 
-/// The client with the proxy of the environment (`RunnerWebProxy`). Each
+/// The client with the proxy (`RunnerWebProxy`) and the request settings
+/// of the environment, and the retry policy of its VSS connections. Each
 /// proxy variable that cannot be used is written by name.
 fn client<T: Terminal>(
     env: &[(String, String)],
     terminal: &mut T,
-) -> Result<reqwest::Client, AppError> {
+) -> Result<(reqwest::Client, vss::Policy), AppError> {
     let (proxies, unusable) = Proxies::from_env(&|name| lookup(env, name));
     for variable in unusable {
         terminal.write_error(&variable.to_string())?;
     }
-    Ok(http::client(&proxies)?)
+    let settings = http::Settings::from_env(&|name| lookup(env, name));
+    let client = http::client(&proxies, &settings)?;
+    Ok((client, vss::Policy::connection(settings.max_retries)))
 }
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
@@ -185,12 +193,13 @@ fn remove<T: Terminal>(
     mut terminal: T,
 ) -> Result<u8, AppError> {
     let config = load_config(config_path, &env)?;
-    let client = client(&env, &mut terminal)?;
+    let (client, policy) = client(&env, &mut terminal)?;
     let remove = Remove {
         command: CommandSettings::new(line.args, line.flags, env, terminal),
         api: Api::github(),
         client,
         store: Registrations::new(&config.data_dir),
+        policy,
         pause: |wait| wait,
     };
     runtime()?.block_on(remove.run())?;
@@ -205,7 +214,7 @@ fn configure<T: Terminal>(
 ) -> Result<u8, AppError> {
     let config = load_config(config_path, &env)?;
     let host = host::detect(&config)?;
-    let client = client(&env, &mut terminal)?;
+    let (client, policy) = client(&env, &mut terminal)?;
     let command = CommandSettings::new(line.args, line.flags, env, terminal);
     let configure = Configure {
         registration: command.get_registration(),
@@ -214,6 +223,7 @@ fn configure<T: Terminal>(
         client,
         store: Registrations::new(&config.data_dir),
         host,
+        policy,
         pause: |wait| wait,
     };
     runtime()?.block_on(configure.run())?;
@@ -234,8 +244,9 @@ fn run_registrations<T: Terminal + 'static>(
         return Ok(TERMINATED_ERROR);
     };
     let identity = identity(&config)?;
-    let client = client(env, &mut terminal)?;
-    serve_until_stopped(served, &client, &identity, &Rc::new(RefCell::new(terminal)))
+    let (client, policy) = client(env, &mut terminal)?;
+    let terminal = Rc::new(RefCell::new(terminal));
+    serve_until_stopped(served, &client, policy, &identity, &terminal)
 }
 
 /// The registrations to serve; `None` once the reason there are none is
@@ -276,6 +287,7 @@ fn identity(config: &Config) -> Result<Identity, HostError> {
 fn serve_until_stopped<T: Terminal + 'static>(
     served: Vec<Served>,
     client: &reqwest::Client,
+    policy: vss::Policy,
     identity: &Identity,
     terminal: &Rc<RefCell<T>>,
 ) -> Result<u8, AppError> {
@@ -284,6 +296,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
         let serving = serve_all(
             served,
             client,
+            policy,
             identity,
             Rc::clone(terminal),
             &shutdown,

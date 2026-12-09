@@ -11,6 +11,70 @@ use crate::proxy::Proxies;
 /// The official runner's request timeout (`VssHttpRequestSettings.s_defaultTimeout`).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(100);
 
+/// The variable that sets how often a VSS retry handler sends a request
+/// again (`VssUtil.GetHttpRequestSettings`, `VssUtil.CreateConnection`).
+pub const RETRY_VARIABLE: &str = "GITHUB_ACTIONS_RUNNER_HTTP_RETRY";
+
+/// The variable that sets the request timeout in seconds.
+pub const TIMEOUT_VARIABLE: &str = "GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT";
+
+/// `MaxRetryRequest` without the variable, and its range.
+const DEFAULT_RETRIES: i32 = 3;
+const MAX_RETRIES: i32 = 10;
+
+/// The range of the timeout the variable sets, in seconds.
+const MIN_TIMEOUT_SECS: i32 = 100;
+const MAX_TIMEOUT_SECS: i32 = 1_200;
+
+/// The request settings the official runner reads from its environment for
+/// every connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// `SendTimeout`.
+    pub timeout: Duration,
+    /// `MaxRetryRequest`: the retries after the first attempt.
+    pub max_retries: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::from_env(&|_| None)
+    }
+}
+
+impl Settings {
+    /// The settings `lookup` gives: a value `Int32.TryParse` cannot read is
+    /// left out; the retries are kept between 3 and 10 and the timeout
+    /// between 100 and 1200 seconds.
+    #[must_use]
+    pub fn from_env(lookup: &dyn Fn(&str) -> Option<String>) -> Self {
+        let retries = lookup(RETRY_VARIABLE)
+            .as_deref()
+            .and_then(int32)
+            .unwrap_or(DEFAULT_RETRIES)
+            .clamp(DEFAULT_RETRIES, MAX_RETRIES);
+        let timeout = lookup(TIMEOUT_VARIABLE).as_deref().and_then(int32).map_or(
+            REQUEST_TIMEOUT,
+            |seconds| {
+                let seconds = seconds.clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
+                Duration::from_secs(u64::from(seconds.unsigned_abs()))
+            },
+        );
+        Self {
+            timeout,
+            max_retries: retries.unsigned_abs(),
+        }
+    }
+}
+
+/// `Int32.TryParse` with `NumberStyles.Integer`: white space before and
+/// after, an optional sign, digits.
+fn int32(text: &str) -> Option<i32> {
+    text.trim_matches(|c| matches!(c, '\t'..='\r' | ' '))
+        .parse()
+        .ok()
+}
+
 /// The largest response body read during registration.
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
@@ -66,16 +130,17 @@ pub fn client_builder() -> ClientBuilder {
         .no_proxy()
 }
 
-/// The client for production use: the policy, `proxies` and the system
-/// certificate store.
+/// The client for production use: the policy with the timeout of
+/// `settings`, `proxies` and the system certificate store.
 ///
 /// # Errors
 ///
 /// Fails when reqwest cannot build the client, for example when the TLS
 /// backend cannot load the system certificate store.
-pub fn client(proxies: &Proxies) -> Result<Client, HttpError> {
+pub fn client(proxies: &Proxies, settings: &Settings) -> Result<Client, HttpError> {
     proxies
         .apply(client_builder())
+        .timeout(settings.timeout)
         .build()
         .map_err(HttpError::Build)
 }

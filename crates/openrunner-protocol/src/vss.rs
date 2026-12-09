@@ -15,10 +15,6 @@ use reqwest::{RequestBuilder, Response, StatusCode};
 use crate::http::HttpError;
 use crate::retry::random_millis;
 
-/// `MaxRetryRequest` is 3 (`VssUtil.CreateConnection`), so a request is sent
-/// at most four times.
-pub const MAX_ATTEMPTS: u32 = 4;
-
 /// Which answers a VSS retry handler sends again, and how often.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
@@ -28,11 +24,22 @@ pub struct Policy {
     pub server_error: bool,
 }
 
-/// The policy of a VSS connection, which every pipelines call uses.
-pub const CONNECTION: Policy = Policy {
-    max_attempts: MAX_ATTEMPTS,
-    server_error: false,
-};
+impl Policy {
+    /// The policy of a connection with `MaxRetryRequest` retries
+    /// (`VssConnection.cs:62-64`, `ResultsServer.cs:73-78`): the first
+    /// attempt and the retries.
+    #[must_use]
+    pub const fn connection(max_retries: u32) -> Self {
+        Self {
+            max_attempts: max_retries.saturating_add(1),
+            server_error: false,
+        }
+    }
+}
+
+/// The policy of a connection without `GITHUB_ACTIONS_RUNNER_HTTP_RETRY`:
+/// `MaxRetryRequest` is 3, so a request is sent at most four times.
+pub const CONNECTION: Policy = Policy::connection(3);
 
 /// The policy of the OAuth token request: `new VssHttpRetryOptions()` has
 /// `MaxRetries` 5, so six attempts, and the token client adds 500
@@ -200,22 +207,9 @@ fn next_wait(
     }))
 }
 
-/// Sends the request `build` makes, again after each retryable outcome. The
-/// last answer is returned whatever its status; `pause` turns each wait into
-/// the time actually slept (tests sleep zero).
-///
-/// # Errors
-///
-/// Returns the transport error of the last attempt.
-pub async fn send<B, P>(url: &str, build: B, pause: P) -> Result<Response, HttpError>
-where
-    B: FnMut() -> RequestBuilder,
-    P: FnMut(Duration) -> Duration,
-{
-    send_with(CONNECTION, url, build, pause).await
-}
-
-/// [`send`] with another retry policy.
+/// Sends the request `build` makes, again after each outcome `policy`
+/// retries. The last answer is returned whatever its status; `pause` turns
+/// each wait into the time actually slept (tests sleep zero).
 ///
 /// # Errors
 ///

@@ -48,7 +48,7 @@ fn pipelines(tls: &TlsMock) -> Pipelines {
         token: Secret::new(TENANT_TOKEN.to_owned()),
         use_runner_admin_flow: false,
     };
-    Pipelines::with_pause(&tenant, no_pause)
+    Pipelines::with_pause(&tenant, vss::CONNECTION, no_pause)
 }
 
 fn client(tls: &TlsMock) -> Client {
@@ -274,6 +274,26 @@ async fn connect_asks_for_connection_data_like_the_official_runner() {
         .mount(tls.server())
         .await;
     pipelines(&tls).connect(&client(&tls)).await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_policy_of_the_connection_sets_how_often_a_call_is_sent() {
+    // GITHUB_ACTIONS_RUNNER_HTTP_RETRY=10 gives every VSS connection 10
+    // retries (VssUtil.CreateConnection), so 11 attempts.
+    let tls = TlsMock::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(11)
+        .mount(tls.server())
+        .await;
+    let tenant = Tenant {
+        url: Url::parse(&tls.url(TENANT_PATH)).unwrap(),
+        token: Secret::new(TENANT_TOKEN.to_owned()),
+        use_runner_admin_flow: false,
+    };
+    let pipelines = Pipelines::with_pause(&tenant, vss::Policy::connection(10), no_pause);
+    let error = pipelines.connect(&client(&tls)).await.unwrap_err();
+    assert!(error.to_string().contains("503"), "{error}");
 }
 
 #[tokio::test(flavor = "current_thread")]

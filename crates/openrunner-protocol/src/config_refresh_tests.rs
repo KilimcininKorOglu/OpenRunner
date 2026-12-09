@@ -38,7 +38,7 @@ fn pipelines(tls: &TlsMock) -> Pipelines {
         token: Secret::new(TENANT_TOKEN.to_owned()),
         use_runner_admin_flow: false,
     };
-    Pipelines::with_pause(&tenant, no_pause)
+    Pipelines::with_pause(&tenant, crate::vss::CONNECTION, no_pause)
 }
 
 fn client(tls: &TlsMock) -> Client {

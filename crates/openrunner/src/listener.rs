@@ -18,6 +18,7 @@ use openrunner_protocol::key::{KeyError, RunnerKey, SigningAlgorithm};
 use openrunner_protocol::oauth::{self, TokenError};
 use openrunner_protocol::pipelines::Pipelines;
 use openrunner_protocol::run_service::{AcquiredJob, JobRequest, RunService, RunServiceError};
+use openrunner_protocol::vss;
 use reqwest::{Client, StatusCode, Url};
 
 use crate::auth_migration::{
@@ -298,6 +299,8 @@ enum Step {
 /// its connections, so every listener of a process takes a clone.
 pub struct Listener<O, P> {
     client: Client,
+    /// The retries of the runner server connection.
+    policy: vss::Policy,
     /// The settings of the open session.
     connection: Connection,
     /// The settings of `.runner`, which `LoadSettings` keeps
@@ -333,7 +336,8 @@ where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    /// A listener for `registration`, whose files `store` holds.
+    /// A listener for `registration`, whose files `store` holds; its runner
+    /// server calls retry as `policy` says.
     ///
     /// # Errors
     ///
@@ -341,6 +345,7 @@ where
     /// `ServerUrl` is not a URL, or its key cannot be read.
     pub fn new(
         client: Client,
+        policy: vss::Policy,
         registration: &Registration,
         store: ConfigStore,
         identity: Identity,
@@ -364,6 +369,7 @@ where
         }
         Ok(Self {
             client,
+            policy,
             connection: original.clone(),
             original,
             credentials: registration.credentials.clone(),
@@ -893,14 +899,14 @@ where
         let Some(url) = &self.connection.pipelines_url else {
             return Err(CallError::NoPipelines);
         };
-        let client = &self.client;
+        let (client, policy) = (&self.client, self.policy);
         authorized(&mut self.pipelines_tokens, self.pause, async |token| {
             let tenant = Tenant {
                 url: url.clone(),
                 token: token.clone(),
                 use_runner_admin_flow: false,
             };
-            call(&Pipelines::new(&tenant), client).await
+            call(&Pipelines::new(&tenant, policy), client).await
         })
         .await
     }
