@@ -106,3 +106,9 @@
 {"regexes":["\\a\\f\\v"],"inputs":["\u0007\u000c\u000b"]}
 {"regexes":["[^\\d\\s]+"],"inputs":["a1 b١c d𝟎eⅧf"]}
 {"regexes":["\\b[a-z]+\\b"],"inputs":["Ⅷabc‌defः ghi𐐀"]}
+{"regexes":["a[^b]{2}c"],"inputs":["xa😀cy","a😀xc","ab😀c"]}
+{"regexes":["a[^b]c"],"inputs":["a😀c"]}
+{"regexes":["\\S\\S"],"inputs":["😀"," 😀 "]}
+{"regexes":["x.{2}"],"inputs":["xa😀b"]}
+{"regexes":["[^a]y"],"inputs":["😀y"]}
+{"regexes":["a[^\\w]b"],"inputs":["a‌b","a‍b","a-b"]}
