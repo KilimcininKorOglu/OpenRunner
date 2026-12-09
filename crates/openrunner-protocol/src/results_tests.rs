@@ -248,6 +248,45 @@ async fn a_step_update_sends_what_the_runner_sends() {
     assert_sent(&tls, &recorded, &with_moment(sent.clone())).await;
 }
 
+/// The `status` and `conclusion` numbers a step update writes.
+fn numbers(status: StepStatus, conclusion: StepConclusion) -> (Value, Value) {
+    let step = Step {
+        external_id: "id",
+        number: 1,
+        name: "name",
+        status,
+        started_at: None,
+        completed_at: None,
+        conclusion,
+    };
+    let body = serde_json::to_value(StepBody::from(&step)).unwrap();
+    (body["status"].clone(), body["conclusion"].clone())
+}
+
+#[test]
+fn step_states_are_written_as_the_runner_numbers_them() {
+    // Contracts.cs:192-207; the recorded update holds only some of them.
+    let statuses = [
+        (StepStatus::Unknown, 0),
+        (StepStatus::InProgress, 3),
+        (StepStatus::Pending, 5),
+        (StepStatus::Completed, 6),
+    ];
+    for (status, number) in statuses {
+        assert_eq!(numbers(status, StepConclusion::Unknown).0, number);
+    }
+    let conclusions = [
+        (StepConclusion::Unknown, 0),
+        (StepConclusion::Success, 2),
+        (StepConclusion::Failure, 3),
+        (StepConclusion::Cancelled, 4),
+        (StepConclusion::Skipped, 7),
+    ];
+    for (conclusion, number) in conclusions {
+        assert_eq!(numbers(StepStatus::Unknown, conclusion).1, number);
+    }
+}
+
 async fn change_orders(tls: &TlsMock) -> Vec<i64> {
     received(tls)
         .await
@@ -435,6 +474,30 @@ async fn an_answer_that_is_not_the_expected_json_names_only_the_place() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_body_error_does_not_quote_the_value_it_refuses() {
+    // serde_json quotes a string found where another type was expected.
+    let recorded = fixture(JOB_METADATA);
+    let tls = TlsMock::start().await;
+    mount(
+        &tls,
+        &route(&recorded),
+        answer(200, &json!({ "ok": PLANTED })),
+    )
+    .await;
+    let error = results_at(&tls.url("/"))
+        .job_log_complete(
+            &tls.trusting_client(),
+            job_ids(&recorded["request"]["body"]),
+            1,
+            moment(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ResultsError::Body { .. }), "{error}");
+    assert_hides_planted(&error);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn an_answer_larger_than_the_cap_is_refused() {
     let large = "x".repeat(http::MAX_BODY_BYTES + 1);
     let template = ResponseTemplate::new(200).set_body_string(large);
@@ -481,9 +544,10 @@ async fn the_soft_size_limit_is_read_as_json_net_reads_a_long() {
         let error = limit_from(&refused).await.unwrap_err();
         assert!(matches!(error, ResultsError::Invalid { .. }), "{refused}");
     }
-    // Json.NET refuses a whole number beyond long (FromBigInteger). It turns
-    // 1.5 into 2 and true into 1 (Convert.ChangeType); OpenRunner refuses
-    // both, a deviation recorded in plan.md, as protojson never writes them.
+    // Json.NET refuses a whole number beyond long (FromBigInteger) and
+    // converts a fraction or a bool through Convert.ChangeType. OpenRunner
+    // refuses both, a deviation recorded in plan.md, as protojson never
+    // writes them.
     for refused in [
         json!(1.5),
         json!(9_223_372_036_854_775_808_u64),
