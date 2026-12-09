@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use openrunner_testkit::TlsMock;
+use openrunner_testkit::{SilentServer, TlsMock, time_to_fail};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -547,4 +547,50 @@ async fn an_answer_without_a_runner_id_is_refused() {
             "{error}"
         );
     }
+}
+
+// Timeout: RetryRequest builds a plain HttpClient, whose timeout stays at its
+// default of 100 s (RunnerDotcomServer.cs:118-119), even when
+// GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT gives the other connections 1200 s.
+// Each call makes three attempts (`RetryRequest(..., 3, ...)`,
+// RunnerDotcomServer.cs:48-109); the waits between them are zero here.
+
+fn client_with_the_longest_timeout() -> Client {
+    let settings = http::Settings {
+        // 1200 s, the top of the variable's range.
+        timeout: Duration::from_mins(20),
+        max_retries: 3,
+    };
+    http::client(&crate::proxy::Proxies::default(), &settings).unwrap()
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_read_gives_up_after_the_default_timeout() {
+    let silent = SilentServer::start().await;
+    let api = Api::with_base(silent.url("/"), no_wait);
+    let client = client_with_the_longest_timeout();
+    let (url, token) = (repo_url(), token());
+    let call = api.runner_groups(&client, &url, &token);
+    assert_eq!(time_to_fail(call).await, Duration::from_secs(100) * 3);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn adding_a_runner_gives_up_after_the_default_timeout() {
+    let silent = SilentServer::start().await;
+    let api = Api::with_base(silent.url("/"), no_wait);
+    let client = client_with_the_longest_timeout();
+    let agent = new_agent(false, false);
+    let (url, token) = (repo_url(), token());
+    let call = api.add_runner(&client, &url, &token, 1, &agent);
+    assert_eq!(time_to_fail(call).await, Duration::from_secs(100) * 3);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn deleting_a_runner_gives_up_after_the_default_timeout() {
+    let silent = SilentServer::start().await;
+    let api = Api::with_base(silent.url("/"), no_wait);
+    let client = client_with_the_longest_timeout();
+    let (url, token) = (repo_url(), token());
+    let call = api.delete_runner(&client, &url, &token, 1);
+    assert_eq!(time_to_fail(call).await, Duration::from_secs(100) * 3);
 }

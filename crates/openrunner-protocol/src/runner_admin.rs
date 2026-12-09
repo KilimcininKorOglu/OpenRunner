@@ -192,6 +192,7 @@ impl Api {
             let response = client
                 .delete(endpoint.clone())
                 .header(AUTHORIZATION, authorization.clone())
+                .timeout(http::REQUEST_TIMEOUT)
                 .send()
                 .await
                 .map_err(|source| github::transport(&endpoint, source))?;
@@ -242,6 +243,7 @@ impl Api {
                 .header(AUTHORIZATION, authorization.clone())
                 .header(CONTENT_TYPE, JSON_UTF8)
                 .body(body.clone())
+                .timeout(http::REQUEST_TIMEOUT)
                 .send()
                 .await
                 .map_err(|source| github::transport(&endpoint, source))?;
@@ -262,6 +264,7 @@ impl Api {
             let response = client
                 .get(endpoint.clone())
                 .header(AUTHORIZATION, authorization.clone())
+                .timeout(http::REQUEST_TIMEOUT)
                 .send()
                 .await
                 .map_err(|source| github::transport(endpoint, source))?;

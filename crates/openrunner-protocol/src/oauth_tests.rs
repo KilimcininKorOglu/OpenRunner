@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use openrunner_testkit::TlsMock;
+use openrunner_testkit::{SilentServer, TlsMock, time_to_fail};
 use serde_json::Value;
 use wiremock::matchers::{body_string, header, method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -250,6 +250,26 @@ async fn six_attempts_end_with_the_last_answer() {
         "{error:?}"
     );
     assert_eq!(waits.borrow().len(), 5);
+}
+
+// Timeout: VssOAuthTokenHttpClient builds a plain HttpClient, whose timeout
+// stays at its default of 100 s (VssOAuthTokenHttpClient.cs:58), even when
+// GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT gives the other connections 1200 s.
+// A client timeout is not retried (`vss`), so the call makes one attempt.
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn the_token_request_gives_up_after_the_default_timeout() {
+    let silent = SilentServer::start().await;
+    let settings = http::Settings {
+        // 1200 s, the top of the variable's range.
+        timeout: Duration::from_mins(20),
+        max_retries: 3,
+    };
+    let client = http::client(&crate::proxy::Proxies::default(), &settings).unwrap();
+    let assertion = Secret::new("header.claims.signature".to_owned());
+    let url = silent.url(TOKEN_PATH);
+    let call = access_token(&client, &url, &assertion, |_| Duration::ZERO);
+    assert_eq!(time_to_fail(call).await, Duration::from_secs(100));
 }
 
 // Hostile token URLs: the assertion is never sent off https.

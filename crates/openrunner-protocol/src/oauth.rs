@@ -106,6 +106,9 @@ where
                 .header(ACCEPT, JSON)
                 .header(CONTENT_TYPE, FORM)
                 .body(body.clone())
+                // A plain HttpClient with its default timeout
+                // (VssOAuthTokenHttpClient.cs:58), not the variable's.
+                .timeout(http::REQUEST_TIMEOUT)
         },
         pause,
     )

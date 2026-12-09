@@ -16,6 +16,7 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -194,6 +195,65 @@ async fn tunnel_one(mut socket: TcpStream, heads: Arc<Mutex<Vec<String>>>, targe
     if let Err(error) = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await {
         eprintln!("testkit: proxy tunnel ended: {error}");
     }
+}
+
+/// A TCP endpoint on `localhost` that takes every connection, keeps it open
+/// and never answers, not even the TLS handshake, so a client gives up only
+/// at its own timeout.
+///
+/// Under a paused tokio clock the timeout can fire before the connection is
+/// taken, so the endpoint does not count connections; a test compares the
+/// whole time of a call with the attempts its source makes.
+pub struct SilentServer {
+    port: u16,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl SilentServer {
+    /// Starts taking connections.
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind((HOST, 0))
+            .await
+            .expect("bind the silent endpoint");
+        let port = listener
+            .local_addr()
+            .expect("silent endpoint address")
+            .port();
+        let task = tokio::spawn(hold(listener));
+        Self { port, task }
+    }
+
+    /// `https://localhost:<port>` followed by `path`.
+    #[must_use]
+    pub fn url(&self, path: &str) -> String {
+        format!("https://{HOST}:{}{path}", self.port)
+    }
+}
+
+impl Drop for SilentServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn hold(listener: TcpListener) {
+    let mut open = Vec::new();
+    loop {
+        match listener.accept().await {
+            Ok((socket, _)) => open.push(socket),
+            Err(error) => eprintln!("testkit: silent endpoint accept failed: {error}"),
+        }
+    }
+}
+
+/// Runs `call`, which must fail, and returns the time it took on the tokio
+/// clock.
+pub async fn time_to_fail<T, E>(call: impl Future<Output = Result<T, E>>) -> Duration {
+    let started = tokio::time::Instant::now();
+    let failed = call.await.is_err();
+    let elapsed = started.elapsed();
+    assert!(failed, "a call to the silent endpoint succeeded");
+    elapsed
 }
 
 /// The bytes up to and including the first blank line, read one at a time

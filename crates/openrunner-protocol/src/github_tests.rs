@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use openrunner_testkit::TlsMock;
+use openrunner_testkit::{SilentServer, TlsMock, time_to_fail};
 use reqwest::StatusCode;
 use serde_json::Value;
 use wiremock::matchers::{body_json, header, method, path};
@@ -512,4 +512,41 @@ async fn errors_and_answers_never_show_a_token() {
     let shown = format!("{error} {error:?} {tenant_error} {tenant_error:?} {tenant:?} {pat:?}");
     assert!(!shown.contains(PAT), "{shown}");
     assert!(!shown.contains(REGISTRATION), "{shown}");
+}
+
+// Timeout: these calls use a plain HttpClient, whose timeout stays at its
+// default of 100 s (ConfigurationManager.cs:781-782, :841-842), even when
+// GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT gives the other connections 1200 s.
+// Each call makes three attempts (`retryCount < 3`); the waits between them
+// are zero here.
+
+fn client_with_the_longest_timeout() -> Client {
+    let settings = crate::http::Settings {
+        // 1200 s, the top of the variable's range.
+        timeout: Duration::from_mins(20),
+        max_retries: 3,
+    };
+    crate::http::client(&crate::proxy::Proxies::default(), &settings).unwrap()
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn the_token_call_gives_up_after_the_default_timeout() {
+    let silent = SilentServer::start().await;
+    let api = Api::with_base(silent.url("/"), no_wait);
+    let client = client_with_the_longest_timeout();
+    let pat = Secret::new(PAT.to_owned());
+    let url = repo_url();
+    let call = api.runner_token(&client, &url, &pat, TokenKind::Registration);
+    assert_eq!(time_to_fail(call).await, Duration::from_secs(100) * 3);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn the_registration_exchange_gives_up_after_the_default_timeout() {
+    let silent = SilentServer::start().await;
+    let api = Api::with_base(silent.url("/"), no_wait);
+    let client = client_with_the_longest_timeout();
+    let token = Secret::new(REGISTRATION.to_owned());
+    let url = repo_url();
+    let call = api.tenant(&client, &url, &token, RunnerEvent::Register);
+    assert_eq!(time_to_fail(call).await, Duration::from_secs(100) * 3);
 }

@@ -17,6 +17,12 @@ pub const API_BASE: &str = "https://api.github.com/";
 
 /// Attempts for the token and runner-registration calls
 /// (`ConfigurationManager.cs:777`, `:839`).
+///
+/// These calls and those of `RunnerDotcomServer` go through a plain
+/// `HttpClient` (`ConfigurationManager.cs:781-782`, `:841-842`,
+/// `RunnerDotcomServer.cs:118-119`), whose timeout stays at its default
+/// of 100 seconds whatever `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` says; each
+/// request sets [`http::REQUEST_TIMEOUT`].
 pub(crate) const ATTEMPTS: u32 = 3;
 
 /// The Content-Type of the recorded runner-registration request
@@ -304,6 +310,7 @@ impl Api {
                 .post(endpoint.clone())
                 .basic_auth("github", Some(pat.expose()))
                 .header(ACCEPT, "application/vnd.github.v3+json")
+                .timeout(http::REQUEST_TIMEOUT)
                 .send()
                 .await
                 .map_err(|source| transport(&endpoint, source))?;
@@ -335,6 +342,7 @@ impl Api {
                 .header(AUTHORIZATION, authorization.clone())
                 .header(CONTENT_TYPE, JSON_UTF8)
                 .body(body.to_string())
+                .timeout(http::REQUEST_TIMEOUT)
                 .send()
                 .await
                 .map_err(|source| transport(&endpoint, source))?;
