@@ -441,6 +441,44 @@ async fn the_plain_create_sends_the_request_the_runner_builds() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn the_sdk_variable_without_an_azure_blob_takes_the_plain_path() {
+    // ResultsHttpClient.cs:291-395 takes the SDK only for an Azure blob, on
+    // create and append alike; the plain requests are those of
+    // plain-upload.jsonl and the owner's create.
+    let tls = serving(201, 201, 200).await;
+    let target = planted_at(&tls, None);
+    append(&tls, &target, true, LOG, Place::First)
+        .await
+        .unwrap();
+    append(&tls, &target, true, LOG, Place::Last).await.unwrap();
+    let requests = received(&tls).await;
+    let signed = target.url.expose().query().unwrap();
+    let queries: Vec<Option<&str>> = requests.iter().map(|request| request.url.query()).collect();
+    assert_eq!(
+        queries,
+        [
+            Some(signed.to_owned()),
+            Some(format!("{signed}&comp=appendblock")),
+            Some(format!("{signed}&comp=appendblock&seal=true")),
+        ]
+        .iter()
+        .map(Option::as_deref)
+        .collect::<Vec<_>>()
+    );
+    for request in &requests {
+        for name in [
+            "x-ms-blob-type",
+            "x-ms-blob-sealed",
+            "x-ms-version",
+            "x-ms-client-request-id",
+            "if-none-match",
+        ] {
+            assert_eq!(header(request, name), None, "{name}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_failed_plain_request_stops_the_block() {
     // 400 is not retried by the results client.
     let tls = serving(400, 201, 200).await;
