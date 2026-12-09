@@ -45,18 +45,7 @@ const TOOL_CACHE_VARIABLES: [&str; 4] = [
 /// containers never touches another registration's job.
 #[must_use]
 pub fn instance_label(runner_file: &str) -> String {
-    let mut lowered = String::with_capacity(runner_file.len());
-    for c in runner_file.chars() {
-        // Measured with the runner's .NET: `ToLowerInvariant` maps each
-        // character to one, a final sigma to `σ`, and keeps `İ` (U+0130),
-        // which Rust alone lower-cases to two characters.
-        if c == '\u{130}' {
-            lowered.push(c);
-        } else {
-            lowered.extend(c.to_lowercase());
-        }
-    }
-    let hash = digest(&SHA256, lowered.as_bytes());
+    let hash = digest(&SHA256, lower_invariant(runner_file).as_bytes());
     hash.as_ref()[..3]
         .iter()
         .fold(String::with_capacity(6), |mut hex, byte| {
@@ -64,6 +53,58 @@ pub fn instance_label(runner_file: &str) -> String {
             hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
             hex
         })
+}
+
+/// The characters Rust lower-cases and the runner's .NET does not: its ICU
+/// has older Unicode data (`tests/fixtures/unicode/lower-invariant.txt`).
+const KEPT_BY_THE_RUNNER: [(char, char); 27] = [
+    ('\u{1C89}', '\u{1C89}'),
+    ('\u{A7CB}', '\u{A7CC}'),
+    ('\u{A7CE}', '\u{A7CE}'),
+    ('\u{A7D2}', '\u{A7D2}'),
+    ('\u{A7D4}', '\u{A7D4}'),
+    ('\u{A7DA}', '\u{A7DA}'),
+    ('\u{A7DC}', '\u{A7DD}'),
+    ('\u{A7E2}', '\u{A7E2}'),
+    ('\u{AB6C}', '\u{AB6D}'),
+    ('\u{10D50}', '\u{10D65}'),
+    ('\u{16EA0}', '\u{16EB8}'),
+    ('\u{1DF40}', '\u{1DF40}'),
+    ('\u{1DF48}', '\u{1DF48}'),
+    ('\u{1DF4A}', '\u{1DF4A}'),
+    ('\u{1DF4D}', '\u{1DF4D}'),
+    ('\u{1DF51}', '\u{1DF51}'),
+    ('\u{1DF68}', '\u{1DF68}'),
+    ('\u{1DF6A}', '\u{1DF6A}'),
+    ('\u{1DF6C}', '\u{1DF6C}'),
+    ('\u{1DF6E}', '\u{1DF6E}'),
+    ('\u{1DF72}', '\u{1DF72}'),
+    ('\u{1DF74}', '\u{1DF74}'),
+    ('\u{1DF76}', '\u{1DF76}'),
+    ('\u{1DF78}', '\u{1DF78}'),
+    ('\u{1DF7A}', '\u{1DF7A}'),
+    ('\u{1DF7C}', '\u{1DF7C}'),
+    ('\u{1DF7E}', '\u{1DF7E}'),
+];
+
+/// `string.ToLowerInvariant` as the runner's .NET gives it
+/// (`tests/fixtures/unicode/lower-invariant.txt`): each character maps to one,
+/// a final sigma to `σ`, and `İ` (U+0130) stays, where Rust alone lower-cases
+/// it to two characters.
+fn lower_invariant(text: &str) -> String {
+    let mut lowered = String::with_capacity(text.len());
+    for c in text.chars() {
+        let kept = c == '\u{130}'
+            || KEPT_BY_THE_RUNNER
+                .iter()
+                .any(|&(first, last)| (first..=last).contains(&c));
+        if kept {
+            lowered.push(c);
+        } else {
+            lowered.extend(c.to_lowercase());
+        }
+    }
+    lowered
 }
 
 /// `NameValidation.Sanitize` without hyphens: ASCII letters and `_`, and

@@ -34,6 +34,40 @@ fn the_label_lower_cases_like_the_runner_and_keeps_the_dotted_capital_i() {
     );
 }
 
+/// What the runner's `ToLowerInvariant` changes, recorded by the probe
+/// (`tools/expr-probe`, `Test lower`).
+const LOWER_INVARIANT: &str = include_str!("../../../tests/fixtures/unicode/lower-invariant.txt");
+
+fn lowered_by_the_runner() -> std::collections::HashMap<char, String> {
+    let parse = |hex: &str| char::from_u32(u32::from_str_radix(hex, 16).unwrap()).unwrap();
+    LOWER_INVARIANT
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let (from, to) = line.split_once(';').unwrap();
+            (parse(from), to.split(' ').map(parse).collect())
+        })
+        .collect()
+}
+
+#[test]
+fn every_character_lower_cases_as_the_runner_lower_cases_it() {
+    let expected = lowered_by_the_runner();
+    let differences: Vec<String> = (0..=0x10_FFFF_u32)
+        .filter_map(char::from_u32)
+        .filter_map(|c| {
+            let want = expected.get(&c).cloned().unwrap_or_else(|| c.to_string());
+            let got = lower_invariant(&c.to_string());
+            (got != want).then(|| format!("U+{:04X}: {got:?} != {want:?}", u32::from(c)))
+        })
+        .collect();
+    assert!(
+        differences.is_empty(),
+        "{} differences: {differences:?}",
+        differences.len()
+    );
+}
+
 // Sanitize (NameValidation.cs:35-57) and the names (ContainerInfo.cs:37,
 // ContainerOperationProvider.cs:96).
 
