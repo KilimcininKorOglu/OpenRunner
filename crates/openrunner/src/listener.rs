@@ -7,6 +7,7 @@
 //! `RawHttpMessageHandler` does; a second 401 is final.
 
 use std::io;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -29,6 +30,7 @@ use crate::registration::{OAuthCredentials, Registration, RegistrationError, Run
 use crate::retries::{
     PollRetries, PollStep, SESSION_RETRY_WAIT, SessionFailure, SessionRetries, SessionStep,
 };
+use crate::setup::JobSettings;
 
 /// The lines a listener writes for the user (`Terminal`).
 pub trait Output {
@@ -59,6 +61,13 @@ pub struct Identity {
     pub os: String,
     /// `VarUtil.OSArchitecture`.
     pub architecture: String,
+}
+
+/// What every listener of the process shares about this runner.
+#[derive(Clone)]
+pub struct Host {
+    pub identity: Identity,
+    pub jobs: Rc<JobSettings>,
 }
 
 /// A failed call of the listener.
@@ -327,6 +336,9 @@ pub struct Listener<O, P> {
     /// and so sees the changes of the migration.
     watching: bool,
     poll_retries: PollRetries,
+    /// `AgentName` of `.runner`.
+    agent_name: String,
+    jobs: Rc<JobSettings>,
     output: O,
     pause: P,
 }
@@ -348,10 +360,11 @@ where
         policy: vss::Policy,
         registration: &Registration,
         store: ConfigStore,
-        identity: Identity,
+        host: Host,
         output: O,
         pause: P,
     ) -> Result<Self, SetupError> {
+        let Host { identity, jobs } = host;
         let settings = &registration.settings;
         let original = Connection::new(settings, &identity)?;
         let key = Arc::new(RunnerKey::from_parameters(registration.rsa.clone())?);
@@ -385,6 +398,8 @@ where
             migrated: None,
             watching: false,
             poll_retries: PollRetries::default(),
+            agent_name: settings.agent_name.clone(),
+            jobs,
             output,
             pause,
         })
@@ -960,6 +975,18 @@ where
     #[must_use]
     pub fn version(&self) -> &str {
         &self.identity.version
+    }
+
+    /// The runner name of the registration.
+    #[must_use]
+    pub fn agent_name(&self) -> &str {
+        &self.agent_name
+    }
+
+    /// What the jobs of the process share.
+    #[must_use]
+    pub fn jobs(&self) -> Rc<JobSettings> {
+        Rc::clone(&self.jobs)
     }
 
     /// Where the listener writes its lines.

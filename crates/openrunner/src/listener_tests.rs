@@ -68,6 +68,31 @@ pub(crate) fn identity() -> Identity {
     }
 }
 
+/// The settings of a test whose jobs send nothing to a results service:
+/// its pages directory does not exist.
+pub(crate) fn no_results() -> JobSettings {
+    JobSettings {
+        pages: std::path::PathBuf::from("/nonexistent/openrunner-pages"),
+        feed_client: Client::new(),
+        host_secrets: Vec::new(),
+        policy: vss::CONNECTION,
+        pause: |_| Duration::ZERO,
+        clock: SystemTime::now,
+        machine_name: "machine".to_owned(),
+    }
+}
+
+pub(crate) fn host() -> Host {
+    hosting(no_results())
+}
+
+pub(crate) fn hosting(jobs: JobSettings) -> Host {
+    Host {
+        identity: identity(),
+        jobs: Rc::new(jobs),
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Lines(Rc<RefCell<Vec<String>>>);
 
@@ -131,6 +156,18 @@ pub(crate) async fn with_listener_using<T>(
     policy: vss::Policy,
     body: impl AsyncFnOnce(&mut Listener<Lines, &dyn Fn(Duration) -> Duration>) -> T,
 ) -> (T, Run) {
+    with_host(tls, registration, store, policy, host(), body).await
+}
+
+/// [`with_listener_using`] whose jobs share what `host` holds.
+pub(crate) async fn with_host<T>(
+    tls: &TlsMock,
+    registration: &Registration,
+    store: ConfigStore,
+    policy: vss::Policy,
+    host: Host,
+    body: impl AsyncFnOnce(&mut Listener<Lines, &dyn Fn(Duration) -> Duration>) -> T,
+) -> (T, Run) {
     let client = tls.trusting_client();
     let lines = Lines::default();
     let waits = RefCell::new(Vec::new());
@@ -144,7 +181,7 @@ pub(crate) async fn with_listener_using<T>(
         policy,
         registration,
         store,
-        identity(),
+        host,
         lines.clone(),
         pause,
     )
@@ -591,7 +628,7 @@ async fn a_registration_without_an_https_broker_is_refused() {
         vss::CONNECTION,
         &registration,
         no_files(),
-        identity(),
+        host(),
         Lines::default(),
         |w| w,
     )
@@ -604,7 +641,7 @@ async fn a_registration_without_an_https_broker_is_refused() {
         vss::CONNECTION,
         &registration,
         no_files(),
-        identity(),
+        host(),
         Lines::default(),
         |w| w,
     )

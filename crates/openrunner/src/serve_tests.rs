@@ -9,8 +9,8 @@ use wiremock::{Mock, ResponseTemplate};
 use super::*;
 use crate::job::tests::{job_message, job_request, renewed};
 use crate::listener::tests::{
-    Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, identity, json_answer,
-    mount, no_files, query, registration, requests, session_answer, token_answer,
+    Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, host, json_answer, mount,
+    no_files, query, registration, requests, session_answer, token_answer,
 };
 use crate::registration::{
     CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, RegistrationDir, invalid,
@@ -52,7 +52,7 @@ async fn serve_from(
         vss::CONNECTION,
         &registration,
         store,
-        identity(),
+        host(),
         lines.clone(),
         no_wait as fn(Duration) -> Duration,
     )
@@ -646,13 +646,13 @@ async fn serve_many(
     let terminal = Rc::new(RefCell::new(screen.clone()));
     let (sender, shutdown) = watch::channel(false);
     let client = tls.trusting_client();
-    let identity = identity();
+    let host = host();
     let both = async {
         let serving = serve_all(
             served,
             &client,
             vss::CONNECTION,
-            &identity,
+            &host,
             terminal,
             &shutdown,
             no_wait,

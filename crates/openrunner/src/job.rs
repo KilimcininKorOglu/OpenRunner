@@ -22,6 +22,7 @@ use serde::Deserialize;
 use crate::config_refresh;
 use crate::listener::{CallError, Ended, Listener, Output};
 use crate::retries::AcquireThrottle;
+use crate::setup;
 
 /// The message of the failed job.
 pub const CANNOT_RUN: &str = "OpenRunner cannot run jobs yet. The job was closed without running.";
@@ -347,9 +348,9 @@ where
     Ok(None)
 }
 
-/// Renews the job lock once, then completes the job as failed. Without a
-/// first renew the job is abandoned and not completed
-/// (`JobDispatcher.cs:399-406`).
+/// Renews the job lock once, sends the failed "Set up job" step of a
+/// readable job, then completes the job as failed. Without a first renew
+/// the job is abandoned and not completed (`JobDispatcher.cs:399-406`).
 async fn close<O, P>(listener: &mut Listener<O, P>, job: &AcquiredJob) -> io::Result<Outcome>
 where
     O: Output,
@@ -358,9 +359,13 @@ where
     if !first_renew(listener, job).await {
         return Ok(Outcome::Abandoned);
     }
-    let message = match &job.body {
-        Ok(_) => CANNOT_RUN.to_owned(),
-        Err(error) => format!("{UNREADABLE} {error}."),
+    // The job is completed even when a line of the step cannot be written.
+    let (sent, message) = match &job.body {
+        Ok(body) => (
+            setup::send_failed_setup(listener, job, body, CANNOT_RUN).await,
+            CANNOT_RUN.to_owned(),
+        ),
+        Err(error) => (Ok(()), format!("{UNREADABLE} {error}.")),
     };
     let annotations = [Annotation {
         level: AnnotationLevel::Failure,
@@ -385,6 +390,7 @@ where
             printable(&error.to_string())
         ))?;
     }
+    sent?;
     Ok(Outcome::Failed)
 }
 

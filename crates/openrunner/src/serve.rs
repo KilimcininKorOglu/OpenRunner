@@ -17,7 +17,7 @@ use tokio::task::LocalSet;
 use crate::command::Terminal;
 use crate::config_store::ConfigStore;
 use crate::job::{self, Next};
-use crate::listener::{Ended, Identity, Listener, Output};
+use crate::listener::{Ended, Host, Listener, Output};
 use crate::registration::{Registration, RegistrationError};
 use crate::remove::delete_local_config;
 use crate::retries::AcquireThrottle;
@@ -89,7 +89,7 @@ pub async fn serve_all<T, P>(
     served: Vec<Served>,
     client: &Client,
     policy: vss::Policy,
-    identity: &Identity,
+    host: &Host,
     terminal: Rc<RefCell<T>>,
     shutdown: &watch::Receiver<bool>,
     pause: P,
@@ -120,7 +120,7 @@ where
                     policy,
                     &registration,
                     store,
-                    identity.clone(),
+                    host.clone(),
                     output,
                     pause,
                 )

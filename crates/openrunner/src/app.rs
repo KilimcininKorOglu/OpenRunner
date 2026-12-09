@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use openrunner_protocol::github::Api;
 use openrunner_protocol::http::{self, HttpError};
@@ -21,14 +22,19 @@ use crate::config_store::ConfigStore;
 use crate::configure::{Configure, ConfigureError};
 use crate::host::{self, HostError};
 use crate::jit;
-use crate::listener::Identity;
+use crate::listener::{Host, Identity};
 use crate::registration::{RegistrationDir, RegistrationError};
 use crate::registrations::{Registrations, StoreError};
 use crate::remove::{Remove, RemoveError};
 use crate::serve::{Served, serve_all};
+use crate::setup::JobSettings;
 
 /// `VarUtil.OS` on Linux, the only system `OpenRunner` runs on.
 const OS: &str = "Linux";
+
+/// The directory under the data directory where each job writes its log
+/// blocks until they are uploaded.
+const PAGES: &str = "pages";
 
 /// `Constants.Runner.ReturnCode.TerminatedError`.
 pub const TERMINATED_ERROR: u8 = 1;
@@ -171,12 +177,27 @@ fn client<T: Terminal>(
     env: &[(String, String)],
     terminal: &mut T,
 ) -> Result<(reqwest::Client, vss::Policy), AppError> {
+    let proxies = proxies(env, terminal)?;
+    Ok(client_with(env, &proxies)?)
+}
+
+/// The proxies of the environment; each variable that cannot be used is
+/// written by name.
+fn proxies<T: Terminal>(env: &[(String, String)], terminal: &mut T) -> io::Result<Proxies> {
     let (proxies, unusable) = Proxies::from_env(&|name| lookup(env, name));
     for variable in unusable {
         terminal.write_error(&variable.to_string())?;
     }
+    Ok(proxies)
+}
+
+/// [`client`] through `proxies`.
+fn client_with(
+    env: &[(String, String)],
+    proxies: &Proxies,
+) -> Result<(reqwest::Client, vss::Policy), HttpError> {
     let settings = http::Settings::from_env(&|name| lookup(env, name));
-    let client = http::client(&proxies, &settings)?;
+    let client = http::client(proxies, &settings)?;
     Ok((client, vss::Policy::connection(settings.max_retries)))
 }
 
@@ -243,10 +264,11 @@ fn run_registrations<T: Terminal + 'static>(
     let Some(served) = checked(to_serve(jit_config, &store)?, &mut terminal)? else {
         return Ok(TERMINATED_ERROR);
     };
-    let identity = identity(&config)?;
-    let (client, policy) = client(env, &mut terminal)?;
+    let proxies = proxies(env, &mut terminal)?;
+    let (client, policy) = client_with(env, &proxies)?;
+    let host = runner_host(&config, &proxies, policy)?;
     let terminal = Rc::new(RefCell::new(terminal));
-    serve_until_stopped(served, &client, policy, &identity, &terminal)
+    serve_until_stopped(served, &client, policy, &host, &terminal)
 }
 
 /// The registrations to serve; `None` once the reason there are none is
@@ -270,15 +292,30 @@ fn checked<T: Terminal>(
     }
 }
 
-/// What every listener reports about this runner.
-fn identity(config: &Config) -> Result<Identity, HostError> {
-    let host = host::detect(config)?;
-    Ok(Identity {
-        owner_name: format!("{} (PID: {})", host.default_name, std::process::id()),
-        version: host.version,
-        os_description: host.os_description,
+/// What every listener reports about this runner, and what its jobs share:
+/// the jobs' results calls retry as `policy` says, and their masker starts
+/// with the proxy passwords.
+fn runner_host(config: &Config, proxies: &Proxies, policy: vss::Policy) -> Result<Host, AppError> {
+    let detected = host::detect(config)?;
+    let identity = Identity {
+        owner_name: format!("{} (PID: {})", detected.default_name, std::process::id()),
+        version: detected.version,
+        os_description: detected.os_description,
         os: OS.to_owned(),
-        architecture: host.architecture,
+        architecture: detected.architecture,
+    };
+    let jobs = JobSettings {
+        pages: config.data_dir.join(PAGES),
+        feed_client: http::upgrade_client(proxies)?,
+        host_secrets: proxies.passwords().into_iter().map(str::to_owned).collect(),
+        policy,
+        pause: |wait| wait,
+        clock: SystemTime::now,
+        machine_name: detected.default_name,
+    };
+    Ok(Host {
+        identity,
+        jobs: Rc::new(jobs),
     })
 }
 
@@ -288,7 +325,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
     served: Vec<Served>,
     client: &reqwest::Client,
     policy: vss::Policy,
-    identity: &Identity,
+    host: &Host,
     terminal: &Rc<RefCell<T>>,
 ) -> Result<u8, AppError> {
     runtime()?.block_on(async {
@@ -297,7 +334,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
             served,
             client,
             policy,
-            identity,
+            host,
             Rc::clone(terminal),
             &shutdown,
             |w| w,

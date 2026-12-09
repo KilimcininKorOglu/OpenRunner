@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 base64 = "0.23"
 openrunner-protocol = { path = "../openrunner-protocol" }
+openrunner-worker = { path = "../openrunner-worker" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 rpassword = "7.5"
 serde = { version = "1.0", features = ["derive"] }

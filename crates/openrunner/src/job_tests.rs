@@ -55,7 +55,9 @@ fn job_request_with(job: &Value) -> Message {
     message(json!({ "messageId": 1, "messageType": "RunnerJobRequest", "body": job.to_string() }))
 }
 
-/// The recorded job message with its `SystemVssConnection` on `tls`.
+/// The recorded job message with its `SystemVssConnection` on `tls`. It
+/// names no results service, so its job is closed without logs; the tests of
+/// `setup` name one.
 pub(crate) fn job_message(tls: &TlsMock, display_name: &str) -> Value {
     let mut body = fixture_body(ACQUIRE);
     body["jobDisplayName"] = json!(display_name);
@@ -64,8 +66,13 @@ pub(crate) fn job_message(tls: &TlsMock, display_name: &str) -> Value {
         "url": tls.url("/job/"),
         "authorization": { "scheme": "OAuth", "parameters": { "AccessToken": JOB_TOKEN } }
     }]);
+    let variables = body["variables"].as_object_mut().unwrap();
+    variables.remove(RESULTS_ENDPOINT).unwrap();
     body
 }
+
+/// The job variable that names the results service.
+pub(crate) const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
 
 /// A run service that hands out the job, renews it and completes it.
 async fn run_service(tls: &TlsMock, display_name: &str) {
