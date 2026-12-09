@@ -226,7 +226,7 @@ async fn a_failed_upload_keeps_its_block_and_a_job_that_comes_again_still_sends(
     let pages = TempDir::new().unwrap();
     let host = hosting(settings(pages.path()));
     let lines = run_job(&tls, host.clone()).await;
-    assert!(lines.has("error: A job log upload failed:"));
+    assert!(lines.has("error: A job log queue call failed:"));
     assert_eq!(lines.count(SIGNATURE), 0);
     // JobServerQueue.cs:979-1007: a block that did not go stays.
     let kept = entries(pages.path()).unwrap();
@@ -254,7 +254,7 @@ async fn a_blob_store_that_cannot_be_reached_is_reported_without_the_signature()
     results(&tls, unreachable, unreachable).await;
     let pages = TempDir::new().unwrap();
     let lines = run_job(&tls, hosting(settings(pages.path()))).await;
-    assert!(lines.has("error: A job log upload failed:"));
+    assert!(lines.has("error: A job log queue call failed:"));
     assert_eq!(lines.count(SIGNATURE), 0);
     assert_eq!(lines.count(JOB_TOKEN), 0);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
@@ -363,6 +363,28 @@ async fn a_feed_url_that_is_not_wss_is_reported_and_the_logs_still_go() {
     let pages = TempDir::new().unwrap();
     let lines = run_job(&tls, hosting(settings(pages.path()))).await;
     assert!(lines.has("error: The live console feed was not started: the live feed URL"));
+    assert_eq!(uploaded(&tls, STEP_BLOB).await, SETUP_LINES);
+}
+
+// The queue reports feed, step record and upload failures through one
+// sender, so the line names the queue, not an upload.
+#[tokio::test(flavor = "current_thread")]
+async fn a_feed_that_cannot_connect_is_reported_as_a_queue_failure_and_the_logs_still_go() {
+    let tls = TlsMock::start().await;
+    let server = WsServer::start(WsAnswer::WrongAccept, None).await;
+    let mut body = job_body(&tls);
+    let endpoint = &mut body["resources"]["endpoints"][0];
+    endpoint["data"] = json!({ "FeedStreamUrl": server.url("/ingest.sock") });
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let pages = TempDir::new().unwrap();
+    let mut jobs = settings(pages.path());
+    jobs.feed_client = server.trusting(upgrade_builder()).build().unwrap();
+    let lines = run_job(&tls, hosting(jobs)).await;
+    assert!(lines.has(
+        "error: A job log queue call failed: the live feed answer does not accept the websocket key"
+    ));
+    assert!(!lines.has("upload failed"));
     assert_eq!(uploaded(&tls, STEP_BLOB).await, SETUP_LINES);
 }
 

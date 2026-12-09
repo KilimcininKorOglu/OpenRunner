@@ -189,7 +189,7 @@ where
         clock: settings.clock,
         feed,
         report: Box::new(move |error| {
-            let line = format!("A job log upload failed: {error}");
+            let line = format!("A job log queue call failed: {error}");
             report.borrow_mut().push(line);
         }),
     })
