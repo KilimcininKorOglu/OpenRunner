@@ -30,6 +30,8 @@ docker run --rm \
         dotnet /tmp/out/Test.dll encode encode-values.jsonl > encode-results.jsonl
         dotnet /tmp/out/Test.dll mask cases.jsonl > results.jsonl
         dotnet /tmp/out/Test.dll words > word-characters.txt
+        dotnet /tmp/out/Test.dll class "\\d" > digit-characters.txt
+        dotnet /tmp/out/Test.dll class "\\s" > space-characters.txt
         dotnet /tmp/out/Test.dll ampersand > ampersand-search.txt
         dotnet /tmp/out/Test.dll search-corpus ampersand-search.txt sample 10000 > search-corpus.tsv
         dpkg-query -W -f "\${Package} \${Version}\n" "libicu[0-9]*" > icu-version.txt

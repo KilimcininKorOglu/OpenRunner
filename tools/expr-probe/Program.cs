@@ -46,6 +46,11 @@ public static class Program
             MaskProbe.WordCharacters();
             return 0;
         }
+        if (args[0] == "class")
+        {
+            MaskProbe.ClassCharacters(args[1]);
+            return 0;
+        }
         if (args[0] == "mask")
         {
             MaskProbe.Mask(args[1]);

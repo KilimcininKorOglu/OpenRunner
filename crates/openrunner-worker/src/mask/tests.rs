@@ -206,17 +206,44 @@ fn every_masking_case_is_the_runners_or_a_listed_difference() {
     }
 }
 
-#[test]
-fn the_word_table_is_the_probe_recording() {
-    let recorded: Vec<(u16, u16)> = fixture("word-characters.txt")
+/// The inclusive UTF-16 unit ranges of a probe class recording.
+fn unit_ranges(name: &str) -> Vec<(u16, u16)> {
+    fixture(name)
         .lines()
         .map(|line| {
             let (start, end) = line.split_once("..").expect("a range");
             let unit = |hex| u16::from_str_radix(hex, 16).expect("hex");
             (unit(start), unit(end))
         })
-        .collect();
-    assert_eq!(recorded, words::NET_WORD);
+        .collect()
+}
+
+#[test]
+fn the_word_table_is_the_probe_recording() {
+    assert_eq!(unit_ranges("word-characters.txt"), words::NET_WORD);
+}
+
+/// `\d`, `\D`, `\s` and `\S` are accepted on their own and in classes, so
+/// on the stand-in copy each must match exactly the units .NET's matches:
+/// a smaller set masks less through the class, a larger one through its
+/// complement.
+#[test]
+fn digit_and_space_classes_match_the_units_dotnet_matches() {
+    for (escape, name) in [
+        (r"\d", "digit-characters.txt"),
+        (r"\s", "space-characters.txt"),
+    ] {
+        let recorded = unit_ranges(name);
+        let class = regex::Regex::new(&format!(r"\A{escape}\z")).expect("compiles");
+        for unit in 0..=u16::MAX {
+            let dotnet = recorded
+                .iter()
+                .any(|&(start, end)| (start..=end).contains(&unit));
+            let ours = char::from_u32(u32::from(unit))
+                .is_some_and(|c| class.is_match(&pattern::stand_in(&c.to_string())));
+            assert_eq!(ours, dotnet, "{escape} U+{unit:04X}");
+        }
+    }
 }
 
 #[test]

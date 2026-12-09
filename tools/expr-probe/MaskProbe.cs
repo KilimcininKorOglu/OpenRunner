@@ -64,16 +64,27 @@ public static class MaskProbe
     // characters, as inclusive hex ranges, one per line.
     public static void WordCharacters()
     {
-        var boundary = new System.Text.RegularExpressions.Regex(@"^\b");
+        PrintUnits(new System.Text.RegularExpressions.Regex(@"^\b"));
+    }
+
+    // Prints the UTF-16 code units one class matches on its own (\d or \s),
+    // in the same form as WordCharacters.
+    public static void ClassCharacters(string escape)
+    {
+        PrintUnits(new System.Text.RegularExpressions.Regex(@"\A" + escape + @"\z"));
+    }
+
+    private static void PrintUnits(System.Text.RegularExpressions.Regex regex)
+    {
         int? start = null;
         for (var unit = 0; unit <= 0x10000; unit++)
         {
-            var word = unit <= 0xFFFF && boundary.IsMatch(((char)unit).ToString());
-            if (word && start == null)
+            var member = unit <= 0xFFFF && regex.IsMatch(((char)unit).ToString());
+            if (member && start == null)
             {
                 start = unit;
             }
-            else if (!word && start != null)
+            else if (!member && start != null)
             {
                 Console.WriteLine($"{start:X4}..{unit - 1:X4}");
                 start = null;
