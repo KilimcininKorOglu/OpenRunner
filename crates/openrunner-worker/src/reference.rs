@@ -13,12 +13,15 @@
 //! Go's `\w` and `[[:xdigit:]]` are ASCII, so the patterns spell their
 //! classes out. Go's `strings.ToLower` maps each rune on its own; see
 //! [`go_lower`]. The recorded CLI is built with a Go whose Unicode tables
-//! are version 17.0.0, the version of the pinned Rust toolchain.
+//! are version 17.0.0; the pinned Rust toolchain has newer ones, so the
+//! case mapping comes from that Go's tables.
 
 use std::fmt;
 use std::sync::LazyLock;
 
 use regex::Regex;
+
+use crate::go_unicode::to_lower;
 
 /// The line the CLI prints before the pull of a name without tag or digest.
 pub const DEFAULT_TAG_LINE: &str = "Using default tag: latest";
@@ -307,13 +310,10 @@ fn validate_digest(digest: &str, patterns: &Patterns) -> Result<(), ReferenceErr
     }
 }
 
-/// Go's `strings.ToLower`: each rune through `unicode.ToLower`, the simple
-/// case mapping. Rust's full mapping differs only for U+0130, which it maps
-/// to two characters; the first of them is the simple mapping.
+/// Go's `strings.ToLower`: each rune through `unicode.ToLower`, with the
+/// case tables of the Go that built the recorded CLI.
 fn go_lower(text: &str) -> String {
-    text.chars()
-        .map(|character| character.to_lowercase().next().unwrap_or(character))
-        .collect()
+    text.chars().map(to_lower).collect()
 }
 
 #[cfg(test)]

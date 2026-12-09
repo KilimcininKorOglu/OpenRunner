@@ -141,3 +141,11 @@ fn a_control_character_is_an_invalid_format() {
         assert_eq!(pull(image), Err(ReferenceError::InvalidFormat), "{image:?}");
     }
 }
+
+/// U+A7DD has a lower case only from Unicode 18; the CLI's Go (Unicode 17)
+/// leaves the name as it is, so the name is not uppercase but invalid
+/// (`ParseNormalizedNamed`, then `Parse`).
+#[test]
+fn a_character_newer_than_go_tables_is_an_invalid_format() {
+    assert_eq!(pull("a\u{a7dd}"), Err(ReferenceError::InvalidFormat));
+}
