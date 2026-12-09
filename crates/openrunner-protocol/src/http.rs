@@ -69,7 +69,7 @@ impl Settings {
 
 /// `Int32.TryParse` with `NumberStyles.Integer`: white space before and
 /// after, an optional sign, digits.
-fn int32(text: &str) -> Option<i32> {
+pub(crate) fn int32(text: &str) -> Option<i32> {
     text.trim_matches(|c| matches!(c, '\t'..='\r' | ' '))
         .parse()
         .ok()

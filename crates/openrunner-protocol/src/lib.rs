@@ -3,6 +3,7 @@
 //!
 //! The protocol is described in `docs/protocol.md`.
 
+pub mod blob;
 pub mod broker;
 pub mod config_refresh;
 mod der;

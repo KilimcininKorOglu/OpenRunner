@@ -63,7 +63,7 @@ pub enum ResultsError {
 pub struct SignedUrl(Url);
 
 impl SignedUrl {
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         Url::parse(text)
             .ok()
             .filter(|url| url.scheme() == "https")
