@@ -449,9 +449,18 @@ async fn a_failed_status_is_an_error_without_the_body() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_answer_without_an_https_upload_url_is_refused() {
+async fn an_answer_without_a_signed_https_upload_url_is_refused() {
     let insecure = json!({ "logs_url": format!("http://blob.example.com/b?{PLANTED}") });
-    for body in [insecure, json!({ "logs_url": null }), json!({})] {
+    // ParseSasToken (ResultsHttpClient.cs:181-192) fails without a query.
+    let unsigned = json!({ "logs_url": "https://blob.example.com/b" });
+    let empty = json!({ "logs_url": format!("https://blob.example.com/b?#{PLANTED}") });
+    for body in [
+        insecure,
+        unsigned,
+        empty,
+        json!({ "logs_url": null }),
+        json!({}),
+    ] {
         let (result, _) = job_log_url_answered(answer(200, &body)).await;
         let error = result.unwrap_err();
         assert!(matches!(error, ResultsError::Invalid { .. }), "{body}");

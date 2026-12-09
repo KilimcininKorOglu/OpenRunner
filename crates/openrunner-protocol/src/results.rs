@@ -63,10 +63,15 @@ pub enum ResultsError {
 pub struct SignedUrl(Url);
 
 impl SignedUrl {
+    /// An https URL with a query. The SDK upload takes the credential from the
+    /// query and fails on a URL without one (`ParseSasToken`,
+    /// `ResultsHttpClient.cs:181-192`); OpenRunner refuses it on every path.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         Url::parse(text)
             .ok()
-            .filter(|url| url.scheme() == "https")
+            .filter(|url| {
+                url.scheme() == "https" && url.query().is_some_and(|query| !query.is_empty())
+            })
             .map(Self)
     }
 
@@ -356,8 +361,8 @@ fn upload_from(url: &Url, bytes: &[u8]) -> Result<LogUpload, ResultsError> {
     let logs_url = answer
         .logs_url
         .ok_or_else(|| invalid(url, "the answer carries no upload URL"))?;
-    let signed =
-        SignedUrl::parse(&logs_url).ok_or_else(|| invalid(url, "the upload URL is not https"))?;
+    let signed = SignedUrl::parse(&logs_url)
+        .ok_or_else(|| invalid(url, "the upload URL is not a signed https URL"))?;
     let soft_size_limit = match answer.soft_size_limit {
         None => None,
         Some(SizeLimit::Number(limit)) => Some(limit),
