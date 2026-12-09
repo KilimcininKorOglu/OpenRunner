@@ -296,6 +296,23 @@ class ExchangeTest(unittest.TestCase):
         self.assertEqual(fixture_name(acquire("secrets")), "post-acquirejob-200-secrets")
         self.assertEqual(fixture_name(acquire("container")), "post-acquirejob-200-container")
 
+    def test_each_blob_operation_gets_its_own_fixture_name(self) -> None:
+        # The SDK append path (ResultsHttpClient.cs:424-451) sends a create with
+        # x-ms-blob-type AppendBlob, then comp=appendblock per block, then
+        # comp=seal, all to the same signed URL; a single block is a BlockBlob PUT.
+        url = "https://example.blob.core.windows.net/c/b?sv=1&sig=s"
+
+        def put(query: str, blob_type: str | None, status: int) -> Exchange:
+            headers = {"x-ms-blob-type": blob_type} if blob_type else {}
+            return Exchange(
+                client="official", seq=0, method="PUT", url=url + query, status=status, request_headers=headers
+            )
+
+        self.assertEqual(fixture_name(put("", "BlockBlob", 201)), "put-root-201")
+        self.assertEqual(fixture_name(put("", "AppendBlob", 201)), "put-root-201-appendblob")
+        self.assertEqual(fixture_name(put("&comp=appendblock", None, 201)), "put-root-201-appendblock")
+        self.assertEqual(fixture_name(put("&comp=seal", None, 200)), "put-root-200-seal")
+
     def test_error_kind_names_the_fixture_before_message_type(self) -> None:
         body = json.dumps({"messageType": "RunnerJobRequest", "errorKind": "RunnerSessionInvalid"})
         url = "https://broker.actions.githubusercontent.com/message"

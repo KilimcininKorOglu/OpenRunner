@@ -394,13 +394,28 @@ def fixture_name(exchange: Exchange) -> str:
 
 
 def _variant(exchange: Exchange) -> str:
-    """Return the first of errorKind, jobDisplayName and messageType found in the response."""
+    """Return the blob operation, else the first of errorKind, jobDisplayName and messageType in the response."""
+    blob = _blob_operation(exchange)
+    if blob:
+        return blob
     body = exchange.response_body or ""
     for key in VARIANT_KEYS:
         found = re.search(rf'"{key}"\s*:\s*"([A-Za-z0-9_-]+)"', body)
         if found:
             return found.group(1)
     return ""
+
+
+def _blob_operation(exchange: Exchange) -> str:
+    """Name a blob request that is not a BlockBlob PUT: its comp query, or the create of an append blob.
+
+    All of them go to the same signed URL (ResultsHttpClient.cs:424-451).
+    """
+    comp = dict(parse_qsl(urlsplit(exchange.url).query)).get("comp", "")
+    if comp:
+        return comp
+    headers = {k.lower(): v for k, v in exchange.request_headers.items()}
+    return "appendblob" if headers.get("x-ms-blob-type") == "AppendBlob" else ""
 
 
 def build_fixtures(scrubber: Scrubber, exchanges: list[Exchange], commits: dict[str, str], out: Path) -> int:
