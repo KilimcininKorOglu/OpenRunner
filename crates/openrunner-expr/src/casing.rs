@@ -12,7 +12,8 @@
 use std::cmp::Ordering;
 
 /// Code points whose simple uppercase mapping exists in Rust's Unicode tables
-/// but not in Unicode 15.0 (Unicode 16 additions). They stay unmapped.
+/// but not in Unicode 15.0 (additions of the later versions the pinned
+/// toolchain carries). They stay unmapped.
 /// Measured against `UnicodeData.txt` 15.0.0; the test
 /// `every_code_point_maps_as_unicode_15` keeps this list in step with the
 /// toolchain.
