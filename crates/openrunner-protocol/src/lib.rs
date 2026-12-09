@@ -9,7 +9,7 @@ pub mod config_refresh;
 mod der;
 pub mod feed;
 pub mod github;
-mod guid;
+pub mod guid;
 pub mod http;
 pub mod job_message;
 mod json_tree;

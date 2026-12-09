@@ -41,6 +41,39 @@ impl Guid {
     pub(crate) fn is_empty(&self) -> bool {
         self.a == 0 && self.b == 0 && self.c == 0 && self.rest == [0; 8]
     }
+
+    /// `NewGuid` on `bytes` (`Guid.Unix.cs` of the same commit): the bytes
+    /// fill the fields in memory order on a little-endian machine, then
+    /// the version nibble of `_c` becomes 4 and the top two bits of `_d`
+    /// become `10`.
+    fn from_random(bytes: [u8; 16]) -> Self {
+        let [a0, a1, a2, a3, b0, b1, c0, c1, rest @ ..] = bytes;
+        let mut rest = rest;
+        rest[0] = (rest[0] & !0xC0) | 0x80;
+        Self {
+            a: u32::from_le_bytes([a0, a1, a2, a3]),
+            b: u16::from_le_bytes([b0, b1]),
+            c: (u16::from_le_bytes([c0, c1]) & !0xF000) | 0x4000,
+            rest,
+        }
+    }
+}
+
+/// The system's secure random generator failed.
+#[derive(Debug, thiserror::Error)]
+#[error("the system random generator failed")]
+pub struct RandomError;
+
+/// A new random GUID in the lower-case `D` form, as `Guid.NewGuid` makes
+/// it from the system's secure random generator.
+///
+/// # Errors
+///
+/// Fails when the random generator fails.
+pub fn new_guid() -> Result<String, RandomError> {
+    let mut bytes = [0; 16];
+    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| RandomError)?;
+    Ok(Guid::from_random(bytes).to_string())
 }
 
 /// The `D` format with lower-case digits, as `ToString("D")` writes it.

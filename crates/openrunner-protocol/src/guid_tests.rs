@@ -176,6 +176,37 @@ fn an_oversized_value_is_refused() {
 }
 
 #[test]
+fn a_new_guid_takes_the_random_bytes_in_field_order_with_version_4() {
+    // Guid.Unix.cs: the bytes fill _a, _b, _c (little-endian) and _d to _k,
+    // then _c = (_c & ~0xF000) | 0x4000 and _d = (_d & ~0xC0) | 0x80.
+    let counting: [u8; 16] = std::array::from_fn(|index| u8::try_from(index).unwrap());
+    assert_eq!(
+        Guid::from_random(counting).to_string(),
+        "03020100-0504-4706-8809-0a0b0c0d0e0f"
+    );
+    assert_eq!(
+        Guid::from_random([0xFF; 16]).to_string(),
+        "ffffffff-ffff-4fff-bfff-ffffffffffff"
+    );
+    assert_eq!(
+        Guid::from_random([0; 16]).to_string(),
+        "00000000-0000-4000-8000-000000000000"
+    );
+}
+
+#[test]
+fn new_guid_gives_a_different_version_4_guid_each_time() {
+    let first = new_guid().unwrap();
+    let second = new_guid().unwrap();
+    assert_ne!(first, second);
+    for guid in [&first, &second] {
+        assert_eq!(parsed(guid).as_deref(), Some(guid.as_str()));
+        assert_eq!(&guid[14..15], "4", "{guid}");
+        assert!(matches!(&guid[19..20], "8" | "9" | "a" | "b"), "{guid}");
+    }
+}
+
+#[test]
 fn only_the_all_zero_guid_is_empty() {
     let empty = Guid::parse("00000000000000000000000000000000").unwrap();
     assert!(empty.is_empty());
