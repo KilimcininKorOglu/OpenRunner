@@ -37,6 +37,8 @@ These tools turn recorded runner traffic into the public protocol fixtures in `t
    uv run python scrub.py SALT ../../tests/fixtures/protocol github-act-runner=COMMIT RAW/github-act-runner.jsonl
    ```
 
+   `scrub.py` writes every fixture name it makes, so a later capture of the same client would replace the fixtures of the first one. Scrub a later capture to a temporary directory and copy only the new names.
+
 6. Run the leak check. Pass account names, user names and other known private text with `--term`:
 
    ```sh
