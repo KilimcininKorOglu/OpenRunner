@@ -218,8 +218,9 @@ impl Mount {
     }
 }
 
-/// The job container, as `docker create` gets it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The job container, as `docker create` gets it. Its `Debug` shows the
+/// variable names only: the values hold proxy credentials.
+#[derive(Clone, PartialEq, Eq)]
 pub struct JobContainer {
     pub name: String,
     pub image: String,
@@ -233,6 +234,29 @@ pub struct JobContainer {
     /// Host paths and the container paths they map to, the first match
     /// winning (`ContainerInfo.cs:54-56`, `:248-251`).
     translations: Vec<(PathBuf, String)>,
+}
+
+impl std::fmt::Debug for JobContainer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self
+            .env
+            .iter()
+            .map(|entry| {
+                entry
+                    .split_once('=')
+                    .map_or(entry.as_str(), |(name, _)| name)
+            })
+            .collect();
+        f.debug_struct("JobContainer")
+            .field("name", &self.name)
+            .field("image", &self.image)
+            .field("label", &self.label)
+            .field("network", &self.network)
+            .field("workdir", &self.workdir)
+            .field("env", &names)
+            .field("mounts", &self.mounts)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a job container is made of.

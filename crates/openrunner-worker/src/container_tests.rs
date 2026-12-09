@@ -256,6 +256,15 @@ fn the_job_container_has_the_measured_variables_in_order() {
 }
 
 #[test]
+fn debug_output_names_the_variables_without_their_values() {
+    let proxies = proxies(&[("https_proxy", "http://user:s3cr3t-pass@proxy.example:3128")]);
+    let job = container(&dirs(&[]), &proxies);
+    let debug = format!("{job:?}");
+    assert!(!debug.contains("s3cr3t-pass"), "{debug}");
+    assert!(debug.contains("\"HTTPS_PROXY\""), "{debug}");
+}
+
+#[test]
 fn without_a_proxy_the_job_container_gets_home_and_the_watermark() {
     let job = container(&dirs(&[]), &Proxies::default());
     assert_eq!(
