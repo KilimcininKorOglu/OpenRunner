@@ -125,6 +125,10 @@ Step env and working directory
 waiting to be cancelled
 Workflow commands
 Write file commands
+large-log
+Write more than 2 MB of output
+Small step after the large one
+after the large step
 
 # Step context names and conditions of the capture workflows: the step id
 # "files", the names the server generates for steps without an id (__run,

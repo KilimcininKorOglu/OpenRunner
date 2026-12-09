@@ -1,0 +1,27 @@
+{
+  "source": {
+    "client": "official",
+    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5"
+  },
+  "request": {
+    "method": "PUT",
+    "url": "https://example.blob.core.windows.net/example-7510fcea6cfb/9acb5305-2019-462a-8ee4-c6e5565a5af6/example-6d25e46389b1/example-384381681430/example-07609c24dbdd/example-82b81a6c9596?comp=seal&se=example-b27d95759b07&sig=example-893905c95f37&ske=example-6cd3ad2e344a&skoid=example-edae1cc01f05&sks=example-874ff63b0b92&skt=example-a7288592e424&sktid=example-9684eef9c3a7&skv=example-347b6edb6287&sp=cw&spr=example-3299dbf8da18&sr=b&st=example-b13f4ec3edbb&sv=2025-11-05",
+    "headers": {
+      "x-ms-version": "2026-10-06",
+      "Accept": "application/xml",
+      "x-ms-client-request-id": "59d26fa0-b871-4c18-8277-621a920f45a6",
+      "x-ms-return-client-request-id": "true",
+      "User-Agent": "azsdk-net-Storage.Blobs/12.30.0"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "x-ms-version": "2026-10-06",
+      "x-ms-client-request-id": "59d26fa0-b871-4c18-8277-621a920f45a6"
+    },
+    "body": null
+  },
+  "websocket_messages": []
+}
