@@ -11,7 +11,6 @@ use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
 use crate::registration::RunnerSettings;
-use crate::slots::Slots;
 
 // The helpers before the tests are shared with the tests of `serve`.
 
@@ -81,13 +80,8 @@ pub(crate) fn no_results() -> JobSettings {
         renew_interval: crate::job::RENEW_INTERVAL,
         clock: SystemTime::now,
         machine_name: "machine".to_owned(),
-        slots: Slots::new(TEST_SLOTS),
     }
 }
-
-/// More job slots than a test runs jobs, so the limit does not bind
-/// unless a test sets its own.
-pub(crate) const TEST_SLOTS: usize = 16;
 
 pub(crate) fn host() -> Host {
     hosting(no_results())

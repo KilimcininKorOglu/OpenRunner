@@ -9,15 +9,12 @@ use wiremock::{Mock, ResponseTemplate};
 use super::*;
 use crate::job::tests::{job_message, job_request, renewed};
 use crate::listener::tests::{
-    Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, host, identity,
-    json_answer, mount, no_files, no_results, query, registration, requests, session_answer,
-    token_answer,
+    Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, host, json_answer, mount,
+    no_files, query, registration, requests, session_answer, token_answer,
 };
 use crate::registration::{
     CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, Registration, RegistrationDir, invalid,
 };
-use crate::setup::JobSettings;
-use crate::slots::Slots;
 
 const SHUTDOWN: &str =
     include_str!("../../../tests/fixtures/protocol/source/get-message-200-RunnerShutdown.json");
@@ -62,24 +59,12 @@ async fn serve_with<O: Output + Clone + 'static>(
     output: O,
     stop: impl AsyncFnOnce(watch::Sender<bool>),
 ) -> u8 {
-    serve_hosted(tls, registration, store, host(), output, stop).await
-}
-
-/// [`serve_with`] whose listener runs its jobs as `host` says.
-async fn serve_hosted<O: Output + Clone + 'static>(
-    tls: &TlsMock,
-    registration: &Registration,
-    store: ConfigStore,
-    host: Host,
-    output: O,
-    stop: impl AsyncFnOnce(watch::Sender<bool>),
-) -> u8 {
     let listener = Listener::new(
         tls.trusting_client(),
         vss::CONNECTION,
         registration,
         store,
-        host,
+        host(),
         output,
         no_wait as fn(Duration) -> Duration,
     )
@@ -598,113 +583,6 @@ async fn the_poll_held_while_a_job_runs_is_sent_again_as_online_when_it_ends() {
     // cancels the poll in flight, and the next one carries the new status.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
-    let expected = ["Online", "Busy", "Online"];
-    assert_eq!(statuses(&tls, "GET", "/message").await, expected);
-}
-
-/// Job settings with one job slot.
-fn one_slot() -> Rc<JobSettings> {
-    Rc::new(JobSettings {
-        slots: Slots::new(1),
-        ..no_results()
-    })
-}
-
-/// Serves the registration of `tls` with `jobs`, as [`serve_one`] does.
-async fn serve_slots(
-    tls: &TlsMock,
-    jobs: &Rc<JobSettings>,
-    stop: impl AsyncFnOnce(watch::Sender<bool>),
-) -> u8 {
-    let host = Host {
-        identity: identity(),
-        jobs: Rc::clone(jobs),
-    };
-    let registration = registration(tls, false);
-    serve_hosted(tls, &registration, no_files(), host, Lines::default(), stop).await
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn an_idle_registration_polls_busy_while_every_job_slot_is_taken() {
-    let tls = TlsMock::start().await;
-    session_and_token(&tls).await;
-    mount(&tls, "GET", "/message", held_poll(), 100).await;
-    delete_answer(&tls, 204).await;
-    let jobs = one_slot();
-    let taken = jobs.slots.take().await.unwrap();
-    let code = serve_slots(&tls, &jobs, async |sender| {
-        stop_after_polls(&tls, 1, sender).await;
-    })
-    .await;
-    drop(taken);
-    // plan.md 2.7-4: with every slot taken, the broker gets a Busy poll,
-    // which hands out no job (measured in 1.11).
-    assert_eq!(code, SUCCESS);
-    assert_eq!(statuses(&tls, "GET", "/message").await, ["Busy"]);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn the_poll_in_flight_is_sent_again_when_the_slots_fill_and_when_they_free() {
-    let tls = TlsMock::start().await;
-    session_and_token(&tls).await;
-    mount(&tls, "GET", "/message", held_poll(), 100).await;
-    delete_answer(&tls, 204).await;
-    let jobs = one_slot();
-    let code = serve_slots(&tls, &jobs, async |sender| {
-        until_received(&tls, "GET", "/message", 1).await;
-        let taken = jobs.slots.take().await.unwrap();
-        until_received(&tls, "GET", "/message", 2).await;
-        drop(taken);
-        stop_after_polls(&tls, 3, sender).await;
-    })
-    .await;
-    // The status change cancels the poll in flight, as OnJobStatus does
-    // (BrokerMessageListener.cs:264-276, :313-317).
-    assert_eq!(code, SUCCESS);
-    let expected = ["Online", "Busy", "Online"];
-    assert_eq!(statuses(&tls, "GET", "/message").await, expected);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_job_request_is_acknowledged_as_busy_while_every_job_slot_is_taken() {
-    let tls = TlsMock::start().await;
-    job_with(&tls, renewed(), ResponseTemplate::new(204)).await;
-    delete_answer(&tls, 204).await;
-    let jobs = one_slot();
-    let taken = jobs.slots.take().await.unwrap();
-    let code = serve_slots(&tls, &jobs, async |sender| {
-        until_received(&tls, "POST", "/acknowledge", 1).await;
-        drop(taken);
-        until_received(&tls, "POST", "/job/completejob", 1).await;
-        sender.send_replace(true);
-    })
-    .await;
-    // BrokerMessageListener.cs:433-446: the acknowledge reports the status
-    // the poll would report.
-    assert_eq!(code, SUCCESS);
-    assert_eq!(statuses(&tls, "POST", "/acknowledge").await, ["Busy"]);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_slot_change_that_leaves_the_status_busy_sends_no_new_poll() {
-    let tls = TlsMock::start().await;
-    let slow_renew = renewed().set_delay(Duration::from_millis(300));
-    job_with(&tls, slow_renew, ResponseTemplate::new(204)).await;
-    delete_answer(&tls, 204).await;
-    let jobs = one_slot();
-    let code = serve_slots(&tls, &jobs, async |sender| {
-        // The job is in its first renew and holds no slot yet.
-        until_received(&tls, "GET", "/message", 2).await;
-        let taken = jobs.slots.take().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        drop(taken);
-        until_received(&tls, "POST", "/job/completejob", 1).await;
-        stop_after_polls(&tls, 3, sender).await;
-    })
-    .await;
-    // OnJobStatus cancels the poll only for a new status: the slots filled
-    // and freed while the job ran, and its own end sent the next poll.
-    assert_eq!(code, SUCCESS);
     let expected = ["Online", "Busy", "Online"];
     assert_eq!(statuses(&tls, "GET", "/message").await, expected);
 }

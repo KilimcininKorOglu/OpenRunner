@@ -27,7 +27,6 @@ use crate::registrations::{Registrations, StoreError};
 use crate::remove::{Remove, RemoveError};
 use crate::serve::{Served, serve_all};
 use crate::setup::JobSettings;
-use crate::slots::Slots;
 use crate::{jit, job};
 
 /// `VarUtil.OS` on Linux, the only system `OpenRunner` runs on.
@@ -314,7 +313,6 @@ fn runner_host(config: &Config, proxies: &Proxies, policy: vss::Policy) -> Resul
         renew_interval: job::RENEW_INTERVAL,
         clock: SystemTime::now,
         machine_name: detected.default_name,
-        slots: Slots::new(config.max_concurrent_jobs),
     };
     Ok(Host {
         identity,

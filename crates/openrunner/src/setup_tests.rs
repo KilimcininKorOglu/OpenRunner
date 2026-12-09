@@ -20,12 +20,11 @@ use crate::job::tests::{
 };
 use crate::job::{handle, run};
 use crate::listener::tests::{
-    Lines, SESSION_A, TEST_LIMIT, TEST_SLOTS, hosting, json_answer, mount, no_files, registration,
-    requests, session_answer, token_answer, with_host,
+    Lines, SESSION_A, TEST_LIMIT, hosting, json_answer, mount, no_files, registration, requests,
+    session_answer, token_answer, with_host,
 };
 use crate::listener::{Ended, Host, Listener};
 use crate::retries::AcquireThrottle;
-use crate::slots::Slots;
 
 const JOB_TOKEN: &str = "setup-job-token";
 const SIGNATURE: &str = "secret-signature";
@@ -64,7 +63,6 @@ fn settings(pages: &Path) -> JobSettings {
         renew_interval: crate::job::RENEW_INTERVAL,
         clock: SystemTime::now,
         machine_name: "proxy-pass-box".to_owned(),
-        slots: Slots::new(TEST_SLOTS),
     }
 }
 

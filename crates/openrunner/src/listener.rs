@@ -780,15 +780,11 @@ where
     /// cancels the poll's token (`BrokerMessageListener.cs:264-276,
     /// :313-317, :433-446`).
     async fn poll(&mut self) -> Result<Option<Message>, CallError> {
-        let mut statuses = Statuses {
-            busy: self.busy.subscribe(),
-            full: self.jobs.slots.full(),
-        };
-        let status = statuses.current();
+        let mut changes = self.busy.subscribe();
         let session = self.session.as_deref().unwrap_or_default();
         let report = Report {
             session_id: session,
-            status,
+            status: status_of(*changes.borrow_and_update()),
             runner_version: &self.identity.version,
             os: &self.identity.os,
             architecture: &self.identity.architecture,
@@ -802,7 +798,7 @@ where
         });
         tokio::select! {
             polled = polled => polled,
-            () = statuses.changed_from(status) => Ok(None),
+            Ok(()) = changes.changed() => Ok(None),
         }
     }
 
@@ -883,7 +879,7 @@ where
         let session = self.session.as_deref().unwrap_or_default();
         let report = Report {
             session_id: session,
-            status: status_of(*self.busy.borrow() || *self.jobs.slots.full().borrow()),
+            status: status_of(*self.busy.borrow()),
             runner_version: &self.identity.version,
             os: &self.identity.os,
             architecture: &self.identity.architecture,
@@ -1030,40 +1026,9 @@ where
     }
 }
 
-/// The status a registration reports: `Busy` while its job runs or waits
-/// for a slot, or while every job slot of the process is taken.
+/// The status a registration reports: `Busy` while its job runs.
 fn status_of(busy: bool) -> Status {
     if busy { Status::Busy } else { Status::Online }
-}
-
-/// What the status of a registration is made of.
-struct Statuses {
-    /// True while a job of the registration runs or waits for a slot.
-    busy: watch::Receiver<bool>,
-    /// True while every job slot of the process is taken.
-    full: watch::Receiver<bool>,
-}
-
-impl Statuses {
-    /// The status now; later changes are seen by [`Statuses::changed_from`].
-    fn current(&mut self) -> Status {
-        status_of(*self.busy.borrow_and_update() || *self.full.borrow_and_update())
-    }
-
-    /// Returns once the status is no longer `status`; a change of one part
-    /// that leaves the status as it was does not cancel the poll.
-    async fn changed_from(&mut self, status: Status) {
-        loop {
-            tokio::select! {
-                Ok(()) = self.busy.changed() => {}
-                Ok(()) = self.full.changed() => {}
-                else => return std::future::pending().await,
-            }
-            if self.current() != status {
-                return;
-            }
-        }
-    }
 }
 
 /// `AbsoluteUri` of both URLs compared without regard to case
