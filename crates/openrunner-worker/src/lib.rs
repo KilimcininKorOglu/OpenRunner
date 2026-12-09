@@ -3,6 +3,8 @@
 pub mod container;
 pub mod engine;
 pub mod feed;
+mod go_unicode;
+pub mod jsonmessage;
 pub mod log;
 pub mod mask;
 pub mod output;
