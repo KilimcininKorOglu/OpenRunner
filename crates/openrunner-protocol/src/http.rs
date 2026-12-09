@@ -2,9 +2,13 @@
 //! official runner: no redirects and a 100-second timeout per request
 //! (`VssHttpRequestSettings`), plus a cap on response bodies.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::{Client, ClientBuilder, Response, StatusCode, redirect};
+use rustls::client::Resumption;
+use rustls::client::danger::ServerCertVerifier;
+use rustls::crypto::CryptoProvider;
 
 use crate::proxy::Proxies;
 
@@ -82,6 +86,8 @@ pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 pub enum HttpError {
     #[error("the HTTP client could not be built: {0}")]
     Build(#[source] reqwest::Error),
+    #[error("the TLS settings could not be built: {0}")]
+    Tls(#[source] rustls::Error),
     #[error("the request to {url} failed: {}", causes(source))]
     Transport {
         url: String,
@@ -130,16 +136,59 @@ pub fn client_builder() -> ClientBuilder {
         .no_proxy()
 }
 
+/// The protocols the client offers through ALPN: HTTP/2 first, as reqwest
+/// offers them when it builds the TLS settings itself.
+pub const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
+
+/// The protocols the upgrade client offers: HTTP/1.1 only, so the server
+/// cannot pick HTTP/2, which has no upgrade.
+pub const UPGRADE_ALPN: &[&[u8]] = &[b"http/1.1"];
+
+/// The TLS settings of a production client: those reqwest builds itself
+/// (`verifier`, TLS 1.2 and 1.3, no client certificate, `alpn`) with
+/// session resumption off. With resumption on, rustls keeps the tickets of
+/// up to 32 server names and their certificate chains for the life of the
+/// process, and a job adds to them (measured: 316 kB over 30 jobs).
+///
+/// # Errors
+///
+/// Fails when `provider` supports none of the protocol versions.
+pub fn tls_config(
+    provider: Arc<CryptoProvider>,
+    verifier: Arc<dyn ServerCertVerifier>,
+    alpn: &[&[u8]],
+) -> Result<rustls::ClientConfig, HttpError> {
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(HttpError::Tls)?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
+    config.resumption = Resumption::disabled();
+    Ok(config)
+}
+
+/// [`tls_config`] with the system certificate store, through the verifier
+/// reqwest uses.
+fn system_tls(alpn: &[&[u8]]) -> Result<rustls::ClientConfig, HttpError> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier =
+        rustls_platform_verifier::Verifier::new(Arc::clone(&provider)).map_err(HttpError::Tls)?;
+    tls_config(provider, Arc::new(verifier), alpn)
+}
+
 /// The client for production use: the policy with the timeout of
 /// `settings`, `proxies` and the system certificate store.
 ///
 /// # Errors
 ///
-/// Fails when reqwest cannot build the client, for example when the TLS
-/// backend cannot load the system certificate store.
+/// Fails when the TLS settings or the client cannot be built, for example
+/// when the system certificate store cannot be loaded.
 pub fn client(proxies: &Proxies, settings: &Settings) -> Result<Client, HttpError> {
     proxies
         .apply(client_builder())
+        .tls_backend_preconfigured(system_tls(ALPN)?)
         .timeout(settings.timeout)
         .build()
         .map_err(HttpError::Build)
@@ -158,10 +207,11 @@ pub fn upgrade_builder() -> ClientBuilder {
 ///
 /// # Errors
 ///
-/// Fails when reqwest cannot build the client.
+/// Fails when the TLS settings or the client cannot be built.
 pub fn upgrade_client(proxies: &Proxies) -> Result<Client, HttpError> {
     proxies
         .apply(upgrade_builder())
+        .tls_backend_preconfigured(system_tls(UPGRADE_ALPN)?)
         .build()
         .map_err(HttpError::Build)
 }

@@ -942,6 +942,8 @@ dependencies = [
  "openrunner-testkit",
  "percent-encoding",
  "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",

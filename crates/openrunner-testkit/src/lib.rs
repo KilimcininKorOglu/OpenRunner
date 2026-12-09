@@ -97,6 +97,17 @@ impl TlsMock {
 
 /// A TLS endpoint for `cert` that offers `alpn` to clients, in that order.
 fn acceptor(cert: CertificateDer<'static>, key: Vec<u8>, alpn: Vec<Vec<u8>>) -> TlsAcceptor {
+    TlsAcceptor::from(Arc::new(server_config(cert, key, alpn)))
+}
+
+/// rustls server settings for `cert` that offer `alpn`, with rustls's
+/// defaults otherwise: TLS 1.2 and 1.3, and session tickets a client can
+/// resume with.
+fn server_config(
+    cert: CertificateDer<'static>,
+    key: Vec<u8>,
+    alpn: Vec<Vec<u8>>,
+) -> rustls::ServerConfig {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key));
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
@@ -106,7 +117,17 @@ fn acceptor(cert: CertificateDer<'static>, key: Vec<u8>, alpn: Vec<Vec<u8>>) -> 
         .with_single_cert(vec![cert], key)
         .expect("TLS server certificate");
     config.alpn_protocols = alpn;
-    TlsAcceptor::from(Arc::new(config))
+    config
+}
+
+/// rustls server settings for a new certificate for [`HOST`] that offer
+/// `alpn`, with the certificate a client must trust, for handshakes run in
+/// memory without a socket.
+#[must_use]
+pub fn tls_server(alpn: Vec<Vec<u8>>) -> (Arc<rustls::ServerConfig>, CertificateDer<'static>) {
+    let (cert, key, _) = certified();
+    let config = server_config(cert.clone(), key, alpn);
+    (Arc::new(config), cert)
 }
 
 /// A certificate for [`HOST`] and [`PROXIED_HOST`], with the root a client

@@ -1,4 +1,10 @@
-use openrunner_testkit::TlsMock;
+use openrunner_testkit::{HOST, TlsMock, tls_server};
+use rustls::client::WebPkiServerVerifier;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{
+    ClientConfig, ClientConnection, Connection, HandshakeKind, RootCertStore, ServerConfig,
+    ServerConnection,
+};
 use wiremock::matchers::{header_regex, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -221,4 +227,104 @@ async fn requests_name_openrunner_in_the_user_agent() {
         .mount(tls.server())
         .await;
     fetch(&tls).await.unwrap();
+}
+
+// The TLS settings of the production clients, run over memory against a
+// rustls server with its defaults, which sends session tickets after the
+// handshake (rustls `ServerConfig::send_tls13_tickets`, 2).
+
+/// [`tls_config`] with a verifier that trusts only `cert`.
+fn trusting(cert: CertificateDer<'static>, alpn: &[&[u8]]) -> Arc<ClientConfig> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots.add(cert).unwrap();
+    let verifier =
+        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+            .build()
+            .unwrap();
+    Arc::new(tls_config(provider, verifier, alpn).unwrap())
+}
+
+/// Moves the waiting records of `from` into `to`; returns how many bytes.
+fn transfer(from: &mut Connection, to: &mut Connection) -> usize {
+    let mut bytes = Vec::new();
+    while from.wants_write() {
+        from.write_tls(&mut bytes).unwrap();
+    }
+    let mut rest = &bytes[..];
+    while !rest.is_empty() {
+        to.read_tls(&mut rest).unwrap();
+        to.process_new_packets().unwrap();
+    }
+    bytes.len()
+}
+
+/// A connection of `client` to `server` over memory. Records move until
+/// neither side has one left, so the tickets the server sends after the
+/// handshake reach the client too.
+fn connect(client: &Arc<ClientConfig>, server: &Arc<ServerConfig>) -> Connection {
+    let name = ServerName::try_from(HOST).unwrap();
+    let mut client = Connection::Client(ClientConnection::new(Arc::clone(client), name).unwrap());
+    let mut server = Connection::Server(ServerConnection::new(Arc::clone(server)).unwrap());
+    for _ in 0..16 {
+        if transfer(&mut client, &mut server) + transfer(&mut server, &mut client) == 0 {
+            assert!(!client.is_handshaking());
+            return client;
+        }
+    }
+    panic!("the connection still had records to move");
+}
+
+#[test]
+fn a_second_connection_to_the_same_server_does_a_full_handshake() {
+    // Resumption::disabled() keeps no ticket (rustls client_conn.rs), so
+    // nothing builds up per server name; each connection starts over.
+    let (server, cert) = tls_server(Vec::new());
+    let client = trusting(cert, ALPN);
+    let first = connect(&client, &server);
+    let second = connect(&client, &server);
+    assert_eq!(first.handshake_kind(), Some(HandshakeKind::Full));
+    assert_eq!(second.handshake_kind(), Some(HandshakeKind::Full));
+}
+
+fn both_protocols() -> Vec<Vec<u8>> {
+    vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+}
+
+#[test]
+fn the_client_gets_http2_from_a_server_that_offers_both() {
+    // reqwest offers h2 then http/1.1 when it builds the settings itself;
+    // the server picks one the client offered (RFC 7301 section 3.2).
+    let (server, cert) = tls_server(both_protocols());
+    let connection = connect(&trusting(cert, ALPN), &server);
+    assert_eq!(connection.alpn_protocol(), Some(&b"h2"[..]));
+}
+
+#[test]
+fn the_upgrade_client_gets_http1_from_a_server_that_offers_both() {
+    // HTTP/2 has no upgrade, so the upgrade client offers HTTP/1.1 only.
+    let (server, cert) = tls_server(both_protocols());
+    let connection = connect(&trusting(cert, UPGRADE_ALPN), &server);
+    assert_eq!(connection.alpn_protocol(), Some(&b"http/1.1"[..]));
+}
+
+// Hostile endpoints: a certificate the system store does not trust.
+
+async fn untrusted_call(client: &Client) {
+    let tls = mock(200, b"answer".to_vec()).await;
+    let result = client.get(tls.url("/item")).send().await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(tls.server().received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_production_client_refuses_a_self_signed_certificate() {
+    let client = client(&Proxies::default(), &Settings::default()).unwrap();
+    untrusted_call(&client).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_upgrade_client_refuses_a_self_signed_certificate() {
+    let client = upgrade_client(&Proxies::default()).unwrap();
+    untrusted_call(&client).await;
 }
