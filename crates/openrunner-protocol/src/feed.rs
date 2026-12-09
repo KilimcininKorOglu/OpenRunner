@@ -356,7 +356,13 @@ impl<C: Connect> Feed<C> {
     /// goes without waiting: the runner does not await `CloseOutputAsync`
     /// either (`ResultsServer.cs:298-309`), so a stalled server cannot hold
     /// the end of the job.
+    ///
+    /// The close ends the feed: the queue closes it last
+    /// (`JobServerQueue.cs:201-232`), so a later call neither starts it nor
+    /// connects again, even after a loss ten minutes old.
     pub fn close(&self) -> Option<FeedError> {
+        self.started.set(true);
+        self.lost_at.set(None);
         let link = self.link.take()?;
         match link.close().now_or_never() {
             Some(result) => result.err(),

@@ -612,8 +612,8 @@ async fn close_closes_the_open_socket_once() {
     assert_eq!(log.borrow().closed, [1]);
 }
 
-// The close comes last (`JobServerQueue.cs:201-232`): a delivered message
-// leaves no loss behind, so nothing connects after it.
+// The close comes last (`JobServerQueue.cs:201-232`), so nothing connects
+// after it.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_closed_feed_does_not_connect_again() {
     let (feed, log) = fake(&[OPEN, OPEN]);
@@ -624,6 +624,31 @@ async fn a_closed_feed_does_not_connect_again() {
     assert!(!outcome.delivered);
     assert_eq!(connects(&log), 1);
     assert_eq!(log.borrow().sent, [(1, b"line".to_vec())]);
+}
+
+// The source keeps the time of a failure for good
+// (`ResultsServer.cs:218`); a close still ends the feed.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_feed_closed_after_a_loss_does_not_connect_again() {
+    let (feed, log) = lost_feed().await;
+    tokio::time::advance(RECONNECT_AFTER + Duration::from_millis(1)).await;
+    assert!(!feed.append(b"reconnects").await.delivered);
+    assert!(feed.append(b"back").await.delivered);
+    assert_eq!(connects(&log), 4);
+    assert!(feed.close().is_none());
+    tokio::time::advance(RECONNECT_AFTER + Duration::from_millis(1)).await;
+    assert!(!feed.append(b"late").await.delivered);
+    assert_eq!(connects(&log), 4);
+    assert_eq!(log.borrow().sent, [(4, b"back".to_vec())]);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_feed_closed_before_it_started_does_not_connect() {
+    let (feed, log) = fake(&[OPEN]);
+    assert!(feed.close().is_none());
+    assert!(!feed.append(b"late").await.delivered);
+    assert!(feed.start().await.is_empty());
+    assert_eq!(connects(&log), 0);
 }
 
 // `ResultsServer.cs:298-309` does not await the close.
