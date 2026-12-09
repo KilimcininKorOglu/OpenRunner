@@ -19,9 +19,6 @@ pub const DEFAULT_LABEL: &str = "openrunner";
 /// The longest label `config.sh` takes, in UTF-16 code units
 /// (`Validators.LabelsValidator`, `Validators.cs:56`).
 const MAX_LABEL_LENGTH: usize = 256;
-/// The jobs the whole process runs at the same time, over every
-/// registration.
-pub const DEFAULT_MAX_CONCURRENT_JOBS: usize = 2;
 
 const ENV_PREFIX: &str = "OPENRUNNER_";
 
@@ -75,9 +72,6 @@ pub struct Config {
     pub log_level: LogLevel,
     /// The system label added to every registration.
     pub label: String,
-    /// The jobs that run at the same time over every registration; a job
-    /// acquired beyond it waits for a free slot.
-    pub max_concurrent_jobs: usize,
 }
 
 /// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
@@ -88,9 +82,6 @@ struct FileValues {
     reported_version: Option<String>,
     log_level: Option<String>,
     label: Option<String>,
-    /// A TOML integer; it is checked as the text of its decimal form, as the
-    /// environment variable is.
-    max_concurrent_jobs: Option<i64>,
 }
 
 /// One setting as read, with where it came from for error messages.
@@ -121,10 +112,6 @@ impl Config {
             reported_version: parse_version(setting("reported_version", file.reported_version))?,
             log_level: parse_log_level(setting("log_level", file.log_level))?,
             label: parse_label(setting("label", file.label))?,
-            max_concurrent_jobs: parse_job_count(setting(
-                "max_concurrent_jobs",
-                file.max_concurrent_jobs.map(|count| count.to_string()),
-            ))?,
         })
     }
 }
@@ -225,20 +212,6 @@ fn parse_label((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
     Ok(value.clone())
 }
 
-/// A whole number from 1 to `u32::MAX`, in decimal digits only: no sign, no
-/// spaces.
-fn parse_job_count((key, raw): (&'static str, Raw)) -> Result<usize, ConfigError> {
-    let Some(value) = &raw.value else {
-        return Ok(DEFAULT_MAX_CONCURRENT_JOBS);
-    };
-    let count = Some(value)
-        .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|count| *count > 0)
-        .and_then(|count| usize::try_from(count).ok());
-    count.ok_or_else(|| invalid(key, &raw, "must be a whole number from 1 to 4294967295"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,73 +248,8 @@ mod tests {
                 reported_version: "3.0.0".to_owned(),
                 log_level: LogLevel::Info,
                 label: "openrunner".to_owned(),
-                max_concurrent_jobs: 2,
             }
         );
-    }
-
-    #[test]
-    fn the_job_limit_comes_from_the_file_or_the_environment() {
-        let (_dir, path) = config_file("max_concurrent_jobs = 5\n");
-        let config = Config::load(&path, true, &no_env).unwrap();
-        assert_eq!(config.max_concurrent_jobs, 5);
-        let env = env_of(&[("OPENRUNNER_MAX_CONCURRENT_JOBS", "1")]);
-        assert_eq!(
-            Config::load(&path, true, &env).unwrap().max_concurrent_jobs,
-            1
-        );
-        let env = env_of(&[("OPENRUNNER_MAX_CONCURRENT_JOBS", "4294967295")]);
-        let config = Config::load(&path, true, &env).unwrap();
-        assert_eq!(config.max_concurrent_jobs, 4_294_967_295);
-    }
-
-    #[test]
-    fn a_job_limit_that_is_not_a_whole_number_from_one_is_refused() {
-        let bad_values = [
-            "0",
-            "-1",
-            "+2",
-            " 2",
-            "2 ",
-            "",
-            "2.0",
-            "two",
-            "0x2",
-            "4294967296",
-        ];
-        for bad in bad_values {
-            let env = env_of(&[("OPENRUNNER_MAX_CONCURRENT_JOBS", bad)]);
-            let dir = tempfile::tempdir().unwrap();
-            let err = Config::load(&dir.path().join("config.toml"), false, &env).unwrap_err();
-            assert_eq!(
-                err.to_string(),
-                "environment variable OPENRUNNER_MAX_CONCURRENT_JOBS: max_concurrent_jobs: must be a whole number from 1 to 4294967295",
-                "{bad:?}"
-            );
-        }
-        for bad in ["0", "-3", "4294967296"] {
-            let (_dir, path) = config_file(&format!("max_concurrent_jobs = {bad}\n"));
-            let err = Config::load(&path, true, &no_env).unwrap_err();
-            assert!(
-                matches!(
-                    err,
-                    ConfigError::Invalid {
-                        key: "max_concurrent_jobs",
-                        ..
-                    }
-                ),
-                "{bad}: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_job_limit_written_as_text_in_the_file_is_refused() {
-        let (_dir, path) = config_file("max_concurrent_jobs = \"2\"\n");
-        assert!(matches!(
-            Config::load(&path, true, &no_env),
-            Err(ConfigError::Toml { .. })
-        ));
     }
 
     #[test]
