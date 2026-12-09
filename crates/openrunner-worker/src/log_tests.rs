@@ -173,6 +173,20 @@ fn a_line_of_the_block_size_ends_the_block() {
 }
 
 #[test]
+fn the_block_size_counts_utf8_bytes() {
+    // Logging.cs:104: Encoding.UTF8.GetByteCount(line). 'é' is two bytes, so
+    // this line reaches 2 MB in bytes with about half as many characters.
+    let dir = Dir::new("utf8");
+    let mut log = log(&dir);
+    let bytes = BLOCK_SIZE - PREFIX.len();
+    let filler = format!("{}x", "é".repeat((bytes - 1) / 2));
+    assert_eq!(filler.len(), bytes);
+    let block = write(&mut log, &filler).block.expect("a closed block");
+    assert_eq!(block.path, dir.block(1));
+    dir.remove();
+}
+
+#[test]
 fn a_record_id_that_is_not_a_guid_is_refused() {
     // The id names a file; it comes from the job message.
     let dir = Dir::new("refused");

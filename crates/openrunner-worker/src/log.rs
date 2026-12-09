@@ -62,6 +62,10 @@ impl PagingLog {
     /// A log of `record_id` whose blocks go to `dir`. No file exists until
     /// the first write, so a record without lines uploads nothing.
     ///
+    /// `dir` belongs to one job: the file names carry the record id but not
+    /// the timeline id, so a second log of the same record in the same
+    /// directory fails on its first write.
+    ///
     /// # Errors
     ///
     /// `RecordId` when `record_id` is not the lower-case `D` form of a GUID;
