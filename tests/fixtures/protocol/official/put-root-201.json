@@ -8,7 +8,12 @@
     "url": "https://example.blob.core.windows.net/example-7510fcea6cfb/dfb3bb70-1eec-48d7-8383-703a7f5bdd9b/example-084184612482/example-384381681430/example-07609c24dbdd/example-14db22a3bf77?se=example-de306df7cc70&sig=example-d6cbe15f6275&ske=example-3d04ecf27a96&skoid=example-edae1cc01f05&sks=example-874ff63b0b92&skt=example-e0843a17fb2c&sktid=example-9684eef9c3a7&skv=example-347b6edb6287&sp=cw&spr=example-3299dbf8da18&sr=b&st=example-2a51112dbfb2&sv=2025-11-05",
     "headers": {
       "x-ms-blob-type": "BlockBlob",
+      "x-ms-blob-content-type": "text/plain",
+      "If-None-Match": "*",
+      "x-ms-version": "2026-10-06",
       "Accept": "application/xml",
+      "x-ms-client-request-id": "e436a06a-1c16-4ae2-8b52-b71f25c113cd",
+      "x-ms-return-client-request-id": "true",
       "User-Agent": "azsdk-net-Storage.Blobs/12.30.0",
       "Content-Type": "application/octet-stream"
     },
@@ -16,7 +21,10 @@
   },
   "response": {
     "status": 201,
-    "headers": {},
+    "headers": {
+      "x-ms-client-request-id": "e436a06a-1c16-4ae2-8b52-b71f25c113cd",
+      "x-ms-version": "2026-10-06"
+    },
     "body": null
   },
   "websocket_messages": []

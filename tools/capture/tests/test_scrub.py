@@ -64,6 +64,28 @@ class ScrubberTest(unittest.TestCase):
         headers = self.scrubber.headers({"X-GitHub-Request-Id": "ABCD:1234", "Content-Type": "application/json"})
         self.assertEqual(headers, {"Content-Type": "application/json"})
 
+    def test_blob_upload_headers_the_sdk_sends_are_kept(self) -> None:
+        # Azure SDK upload of the runner (ResultsHttpClient.cs:226-259): these
+        # values are protocol constants the upload must repeat.
+        sent = {
+            "If-None-Match": "*",
+            "x-ms-version": "2026-10-06",
+            "x-ms-blob-content-type": "text/plain",
+            "x-ms-return-client-request-id": "true",
+        }
+        self.assertEqual(self.scrubber.headers(sent), sent)
+
+    def test_client_request_id_is_replaced_by_a_fake_uuid(self) -> None:
+        request_id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        headers = self.scrubber.headers({"x-ms-client-request-id": request_id})
+        value = headers["x-ms-client-request-id"]
+        self.assertNotEqual(value, request_id)
+        self.assertRegex(value, r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$")
+
+    def test_client_request_id_that_is_not_a_uuid_is_dropped(self) -> None:
+        headers = self.scrubber.headers({"x-ms-client-request-id": "account-name-1234"})
+        self.assertEqual(headers, {})
+
     def test_user_agent_keeps_only_the_first_product(self) -> None:
         headers = self.scrubber.headers({"User-Agent": "Runner/1.0 RunnerId/42 GroupId/7"})
         self.assertEqual(headers, {"User-Agent": "Runner/1.0"})

@@ -108,10 +108,16 @@ KEEP_HEADERS = {
     "accept",
     "connection",
     "content-type",
+    "if-none-match",
     "sec-websocket-version",
     "upgrade",
+    "x-ms-blob-content-type",
     "x-ms-blob-type",
+    "x-ms-return-client-request-id",
+    "x-ms-version",
 }
+# Headers whose value is an id the client made up: the shape stays, the value does not.
+UUID_HEADERS = {"x-ms-client-request-id"}
 KEEP_QUERY = {
     "api-version",
     "architecture",
@@ -255,6 +261,8 @@ class Scrubber:
                 kept[name] = self.user_agent(value)
             elif lower in KEEP_HEADERS:
                 kept[name] = value
+            elif lower in UUID_HEADERS and UUID.match(value):
+                kept[name] = self.faker.uuid(value)
         return kept
 
     def user_agent(self, value: str) -> str:
