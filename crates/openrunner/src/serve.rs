@@ -9,6 +9,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
+use openrunner_protocol::broker::Message;
 use openrunner_protocol::vss;
 use reqwest::Client;
 use tokio::sync::watch;
@@ -16,6 +17,7 @@ use tokio::task::LocalSet;
 
 use crate::command::Terminal;
 use crate::config_store::ConfigStore;
+use crate::dispatch::Dispatcher;
 use crate::job::{self, Next};
 use crate::listener::{Ended, Host, Listener, Output};
 use crate::registration::{Registration, RegistrationError};
@@ -34,9 +36,9 @@ pub const SESSION_CONFLICT: u8 = 5;
 /// (`BrokerMessageListener.cs:252`).
 pub const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 
-/// After a stop, a message in hand gets this long to finish, so a job that
-/// was acquired is still completed. The official runner waits for its
-/// worker the same way (`JobDispatcher.ShutdownAsync`).
+/// After a stop, a message in hand gets this long to finish: an acknowledge
+/// and an acquire, not the job, which the stop cancels and waits for
+/// without a limit (`JobDispatcher.ShutdownAsync`).
 pub const HANDLE_LIMIT: Duration = Duration::from_secs(30);
 
 /// A registration to serve. One that cannot be read is reported and the
@@ -181,17 +183,32 @@ enum Listened {
 /// (`Runner.cs:852-881`). After a config refresh the session is deleted and
 /// a new one opened; a failed delete stops the runner, as the exception out
 /// of the `finally` does.
+///
+/// The job of the registration runs in a task of its own on the current
+/// `LocalSet`. Before the session is deleted, a running job is cancelled
+/// and awaited without a time limit (`JobDispatcher.ShutdownAsync`,
+/// `Runner.cs:855-858`).
 pub async fn serve<O, P>(mut listener: Listener<O, P>, mut shutdown: watch::Receiver<bool>) -> u8
 where
-    O: Output,
+    O: Output + 'static,
     P: FnMut(Duration) -> Duration + Copy,
 {
+    let mut dispatcher = Dispatcher::new(listener.busy());
     loop {
-        let ended = match listen(&mut listener, &mut shutdown).await {
+        let ended = match listen(&mut listener, &mut shutdown, &mut dispatcher).await {
             Ok(Listened::Restart) if close(&mut listener).await => continue,
             Ok(Listened::Restart) => return TERMINATED_ERROR,
             Ok(Listened::Stopped) => None,
             Err(ended) => Some(ended),
+        };
+        let stopped_job = dispatcher.shutdown().await.err();
+        let ended = match (ended, stopped_job) {
+            (ended, None) => ended,
+            (None, Some(error)) => Some(error),
+            (Some(ended), Some(error)) => {
+                refuse(listener.output(), &error.to_string());
+                Some(ended)
+            }
         };
         return finish(&mut listener, ended).await;
     }
@@ -205,7 +222,10 @@ where
 {
     let mut code = ended.as_ref().map_or(SUCCESS, exit_code);
     // The other stops have written their own lines already.
-    if let Some(ended @ (Ended::PollFailed(_) | Ended::Files(_) | Ended::Output(_))) = &ended {
+    if let Some(
+        ended @ (Ended::PollFailed(_) | Ended::Files(_) | Ended::Output(_) | Ended::Job(_)),
+    ) = &ended
+    {
         code = refuse(listener.output(), &ended.to_string());
     }
     if ended.as_ref().is_none_or(Ended::deletes_session) && !close(listener).await {
@@ -268,13 +288,15 @@ where
 /// Opens a session and handles messages until the listener stops (`Err`),
 /// `shutdown` turns true or the session is to be opened anew (`Ok`). A stop
 /// interrupts the session and the poll, but a received message is handled
-/// to its end within [`HANDLE_LIMIT`] of the stop.
+/// to its end within [`HANDLE_LIMIT`] of the stop. An acquired job starts
+/// in its own task, and the next message is read while it runs.
 async fn listen<O, P>(
     listener: &mut Listener<O, P>,
     shutdown: &mut watch::Receiver<bool>,
+    dispatcher: &mut Dispatcher,
 ) -> Result<Listened, Ended>
 where
-    O: Output,
+    O: Output + 'static,
     P: FnMut(Duration) -> Duration + Copy,
 {
     tokio::select! {
@@ -286,20 +308,92 @@ where
     output.line(&format!("Current runner version: '{version}'"))?;
     output.line("Listening for Jobs")?;
     let mut throttle = AcquireThrottle::default();
+    let mut restart_pending = false;
     loop {
-        let message = tokio::select! {
-            () = stopped(shutdown) => return Ok(Listened::Stopped),
-            message = listener.next_message() => message?,
+        if let Some(listened) =
+            before_read(dispatcher, listener.run_once(), restart_pending).await?
+        {
+            return Ok(listened);
+        }
+        let Some(message) = receive(listener, shutdown, dispatcher).await? else {
+            return Ok(Listened::Stopped);
         };
-        let next = tokio::select! {
-            next = job::handle(listener, &message, &mut throttle) => next?,
-            () = after_stop(shutdown) => return Ok(Listened::Stopped),
+        let Some(next) = handled(listener, &message, &mut throttle, shutdown, dispatcher).await?
+        else {
+            return Ok(Listened::Stopped);
         };
         match next {
             Next::Listen => {}
             Next::Shutdown => return Err(Ended::Shutdown),
             Next::RunOnceDone => return Err(Ended::RunOnceDone),
-            Next::RestartSession => return Ok(Listened::Restart),
+            Next::RestartSession => restart_pending = true,
+        }
+    }
+}
+
+/// Handles `message` to its end within [`HANDLE_LIMIT`] of a stop and
+/// starts the job it acquired in its own task; `None` when the limit ran
+/// out first.
+async fn handled<O, P>(
+    listener: &mut Listener<O, P>,
+    message: &Message,
+    throttle: &mut AcquireThrottle,
+    shutdown: &mut watch::Receiver<bool>,
+    dispatcher: &mut Dispatcher,
+) -> Result<Option<Next>, Ended>
+where
+    O: Output + 'static,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let next = tokio::select! {
+        next = job::handle(listener, message, throttle, dispatcher) => next?,
+        () = after_stop(shutdown) => return Ok(None),
+    };
+    if let Some(job) = dispatcher.take_acquired() {
+        dispatcher.start(listener.job_inputs(), job);
+    }
+    Ok(Some(next))
+}
+
+/// Before each read: a job that ended while a message was handled is
+/// taken, and it ends a one-time runner; a pending restart goes ahead once
+/// no job runs (`Runner.cs:517-524`, `:568-602`).
+async fn before_read(
+    dispatcher: &mut Dispatcher,
+    run_once: bool,
+    restart_pending: bool,
+) -> Result<Option<Listened>, Ended> {
+    if dispatcher.reap().await? && run_once {
+        return Err(Ended::RunOnceDone);
+    }
+    Ok((restart_pending && !dispatcher.is_running()).then_some(Listened::Restart))
+}
+
+/// Reads the next message; `None` when `shutdown` turned true. The end of
+/// the job is taken while the read goes on; it ends a one-time runner
+/// (`Runner.cs:568-602`).
+async fn receive<O, P>(
+    listener: &mut Listener<O, P>,
+    shutdown: &mut watch::Receiver<bool>,
+    dispatcher: &mut Dispatcher,
+) -> Result<Option<Message>, Ended>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let run_once = listener.run_once();
+    let next = listener.next_message();
+    tokio::pin!(next);
+    loop {
+        tokio::select! {
+            () = stopped(shutdown) => return Ok(None),
+            message = &mut next => return Ok(Some(message?)),
+            ended = dispatcher.ended() => {
+                ended?;
+                if run_once {
+                    return Err(Ended::RunOnceDone);
+                }
+            }
         }
     }
 }

@@ -105,11 +105,37 @@ async fn handle_all(tls: &TlsMock, messages: &[Message]) -> (Vec<Next>, Run) {
         let mut throttle = AcquireThrottle::default();
         let mut nexts = Vec::new();
         for message in messages {
-            nexts.push(handle(listener, message, &mut throttle).await.unwrap());
+            nexts.push(
+                handle_and_run(listener, message, &mut throttle)
+                    .await
+                    .unwrap(),
+            );
         }
         nexts
     })
     .await
+}
+
+/// Handles `message` and runs the job it acquired to its end, here rather
+/// than in a task of its own, never cancelled.
+pub(crate) async fn handle_and_run<O, P>(
+    listener: &mut Listener<O, P>,
+    message: &Message,
+    throttle: &mut AcquireThrottle,
+) -> Result<Next, Ended>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    let mut dispatcher = Dispatcher::new(listener.busy());
+    let next = handle(listener, message, throttle, &mut dispatcher).await?;
+    if let Some(job) = dispatcher.take_acquired() {
+        let (_cancel, cancelled) = watch::channel(false);
+        run(listener.job_inputs(), job, cancelled)
+            .await
+            .map_err(Ended::Job)?;
+    }
+    Ok(next)
 }
 
 fn bearer(request: &wiremock::Request) -> &str {
@@ -193,7 +219,7 @@ async fn a_job_whose_steps_cannot_be_read_is_completed_as_failed_with_the_reason
     let message = job_request(&tls);
     let (allowed, _) = with_listener_for(&tls, &migrating(&tls), no_files(), async |listener| {
         listener.open().await.unwrap();
-        let next = handle(listener, &message, &mut AcquireThrottle::default()).await;
+        let next = handle_and_run(listener, &message, &mut AcquireThrottle::default()).await;
         assert_eq!(next.unwrap(), Next::Listen);
         listener.migration().allowed(Instant::now())
     })
@@ -479,7 +505,7 @@ async fn migration_after_acquire(answer: ResponseTemplate) -> (bool, String, Vec
     let ((allowed, traces), _) =
         with_listener_for(&tls, &migrating(&tls), no_files(), async |listener| {
             listener.open().await.unwrap();
-            let next = handle(listener, &message, &mut AcquireThrottle::default()).await;
+            let next = handle_and_run(listener, &message, &mut AcquireThrottle::default()).await;
             assert_eq!(next.unwrap(), Next::Listen);
             let allowed = listener.migration().allowed(Instant::now());
             (allowed, queued(listener.migration()))
@@ -533,7 +559,7 @@ async fn credentials_that_cannot_be_read_at_the_acquire_stop_the_loop() {
             std::fs::write(&file, "{").unwrap();
             let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
             std::fs::set_permissions(&file, private).unwrap();
-            handle(listener, &message, &mut AcquireThrottle::default()).await
+            handle_and_run(listener, &message, &mut AcquireThrottle::default()).await
         })
         .await;
     assert!(matches!(handled, Err(Ended::Files(_))), "{handled:?}");
@@ -636,7 +662,9 @@ async fn a_token_refresh_request_gets_a_new_token_for_the_next_call() {
     let ((), _) = with_listener(&tls, false, async |listener| {
         listener.open().await.unwrap();
         let mut throttle = AcquireThrottle::default();
-        handle(listener, &refresh, &mut throttle).await.unwrap();
+        handle_and_run(listener, &refresh, &mut throttle)
+            .await
+            .unwrap();
         listener.acknowledge("request").await.unwrap();
     })
     .await;

@@ -11,8 +11,13 @@ use tempfile::TempDir;
 use wiremock::ResponseTemplate;
 
 use super::*;
-use crate::job::handle;
-use crate::job::tests::{RESULTS_ENDPOINT as ENDPOINT_VARIABLE, job_message, job_request, renewed};
+use tokio::sync::watch;
+
+use crate::dispatch::Dispatcher;
+use crate::job::tests::{
+    RESULTS_ENDPOINT as ENDPOINT_VARIABLE, handle_and_run, job_message, job_request, renewed,
+};
+use crate::job::{handle, run};
 use crate::listener::tests::{
     Lines, SESSION_A, TEST_LIMIT, hosting, json_answer, mount, no_files, registration, requests,
     session_answer, token_answer, with_host,
@@ -129,7 +134,7 @@ async fn run_job(tls: &TlsMock, host: Host) -> Lines {
         host,
         async |listener| {
             listener.open().await.unwrap();
-            handle(listener, &message, &mut AcquireThrottle::default()).await
+            handle_and_run(listener, &message, &mut AcquireThrottle::default()).await
         },
     )
     .await;
@@ -423,12 +428,66 @@ async fn the_job_completes_even_when_a_failure_line_cannot_be_written() {
     let message: Message = job_request(&tls);
     let handled = tokio::time::timeout(TEST_LIMIT, async {
         listener.open().await.unwrap();
-        handle(&mut listener, &message, &mut AcquireThrottle::default()).await
+        handle_and_run(&mut listener, &message, &mut AcquireThrottle::default()).await
     })
     .await
     .unwrap();
-    assert!(matches!(handled, Err(Ended::Output(_))), "{handled:?}");
+    assert!(matches!(handled, Err(Ended::Job(_))), "{handled:?}");
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_after_the_first_renew_completes_the_job_as_canceled_after_its_step() {
+    let tls = TlsMock::start().await;
+    // The first steps update answers late, so the cancel comes while the
+    // set up step is sent.
+    let late = json_answer(200, &json!({ "ok": true })).set_delay(Duration::from_millis(300));
+    mount(&tls, "POST", STEPS_UPDATE, late, 1).await;
+    serving(&tls, &job_body(&tls)).await;
+    blobs(&tls, 201).await;
+    let pages = TempDir::new().unwrap();
+    let message = job_request(&tls);
+    let host = hosting(settings(pages.path()));
+    let registration = registration(&tls, false);
+    let (ran, run) = with_host(
+        &tls,
+        &registration,
+        no_files(),
+        vss::CONNECTION,
+        host,
+        async |listener| {
+            listener.open().await.unwrap();
+            let mut dispatcher = Dispatcher::new(listener.busy());
+            let mut throttle = AcquireThrottle::default();
+            handle(listener, &message, &mut throttle, &mut dispatcher)
+                .await
+                .unwrap();
+            let job = dispatcher.take_acquired().unwrap();
+            let (cancel, cancelled) = watch::channel(false);
+            let cancelling = async {
+                while requests(&tls, "POST", STEPS_UPDATE).await.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                cancel.send_replace(true);
+            };
+            let (ran, ()) = tokio::join!(run(listener.job_inputs(), job, cancelled), cancelling);
+            ran
+        },
+    )
+    .await;
+    assert!(ran.is_ok(), "{ran:?}");
+    // The step is sent to its end and its logs go up (JobRunner.cs:290-295);
+    // the job completes with TaskResult.Canceled, which Json.NET writes in
+    // camel case.
+    for call in [STEP_METADATA, JOB_METADATA] {
+        assert_eq!(requests(&tls, "POST", call).await.len(), 1, "{call}");
+    }
+    assert_eq!(uploaded(&tls, STEP_BLOB).await, SETUP_LINES);
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
+    assert_eq!(sent["conclusion"], "canceled");
+    assert!(run.lines.has("Job basic completed with result: Canceled"));
 }
 
 #[test]

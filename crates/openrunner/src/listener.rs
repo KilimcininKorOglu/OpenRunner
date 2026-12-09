@@ -21,6 +21,7 @@ use openrunner_protocol::pipelines::Pipelines;
 use openrunner_protocol::run_service::{AcquiredJob, JobRequest, RunService, RunServiceError};
 use openrunner_protocol::vss;
 use reqwest::{Client, StatusCode, Url};
+use tokio::sync::watch;
 
 use crate::auth_migration::{
     AuthMigration, FAILURE_DEFERRAL, claim_mismatch, credentials_for, token_claims,
@@ -136,6 +137,9 @@ pub enum Ended {
     Files(RegistrationError),
     #[error("cannot write the runner output: {0}")]
     Output(#[from] io::Error),
+    /// The job could not write a line, or its task failed.
+    #[error("the job could not finish: {0}")]
+    Job(io::Error),
 }
 
 impl Ended {
@@ -341,6 +345,9 @@ pub struct Listener<O, P> {
     /// `AgentName` of `.runner`.
     agent_name: String,
     jobs: Rc<JobSettings>,
+    /// True while a job of the registration runs: the poll and the
+    /// acknowledge report `Busy`, and a change cancels the poll in flight.
+    busy: Rc<watch::Sender<bool>>,
     output: O,
     pause: P,
 }
@@ -402,6 +409,7 @@ where
             poll_retries: PollRetries::default(),
             agent_name: settings.agent_name.clone(),
             jobs,
+            busy: Rc::new(watch::channel(false).0),
             output,
             pause,
         })
@@ -767,23 +775,31 @@ where
             .map_err(|error| error.to_string())
     }
 
+    /// One poll with the current status. A status change cancels it, and
+    /// the next poll goes out at once with the new status, as `OnJobStatus`
+    /// cancels the poll's token (`BrokerMessageListener.cs:264-276,
+    /// :313-317, :433-446`).
     async fn poll(&mut self) -> Result<Option<Message>, CallError> {
+        let mut changes = self.busy.subscribe();
         let session = self.session.as_deref().unwrap_or_default();
         let report = Report {
             session_id: session,
-            status: Status::Online,
+            status: status_of(*changes.borrow_and_update()),
             runner_version: &self.identity.version,
             os: &self.identity.os,
             architecture: &self.identity.architecture,
         };
         let (broker, client, pause) = (&self.connection.broker, &self.client, self.pause);
         let disable_update = self.connection.disable_update;
-        authorized(&mut self.tokens, pause, async |token| {
+        let polled = authorized(&mut self.tokens, pause, async |token| {
             broker
                 .poll(client, token, &report, disable_update, pause)
                 .await
-        })
-        .await
+        });
+        tokio::select! {
+            polled = polled => polled,
+            Ok(()) = changes.changed() => Ok(None),
+        }
     }
 
     /// Opens a new session, stops, or waits before the next poll. A new
@@ -852,8 +868,9 @@ where
         .await
     }
 
-    /// Acknowledges the job request with the `Online` status
-    /// (`AcknowledgeMessageAsync`); no retry.
+    /// Acknowledges the job request with the current status
+    /// (`AcknowledgeMessageAsync`, `BrokerMessageListener.cs:433-446`); no
+    /// retry.
     ///
     /// # Errors
     ///
@@ -862,7 +879,7 @@ where
         let session = self.session.as_deref().unwrap_or_default();
         let report = Report {
             session_id: session,
-            status: Status::Online,
+            status: status_of(*self.busy.borrow()),
             runner_version: &self.identity.version,
             os: &self.identity.os,
             architecture: &self.identity.architecture,
@@ -985,6 +1002,12 @@ where
         &self.agent_name
     }
 
+    /// The flag that is true while a job of the registration runs.
+    #[must_use]
+    pub fn busy(&self) -> Rc<watch::Sender<bool>> {
+        Rc::clone(&self.busy)
+    }
+
     /// What a job of this registration takes with it.
     #[must_use]
     pub fn job_inputs(&self) -> JobInputs<O> {
@@ -1001,6 +1024,11 @@ where
     pub fn output(&mut self) -> &mut O {
         &mut self.output
     }
+}
+
+/// The status a registration reports: `Busy` while its job runs.
+fn status_of(busy: bool) -> Status {
+    if busy { Status::Busy } else { Status::Online }
 }
 
 /// `AbsoluteUri` of both URLs compared without regard to case

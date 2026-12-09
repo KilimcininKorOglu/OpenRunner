@@ -20,8 +20,10 @@ use openrunner_protocol::run_service::{
 };
 use reqwest::Client;
 use serde::Deserialize;
+use tokio::sync::watch;
 
 use crate::config_refresh;
+use crate::dispatch::Dispatcher;
 use crate::listener::{CallError, Ended, Listener, Output};
 use crate::retries::AcquireThrottle;
 use crate::setup::{self, JobSettings};
@@ -48,8 +50,7 @@ pub enum Next {
     /// A one-time (ephemeral) runner is done: stop with success.
     RunOnceDone,
     /// The runner settings were refreshed: delete the session and open a
-    /// new one once no job runs (`Runner.cs:518-524`). No job runs while a
-    /// message is read, so that is at once.
+    /// new one once no job runs (`Runner.cs:518-524`).
     RestartSession,
 }
 
@@ -63,19 +64,28 @@ struct JobRef {
     billing_owner_id: Option<String>,
 }
 
-/// How the job ended (`TaskResult` names).
+/// How the job ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
-    Failed,
+    /// Completed with this conclusion.
+    Completed(Conclusion),
+    /// The first renew failed.
     Abandoned,
+    /// Cancelled before the first renew succeeded: `RunAsync` returns
+    /// Canceled and, for a run service job, completes nothing
+    /// (`JobDispatcher.cs:407-417`, `:1124-1128`).
+    Cancelled,
 }
 
-impl Outcome {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Failed => "Failed",
-            Self::Abandoned => "Abandoned",
-        }
+/// The `TaskResult` name of `conclusion`.
+fn result_name(conclusion: Conclusion) -> &'static str {
+    match conclusion {
+        Conclusion::Succeeded => "Succeeded",
+        Conclusion::SucceededWithIssues => "SucceededWithIssues",
+        Conclusion::Failed => "Failed",
+        Conclusion::Canceled => "Canceled",
+        Conclusion::Skipped => "Skipped",
+        Conclusion::Abandoned => "Abandoned",
     }
 }
 
@@ -108,6 +118,7 @@ pub async fn handle<O, P>(
     listener: &mut Listener<O, P>,
     message: &Message,
     throttle: &mut AcquireThrottle,
+    dispatcher: &mut Dispatcher,
 ) -> Result<Next, Ended>
 where
     O: Output,
@@ -115,10 +126,10 @@ where
 {
     let name = message.message_type.as_str();
     match kind_of(name) {
-        Kind::JobRequest => return run_job(listener, &message.body, throttle).await,
+        Kind::JobRequest => return run_job(listener, &message.body, throttle, dispatcher).await,
         Kind::Shutdown => return Ok(Next::Shutdown),
         Kind::TokenRefresh => listener.refresh_token()?,
-        // No job runs while a message is read, so nothing is cancelled.
+        // The body is read in the next commit of this stage.
         Kind::Cancellation => {}
         Kind::Refresh => listener.output().line(&format!(
             "Received a {} message; OpenRunner does not update itself or its settings from the service",
@@ -172,46 +183,56 @@ fn kind_of(name: &str) -> Kind {
         .map_or(Kind::Unsupported, |(_, kind)| kind)
 }
 
+/// Acknowledges and acquires the job; the acquired job goes to `dispatcher`,
+/// which the caller starts (`JobDispatcher.Run`).
 async fn run_job<O, P>(
     listener: &mut Listener<O, P>,
     body: &str,
     throttle: &mut AcquireThrottle,
+    dispatcher: &mut Dispatcher,
 ) -> Result<Next, Ended>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
+    // A one-time runner takes no job after its first (`Runner.cs:682-687`).
+    if listener.run_once() && dispatcher.started() {
+        return Ok(Next::Listen);
+    }
     let Some(job) = job_ref(listener, body)? else {
         return Ok(Next::Listen);
     };
     if !acknowledged(listener, &job).await? {
         return Ok(Next::RunOnceDone);
     }
-    let Some(acquired) = acquire(listener, &job, throttle).await? else {
-        return Ok(Next::Listen);
-    };
-    dispatch(&mut listener.job_inputs(), &acquired).await?;
-    // A dispatched job ends a one-time runner, whatever its result
-    // (`Runner.cs:568-602`).
-    Ok(if listener.run_once() {
-        Next::RunOnceDone
-    } else {
-        Next::Listen
-    })
+    if let Some(acquired) = acquire(listener, &job, throttle).await? {
+        dispatcher.acquired(acquired);
+    }
+    Ok(Next::Listen)
 }
 
-/// Runs the acquired job, which in stage 1 means closing it.
-async fn dispatch<O: Output>(inputs: &mut JobInputs<O>, acquired: &AcquiredJob) -> io::Result<()> {
+/// Runs the acquired job, which in stage 2 means closing it, until it ends
+/// or `cancel` turns true (`JobDispatcher.RunAsync`).
+///
+/// # Errors
+///
+/// Fails when a line cannot be written.
+pub async fn run<O: Output>(
+    mut inputs: JobInputs<O>,
+    acquired: AcquiredJob,
+    mut cancel: watch::Receiver<bool>,
+) -> io::Result<()> {
     let name = printable(&acquired.display_name);
     inputs.output.line(&format!("Running job: {name}"))?;
-    match close(inputs, acquired).await? {
-        Outcome::Failed => inputs.output.line(&format!(
+    match close(&mut inputs, &acquired, &mut cancel).await? {
+        Outcome::Completed(conclusion) => inputs.output.line(&format!(
             "Job {name} completed with result: {}",
-            Outcome::Failed.name()
+            result_name(conclusion)
         )),
         Outcome::Abandoned => inputs.output.error(&format!(
             "Unable to renew job request for job {name} for the first time, stop dispatching job to worker."
         )),
+        Outcome::Cancelled => Ok(()),
     }
 }
 
@@ -360,12 +381,41 @@ where
 }
 
 /// Renews the job lock once, sends the failed "Set up job" step of a
-/// readable job, then completes the job as failed. Without a first renew
-/// the job is abandoned and not completed (`JobDispatcher.cs:399-406`).
-async fn close<O: Output>(inputs: &mut JobInputs<O>, job: &AcquiredJob) -> io::Result<Outcome> {
-    if !first_renew(inputs, job).await {
-        return Ok(Outcome::Abandoned);
+/// readable job, then completes the job: as canceled when `cancel` turned
+/// true before, else as failed. Without a first renew the job is abandoned
+/// and not completed; a cancel during it ends the job at once
+/// (`JobDispatcher.cs:399-417`).
+async fn close<O: Output>(
+    inputs: &mut JobInputs<O>,
+    job: &AcquiredJob,
+    cancel: &mut watch::Receiver<bool>,
+) -> io::Result<Outcome> {
+    tokio::select! {
+        renewed = first_renew(inputs, job) => if !renewed {
+            return Ok(Outcome::Abandoned);
+        },
+        () = signalled(cancel) => return Ok(Outcome::Cancelled),
     }
+    // The setup step is sent to its end, so its queues drain and its log
+    // directory is removed; the cancel is read when the job is completed.
+    let conclusion = complete(inputs, job, cancel).await?;
+    Ok(Outcome::Completed(conclusion))
+}
+
+/// Waits until `signal` turns true; without a sender, forever.
+pub(crate) async fn signalled(signal: &mut watch::Receiver<bool>) {
+    if signal.wait_for(|on| *on).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Sends the failed setup step and completes the job; returns the
+/// conclusion it was completed with.
+async fn complete<O: Output>(
+    inputs: &mut JobInputs<O>,
+    job: &AcquiredJob,
+    cancel: &watch::Receiver<bool>,
+) -> io::Result<Conclusion> {
     // The job is completed even when a line of the step cannot be written.
     let (sent, message) = match &job.body {
         Ok(body) => (
@@ -378,10 +428,15 @@ async fn close<O: Output>(inputs: &mut JobInputs<O>, job: &AcquiredJob) -> io::R
         level: AnnotationLevel::Failure,
         message: &message,
     }];
+    let conclusion = if *cancel.borrow() {
+        Conclusion::Canceled
+    } else {
+        Conclusion::Failed
+    };
     let completion = Completion {
         plan_id: &job.plan_id,
         job_id: &job.job_id,
-        conclusion: Conclusion::Failed,
+        conclusion,
         annotations: &annotations,
         billing_owner_id: job.billing_owner_id.as_deref(),
     };
@@ -398,7 +453,7 @@ async fn close<O: Output>(inputs: &mut JobInputs<O>, job: &AcquiredJob) -> io::R
         ))?;
     }
     sent?;
-    Ok(Outcome::Failed)
+    Ok(conclusion)
 }
 
 /// The first renew with the job token: tried again up to

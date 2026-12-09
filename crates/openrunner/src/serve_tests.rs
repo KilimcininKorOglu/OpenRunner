@@ -59,14 +59,16 @@ async fn serve_from(
     .unwrap();
     let (sender, shutdown) = watch::channel(false);
     let both = async {
-        let serving = serve(listener, shutdown);
-        tokio::pin!(serving);
+        // On the heap, as `spawn_local` puts it under `serve_all`.
+        let mut serving = Box::pin(serve(listener, shutdown));
         tokio::select! {
             code = &mut serving => code,
             () = stop(sender) => serving.await,
         }
     };
-    let code = tokio::time::timeout(TEST_LIMIT, both)
+    // The job runs in a task of its own, as under `serve_all`.
+    let code = LocalSet::new()
+        .run_until(tokio::time::timeout(TEST_LIMIT, both))
         .await
         .expect("serve did not stop");
     (code, lines)
@@ -367,87 +369,143 @@ async fn arrivals(tls: &TlsMock) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn a_stop_during_a_job_completes_it_before_the_session_is_deleted() {
-    let tls = TlsMock::start().await;
-    session_and_token(&tls).await;
-    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
-    mount(&tls, "GET", "/message", job, 1).await;
-    mount(&tls, "GET", "/message", held_poll(), 100).await;
-    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
-    let acquired = json_answer(200, &job_message(&tls, "basic"));
-    mount(&tls, "POST", "/run/acquirejob", acquired, 1).await;
-    let slow_renew = renewed().set_delay(Duration::from_millis(500));
-    mount(&tls, "POST", "/job/renewjob", slow_renew, 1).await;
-    mount(
-        &tls,
-        "POST",
-        "/job/completejob",
-        ResponseTemplate::new(204),
-        1,
-    )
-    .await;
-    delete_answer(&tls, 204).await;
-    let (code, lines) = serve_one(&tls, false, async |sender| {
-        while requests(&tls, "POST", "/job/renewjob").await.is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        sender.send_replace(true);
-    })
-    .await;
-    assert_eq!(code, SUCCESS);
-    // JobDispatcher.ShutdownAsync lets the job finish; the session goes
-    // last (Runner.cs:852-866).
-    let order = arrivals(&tls).await;
-    let complete = order
+/// Waits until `count` requests `verb route` have reached `tls`.
+async fn until_received(tls: &TlsMock, verb: &str, route: &str, count: usize) {
+    while requests(tls, verb, route).await.len() < count {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The `status` query of each `verb route` request, in order.
+async fn statuses(tls: &TlsMock, verb: &str, route: &str) -> Vec<String> {
+    let received = requests(tls, verb, route).await;
+    received
         .iter()
-        .position(|seen| seen == "POST /job/completejob");
-    let delete = order.iter().position(|seen| seen == "DELETE /session");
-    assert!(
-        complete.is_some() && delete.is_some() && complete < delete,
-        "{order:?}"
-    );
-    assert!(lines.has("Job basic completed with result: Failed"));
+        .map(|request| query(request, "status"))
+        .collect()
 }
 
 /// A broker that hands out the recorded job request once, then holds the
-/// polls; the run service hands out, renews and completes the job.
+/// polls; the run service hands out, renews and completes the job. The
+/// test mounts the acknowledge.
 async fn one_job(tls: &TlsMock) {
+    job_without_acknowledge(tls, renewed(), ResponseTemplate::new(204)).await;
+    delete_answer(tls, 204).await;
+}
+
+/// A job request, its acknowledge and acquire, and a run service whose
+/// renew answers as `renew` and whose complete answers as `complete`.
+async fn job_with(tls: &TlsMock, renew: ResponseTemplate, complete: ResponseTemplate) {
+    job_without_acknowledge(tls, renew, complete).await;
+    mount(tls, "POST", "/acknowledge", ResponseTemplate::new(200), 100).await;
+}
+
+/// [`job_with`] whose acknowledge the test mounts.
+async fn job_without_acknowledge(
+    tls: &TlsMock,
+    renew: ResponseTemplate,
+    complete: ResponseTemplate,
+) {
     session_and_token(tls).await;
     let job = json_answer(200, &fixture_body_of(&job_request(tls)));
     mount(tls, "GET", "/message", job, 1).await;
     mount(tls, "GET", "/message", held_poll(), 100).await;
-    mount(
-        tls,
-        "POST",
-        "/run/acquirejob",
-        json_answer(200, &job_message(tls, "basic")),
-        100,
-    )
-    .await;
-    mount(tls, "POST", "/job/renewjob", renewed(), 100).await;
-    mount(
-        tls,
-        "POST",
-        "/job/completejob",
-        ResponseTemplate::new(204),
-        100,
-    )
-    .await;
-    delete_answer(tls, 204).await;
+    run_service_with(tls, renew, complete).await;
+}
+
+/// A run service that hands out the job, renews it as `renew` and
+/// completes it as `complete`.
+async fn run_service_with(tls: &TlsMock, renew: ResponseTemplate, complete: ResponseTemplate) {
+    let acquired = json_answer(200, &job_message(tls, "basic"));
+    mount(tls, "POST", "/run/acquirejob", acquired, 100).await;
+    mount(tls, "POST", "/job/renewjob", renew, 100).await;
+    mount(tls, "POST", "/job/completejob", complete, 100).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_one_time_runner_stops_after_its_job_and_deletes_its_session() {
+async fn a_stop_during_the_first_renew_cancels_the_job_without_completing_it() {
     let tls = TlsMock::start().await;
-    one_job(&tls).await;
-    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let held_renew = renewed().set_delay(Duration::from_secs(60));
+    job_with(&tls, held_renew, ResponseTemplate::new(204)).await;
+    delete_answer(&tls, 204).await;
+    let (code, lines) = serve_one(&tls, false, async |sender| {
+        until_received(&tls, "POST", "/job/renewjob", 1).await;
+        sender.send_replace(true);
+    })
+    .await;
+    // JobDispatcher.cs:407-417: the cancel ends the wait for the first
+    // renew; a run service job is not completed by the listener
+    // (:1124-1128). ShutdownAsync awaits it, then the session goes
+    // (Runner.cs:852-866).
+    assert_eq!(code, SUCCESS);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 0);
+    assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+    assert!(lines.has("Running job: basic"));
+    assert!(!lines.has("completed with result"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_while_the_job_completes_waits_for_it_before_the_session_is_deleted() {
+    let tls = TlsMock::start().await;
+    let late = Duration::from_millis(500);
+    let slow_complete = ResponseTemplate::new(204).set_delay(late);
+    job_with(&tls, renewed(), slow_complete).await;
+    // The delete answers late too, so the stop below sees it arrive.
+    let slow_delete = ResponseTemplate::new(204).set_delay(Duration::from_millis(300));
+    mount(&tls, "DELETE", "/session", slow_delete, 1).await;
+    let waited = std::cell::Cell::new(Duration::ZERO);
+    let (code, lines) = serve_one(&tls, false, async |sender| {
+        until_received(&tls, "POST", "/job/completejob", 1).await;
+        let stopped = std::time::Instant::now();
+        sender.send_replace(true);
+        until_received(&tls, "DELETE", "/session", 1).await;
+        waited.set(stopped.elapsed());
+    })
+    .await;
+    // JobDispatcher.ShutdownAsync awaits the job without a limit; the
+    // session goes after it (Runner.cs:852-866).
+    assert_eq!(code, SUCCESS);
+    // Without the wait, the delete would come within milliseconds.
+    assert!(waited.get() >= Duration::from_millis(400), "{waited:?}");
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    // The stop came after the completion was sent.
+    let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
+    assert_eq!(sent["conclusion"], "failed");
+    assert!(lines.has("Job basic completed with result: Failed"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_one_time_runner_polls_busy_during_its_job_and_stops_after_it() {
+    let tls = TlsMock::start().await;
+    let slow_renew = renewed().set_delay(Duration::from_millis(300));
+    job_with(&tls, slow_renew, ResponseTemplate::new(204)).await;
+    delete_answer(&tls, 204).await;
     let (code, _) = serve_one(&tls, true, async |sender| never_stop(sender).await).await;
-    // Runner.cs:568-602: Success once the run-once job has finished.
+    // Runner.cs:568-602: the poll goes on while the job runs, with the
+    // Busy status of OnJobStatus; the end of the job ends the runner with
+    // Success.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
-    assert_eq!(requests(&tls, "GET", "/message").await.len(), 1);
+    assert_eq!(statuses(&tls, "GET", "/message").await, ["Online", "Busy"]);
     assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_one_time_runner_takes_no_second_job_while_its_first_runs() {
+    let tls = TlsMock::start().await;
+    // With the one of `job_with`, the broker hands out the job twice.
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/message", job, 1).await;
+    let slow_renew = renewed().set_delay(Duration::from_millis(300));
+    job_with(&tls, slow_renew, ResponseTemplate::new(204)).await;
+    delete_answer(&tls, 204).await;
+    let (code, _) = serve_one(&tls, true, async |sender| never_stop(sender).await).await;
+    // Runner.cs:682-687: runOnceJobReceived skips the next job request.
+    assert_eq!(code, SUCCESS);
+    assert_eq!(requests(&tls, "POST", "/acknowledge").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -501,20 +559,123 @@ async fn a_one_time_runner_listens_on_after_a_skipped_job() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_runner_that_is_not_one_time_listens_on_after_a_job() {
+async fn the_poll_held_while_a_job_runs_is_sent_again_as_online_when_it_ends() {
     let tls = TlsMock::start().await;
-    one_job(&tls).await;
-    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let slow_renew = renewed().set_delay(Duration::from_millis(300));
+    job_with(&tls, slow_renew, ResponseTemplate::new(204)).await;
+    delete_answer(&tls, 204).await;
     let (code, _) = serve_one(&tls, false, async |sender| {
-        while requests(&tls, "GET", "/message").await.len() < 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        sender.send_replace(true);
+        stop_after_polls(&tls, 3, sender).await;
     })
     .await;
+    // BrokerMessageListener.cs:264-276, :313-317: the job status event
+    // cancels the poll in flight, and the next one carries the new status.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
-    assert_eq!(requests(&tls, "GET", "/message").await.len(), 2);
+    let expected = ["Online", "Busy", "Online"];
+    assert_eq!(statuses(&tls, "GET", "/message").await, expected);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_job_is_acknowledged_as_busy_and_cancels_the_first() {
+    let tls = TlsMock::start().await;
+    // With the one of `job_with`, the broker hands out the job twice.
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/message", job, 1).await;
+    let slow_renew = renewed().set_delay(Duration::from_millis(300));
+    job_with(&tls, slow_renew, ResponseTemplate::new(204)).await;
+    delete_answer(&tls, 204).await;
+    let (code, lines) = serve_one(&tls, false, async |sender| {
+        until_received(&tls, "POST", "/job/completejob", 1).await;
+        stop_after_polls(&tls, 4, sender).await;
+    })
+    .await;
+    // BrokerMessageListener.cs:433-446: the acknowledge reports the status.
+    // EnsureDispatchFinished cancels the first job, still in its first
+    // renew, and waits for it; only the second completes
+    // (JobDispatcher.cs:359-371, :407-417).
+    assert_eq!(code, SUCCESS);
+    let acknowledged = statuses(&tls, "POST", "/acknowledge").await;
+    assert_eq!(acknowledged, ["Online", "Busy"]);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    assert_eq!(lines.count("Running job: basic"), 2);
+    assert_eq!(lines.count("completed with result"), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_runner_refresh_during_a_job_restarts_the_session_after_it() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_C), 1).await;
+    // The job, the refresh, a poll held while the job runs, then a message
+    // the loop reads after the job.
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/message", job, 1).await;
+    mount(&tls, "GET", "/message", refresh_message("Runner"), 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 1).await;
+    let other = json!({ "messageId": 2, "messageType": "Other", "body": "" });
+    mount(&tls, "GET", "/message", json_answer(200, &other), 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let slow_renew = renewed().set_delay(Duration::from_millis(300));
+    run_service_with(&tls, slow_renew, ResponseTemplate::new(204)).await;
+    delete_answer(&tls, 204).await;
+    let (code, _) = serve_one(&tls, false, async |sender| {
+        until_received(&tls, "DELETE", "/session", 1).await;
+        stop_after_polls(&tls, 5, sender).await;
+    })
+    .await;
+    // Runner.cs:517-524: the pending restart waits until the job
+    // dispatcher is no longer busy.
+    assert_eq!(code, SUCCESS);
+    let order = arrivals(&tls).await;
+    let at = |call: &str| order.iter().position(|seen| seen == call);
+    let (completed, deleted) = (at("POST /job/completejob"), at("DELETE /session"));
+    assert!(completed.is_some() && completed < deleted, "{order:?}");
+    assert_eq!(requests(&tls, "POST", "/session").await.len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_that_ends_while_a_message_is_handled_lets_the_pending_restart_go_at_once() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_C), 1).await;
+    // The job, the refresh, then a second job request whose acquire answers
+    // after the first job has ended.
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/message", job.clone(), 1).await;
+    mount(&tls, "GET", "/message", refresh_message("Runner"), 1).await;
+    mount(&tls, "GET", "/message", job, 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 2).await;
+    let acquired = json_answer(200, &job_message(&tls, "basic"));
+    mount(&tls, "POST", "/run/acquirejob", acquired, 1).await;
+    let late_refusal = ResponseTemplate::new(409).set_delay(Duration::from_millis(600));
+    mount(&tls, "POST", "/run/acquirejob", late_refusal, 1).await;
+    let slow_renew = renewed().set_delay(Duration::from_millis(300));
+    mount(&tls, "POST", "/job/renewjob", slow_renew, 1).await;
+    mount(
+        &tls,
+        "POST",
+        "/job/completejob",
+        ResponseTemplate::new(204),
+        1,
+    )
+    .await;
+    delete_answer(&tls, 204).await;
+    let (code, _) = serve_one(&tls, false, async |sender| {
+        until_received(&tls, "DELETE", "/session", 1).await;
+        stop_after_polls(&tls, 4, sender).await;
+    })
+    .await;
+    // Runner.cs:517-524: at the top of the loop the dispatcher is no
+    // longer busy, so the session restarts before the next read.
+    assert_eq!(code, SUCCESS);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/session").await.len(), 2);
+    let polls = requests(&tls, "GET", "/message").await;
+    assert_eq!(polls.len(), 4);
+    assert_eq!(query(&polls[3], "sessionId"), SESSION_C);
 }
 
 /// The registration of `tls` saved in a new temporary directory.

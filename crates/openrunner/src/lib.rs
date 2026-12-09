@@ -10,6 +10,7 @@ pub mod config_refresh;
 pub mod config_store;
 pub mod configure;
 pub mod console;
+pub mod dispatch;
 pub mod files;
 pub mod host;
 pub mod jit;
