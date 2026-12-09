@@ -19,10 +19,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use wiremock::MockServer;
+
+mod ws;
+
+pub use ws::{WsAnswer, WsFrame, WsServer, header as ws_header};
 
 /// The host name the certificate is issued for.
 pub const HOST: &str = "localhost";
@@ -43,15 +47,8 @@ impl TlsMock {
     /// Starts wiremock and the TLS endpoint in front of it.
     pub async fn start() -> Self {
         let server = MockServer::start().await;
-        let names = vec![HOST.to_owned(), PROXIED_HOST.to_owned()];
-        let certified =
-            rcgen::generate_simple_self_signed(names).expect("generate the test certificate");
-        let root = reqwest::Certificate::from_pem(certified.cert.pem().as_bytes())
-            .expect("read the test certificate");
-        let acceptor = acceptor(
-            certified.cert.der().clone(),
-            certified.signing_key.serialize_der(),
-        );
+        let (cert, key, root) = certified();
+        let acceptor = acceptor(cert, key, Vec::new());
         let listener = TcpListener::bind((HOST, 0))
             .await
             .expect("bind the TLS endpoint");
@@ -98,16 +95,33 @@ impl TlsMock {
     }
 }
 
-fn acceptor(cert: CertificateDer<'static>, key: Vec<u8>) -> TlsAcceptor {
+/// A TLS endpoint for `cert` that offers `alpn` to clients, in that order.
+fn acceptor(cert: CertificateDer<'static>, key: Vec<u8>, alpn: Vec<Vec<u8>>) -> TlsAcceptor {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key));
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = rustls::ServerConfig::builder_with_provider(provider)
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("TLS protocol versions")
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
         .expect("TLS server certificate");
+    config.alpn_protocols = alpn;
     TlsAcceptor::from(Arc::new(config))
+}
+
+/// A certificate for [`HOST`] and [`PROXIED_HOST`], with the root a client
+/// must trust for it.
+fn certified() -> (CertificateDer<'static>, Vec<u8>, reqwest::Certificate) {
+    let names = vec![HOST.to_owned(), PROXIED_HOST.to_owned()];
+    let certified =
+        rcgen::generate_simple_self_signed(names).expect("generate the test certificate");
+    let root = reqwest::Certificate::from_pem(certified.cert.pem().as_bytes())
+        .expect("read the test certificate");
+    (
+        certified.cert.der().clone(),
+        certified.signing_key.serialize_der(),
+        root,
+    )
 }
 
 async fn forward(listener: TcpListener, acceptor: TlsAcceptor, upstream: SocketAddr) {
@@ -258,7 +272,7 @@ pub async fn time_to_fail<T, E>(call: impl Future<Output = Result<T, E>>) -> Dur
 
 /// The bytes up to and including the first blank line, read one at a time
 /// so nothing of the tunnelled stream is taken.
-async fn read_head(socket: &mut TcpStream) -> std::io::Result<String> {
+async fn read_head<S: AsyncRead + Unpin>(socket: &mut S) -> std::io::Result<String> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         head.push(socket.read_u8().await?);
