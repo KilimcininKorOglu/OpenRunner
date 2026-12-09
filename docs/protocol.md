@@ -114,6 +114,8 @@ All broker calls use `Authorization: Bearer <access token>` and the base URL `Se
 `GET {broker}/message?sessionId&status&runnerVersion&os&architecture&disableUpdate` is a long poll ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:60-137][broker-message]).
 
 - `status` is `Online` while the runner is idle and `Busy` while it runs a job. **Measured** with the official runner: 14 polls with `Online` (11 returned a job request, 2 returned 202, 1 had no response) and 20 polls with `Busy` (8 returned a cancellation, 1 returned 202, 11 had no response).
+- **Measured** (github.com, OpenRunner): an idle runner that polled with `Busy` got no job; the job stayed queued for 160 seconds. The first poll with `Online` got it.
+- OpenRunner deviation (not runner behaviour): one process serves several registrations and runs at most `max_concurrent_jobs` jobs over all of them. While every job slot is taken, the idle registrations poll and acknowledge with `Busy`, so the broker gives them no job. A poll in flight is sent again with the new status only when the status changes.
 - 200: an envelope `{messageId, messageType, body}`. `body` is a JSON string. Fixture: [official](../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json).
 - 202: no message; the runner polls again. Fixture: [official](../tests/fixtures/protocol/official/get-message-202.json).
 - A poll can end without a response when the connection closes. Fixture: [official](../tests/fixtures/protocol/official/get-message-none.json).
@@ -204,6 +206,12 @@ The runner acquires the job at `run_service_url` from the job request, with `Aut
 - The job message has the top-level fields `billingOwnerId, contextData, defaults, environmentVariables, fileTable, jobContainer, jobDisplayName, jobId, jobName, jobOutputs, jobServiceContainers, lockedUntil, mask, messageType` and more. Fixtures for each recorded job: [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [secrets](../tests/fixtures/protocol/official/post-acquirejob-200-secrets.json), [producer](../tests/fixtures/protocol/official/post-acquirejob-200-producer.json), [consumer](../tests/fixtures/protocol/official/post-acquirejob-200-consumer.json), [container](../tests/fixtures/protocol/official/post-acquirejob-200-container.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [pull-request](../tests/fixtures/protocol/official/post-acquirejob-200-pull-request.json).
 - **Measured**: each step carries a `condition` string, and the server writes it. A step without `if` has `success()`, `if: false` arrives as `success() && (false)`, and `if: cancelled()` arrives as `cancelled()`. The runner evaluates the text as sent and adds no default ([src/Runner.Worker/StepsRunner.cs:217-228][step-condition]). A step without `id` gets the context name `__run`, `__run_2` and so on, and a `uses: actions/checkout` step gets `__actions_checkout` (fixtures [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json)).
 - The runner renews the job every 60 seconds ([src/Runner.Listener/JobDispatcher.cs:748-852][renew-loop]). It does not start the job until the first renew succeeds ([src/Runner.Listener/JobDispatcher.cs:380-414][renew-first]).
+- **Source**, renew errors: a 404 ends the renew at once. Before the first renew succeeds, any other error is retried at most 5 times, 1 to 10 seconds apart. After it, any other error is retried until the `lockedUntil` of the last renew plus 5 minutes has passed: 5 to 15 seconds apart for the first 5 errors in a row, 15 to 30 seconds apart after them. A success resets the count ([src/Runner.Listener/JobDispatcher.cs:769-848][renew-errors]).
+- **Source**: when the renew ends before the job, the job is abandoned. The worker is cancelled, and the runner writes `Job {name} completed with result: Abandoned` ([:612-615][abandon], [:700-702][abandon-line]).
+- **Source**: the error branch reads `request.LockedUntil`, but `request` is declared null and never assigned ([:748-810][renew-null]). An error after the first successful renew therefore throws, and the job is abandoned. OpenRunner applies the intent of the code: it keeps the `lockedUntil` of the last successful renew, and without one the first error ends the renew.
+- **Measured**: the `lockedUntil` of a renew answer is an ISO 8601 UTC time with `Z` and 7 to 9 fraction digits (official runner: 11 answers with 9, 1 with 8; github-act-runner: 11 with 9, 1 with 7). The `lockedUntil` of the job message has no zone and no fraction.
+- **Source**: for a run service job the listener sends no completejob; the worker does ([:1124-1128][rs-no-complete]). A job cancelled while its first renew is pending therefore ends without a completejob ([:401-417][cancel-first]).
+- OpenRunner deviation (not runner behaviour): a job acquired while every job slot is taken keeps its lock renewed and waits for a slot; the waiting jobs get the slots in the order they asked. A cancellation or a lost lock during the wait ends the job without a completejob, as no worker has started.
 - **Measured** errors with github-act-runner: acquirejob 404 `job was canceled` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-404.json)), acquirejob 409 `job assignment is invalid: MissingKey` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-409.json)), renewjob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-renewjob-404.json)), completejob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-completejob-404.json)). The official runner had none of these errors.
 - **Measured** with github-act-runner: the broker sent two `RunnerJobRequest` messages for the same job, one while the runner polled with `Online` and one with `Busy`. The acquirejob call for the second message returned 409 or 404. The official runner received one job request per job.
 - **Measured**: before a job with an action, the official runner resolved the action with `POST https://launch.actions.githubusercontent.com/actions/build/{plan}/jobs/{job}/runnerresolve/actions`, body `{actions}`, response `{actions, errors}`. Fixture: [official](../tests/fixtures/protocol/official/post-actions-build-jobs-runnerresolve-actions-200.json).
@@ -274,6 +282,12 @@ The results service is a Twirp API on `results-receiver.actions.githubuserconten
 
 - **Measured**: for each of two cancelled jobs, the broker sent four `JobCancellation` messages while the runner polled with `Busy`. The body is `{jobId, timeout}`. Fixture: [official](../tests/fixtures/protocol/official/get-message-200-JobCancellation.json).
 - **Measured**: the running step was cancelled, a step with `if: cancelled()` ran, and the session stayed valid.
+- **Measured**: `timeout` is a .NET `TimeSpan` in the form `d.hh:mm:ss.ffff`: days, hours, minutes, seconds and four fraction digits.
+- **Source**: the runner looks the `jobId` up among its running jobs and ignores a cancellation for any other job ([src/Runner.Listener/JobDispatcher.cs:140-158][cancel-dispatch]). `timeout` is the time the worker gets to stop. It counts as at least 60 seconds, and the worker is killed 15 seconds before it ends ([:1277-1285][cancel-kill]).
+- OpenRunner deviations (not runner behaviour):
+  - The runner throws on a body it cannot read (not JSON, not an object, `null`, a `jobId` that is not a GUID string) and stops. OpenRunner writes an error line, and the running job goes on.
+  - Json.NET takes the last value of a repeated member name; OpenRunner refuses the body.
+  - OpenRunner does not read `timeout`.
 
 ## 8. Removal
 
@@ -353,6 +367,14 @@ The official runner also made these requests. This document does not use them.
 [rs-complete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L123-L182
 [renew-loop]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L748-L852
 [renew-first]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L380-L414
+[renew-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L769-L848
+[renew-null]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L748-L810
+[abandon]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L612-L615
+[abandon-line]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L700-L702
+[rs-no-complete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1124-L1128
+[cancel-first]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L401-L417
+[cancel-dispatch]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L140-L158
+[cancel-kill]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1277-L1285
 [job-connection]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1244-L1250
 [rs-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L237-L258
 [run-server]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunServer.cs#L63-L102

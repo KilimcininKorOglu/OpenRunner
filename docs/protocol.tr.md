@@ -114,6 +114,8 @@ Bütün broker çağrıları `Authorization: Bearer <access token>` ve `ServerUr
 `GET {broker}/message?sessionId&status&runnerVersion&os&architecture&disableUpdate` bir long poll çağrısıdır ([src/Sdk/WebApi/WebApi/BrokerHttpClient.cs:60-137][broker-message]).
 
 - Runner boştayken `status` değeri `Online`, job çalıştırırken `Busy` olur. Resmi runner ile **ölçüldü**: `Online` ile 14 çağrı (11'i job isteği döndürdü, 2'si 202 döndürdü, 1'inin cevabı yoktu) ve `Busy` ile 20 çağrı (8'i iptal mesajı döndürdü, 1'i 202 döndürdü, 11'inin cevabı yoktu).
+- **Ölçüldü** (github.com, OpenRunner): `Busy` ile bekleyen boştaki bir runner job almadı ve job 160 saniye kuyrukta kaldı. Job'ı `Online` ile yapılan ilk çağrı aldı.
+- OpenRunner sapması (runner davranışı değildir): tek bir süreç birden çok kayda hizmet eder ve hepsinde toplam en çok `max_concurrent_jobs` job çalıştırır. Bütün job slotları doluyken boştaki kayıtlar `Busy` ile poll ve acknowledge yapar. Böylece broker onlara job vermez. Bekleyen bir poll yalnız durum değişince yeni durumla tekrar gönderilir.
 - 200: `{messageId, messageType, body}` envelope'u. `body` bir JSON string'idir. Fixture: [official](../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json).
 - 202: mesaj yok; runner tekrar sorar. Fixture: [official](../tests/fixtures/protocol/official/get-message-202.json).
 - Bağlantı kapanırsa çağrı cevapsız bitebilir. Fixture: [official](../tests/fixtures/protocol/official/get-message-none.json).
@@ -204,6 +206,12 @@ Runner job'ı, job isteğindeki `run_service_url` adresinden `Authorization: Bea
 - Job mesajının üst düzey alanları arasında `billingOwnerId, contextData, defaults, environmentVariables, fileTable, jobContainer, jobDisplayName, jobId, jobName, jobOutputs, jobServiceContainers, lockedUntil, mask, messageType` bulunur. Kaydedilen her job için fixture: [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [secrets](../tests/fixtures/protocol/official/post-acquirejob-200-secrets.json), [producer](../tests/fixtures/protocol/official/post-acquirejob-200-producer.json), [consumer](../tests/fixtures/protocol/official/post-acquirejob-200-consumer.json), [container](../tests/fixtures/protocol/official/post-acquirejob-200-container.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [pull-request](../tests/fixtures/protocol/official/post-acquirejob-200-pull-request.json).
 - **Ölçüldü**: her adım bir `condition` metni taşır ve bu metni sunucu yazar. `if` yazmayan adımda değer `success()` olur. `if: false` `success() && (false)` olarak, `if: cancelled()` ise `cancelled()` olarak gelir. Runner metni geldiği gibi değerlendirir ve varsayılan bir koşul eklemez ([src/Runner.Worker/StepsRunner.cs:217-228][step-condition]). `id` yazmayan adımın context adı `__run`, `__run_2` diye devam eder. `uses: actions/checkout` adımının adı `__actions_checkout` olur (fixture'lar [basic](../tests/fixtures/protocol/official/post-acquirejob-200-basic.json), [long](../tests/fixtures/protocol/official/post-acquirejob-200-long.json), [action](../tests/fixtures/protocol/official/post-acquirejob-200-action.json)).
 - Runner job'ı 60 saniyede bir yeniler ([src/Runner.Listener/JobDispatcher.cs:748-852][renew-loop]). İlk yenileme başarılı olmadan job'ı başlatmaz ([src/Runner.Listener/JobDispatcher.cs:380-414][renew-first]).
+- **Kaynak**, yenileme hataları: 404 yenilemeyi hemen bitirir. İlk yenileme başarılı olmadan önce öteki her hata en çok 5 kez, 1 ile 10 saniye arayla tekrar denenir. Sonrasında öteki her hata, son yenilemenin `lockedUntil` değerine 5 dakika eklenen zaman geçene kadar tekrar denenir. Arka arkaya ilk 5 hatada bekleme 5 ile 15 saniye, sonrakilerde 15 ile 30 saniyedir. Başarılı bir yenileme sayacı sıfırlar ([src/Runner.Listener/JobDispatcher.cs:769-848][renew-errors]).
+- **Kaynak**: yenileme job'dan önce biterse job bırakılır. Worker iptal edilir ve runner `Job {name} completed with result: Abandoned` satırını yazar ([:612-615][abandon], [:700-702][abandon-line]).
+- **Kaynak**: hata dalı `request.LockedUntil` değerini okur, ama `request` null olarak tanımlanır ve hiç atanmaz ([:748-810][renew-null]). Bu yüzden ilk başarılı yenilemeden sonraki bir hata exception atar ve job bırakılır. OpenRunner kodun amacını uygular: son başarılı yenilemenin `lockedUntil` değerini tutar. Böyle bir değer yoksa ilk hata yenilemeyi bitirir.
+- **Ölçüldü**: yenileme cevabındaki `lockedUntil`, `Z` ile biten ve 7 ile 9 arası kesir hanesi taşıyan bir ISO 8601 UTC zamanıdır (resmi runner: 11 cevapta 9, 1 cevapta 8; github-act-runner: 11 cevapta 9, 1 cevapta 7). Job mesajındaki `lockedUntil` zone ve kesir taşımaz.
+- **Kaynak**: run service job'ında listener completejob göndermez, onu worker gönderir ([:1124-1128][rs-no-complete]). Bu yüzden ilk yenileme beklenirken iptal edilen bir job completejob olmadan biter ([:401-417][cancel-first]).
+- OpenRunner sapması (runner davranışı değildir): bütün job slotları doluyken acquire edilen bir job kilidini yenilemeye devam eder ve slot bekler. Bekleyen job'lar slotları istedikleri sırayla alır. Bekleme sırasında gelen iptal veya kaybedilen kilit job'ı completejob olmadan bitirir, çünkü henüz worker başlamamıştır.
 - github-act-runner ile **ölçülen** hatalar: acquirejob 404 `job was canceled` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-404.json)), acquirejob 409 `job assignment is invalid: MissingKey` ([fixture](../tests/fixtures/protocol/github-act-runner/post-acquirejob-409.json)), renewjob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-renewjob-404.json)), completejob 404 ([fixture](../tests/fixtures/protocol/github-act-runner/post-completejob-404.json)). Resmi runner bu hataların hiçbirini almadı.
 - github-act-runner ile **ölçüldü**: broker aynı job için iki `RunnerJobRequest` mesajı gönderdi. Biri runner `Online` ile beklerken, öteki `Busy` ile beklerken geldi. İkinci mesajın acquirejob çağrısı 409 veya 404 döndürdü. Resmi runner her job için tek job isteği aldı.
 - **Ölçüldü**: action kullanan bir job'dan önce resmi runner action'ı `POST https://launch.actions.githubusercontent.com/actions/build/{plan}/jobs/{job}/runnerresolve/actions` ile çözdü. Gövde `{actions}`, cevap `{actions, errors}`. Fixture: [official](../tests/fixtures/protocol/official/post-actions-build-jobs-runnerresolve-actions-200.json).
@@ -274,6 +282,12 @@ Results service, `results-receiver.actions.githubusercontent.com` üzerindeki bi
 
 - **Ölçüldü**: iptal edilen iki job'ın her biri için broker, runner `Busy` ile beklerken dört `JobCancellation` mesajı gönderdi. Gövde `{jobId, timeout}` biçimindedir. Fixture: [official](../tests/fixtures/protocol/official/get-message-200-JobCancellation.json).
 - **Ölçüldü**: çalışan adım iptal edildi, `if: cancelled()` koşullu adım çalıştı ve session geçerli kaldı.
+- **Ölçüldü**: `timeout`, `d.hh:mm:ss.ffff` biçiminde bir .NET `TimeSpan` değeridir: gün, saat, dakika, saniye ve dört kesir hanesi.
+- **Kaynak**: runner `jobId` değerini çalışan job'ları arasında arar ve başka bir job için gelen iptali yok sayar ([src/Runner.Listener/JobDispatcher.cs:140-158][cancel-dispatch]). `timeout`, worker'ın durmak için aldığı süredir. Bu süre en az 60 saniye sayılır ve worker süre bitmeden 15 saniye önce öldürülür ([:1277-1285][cancel-kill]).
+- OpenRunner sapmaları (runner davranışı değil):
+  - Runner okuyamadığı bir gövdede (JSON değil, nesne değil, `null`, GUID metni olmayan bir `jobId`) exception atar ve durur. OpenRunner bir hata satırı yazar ve çalışan job devam eder.
+  - Json.NET tekrarlanan bir üye adının son değerini alır. OpenRunner gövdeyi reddeder.
+  - OpenRunner `timeout` değerini okumaz.
 
 ## 8. Kaydı silme
 
@@ -353,6 +367,14 @@ Resmi runner şu istekleri de yaptı. Bu doküman onları kullanmaz.
 [rs-complete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L123-L182
 [renew-loop]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L748-L852
 [renew-first]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L380-L414
+[renew-errors]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L769-L848
+[renew-null]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L748-L810
+[abandon]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L612-L615
+[abandon-line]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L700-L702
+[rs-no-complete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1124-L1128
+[cancel-first]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L401-L417
+[cancel-dispatch]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L140-L158
+[cancel-kill]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1277-L1285
 [job-connection]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1244-L1250
 [rs-error]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/RSWebApi/RunServiceHttpClient.cs#L237-L258
 [run-server]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunServer.cs#L63-L102
