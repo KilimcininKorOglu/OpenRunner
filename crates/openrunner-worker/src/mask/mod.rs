@@ -5,7 +5,7 @@
 //! Positions are byte offsets in UTF-8 text. For well-formed text they mark
 //! the same characters as the UTF-16 positions of the runner.
 
-mod encode;
+pub(crate) mod encode;
 mod pattern;
 mod sources;
 mod words;

@@ -1,21 +1,55 @@
 //! The results half of the runner's `JobServerQueue` as a run service job
-//! starts it (`resultsServiceOnly: true`, `JobRunner.cs:85`): one FIFO of log
-//! blocks for every record and one queue of timeline records, each emptied by
-//! its own loop (`JobServerQueue.cs:522-612`, `:627-777`).
+//! starts it (`resultsServiceOnly: true`, `JobRunner.cs:85`): one queue of
+//! live console lines, one FIFO of log blocks for every record and one queue
+//! of timeline records, each emptied by its own loop
+//! (`JobServerQueue.cs:336-449`, `:522-612`, `:627-777`).
 //!
 //! In that mode no timeline goes to the pipelines service, no detail timeline
 //! is ever created (`:674`), so only the job timeline is read, and the results
-//! client is never switched off after failures (`:585`, `:714`). Both queues
-//! are best effort: a failure is reported and the next item goes on.
+//! client is never switched off after failures (`:585`, `:714`). Every queue
+//! is best effort: a failure is reported and the next item goes on.
+//!
+//! The live feed connects before the line loop takes its first pass, and
+//! only that connect, with its own limits, may hold the loop longer than a
+//! batch's [`FEED_TIMEOUT`]. The runner starts the connect at the start of
+//! the queue and lets the first send wait for it, so a batch it took is
+//! held instead; here those lines wait in the queue, under
+//! [`feed::QUEUE_LIMIT`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io;
 use std::time::{Duration, SystemTime};
 
+use openrunner_protocol::feed::FeedError;
 use openrunner_protocol::results::{ResultsError, Step, StepConclusion, StepStatus};
 
+use crate::feed;
 use crate::log::Block;
+
+/// Live lines one pass of the line loop takes: it stops once it holds more
+/// than 500 (`JobServerQueue.cs:362-366`).
+pub const FEED_LINES: usize = 501;
+
+/// Lines in one feed message (`JobServerQueue.cs:372-390`).
+pub const FEED_BATCH: usize = 100;
+
+/// The batches of each step the drain still sends: the last ones
+/// (`JobServerQueue.cs:394-402`).
+pub const FEED_DRAIN_BATCHES: usize = 2;
+
+/// The limit on each feed message (`JobServerQueue.cs:409-410`).
+pub const FEED_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Passes of the line loop that wait [`FEED_FAST_DELAY`]; later ones wait
+/// [`FEED_DELAY`] (`JobServerQueue.cs:92`, `:340-344`).
+pub const FEED_FAST_PASSES: u32 = 240;
+
+/// `_aggressiveDelayForWebConsoleLineDequeue` (`JobServerQueue.cs:32`).
+pub const FEED_FAST_DELAY: Duration = Duration::from_millis(250);
+
+/// `_delayForWebConsoleLineDequeue` (`JobServerQueue.cs:33`).
+pub const FEED_DELAY: Duration = Duration::from_millis(500);
 
 /// Log blocks one pass of the loop takes: it stops once it holds more than
 /// 10 (`JobServerQueue.cs:533-537`).
@@ -41,6 +75,19 @@ pub enum QueueError {
     Remove(#[source] io::Error),
     #[error("a blocking file task did not finish")]
     Blocking,
+    #[error(transparent)]
+    Feed(#[from] FeedError),
+    #[error("a live feed message took longer than {0:?}")]
+    FeedTimeout(Duration),
+}
+
+/// A line of a step's output for the live feed (`ConsoleLineInfo`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleLine {
+    pub step_id: String,
+    pub line: String,
+    /// The number of the line in the step's log.
+    pub number: i64,
 }
 
 /// A closed block of the log of `record_id` (`QueueResultsUpload` of
@@ -106,13 +153,31 @@ pub trait Sender {
         steps: &[Step<'_>],
     ) -> impl Future<Output = Result<(), QueueError>>;
 
+    /// Connects the live feed of a job that has one
+    /// (`InitializeWebsocketClient`); the failures it went past.
+    fn start_feed(&self) -> impl Future<Output = Vec<QueueError>>;
+
+    /// `AppendLiveConsoleFeedAsync` for one batch of the lines of `step_id`,
+    /// the first of them numbered `start_line`; the failures it went past.
+    fn feed(
+        &self,
+        step_id: &str,
+        lines: &[&str],
+        start_line: i64,
+    ) -> impl Future<Output = Vec<QueueError>>;
+
+    /// Closes the live feed (`DisposeAsync`); it takes nothing after this.
+    fn close_feed(&self) -> Option<QueueError>;
+
     /// A failure the queue went past (`Trace.Error`).
     fn failed(&self, error: &QueueError);
 }
 
-/// The log block queue and the timeline record queue of one job.
+/// The live line queue, the log block queue and the timeline record queue
+/// of one job.
 pub struct Queues<S> {
     sender: S,
+    lines: RefCell<VecDeque<ConsoleLine>>,
     uploads: RefCell<VecDeque<Upload>>,
     records: RefCell<VecDeque<Record>>,
     stopping: Cell<bool>,
@@ -122,6 +187,7 @@ impl<S: Sender> Queues<S> {
     pub fn new(sender: S) -> Self {
         Self {
             sender,
+            lines: RefCell::new(VecDeque::new()),
             uploads: RefCell::new(VecDeque::new()),
             records: RefCell::new(VecDeque::new()),
             stopping: Cell::new(false),
@@ -130,6 +196,23 @@ impl<S: Sender> Queues<S> {
 
     pub fn sender(&self) -> &S {
         &self.sender
+    }
+
+    /// `QueueWebConsoleLine`: an empty line, or any line while
+    /// [`feed::QUEUE_LIMIT`] wait, is dropped; a long one is cut
+    /// (`JobServerQueue.cs:237-253`).
+    pub fn queue_line(&self, step_id: &str, line: &str, number: i64) {
+        let mut lines = self.lines.borrow_mut();
+        if lines.len() >= feed::QUEUE_LIMIT {
+            return;
+        }
+        if let Some(line) = feed::kept(line) {
+            lines.push_back(ConsoleLine {
+                step_id: step_id.to_owned(),
+                line,
+                number,
+            });
+        }
     }
 
     /// `QueueResultsUpload`.
@@ -142,10 +225,10 @@ impl<S: Sender> Queues<S> {
         self.records.borrow_mut().push_back(record);
     }
 
-    /// Runs both loops until `stop`: each takes a batch, sends it and waits
-    /// its delay, and looks at `stop` only before the next batch.
+    /// Runs the three loops until `stop`: each takes a batch, sends it and
+    /// waits its delay, and looks at `stop` only before the next batch.
     pub async fn run(&self) {
-        tokio::join!(self.upload_loop(), self.record_loop());
+        tokio::join!(self.feed_loop(), self.upload_loop(), self.record_loop());
     }
 
     /// `_jobCompletionSource.TrySetResult`: the loops end after their delay.
@@ -154,11 +237,27 @@ impl<S: Sender> Queues<S> {
     }
 
     /// The drain of `ShutdownAsync` once `run` has ended
-    /// (`JobServerQueue.cs:212-220`): every log block, then every record.
-    /// The live feed, when it exists, is drained before this.
+    /// (`JobServerQueue.cs:201-226`): the live lines, every log block, every
+    /// record, and last the close of the live feed.
     pub async fn drain(&self) {
+        self.feed_pass(true).await;
         self.upload_pass(None).await;
         self.record_pass(None).await;
+        if let Some(error) = self.sender.close_feed() {
+            self.sender.failed(&error);
+        }
+    }
+
+    async fn feed_loop(&self) {
+        for error in self.sender.start_feed().await {
+            self.sender.failed(&error);
+        }
+        let mut passes: u32 = 0;
+        while !self.stopping.get() {
+            self.feed_pass(false).await;
+            passes = passes.saturating_add(1);
+            tokio::time::sleep(feed_delay(passes)).await;
+        }
     }
 
     async fn upload_loop(&self) {
@@ -172,6 +271,40 @@ impl<S: Sender> Queues<S> {
         while !self.stopping.get() {
             self.record_pass(Some(RECORD_BATCH)).await;
             tokio::time::sleep(RECORD_DELAY).await;
+        }
+    }
+
+    /// One pass of `ProcessWebConsoleLinesQueueAsync`: [`FEED_LINES`] lines,
+    /// or all of them on the drain, grouped by step in the order each step
+    /// first appears, each step's lines in batches of [`FEED_BATCH`]; the
+    /// drain sends only the last [`FEED_DRAIN_BATCHES`] of each step.
+    async fn feed_pass(&self, drain: bool) {
+        let limit = (!drain).then_some(FEED_LINES);
+        for (step_id, lines) in by_step(take(&self.lines, limit)) {
+            let batches: Vec<&[ConsoleLine]> = lines.chunks(FEED_BATCH).collect();
+            let skip = if drain {
+                batches.len().saturating_sub(FEED_DRAIN_BATCHES)
+            } else {
+                0
+            };
+            for batch in &batches[skip..] {
+                self.feed_batch(&step_id, batch).await;
+            }
+        }
+    }
+
+    /// One message, cut off after [`FEED_TIMEOUT`].
+    async fn feed_batch(&self, step_id: &str, batch: &[ConsoleLine]) {
+        let lines: Vec<&str> = batch.iter().map(|line| line.line.as_str()).collect();
+        let start_line = batch.first().map_or(0, |line| line.number);
+        let sent = self.sender.feed(step_id, &lines, start_line);
+        match tokio::time::timeout(FEED_TIMEOUT, sent).await {
+            Ok(errors) => {
+                for error in errors {
+                    self.sender.failed(&error);
+                }
+            }
+            Err(_) => self.sender.failed(&QueueError::FeedTimeout(FEED_TIMEOUT)),
         }
     }
 
@@ -196,6 +329,30 @@ impl<S: Sender> Queues<S> {
             }
         }
     }
+}
+
+/// The wait after pass `passes` of the line loop.
+fn feed_delay(passes: u32) -> Duration {
+    if passes > FEED_FAST_PASSES {
+        FEED_DELAY
+    } else {
+        FEED_FAST_DELAY
+    }
+}
+
+/// The lines of each step, in the order each step first appears.
+fn by_step(lines: Vec<ConsoleLine>) -> Vec<(String, Vec<ConsoleLine>)> {
+    let mut steps: Vec<(String, Vec<ConsoleLine>)> = Vec::new();
+    for line in lines {
+        match steps
+            .iter_mut()
+            .find(|(step_id, _)| *step_id == line.step_id)
+        {
+            Some((_, kept)) => kept.push(line),
+            None => steps.push((line.step_id.clone(), vec![line])),
+        }
+    }
+    steps
 }
 
 /// Takes `limit` items from the front, or all of them.

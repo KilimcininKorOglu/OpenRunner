@@ -5,9 +5,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 
+use openrunner_protocol::feed::{FeedError, feed_url};
 use openrunner_protocol::github::Secret;
+use openrunner_protocol::http::upgrade_builder;
 use openrunner_protocol::results::{StepConclusion, StepStatus};
-use openrunner_testkit::TlsMock;
+use openrunner_testkit::{TlsMock, WsAnswer, WsServer};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -124,6 +126,7 @@ fn sender(tls: &TlsMock, reports: &Rc<RefCell<u32>>) -> ResultsSender {
         policy: vss::CONNECTION,
         pause: no_pause,
         clock,
+        feed: None,
         report: Box::new(move |_| *reports.borrow_mut() += 1),
     }
 }
@@ -324,4 +327,69 @@ async fn a_step_update_names_the_parent_as_the_job() {
     assert_eq!(body["workflow_job_run_backend_id"], "parent-record");
     assert_eq!(body["workflow_run_backend_id"], PLAN);
     assert_eq!(body["steps"][0]["external_id"], STEP);
+}
+
+/// The message of one line, in the layout of the runner's serializer
+/// (`tests/fixtures/feed/frames.jsonl`).
+const ONE_LINE: &str = "{\n  \"value\": [\n    \"line\"\n  ],\n  \"stepId\": \"7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f\",\n  \"startLine\": 4,\n  \"count\": 1\n}";
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_feed_batch_goes_over_the_socket_and_the_close_ends_it() {
+    let tls = TlsMock::start().await;
+    let server = WsServer::start(WsAnswer::Upgrade, None).await;
+    let reports = Rc::new(RefCell::new(0));
+    let feeding = feeding_sender(&tls, &server, &reports);
+    assert!(feeding.start_feed().await.is_empty());
+    assert_eq!(server.heads().len(), 1);
+    assert!(feeding.feed(STEP, &["line"], 4).await.is_empty());
+    assert!(feeding.close_feed().is_none());
+    let frames = server.wait(0, 2).await;
+    assert_eq!(frames[0].opcode, 1);
+    assert!(frames[0].fin);
+    assert_eq!(frames[0].payload, ONE_LINE.as_bytes());
+    assert_eq!(frames[1].opcode, 8);
+    assert_eq!(*reports.borrow(), 0);
+}
+
+/// A sender whose feed goes to `server`.
+fn feeding_sender(tls: &TlsMock, server: &WsServer, reports: &Rc<RefCell<u32>>) -> ResultsSender {
+    let client = server.trusting(upgrade_builder()).build().unwrap();
+    let url = feed_url(&server.url("/ingest.sock")).unwrap();
+    let token = Secret::new("feed-token".to_owned());
+    ResultsSender {
+        feed: Some(Feed::new(Wss::new(client, url, token))),
+        ..sender(tls, reports)
+    }
+}
+
+fn is_refused_upgrade(error: &QueueError) -> bool {
+    matches!(error, QueueError::Feed(FeedError::Status(_)))
+}
+
+// InitializeWebsocketClient tries three times (ResultsServer.cs:173-220);
+// the call that met the failures hands them to the queue.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_feed_upgrade_goes_back_to_the_queue() {
+    let tls = TlsMock::start().await;
+    let server = WsServer::start(WsAnswer::NoUpgrade, None).await;
+    let reports = Rc::new(RefCell::new(0));
+    let started = feeding_sender(&tls, &server, &reports).start_feed().await;
+    assert_eq!(started.len(), 3, "{started:?}");
+    assert!(started.iter().all(is_refused_upgrade), "{started:?}");
+    let fed = feeding_sender(&tls, &server, &reports)
+        .feed(STEP, &["line"], 1)
+        .await;
+    assert_eq!(fed.len(), 3, "{fed:?}");
+    assert!(fed.iter().all(is_refused_upgrade), "{fed:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_without_a_feed_sends_no_lines() {
+    let tls = TlsMock::start().await;
+    let reports = Rc::new(RefCell::new(0));
+    let plain = sender(&tls, &reports);
+    assert!(plain.start_feed().await.is_empty());
+    assert!(plain.feed(STEP, &["line"], 1).await.is_empty());
+    assert!(plain.close_feed().is_none());
+    assert_eq!(requests(&tls).await.len(), 0);
 }

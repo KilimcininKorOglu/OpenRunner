@@ -57,7 +57,7 @@ fn shifted(value: &str, shift: usize) -> String {
 
 /// `JsonConvert.ToString` without the quotes (`JavaScriptUtils` of
 /// Newtonsoft.Json 13.0.3 with `StringEscapeHandling.Default`).
-fn json(value: &str) -> String {
+pub(crate) fn json(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     for c in value.chars() {
         if let Some(escaped) = json_short(c) {
