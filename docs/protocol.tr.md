@@ -210,7 +210,7 @@ Runner job'ı, job isteğindeki `run_service_url` adresinden `Authorization: Bea
 
 ## 6. Log'lar ve adım durumu
 
-Results service, `results-receiver.actions.githubusercontent.com` üzerindeki bir Twirp API'sidir. Yollar: [src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:615-623][results-paths]. Bütün çağrılar `Authorization: Bearer <token>` ile yapılan `POST` çağrılarıdır. Token, job mesajındaki system connection'ın `AccessToken` değeridir ([src/Runner.Common/JobServerQueue.cs:125-138][results-token]).
+Results service, `results-receiver.actions.githubusercontent.com` üzerindeki bir Twirp API'sidir. Yollar: [src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:615-623][results-paths]. Bütün çağrılar `Authorization: Bearer <token>` ile yapılan `POST` çağrılarıdır. Temel URL, `system.github.results_endpoint` job değişkenidir. Token, job mesajındaki system connection'ın `AccessToken` değeridir. İkisinden biri yoksa runner results istemcisini başlatmaz ([src/Runner.Common/JobServerQueue.cs:121-138][results-token]).
 
 | Metot | İstek gövdesi | Cevap | Fixture |
 | --- | --- | --- | --- |
@@ -222,8 +222,10 @@ Results service, `results-receiver.actions.githubusercontent.com` üzerindeki bi
 | `results.services.receiver.Receiver/GetStepSummarySignedBlobURL` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id}` | `{summary_url, soft_size_limit, blob_storage_type}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-GetStepSummarySignedBlobURL-200.json) |
 | `results.services.receiver.Receiver/CreateStepSummaryMetadata` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id, uploaded_at, size}` | `{ok}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-CreateStepSummaryMetadata-200.json) |
 
-- Yükleme: runner log'u veya özeti `PUT {signed URL}` ve `x-ms-blob-type: BlockBlob` header'ı ile gönderir. **Ölçülen** cevap 201. Fixture: [official](../tests/fixtures/protocol/official/put-root-201.json).
-- Canlı log: job mesajı bir feed URL'si verir (`FeedStreamUrl`, [src/Runner.Common/JobServerQueue.cs:132][feed]). **Ölçüldü**: resmi runner `wss://results-receiver.actions.githubusercontent.com/_ws/ingest.sock` websocket'ini açtı (101) ve `{value, stepId, startLine, count}` biçiminde text frame'ler gönderdi. `value` log satırlarının listesidir. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ingest-sock-101.json).
+- Zamanlar: `uploaded_at`, `started_at` ve `completed_at` UTC olarak `yyyy-MM-dd'T'HH:mm:ss.fffK` biçimindedir, yani üç kesir hanesi ve `Z` taşır ([src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:613][results-time]). **Ölçüldü**: kaydedilen her değer bu biçimdedir.
+- **Ölçüldü**: `soft_size_limit` rakamlardan oluşan bir JSON string'i olarak gelir, çünkü protobuf JSON 64 bit tam sayıyı böyle yazar. Runner bu sınırdan büyük bir dosyayı yüklemez ([src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:407-412][results-limit]).
+- Yükleme: `system.github.results_upload_with_sdk` job değişkeni Azure SDK yolunu seçer. Değişken yoksa runner `x-ms-blob-type` ile kendi isteğini gönderir ([src/Runner.Common/JobServerQueue.cs:137-138][results-token], [src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:222-258][results-sdk]). **Ölçüldü**: değişken kaydedilen 11 job'ın hepsinde `true` idi. 69 yüklemenin her biri, sorguya ek yapılmamış tek bir `PUT {signed URL}` isteğiydi ve cevap 201'di. Header'lar `x-ms-blob-type: BlockBlob`, `If-None-Match: *`, `Content-Type: application/octet-stream`, `Accept: application/xml` ve `x-ms-version` idi. Log yüklemelerinde ayrıca `x-ms-blob-content-type: text/plain` vardı. 67 log gövdesi byte order mark ile başlar. 2 step summary gövdesi byte order mark ile başlamaz. Fixture: [official](../tests/fixtures/protocol/official/put-root-201.json).
+- Canlı log: job mesajı bir feed URL'si verir (`FeedStreamUrl`, [src/Runner.Common/JobServerQueue.cs:132][feed]). **Ölçüldü**: resmi runner `wss://results-receiver.actions.githubusercontent.com/_ws/ingest.sock` websocket'ini açtı (101) ve `{value, stepId, startLine, count}` biçiminde text frame'ler gönderdi. `value` log satırlarının listesidir. `startLine`, frame'deki ilk satırın adım log'undaki satır numarasıdır ([src/Runner.Worker/ExecutionContext.cs:1105][feed-line]). Kaydedilen basic job'da her adım tek frame gönderdi ve `startLine` 1 idi. `count`, runner'ın daha sonra adım log'u için gönderdiği `line_count` ile eşitti. Satırlar zaman taşımıyordu. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ingest-sock-101.json).
 - Log satırı: runner `{round-trip biçiminde UTC zamanı} {maskelenmiş metin}` yazar ([src/Runner.Common/Logging.cs:86][log-line]). **Ölçüldü**: kaydedilen basic run'ının indirilen log'unda ilk satır bir byte order mark ile başlar, ardından yedi kesir haneli ve `Z` ile biten bir zaman (`yyyy-MM-ddTHH:mm:ss.fffffffZ`), bir boşluk ve metin gelir.
 - Kaydedilen basic job'ın **ölçülen** çağrı sırası, saniyeler acquirejob isteğinden itibaren:
   1. acquirejob (0.0), renewjob (1.1).
@@ -324,7 +326,11 @@ Resmi runner şu istekleri de yaptı. Bu doküman onları kullanmaz.
 [force-fail]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1208-L1226
 [results-paths]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L615-L623
 [feed]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L132
-[results-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L125-L138
+[results-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L121-L138
+[results-time]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L613
+[results-limit]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L407-L412
+[results-sdk]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L222-L258
+[feed-line]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Worker/ExecutionContext.cs#L1105
 [dot-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L106-L110
 [cm-remove]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L558-L563
 [config-updater]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/RunnerConfigUpdater.cs

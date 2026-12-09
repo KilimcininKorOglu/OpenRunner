@@ -210,7 +210,7 @@ The runner acquires the job at `run_service_url` from the job request, with `Aut
 
 ## 6. Logs and step status
 
-The results service is a Twirp API on `results-receiver.actions.githubusercontent.com`. Paths: [src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:615-623][results-paths]. All calls are `POST` with `Authorization: Bearer <token>`. The token is the `AccessToken` of the system connection in the job message ([src/Runner.Common/JobServerQueue.cs:125-138][results-token]).
+The results service is a Twirp API on `results-receiver.actions.githubusercontent.com`. Paths: [src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:615-623][results-paths]. All calls are `POST` with `Authorization: Bearer <token>`. The base URL is the job variable `system.github.results_endpoint`, and the token is the `AccessToken` of the system connection in the job message; without both the runner starts no results client ([src/Runner.Common/JobServerQueue.cs:121-138][results-token]).
 
 | Method | Request body | Response | Fixture |
 | --- | --- | --- | --- |
@@ -222,8 +222,10 @@ The results service is a Twirp API on `results-receiver.actions.githubuserconten
 | `results.services.receiver.Receiver/GetStepSummarySignedBlobURL` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id}` | `{summary_url, soft_size_limit, blob_storage_type}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-GetStepSummarySignedBlobURL-200.json) |
 | `results.services.receiver.Receiver/CreateStepSummaryMetadata` | `{workflow_run_backend_id, workflow_job_run_backend_id, step_backend_id, uploaded_at, size}` | `{ok}` | [official](../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-CreateStepSummaryMetadata-200.json) |
 
-- Upload: the runner sends the log or summary with `PUT {signed URL}` and the header `x-ms-blob-type: BlockBlob`. **Measured** response 201. Fixture: [official](../tests/fixtures/protocol/official/put-root-201.json).
-- Live log: the job message names a feed URL (`FeedStreamUrl`, [src/Runner.Common/JobServerQueue.cs:132][feed]). **Measured**: the official runner opened `wss://results-receiver.actions.githubusercontent.com/_ws/ingest.sock` (101) and sent text frames `{value, stepId, startLine, count}`, where `value` is a list of log lines. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ingest-sock-101.json).
+- Times: `uploaded_at`, `started_at` and `completed_at` use `yyyy-MM-dd'T'HH:mm:ss.fffK` in UTC, so three fraction digits and `Z` ([src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:613][results-time]). **Measured**: every recorded value has this shape.
+- **Measured**: `soft_size_limit` arrives as a JSON string of digits, as protobuf JSON writes a 64-bit integer. The runner refuses to upload a file larger than this limit ([src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:407-412][results-limit]).
+- Upload: the job variable `system.github.results_upload_with_sdk` selects the Azure SDK path; without it the runner sends its own request with `x-ms-blob-type` ([src/Runner.Common/JobServerQueue.cs:137-138][results-token], [src/Sdk/WebApi/WebApi/ResultsHttpClient.cs:222-258][results-sdk]). **Measured**: the variable was `true` in all 11 recorded jobs, and each of the 69 uploads was one `PUT {signed URL}` without an added query, response 201. The headers were `x-ms-blob-type: BlockBlob`, `If-None-Match: *`, `Content-Type: application/octet-stream`, `Accept: application/xml` and `x-ms-version`; log uploads also had `x-ms-blob-content-type: text/plain`. The 67 log bodies start with a byte order mark; the 2 step summary bodies do not. Fixture: [official](../tests/fixtures/protocol/official/put-root-201.json).
+- Live log: the job message names a feed URL (`FeedStreamUrl`, [src/Runner.Common/JobServerQueue.cs:132][feed]). **Measured**: the official runner opened `wss://results-receiver.actions.githubusercontent.com/_ws/ingest.sock` (101) and sent text frames `{value, stepId, startLine, count}`, where `value` is a list of log lines. `startLine` is the step log line number of the first line in the frame ([src/Runner.Worker/ExecutionContext.cs:1105][feed-line]). In the recorded basic job each step sent one frame, `startLine` was 1, `count` equalled the `line_count` the runner later sent for the step log, and the lines carried no time. Fixture: [official](../tests/fixtures/protocol/official/get-ws-ingest-sock-101.json).
 - Log line: the runner writes `{UTC time in round-trip format} {masked text}` ([src/Runner.Common/Logging.cs:86][log-line]). **Measured** in the downloaded log of the recorded basic run: the first line starts with a byte order mark, then a time with seven fraction digits and `Z` (`yyyy-MM-ddTHH:mm:ss.fffffffZ`), a space and the text.
 - **Measured** order of the recorded basic job, seconds from the acquirejob request:
   1. acquirejob (0.0), renewjob (1.1).
@@ -324,7 +326,11 @@ The official runner also made these requests. This document does not use them.
 [force-fail]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/JobDispatcher.cs#L1208-L1226
 [results-paths]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L615-L623
 [feed]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L132
-[results-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L125-L138
+[results-token]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/JobServerQueue.cs#L121-L138
+[results-time]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L613
+[results-limit]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L407-L412
+[results-sdk]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Sdk/WebApi/WebApi/ResultsHttpClient.cs#L222-L258
+[feed-line]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Worker/ExecutionContext.cs#L1105
 [dot-delete]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Common/RunnerDotcomServer.cs#L106-L110
 [cm-remove]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/Configuration/ConfigurationManager.cs#L558-L563
 [config-updater]: https://github.com/actions/runner/blob/d1eb12d4b115c301201de27d667284e1a80f2ab5/src/Runner.Listener/RunnerConfigUpdater.cs
