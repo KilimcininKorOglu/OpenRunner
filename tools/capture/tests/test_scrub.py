@@ -75,6 +75,14 @@ class ScrubberTest(unittest.TestCase):
         }
         self.assertEqual(self.scrubber.headers(sent), sent)
 
+    def test_only_an_empty_body_keeps_its_content_length(self) -> None:
+        # The recorded append blob create and seal send no body and
+        # Content-Length 0; the path without the SDK sets the same header
+        # (ResultsHttpClient.cs:327-335). Any other length belongs to a body
+        # the scrubber rewrites, so it would no longer match that body.
+        self.assertEqual(self.scrubber.headers({"Content-Length": "0"}), {"Content-Length": "0"})
+        self.assertEqual(self.scrubber.headers({"Content-Length": "2112183"}), {})
+
     def test_client_request_id_is_replaced_by_a_fake_uuid(self) -> None:
         request_id = "0f8fad5b-d9cb-469f-a165-70867728950e"
         headers = self.scrubber.headers({"x-ms-client-request-id": request_id})

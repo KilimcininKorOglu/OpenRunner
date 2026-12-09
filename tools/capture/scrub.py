@@ -259,7 +259,7 @@ class Scrubber:
                 kept[name] = value.split(" ", 1)[0] + " <redacted>"
             elif lower == "user-agent":
                 kept[name] = self.user_agent(value)
-            elif lower in KEEP_HEADERS:
+            elif lower in KEEP_HEADERS or (lower == "content-length" and value == "0"):
                 kept[name] = value
             elif lower in UUID_HEADERS and UUID.match(value):
                 kept[name] = self.faker.uuid(value)
