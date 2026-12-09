@@ -403,6 +403,12 @@ impl Pipelines {
         }
     }
 
+    /// The retry policy of every call.
+    #[must_use]
+    pub const fn policy(&self) -> vss::Policy {
+        self.policy
+    }
+
     pub(crate) fn endpoint(&self, segments: &[&str], query: &[(&str, &str)]) -> Url {
         let mut url = self.base.clone();
         if let Ok(mut path) = url.path_segments_mut() {

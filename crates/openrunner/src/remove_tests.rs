@@ -179,6 +179,13 @@ async fn mount(tls: &TlsMock, verb: &str, at: &str, response: ResponseTemplate) 
 
 /// runner-registration for a removal, then the connection check.
 async fn tenant(tls: &TlsMock) {
+    exchange(tls).await;
+    let connection = format!("{TENANT_APIS}/connectionData");
+    mount(tls, "GET", &connection, answer(body(CONNECTION))).await;
+}
+
+/// runner-registration for a removal.
+async fn exchange(tls: &TlsMock) {
     let mut value = body(TENANT);
     value["url"] = json!(tls.url("/example-tenant/"));
     value["token"] = json!(TENANT_TOKEN);
@@ -192,8 +199,6 @@ async fn tenant(tls: &TlsMock) {
         .respond_with(answer(value))
         .mount(tls.server())
         .await;
-    let connection = format!("{TENANT_APIS}/connectionData");
-    mount(tls, "GET", &connection, answer(body(CONNECTION))).await;
 }
 
 async fn search(tls: &TlsMock, found: Value) {
@@ -381,6 +386,27 @@ async fn unattended_without_a_token_ends_with_the_official_message() {
         console.errors(),
         ["Failed: Removing runner from the server"]
     );
+    assert_eq!(files(&dir), ALL_FILES);
+}
+
+// The retry policy of the pipelines calls: GITHUB_ACTIONS_RUNNER_HTTP_RETRY
+// retries plus the first attempt (VssUtil.cs:62-100, VssConnection.cs:62-64).
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_connection_check_retries_as_the_policy_says() {
+    let tls = TlsMock::start().await;
+    exchange(&tls).await;
+    let connection = format!("{TENANT_APIS}/connectionData");
+    mount(&tls, "GET", &connection, ResponseTemplate::new(503)).await;
+    let data = tempfile::tempdir().unwrap();
+    let dir = registration(data.path(), "repo-a", &settings(false));
+    let (mut remove, _) = remover(&tls, data.path(), &TOKEN_ARGS, &[], &[]);
+    remove.policy = openrunner_protocol::vss::Policy::connection(5);
+    let error = run(remove).await.unwrap_err();
+    assert!(matches!(error, RemoveError::Request(_)), "{error}");
+    let check = format!("GET {connection}");
+    let checks = calls(&tls).await.iter().filter(|c| **c == check).count();
+    assert_eq!(checks, 6);
     assert_eq!(files(&dir), ALL_FILES);
 }
 

@@ -120,6 +120,17 @@ pub(crate) async fn with_listener_for<T>(
     store: ConfigStore,
     body: impl AsyncFnOnce(&mut Listener<Lines, &dyn Fn(Duration) -> Duration>) -> T,
 ) -> (T, Run) {
+    with_listener_using(tls, registration, store, vss::CONNECTION, body).await
+}
+
+/// [`with_listener_for`] whose pipelines calls retry as `policy` says.
+pub(crate) async fn with_listener_using<T>(
+    tls: &TlsMock,
+    registration: &Registration,
+    store: ConfigStore,
+    policy: vss::Policy,
+    body: impl AsyncFnOnce(&mut Listener<Lines, &dyn Fn(Duration) -> Duration>) -> T,
+) -> (T, Run) {
     let client = tls.trusting_client();
     let lines = Lines::default();
     let waits = RefCell::new(Vec::new());
@@ -130,7 +141,7 @@ pub(crate) async fn with_listener_for<T>(
     let pause: &dyn Fn(Duration) -> Duration = &record;
     let mut listener = Listener::new(
         client,
-        vss::CONNECTION,
+        policy,
         registration,
         store,
         identity(),
@@ -545,6 +556,26 @@ async fn a_token_error_that_stays_is_retried() {
     assert_eq!(session.as_deref(), Some(SESSION_A));
     // Two attempts, each with a token request and the check after it.
     assert_eq!(run.waits, vec![Duration::from_secs(30); 2]);
+}
+
+// The retry policy of the pipelines calls: GITHUB_ACTIONS_RUNNER_HTTP_RETRY
+// retries plus the first attempt (VssUtil.cs:62-100, VssConnection.cs:62-64).
+// The listener's pipelines waits are real (at least 10 s each), so the test
+// reads the policy the call gets instead of counting retries.
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_pipelines_calls_get_the_policy_of_the_listener() {
+    let tls = TlsMock::start().await;
+    mount(&tls, "POST", "/token", token_answer("token-1"), 10).await;
+    let mut registration = registration(&tls, false);
+    registration.settings.server_url = Some(tls.url("/pipelines/"));
+    let policy = vss::Policy::connection(5);
+    let (given, _) = with_listener_using(&tls, &registration, no_files(), policy, async |l| {
+        l.pipelines(async |pipelines, _| Ok(pipelines.policy()))
+            .await
+    })
+    .await;
+    assert_eq!(given.unwrap(), policy);
 }
 
 // Setup.

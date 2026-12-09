@@ -619,6 +619,51 @@ async fn a_failed_connection_check_ends_an_unattended_configure() {
     assert_eq!(registrations(data.path()), Vec::<String>::new());
 }
 
+// The retry policy of the pipelines calls: GITHUB_ACTIONS_RUNNER_HTTP_RETRY
+// retries plus the first attempt (VssUtil.cs:62-100, VssConnection.cs:62-64).
+
+/// How often `verb path` was sent.
+async fn sent(tls: &TlsMock, verb: &str, at: &str) -> usize {
+    let call = format!("{verb} {at}");
+    calls(tls)
+        .await
+        .iter()
+        .filter(|sent| **sent == call)
+        .count()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_connection_check_retries_as_the_policy_says() {
+    let tls = TlsMock::start().await;
+    tenant(&tls, false).await;
+    let connection = format!("{TENANT_APIS}/connectionData");
+    mount(&tls, "GET", &connection, ResponseTemplate::new(503)).await;
+    let data = tempfile::tempdir().unwrap();
+    let (mut configure, _) = configure(&tls, data.path(), &ARGS, &["unattended"], &[]);
+    configure.policy = openrunner_protocol::vss::Policy::connection(5);
+    let error = run(configure).await.unwrap_err();
+    assert!(matches!(error, ConfigureError::Request(_)), "{error}");
+    assert_eq!(sent(&tls, "GET", &connection).await, 6);
+    assert_eq!(registrations(data.path()), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_registration_calls_retry_as_the_policy_says() {
+    let tls = TlsMock::start().await;
+    tenant(&tls, false).await;
+    let connection = format!("{TENANT_APIS}/connectionData");
+    mount(&tls, "GET", &connection, answer(body(CONNECTION))).await;
+    let pools = format!("{TENANT_APIS}/distributedtask/pools");
+    mount(&tls, "GET", &pools, ResponseTemplate::new(503)).await;
+    let data = tempfile::tempdir().unwrap();
+    let (mut configure, _) = configure(&tls, data.path(), &ARGS, &["unattended"], &[]);
+    configure.policy = openrunner_protocol::vss::Policy::connection(5);
+    let error = run(configure).await.unwrap_err();
+    assert!(matches!(error, ConfigureError::Request(_)), "{error}");
+    assert_eq!(sent(&tls, "GET", &pools).await, 6);
+    assert_eq!(registrations(data.path()), Vec::<String>::new());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn flags_and_the_work_folder_reach_the_server_and_the_files() {
     let tls = TlsMock::start().await;
