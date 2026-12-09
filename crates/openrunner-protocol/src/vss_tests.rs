@@ -270,6 +270,29 @@ async fn a_refused_connection_is_not_tried_again() {
     assert_eq!(sent, 1);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_transport_error_does_not_show_the_url_it_was_sent_to() {
+    // reqwest adds the request URL to a send error (client.rs with_url); a
+    // signed upload URL carries its credential in the query.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let signed = format!("https://127.0.0.1:{port}/item?sig=planted-credential");
+    let client = production_client();
+    let shown = format!("https://127.0.0.1:{port}/item");
+    let result = send_with(
+        CONNECTION,
+        &shown,
+        || client.put(&signed),
+        |_| Duration::ZERO,
+    )
+    .await;
+    let error = result.unwrap_err();
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("planted"), "{text}");
+    }
+}
+
 /// The production client with no proxy.
 fn production_client() -> reqwest::Client {
     crate::http::client(
