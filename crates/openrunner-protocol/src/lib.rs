@@ -19,6 +19,7 @@ pub mod proxy;
 pub mod retry;
 pub mod run_service;
 pub mod runner_admin;
+pub mod timestamp;
 pub mod vss;
 
 #[cfg(test)]
