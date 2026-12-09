@@ -48,6 +48,28 @@ These tools turn recorded runner traffic into the public protocol fixtures in `t
 
    The check prints the file and the kind of each value it finds, never the value itself.
 
+## Docker API recording
+
+`tests/fixtures/docker/` holds the Docker API requests that the docker CLI sends for the runner's job container commands, and the daemon's answers. The commands, their order and their arguments come from the runner source (`ContainerOperationProvider.cs`, `DockerCommandManager.cs`, `StepHost.cs`). Every name, label and path in them is synthetic.
+
+1. Copy `docker_record.py` and `docker_sequence.sh` to a test machine that has Docker and the system Python, and run the sequence. The directory must not exist:
+
+   ```sh
+   sh docker_sequence.sh /tmp/openrunner-dockerrec
+   ```
+
+   `docker_record.py` relays a Unix socket to `/var/run/docker.sock` and writes every byte to `recording.jsonl`. The sequence points `DOCKER_HOST` at that socket, so the recording holds only the docker CLI's own traffic.
+
+2. Copy the directory to this machine and write the fixtures:
+
+   ```sh
+   uv run python docker_parse.py DIRECTORY ../../tests/fixtures/docker
+   ```
+
+   `exchanges.jsonl` holds one HTTP exchange per line, in the order the client sent the requests. `commands.jsonl` holds one docker command per line with its output and exit code.
+
+3. Run the leak check on both files.
+
 ## Checks
 
 ```sh

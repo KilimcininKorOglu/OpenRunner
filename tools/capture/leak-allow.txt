@@ -151,6 +151,17 @@ HOME=/github/home
 GITHUB_ACTIONS=true
 CI=true
 
+# Public Docker values that the job logs of the captures and the Docker API
+# recording share: the pull status of the public ubuntu:24.04 image (its
+# Docker Hub digest) and the PATH the image sets.
+Digest: sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+Status: Image is up to date for ubuntu:24.04
+24.04: Pulling from library/ubuntu
+docker.io/library/ubuntu:24.04
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# A field name of the Docker network inspect answer.
+Containers
+
 # Names of the runner's own job steps, as shown in every job log and in the
 # runner's tests (src/Test/L0/Worker/JobExecutionViewL0.cs:27).
 Set up job
