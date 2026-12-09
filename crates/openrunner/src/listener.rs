@@ -26,14 +26,16 @@ use crate::auth_migration::{
     AuthMigration, FAILURE_DEFERRAL, claim_mismatch, credentials_for, token_claims,
 };
 use crate::config_store::ConfigStore;
+use crate::job::JobInputs;
 use crate::registration::{OAuthCredentials, Registration, RegistrationError, RunnerSettings};
 use crate::retries::{
     PollRetries, PollStep, SESSION_RETRY_WAIT, SessionFailure, SessionRetries, SessionStep,
 };
 use crate::setup::JobSettings;
 
-/// The lines a listener writes for the user (`Terminal`).
-pub trait Output {
+/// The lines a listener writes for the user (`Terminal`). A clone writes to
+/// the same place, so a job can write while the listener polls.
+pub trait Output: Clone {
     /// Writes `text` as one line to standard output.
     ///
     /// # Errors
@@ -983,10 +985,16 @@ where
         &self.agent_name
     }
 
-    /// What the jobs of the process share.
+    /// What a job of this registration takes with it.
     #[must_use]
-    pub fn jobs(&self) -> Rc<JobSettings> {
-        Rc::clone(&self.jobs)
+    pub fn job_inputs(&self) -> JobInputs<O> {
+        JobInputs {
+            output: self.output.clone(),
+            client: self.client.clone(),
+            settings: Rc::clone(&self.jobs),
+            version: self.identity.version.clone(),
+            agent_name: self.agent_name.clone(),
+        }
     }
 
     /// Where the listener writes its lines.

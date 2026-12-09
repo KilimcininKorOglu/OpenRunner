@@ -56,6 +56,15 @@ pub struct Named<T> {
     terminal: Rc<RefCell<T>>,
 }
 
+impl<T> Clone for Named<T> {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            terminal: Rc::clone(&self.terminal),
+        }
+    }
+}
+
 impl<T: Terminal> Output for Named<T> {
     fn line(&mut self, text: &str) -> io::Result<()> {
         let line = format!("[{}] {}\n", one_line(&self.name), one_line(text));

@@ -30,8 +30,8 @@ use openrunner_worker::timeline::{RunnerLines, Timeline, fail_setup};
 use openrunner_worker::upload::ResultsSender;
 use reqwest::Client;
 
-use crate::job::printable;
-use crate::listener::{Listener, Output};
+use crate::job::{JobInputs, printable};
+use crate::listener::Output;
 
 const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
 const UPLOAD_WITH_SDK: &str = "system.github.results_upload_with_sdk";
@@ -85,22 +85,18 @@ enum SetupError {
 /// # Errors
 ///
 /// Fails when an error line cannot be written.
-pub async fn send_failed_setup<O, P>(
-    listener: &mut Listener<O, P>,
+pub async fn send_failed_setup<O: Output>(
+    inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
     body: &JobBody,
     reason: &str,
-) -> io::Result<()>
-where
-    O: Output,
-    P: FnMut(Duration) -> Duration + Copy,
-{
+) -> io::Result<()> {
     let Some(endpoint) = results_endpoint(job, body) else {
         return Ok(());
     };
     let failures = Rc::new(RefCell::new(Vec::new()));
-    let sent = send(listener, job, body, endpoint, reason, &failures).await;
-    let output = listener.output();
+    let sent = send(inputs, job, body, endpoint, reason, &failures).await;
+    let output = &mut inputs.output;
     for failure in failures.take() {
         output.error(&printable(&failure))?;
     }
@@ -121,26 +117,22 @@ fn results_endpoint<'a>(job: &AcquiredJob, body: &'a JobBody) -> Option<&'a str>
 
 /// The queues serve the step while it is written, then drain; the job's
 /// directory is removed when no block is left in it.
-async fn send<O, P>(
-    listener: &Listener<O, P>,
+async fn send<O>(
+    inputs: &JobInputs<O>,
     job: &AcquiredJob,
     body: &JobBody,
     endpoint: &str,
     reason: &str,
     failures: &Rc<RefCell<Vec<String>>>,
-) -> Result<(), SetupError>
-where
-    O: Output,
-    P: FnMut(Duration) -> Duration + Copy,
-{
-    let settings = listener.jobs();
-    let sender = sender(listener, job, body, endpoint, failures)?;
+) -> Result<(), SetupError> {
+    let settings = &inputs.settings;
+    let sender = sender(inputs, job, body, endpoint, failures)?;
     let masker = masker(body, &settings.host_secrets).await?;
     let step_id = new_guid()?;
     let dir = job_dir(&settings.pages, &new_guid()?)?;
     let runner = RunnerLines {
-        version: listener.version(),
-        name: listener.agent_name(),
+        version: &inputs.version,
+        name: &inputs.agent_name,
         group: variable(body, RUNNER_GROUP_NAME),
         machine: &settings.machine_name,
     };
@@ -158,28 +150,24 @@ where
 
 /// The sender of the job's queues; each failure it meets, and a feed that
 /// cannot start, goes to `failures` as a line.
-fn sender<O, P>(
-    listener: &Listener<O, P>,
+fn sender<O>(
+    inputs: &JobInputs<O>,
     job: &AcquiredJob,
     body: &JobBody,
     endpoint: &str,
     failures: &Rc<RefCell<Vec<String>>>,
-) -> Result<ResultsSender, SetupError>
-where
-    O: Output,
-    P: FnMut(Duration) -> Duration + Copy,
-{
-    let settings = listener.jobs();
+) -> Result<ResultsSender, SetupError> {
+    let settings = &inputs.settings;
     let token = job.connection.token.clone();
     let results = Results::new(endpoint, token, settings.policy, settings.pause)?;
-    let feed = feed(job, body, &settings).unwrap_or_else(|error| {
+    let feed = feed(job, body, settings).unwrap_or_else(|error| {
         let line = format!("The live console feed was not started: {error}");
         failures.borrow_mut().push(line);
         None
     });
     let report = Rc::clone(failures);
     Ok(ResultsSender {
-        client: listener.client().clone(),
+        client: inputs.client.clone(),
         results,
         plan_id: job.plan_id.clone(),
         job_id: job.job_id.clone(),

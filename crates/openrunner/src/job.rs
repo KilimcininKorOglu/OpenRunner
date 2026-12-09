@@ -9,6 +9,7 @@
 
 use std::io;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use openrunner_protocol::broker::{BrokerError, ErrorKind, Message};
@@ -17,12 +18,13 @@ use openrunner_protocol::run_service::{
     AcquiredJob, Annotation, AnnotationLevel, Completion, Conclusion, JobRequest, RunService,
     RunServiceError,
 };
+use reqwest::Client;
 use serde::Deserialize;
 
 use crate::config_refresh;
 use crate::listener::{CallError, Ended, Listener, Output};
 use crate::retries::AcquireThrottle;
-use crate::setup;
+use crate::setup::{self, JobSettings};
 
 /// The message of the failed job.
 pub const CANNOT_RUN: &str = "OpenRunner cannot run jobs yet. The job was closed without running.";
@@ -75,6 +77,19 @@ impl Outcome {
             Self::Abandoned => "Abandoned",
         }
     }
+}
+
+/// What a job takes from its registration, so that it needs no listener.
+/// Its waits go through the pause of `settings`.
+pub struct JobInputs<O> {
+    /// The registration's lines; a clone writes to the same place.
+    pub output: O,
+    pub client: Client,
+    pub settings: Rc<JobSettings>,
+    /// The runner version the listener reports.
+    pub version: String,
+    /// `AgentName` of `.runner`.
+    pub agent_name: String,
 }
 
 /// `text` with control characters, quotes and backslashes escaped.
@@ -175,7 +190,7 @@ where
     let Some(acquired) = acquire(listener, &job, throttle).await? else {
         return Ok(Next::Listen);
     };
-    dispatch(listener, &acquired).await?;
+    dispatch(&mut listener.job_inputs(), &acquired).await?;
     // A dispatched job ends a one-time runner, whatever its result
     // (`Runner.cs:568-602`).
     Ok(if listener.run_once() {
@@ -186,19 +201,15 @@ where
 }
 
 /// Runs the acquired job, which in stage 1 means closing it.
-async fn dispatch<O, P>(listener: &mut Listener<O, P>, acquired: &AcquiredJob) -> io::Result<()>
-where
-    O: Output,
-    P: FnMut(Duration) -> Duration + Copy,
-{
+async fn dispatch<O: Output>(inputs: &mut JobInputs<O>, acquired: &AcquiredJob) -> io::Result<()> {
     let name = printable(&acquired.display_name);
-    listener.output().line(&format!("Running job: {name}"))?;
-    match close(listener, acquired).await? {
-        Outcome::Failed => listener.output().line(&format!(
+    inputs.output.line(&format!("Running job: {name}"))?;
+    match close(inputs, acquired).await? {
+        Outcome::Failed => inputs.output.line(&format!(
             "Job {name} completed with result: {}",
             Outcome::Failed.name()
         )),
-        Outcome::Abandoned => listener.output().error(&format!(
+        Outcome::Abandoned => inputs.output.error(&format!(
             "Unable to renew job request for job {name} for the first time, stop dispatching job to worker."
         )),
     }
@@ -351,18 +362,14 @@ where
 /// Renews the job lock once, sends the failed "Set up job" step of a
 /// readable job, then completes the job as failed. Without a first renew
 /// the job is abandoned and not completed (`JobDispatcher.cs:399-406`).
-async fn close<O, P>(listener: &mut Listener<O, P>, job: &AcquiredJob) -> io::Result<Outcome>
-where
-    O: Output,
-    P: FnMut(Duration) -> Duration + Copy,
-{
-    if !first_renew(listener, job).await {
+async fn close<O: Output>(inputs: &mut JobInputs<O>, job: &AcquiredJob) -> io::Result<Outcome> {
+    if !first_renew(inputs, job).await {
         return Ok(Outcome::Abandoned);
     }
     // The job is completed even when a line of the step cannot be written.
     let (sent, message) = match &job.body {
         Ok(body) => (
-            setup::send_failed_setup(listener, job, body, CANNOT_RUN).await,
+            setup::send_failed_setup(inputs, job, body, CANNOT_RUN).await,
             CANNOT_RUN.to_owned(),
         ),
         Err(error) => (Ok(()), format!("{UNREADABLE} {error}.")),
@@ -379,13 +386,13 @@ where
         billing_owner_id: job.billing_owner_id.as_deref(),
     };
     let connection = &job.connection;
-    let (client, pause) = (listener.client().clone(), listener.pause());
+    let (client, pause) = (&inputs.client, inputs.settings.pause);
     if let Err(error) = connection
         .service
-        .complete_job(&client, &connection.token, &completion, pause)
+        .complete_job(client, &connection.token, &completion, pause)
         .await
     {
-        listener.output().error(&format!(
+        inputs.output.error(&format!(
             "Fail to raise job completion back to service: {}",
             printable(&error.to_string())
         ))?;
@@ -397,13 +404,9 @@ where
 /// The first renew with the job token: tried again up to
 /// [`FIRST_RENEW_RETRIES`] times, but not after the run service answered
 /// that the job is gone.
-async fn first_renew<O, P>(listener: &mut Listener<O, P>, job: &AcquiredJob) -> bool
-where
-    O: Output,
-    P: FnMut(Duration) -> Duration + Copy,
-{
+async fn first_renew<O>(inputs: &JobInputs<O>, job: &AcquiredJob) -> bool {
     let connection = &job.connection;
-    let (client, mut pause) = (listener.client().clone(), listener.pause());
+    let (client, pause) = (&inputs.client, inputs.settings.pause);
     for retry in 0..=FIRST_RENEW_RETRIES {
         if retry > 0 {
             let wait = Duration::from_millis(random_millis(FIRST_RENEW_WAIT_MS));
@@ -411,7 +414,7 @@ where
         }
         match connection
             .service
-            .renew_job(&client, &connection.token, &job.plan_id, &job.job_id, pause)
+            .renew_job(client, &connection.token, &job.plan_id, &job.job_id, pause)
             .await
         {
             Ok(_) => return true,

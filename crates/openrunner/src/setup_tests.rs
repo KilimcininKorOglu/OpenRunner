@@ -17,7 +17,7 @@ use crate::listener::tests::{
     Lines, SESSION_A, TEST_LIMIT, hosting, json_answer, mount, no_files, registration, requests,
     session_answer, token_answer, with_host,
 };
-use crate::listener::{Ended, Host};
+use crate::listener::{Ended, Host, Listener};
 use crate::retries::AcquireThrottle;
 
 const JOB_TOKEN: &str = "setup-job-token";
@@ -389,6 +389,7 @@ async fn a_feed_that_cannot_connect_is_reported_as_a_queue_failure_and_the_logs_
 }
 
 /// An output whose error lines cannot be written.
+#[derive(Clone)]
 struct NoErrors;
 
 impl Output for NoErrors {
