@@ -86,7 +86,7 @@ The first line holds the client version, API version and Go version. Every other
 
 ## Pull stream recording
 
-`tests/fixtures/docker/pull-streams.jsonl` holds what `docker pull` prints for the engine's answer to the image pull. `docker_pullprobe.py` uses the stand-in daemon of `docker_refprobe.py` and answers the pull of `busybox:1` with a crafted status and body for each case. The cases cover the display rules of the CLI's jsonmessage package (progress, id, stream, status, aux, errorDetail), the JSON reading of the message fields (key casing, null, repeated keys, wrong types, invalid UTF-8, surrogates), the stream framing and syntax errors, and error answers of the engine.
+`tests/fixtures/docker/pull-streams.jsonl` holds what `docker pull` prints for the engine's answer to the image pull. `docker_pullprobe.py` uses the stand-in daemon of `docker_refprobe.py` and answers the pull of `busybox:1` with a crafted status and body for each case. The cases cover the display rules of the CLI's jsonmessage package (progress, id, stream, status, aux, errorDetail), the JSON reading of the message fields (key casing, null, repeated keys, wrong types, invalid UTF-8, surrogates), the stream framing and syntax errors, how the error texts quote characters and escape sequences, and error answers of the engine.
 
 1. On a test machine with the docker CLI and the system Python, from this directory or with this directory on the path (the file must not exist):
 

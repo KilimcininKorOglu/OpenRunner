@@ -193,6 +193,75 @@ SYNTAX = [
     ("low surrogate alone", 200, b'{"status":"\\ude00"}\n'),
 ]
 
+EDGES = [
+    ("cut three-byte", 200, b'{"status":"a\xe2\x82b"}\n'),
+    ("cut four-byte", 200, b'{"status":"a\xf0\x9f\x98b"}\n'),
+    ("overlong", 200, b'{"status":"a\xc0\xafb"}\n'),
+    ("encoded surrogate", 200, b'{"status":"a\xed\xa0\x80b"}\n'),
+    ("cut before quote", 200, b'{"status":"a\xe2"}\n'),
+    ("over unicode", 200, b'{"status":"a\xf4\x90\x80\x80b"}\n'),
+    ("lone continuation", 200, b'{"status":"a\x80\x80b"}\n'),
+    ("number then letter", 200, b"5x"),
+    ("literal then letter", 200, b"truex"),
+    ("top true", 200, b"true\n"),
+    ("number at end", 200, b"5"),
+    ("string then letter", 200, b'"a"x'),
+    ("object then number", 200, b'{"status":"a"}5'),
+    ("null then letter", 200, b"nullx"),
+    ("null then object", 200, b'null{"status":"b"}'),
+    ("cut number in object", 200, b'{"status":5'),
+    ("cut literal top", 200, b"nu"),
+    ("private use invalid", 200, "\ue000\n".encode()),
+    ("unassigned invalid", 200, "\u0378\n".encode()),
+    ("format invalid", 200, "\U000e0001\n".encode()),
+    ("line separator invalid", 200, "\u2028\n".encode()),
+    ("bell invalid", 200, b"\x07\n"),
+    ("vertical tab invalid", 200, b"\x0b\n"),
+    ("form feed invalid", 200, b"\x0c\n"),
+    ("backspace invalid", 200, b"\x08\n"),
+    ("nul invalid", 200, b"\x00\n"),
+    ("cut rune invalid", 200, b"\xe2\x82\n"),
+    ("continuation invalid", 200, b"\x80\n"),
+    ("quote in literal", 200, b'{"status":t"}\n'),
+    ("escape with rune", 200, b'{"status":"\\\xc3\xa7"}\n'),
+    ("escape with bad byte", 200, b'{"status":"\\\xff"}\n'),
+    ("unicode escape with rune", 200, b'{"status":"\\u12\xc3\xa7"}\n'),
+    ("unicode escape with newline", 200, b'{"status":"\\u1\n"}\n'),
+    ("unicode escape cut", 200, b'{"status":"\\u12'),
+    ("escaped tab", 200, b'{"status":"\\\t"}\n'),
+    ("upper unicode escape", 200, b'{"status":"\\u00E7"}\n'),
+    ("all escapes", 200, b'{"status":"\\"\\\\\\/\\b\\f\\n\\r\\t"}\n'),
+    ("low then high surrogate", 200, b'{"status":"\\ude00\\ud83d"}\n'),
+    ("high then bad escape", 200, b'{"status":"\\ud83d\\x"}\n'),
+    ("high then short escape", 200, b'{"status":"\\ud83d\\u12"}\n'),
+    ("high then letter escape", 200, b'{"status":"\\ud83d\\u0041"}\n'),
+    ("plus exponent", 200, b'{"status":"s","progressDetail":{"current":1e+2}}\n'),
+    ("sign without digits", 200, b'{"status":1e+}\n'),
+    ("minus letter", 200, b'{"status":-a}\n'),
+    ("int64 under", 200, b'{"status":"s","progressDetail":{"current":-9223372036854775809}}\n'),
+    ("number key", 200, b'{5:"a"}\n'),
+    ("empty key", 200, b'{"":"a","status":"b"}\n'),
+    ("number message", 200, b'{"errorDetail":{"message":5}}\n'),
+    ("bool code", 200, b'{"errorDetail":{"code":true,"message":"m"}}\n'),
+    ("array progress", 200, b'{"status":"s","progressDetail":[]}\n'),
+    ("array error detail", 200, b'{"errorDetail":[1]}\n'),
+    ("aux and error", 200, b'{"aux":1,"errorDetail":{"message":"hidden"}}\n'),
+    ("error and progress", 200, b'{"errorDetail":{"message":"wins"},"progressDetail":{"current":1}}\n'),
+    ("unknown detail field", 200, b'{"status":"s","progressDetail":{"extra":"x","units":"u"}}\n'),
+    ("null units", 200, b'{"status":"s","progressDetail":{"units":null}}\n'),
+    ("start only", 200, b'{"status":"s","progressDetail":{"start":9},"id":"a1"}\n'),
+    ("deep aux", 200, b'{"aux":' + b"[" * 50 + b"]" * 50 + b',"status":"hidden"}\n'),
+    ("type error then syntax next", 200, b'{"status":5}\n{"status":}\n'),
+    ("text kind", 200, b'{"status":"s","progressDetail":{"total":"x"}}\n'),
+    ("escape space", 200, b'{"status":"\\ "}\n'),
+    ("escape backtick", 200, b'{"status":"\\`"}\n'),
+    ("unicode escape space", 200, b'{"status":"\\u1 23"}\n'),
+    ("unicode escape backtick", 200, b'{"status":"\\u1`23"}\n'),
+    ("unicode escape replacement", 200, b'{"status":"\\u\xef\xbf\xbdx"}\n'),
+    ("unicode escape mark", 200, b'{"status":"\\u1\xcc\x81x"}\n'),
+    ("unicode escape cut rune", 200, b'{"status":"\\u123\xc3\xa7"}\n'),
+]
+
 ANSWERS = [
     ("404 message", 404, b'{"message":"pull access denied for example/absent"}\n'),
     ("500 message", 500, b'{"message":"engine failed"}\n'),
@@ -206,8 +275,8 @@ ANSWERS = [
 
 
 def cases() -> list[tuple[str, int, bytes]]:
-    """The cases in order: display rules, JSON reading, stream framing, syntax errors, engine errors."""
-    return DISPLAY + JSON_READING + FRAMING + SYNTAX + ANSWERS
+    """The cases in order: display rules, JSON reading, framing, syntax errors, edges, engine errors."""
+    return DISPLAY + JSON_READING + FRAMING + SYNTAX + EDGES + ANSWERS
 
 
 def main(output: str) -> None:
