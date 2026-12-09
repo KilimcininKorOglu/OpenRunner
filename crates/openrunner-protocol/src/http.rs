@@ -154,7 +154,7 @@ pub fn upgrade_builder() -> ClientBuilder {
 }
 
 /// The upgrade client for production use, with `proxies` and the system
-/// certificate store. A job builds its own, so an idle runner holds none.
+/// certificate store. The process builds one and every job shares it.
 ///
 /// # Errors
 ///
