@@ -961,6 +961,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "openrunner-worker"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "openrunner-icu",
+ "openrunner-protocol",
+ "regex",
+ "regex-syntax",
+ "thiserror",
+]
+
+[[package]]
 name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
