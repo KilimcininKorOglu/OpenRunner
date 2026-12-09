@@ -7,6 +7,7 @@ pub mod blob;
 pub mod broker;
 pub mod config_refresh;
 mod der;
+pub mod feed;
 pub mod github;
 mod guid;
 pub mod http;

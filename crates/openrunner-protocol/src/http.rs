@@ -145,6 +145,27 @@ pub fn client(proxies: &Proxies, settings: &Settings) -> Result<Client, HttpErro
         .map_err(HttpError::Build)
 }
 
+/// The builder for a client that upgrades a connection to a websocket: the
+/// policy of [`client_builder`] on HTTP/1.1 only, since a server that may
+/// speak HTTP/2 picks it through ALPN and HTTP/2 has no upgrade. The request
+/// timeout ends at the `101` answer; the upgraded stream has none.
+pub fn upgrade_builder() -> ClientBuilder {
+    client_builder().http1_only()
+}
+
+/// The upgrade client for production use, with `proxies` and the system
+/// certificate store. A job builds its own, so an idle runner holds none.
+///
+/// # Errors
+///
+/// Fails when reqwest cannot build the client.
+pub fn upgrade_client(proxies: &Proxies) -> Result<Client, HttpError> {
+    proxies
+        .apply(upgrade_builder())
+        .build()
+        .map_err(HttpError::Build)
+}
+
 /// The body of `response`, refused when the status is not a success or the
 /// body is larger than [`MAX_BODY_BYTES`].
 ///

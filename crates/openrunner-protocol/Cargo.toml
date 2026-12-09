@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 aws-lc-rs = "1.19"
 base64 = "0.23"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 httpdate = "1.0"
 percent-encoding = "2.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
@@ -18,6 +19,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 tokio = { version = "1.54", features = ["time"] }
+# Framing only: reqwest makes the upgrade request through the proxy and TLS
+# rules of the other calls, so neither the handshake nor a TLS feature is on.
+tokio-tungstenite = { version = "0.30", default-features = false }
 url = "2.5"
 
 [dev-dependencies]
