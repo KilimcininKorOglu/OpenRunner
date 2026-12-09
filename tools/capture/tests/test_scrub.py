@@ -135,7 +135,7 @@ class ScrubberTest(unittest.TestCase):
     def test_feed_start_line_and_soft_size_limit_stay_because_the_runner_reads_them(self) -> None:
         # Source: ExecutionContext.cs:1105 numbers each feed line in the step log
         # (TimelineRecordFeedLinesWrapper.StartLine), and ResultsHttpClient.cs:409 compares
-        # the file size with soft_size_limit, which the results service sends as a string.
+        # a step summary's size with soft_size_limit, which the results service sends as a string.
         frame = {"value": ["line"], "stepId": "s", "startLine": 1, "count": 1}
         self.assertEqual(as_dict(self.scrubber.value("", frame))["startLine"], 1)
         answer = {"soft_size_limit": "1048576", "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE"}

@@ -67,7 +67,7 @@ KEEP_STRING_KEYS = {
     "scheme",
     "Scheme",
     "serviceType",
-    # The upload limit the runner compares with the file size (ResultsHttpClient.cs:409);
+    # The upload limit the runner compares with a step summary's size (ResultsHttpClient.cs:409);
     # the results service sends it as a string.
     "soft_size_limit",
     # The service that wrote an error body; the runner compares it
