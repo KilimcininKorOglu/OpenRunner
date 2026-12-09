@@ -240,9 +240,37 @@ fn sdk_retries(status: StatusCode, headers: &HeaderMap) -> bool {
 }
 
 fn retried_code(headers: &HeaderMap, name: &str) -> bool {
-    headers
-        .get(name)
+    Sent::read(headers, name)
+        .value()
         .is_some_and(|value| RETRIED_CODES.iter().any(|code| value == *code))
+}
+
+/// A response header as `Response.Headers.TryGetValue` gives it to the SDK.
+/// Repeated values are joined with a comma
+/// (`HttpClientTransport.Request.cs:404-439`), and no integer or error code
+/// the SDK compares holds one, so a repeated header is present but unreadable.
+enum Sent<'a> {
+    Absent,
+    Once(&'a HeaderValue),
+    Repeated,
+}
+
+impl<'a> Sent<'a> {
+    fn read(headers: &'a HeaderMap, name: &str) -> Self {
+        let mut values = headers.get_all(name).iter();
+        match (values.next(), values.next()) {
+            (None, _) => Self::Absent,
+            (Some(value), None) => Self::Once(value),
+            (Some(_), Some(_)) => Self::Repeated,
+        }
+    }
+
+    fn value(self) -> Option<&'a HeaderValue> {
+        match self {
+            Self::Once(value) => Some(value),
+            Self::Absent | Self::Repeated => None,
+        }
+    }
 }
 
 /// `DelayStrategy.GetNextDelay` for retry `retry` (1 for the first):
@@ -262,13 +290,14 @@ fn sdk_delay(retry: u32, jitter_per_mille: u64, asked: Option<Duration>) -> Dura
 /// HTTP date from `Retry-After`. A negative value asks for no wait; a date in
 /// the past and an unreadable value ask for nothing.
 fn server_delay(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
-    let millis = headers
-        .get("retry-after-ms")
-        .or_else(|| headers.get("x-ms-retry-after-ms"));
-    if let Some(millis) = millis.and_then(int32) {
+    let millis = match Sent::read(headers, "retry-after-ms") {
+        Sent::Absent => Sent::read(headers, "x-ms-retry-after-ms"),
+        present => present,
+    };
+    if let Some(millis) = millis.value().and_then(int32) {
         return Some(u64::try_from(millis).map_or(Duration::ZERO, Duration::from_millis));
     }
-    let value = headers.get(RETRY_AFTER)?;
+    let value = Sent::read(headers, RETRY_AFTER.as_str()).value()?;
     if let Some(seconds) = int32(value) {
         return Some(u64::try_from(seconds).map_or(Duration::ZERO, Duration::from_secs));
     }

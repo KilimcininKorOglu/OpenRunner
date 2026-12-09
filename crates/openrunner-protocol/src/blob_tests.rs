@@ -264,6 +264,21 @@ async fn other_error_codes_are_not_retried() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_repeated_error_code_is_not_retried() {
+    // TryGetValue joins repeated values with a comma
+    // (HttpClientTransport.Request.cs:404-439), so "ServerBusy,ServerBusy"
+    // matches no retried code.
+    for name in ["x-ms-error-code", "x-ms-copy-source-error-code"] {
+        let template = ResponseTemplate::new(400)
+            .append_header(name, "ServerBusy")
+            .append_header(name, "ServerBusy");
+        let (result, sent) = sdk_attempts(template).await;
+        assert!(failed_with(&result, 400), "{name}");
+        assert_eq!(sent, 1, "{name}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_created_answer_with_an_error_code_is_not_retried() {
     // RetryPolicy.cs:117: only an error answer is classified.
     let template = ResponseTemplate::new(201).insert_header("x-ms-error-code", "ServerBusy");
@@ -370,7 +385,27 @@ fn the_server_wait_is_read_as_the_sdk_reads_it() {
     let earlier = httpdate::fmt_http_date(now - Duration::from_secs(90));
     let secs = |seconds| Some(Duration::from_secs(seconds));
     let millis = |millis| Some(Duration::from_millis(millis));
-    let cases: [WaitCase; 16] = [
+    let cases: [WaitCase; 19] = [
+        // A repeated header reads as its values joined with a comma
+        // (HttpClientTransport.Request.cs:404-439), which int.TryParse
+        // refuses; a present retry-after-ms still hides x-ms-retry-after-ms.
+        (
+            &[
+                ("retry-after-ms", "100"),
+                ("retry-after-ms", "100"),
+                ("x-ms-retry-after-ms", "900"),
+                ("retry-after", "7"),
+            ],
+            secs(7),
+        ),
+        (
+            &[
+                ("x-ms-retry-after-ms", "250"),
+                ("x-ms-retry-after-ms", "250"),
+            ],
+            None,
+        ),
+        (&[("retry-after", "7"), ("retry-after", "7")], None),
         (&[("retry-after-ms", "1500")], millis(1_500)),
         (&[("x-ms-retry-after-ms", "250")], millis(250)),
         (
