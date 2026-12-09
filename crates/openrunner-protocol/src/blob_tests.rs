@@ -571,3 +571,6 @@ async fn a_transport_error_does_not_show_the_signed_query() {
         assert_hides_planted(&error);
     }
 }
+
+#[path = "blob_append_tests.rs"]
+mod append_tests;

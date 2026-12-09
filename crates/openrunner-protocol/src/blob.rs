@@ -1,5 +1,7 @@
 //! The upload of one log block to the signed URL the results service gives
-//! (`ResultsHttpClient.UploadBlockFileAsync`, `ResultsHttpClient.cs:226-289`).
+//! (`ResultsHttpClient.UploadBlockFileAsync`, `ResultsHttpClient.cs:226-289`),
+//! and of the blocks of a longer log to one append blob (`UploadLogFile`,
+//! `CreateAppendFileAsync`, `UploadAppendFileAsync`, `:291-395`, `:424-451`).
 //! Section 6 of `docs/protocol.md`.
 //!
 //! With the job variable `system.github.results_upload_with_sdk` and an Azure
@@ -18,8 +20,10 @@ use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
 use std::time::{Duration, SystemTime};
 
-use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, IF_NONE_MATCH, RETRY_AFTER};
-use reqwest::{Client, RequestBuilder, Response, StatusCode};
+use reqwest::header::{
+    ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, IF_NONE_MATCH, RETRY_AFTER,
+};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 
 use crate::http::{self, HttpError};
 use crate::results::{LogUpload, ResultsError, SignedUrl};
@@ -56,6 +60,13 @@ const RETRIED_CODES: [&str; 3] = ["InternalError", "OperationTimedOut", "ServerB
 
 const BLOB_TYPE: &str = "x-ms-blob-type";
 const BLOCK_BLOB: &str = "BlockBlob";
+const APPEND_BLOB: &str = "AppendBlob";
+const BLOB_CONTENT_TYPE: &str = "x-ms-blob-content-type";
+const BLOB_SEALED: &str = "x-ms-blob-sealed";
+
+/// The content type `StringContent("")` carries before the runner adds its
+/// own (`ResultsHttpClient.cs:327-330`).
+const STRING_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 /// The content type of an uploaded block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +125,6 @@ async fn plain_upload(
     policy: vss::Policy,
     pause: fn(Duration) -> Duration,
 ) -> Result<(), ResultsError> {
-    let shown = url.redacted();
     let build = || {
         let mut request = client.put(url.expose().clone());
         if azure {
@@ -125,6 +135,21 @@ async fn plain_upload(
         }
         request.body(block.content.to_vec())
     };
+    plain_send(url, build, policy, pause).await
+}
+
+/// Sends a plain request through the results client's retry; any 2xx is a
+/// success (`IsSuccessStatusCode`).
+async fn plain_send<B>(
+    url: &SignedUrl,
+    build: B,
+    policy: vss::Policy,
+    pause: fn(Duration) -> Duration,
+) -> Result<(), ResultsError>
+where
+    B: FnMut() -> RequestBuilder,
+{
+    let shown = url.redacted();
     let response = vss::send_with(policy, &shown, build, pause).await?;
     let status = response.status();
     if status.is_success() {
@@ -134,60 +159,256 @@ async fn plain_upload(
     }
 }
 
+/// Where a block sits in its log. The runner passes it as `firstBlock` and
+/// `finalize` (`UploadLogFile`, `ResultsHttpClient.cs:424-451`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The one and only block: a block blob.
+    Only,
+    /// The first of several: the append blob is created, then appended to.
+    First,
+    /// Neither first nor last: appended.
+    Middle,
+    /// The last of several: appended, then sealed.
+    Last,
+}
+
+impl Place {
+    fn first(self) -> bool {
+        matches!(self, Self::Only | Self::First)
+    }
+
+    fn last(self) -> bool {
+        matches!(self, Self::Only | Self::Last)
+    }
+}
+
+/// Uploads one block of a log at `upload`, which the results service gives
+/// anew for each block. A block in `Place::Only` goes as `upload_block`; the
+/// others go to one append blob. The arguments are those of `upload_block`.
+///
+/// # Errors
+///
+/// Fails as `upload_block`, and stops at the first request that fails: a
+/// failed create sends no append, and a failed append no seal.
+pub async fn upload_log_block(
+    client: &Client,
+    upload: &LogUpload,
+    use_sdk: bool,
+    block: Block<'_>,
+    place: Place,
+    policy: vss::Policy,
+    pause: fn(Duration) -> Duration,
+) -> Result<(), ResultsError> {
+    if place == Place::Only {
+        return upload_block(client, upload, use_sdk, block, policy, pause).await;
+    }
+    let azure = upload.blob_storage_type.as_deref() == Some(AZURE);
+    if use_sdk && azure {
+        sdk_append(client, &upload.url, block, place, pause).await
+    } else {
+        plain_append(client, &upload.url, azure, block, place, policy, pause).await
+    }
+}
+
+/// `CreateAsync` with `IfNoneMatch = *`, `AppendBlockAsync`, `SealAsync`
+/// (`ResultsHttpClient.cs:291-324`, `:354-371`). Each is its own SDK request
+/// with its own request id and retries.
+async fn sdk_append(
+    client: &Client,
+    url: &SignedUrl,
+    block: Block<'_>,
+    place: Place,
+    pause: fn(Duration) -> Duration,
+) -> Result<(), ResultsError> {
+    if place.first() {
+        let create = |id: &str| sdk_create(client, url, block, id);
+        sdk_send(url, create, StatusCode::CREATED, pause).await?;
+    }
+    let append = |id: &str| {
+        sdk_base(client, with_comp_first(url, "appendblock"), id)
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .body(block.content.to_vec())
+    };
+    sdk_send(url, append, StatusCode::CREATED, pause).await?;
+    if place.last() {
+        let seal = |id: &str| {
+            sdk_base(client, with_comp_first(url, "seal"), id)
+                .header(CONTENT_LENGTH, "0")
+                .body(Vec::new())
+        };
+        sdk_send(url, seal, StatusCode::OK, pause).await?;
+    }
+    Ok(())
+}
+
+/// The append blob create (`AppendBlobRestClient.cs:42-141`): no body and
+/// no `Content-Type`.
+fn sdk_create(
+    client: &Client,
+    url: &SignedUrl,
+    block: Block<'_>,
+    request_id: &str,
+) -> RequestBuilder {
+    let mut request =
+        sdk_base(client, url.expose().clone(), request_id).header(BLOB_TYPE, APPEND_BLOB);
+    if let Some(kind) = block.content_type {
+        request = request.header(BLOB_CONTENT_TYPE, kind.value());
+    }
+    request
+        .header(IF_NONE_MATCH, "*")
+        .header(CONTENT_LENGTH, "0")
+        .body(Vec::new())
+}
+
+/// The URL of an SDK operation with `comp`. The SDK keeps the signed query
+/// apart and appends it after its own query
+/// (`ResultsHttpClient.cs:181-192`, `:210-224`;
+/// `AzureSasCredentialSynchronousPolicy.cs:26-55`), so `comp` comes first.
+fn with_comp_first(url: &SignedUrl, comp: &str) -> Url {
+    let mut target = url.expose().clone();
+    let signed = url.expose().query().unwrap_or_default();
+    target.set_query(Some(&format!("comp={comp}&{signed}")));
+    target
+}
+
+/// The upload without the SDK (`ResultsHttpClient.cs:325-351`, `:372-394`).
+async fn plain_append(
+    client: &Client,
+    url: &SignedUrl,
+    azure: bool,
+    block: Block<'_>,
+    place: Place,
+    policy: vss::Policy,
+    pause: fn(Duration) -> Duration,
+) -> Result<(), ResultsError> {
+    if place.first() {
+        let create = || plain_create(client, url, azure, block);
+        plain_send(url, create, policy, pause).await?;
+    }
+    let last = place.last();
+    let suffix = if last {
+        "comp=appendblock&seal=true"
+    } else {
+        "comp=appendblock"
+    };
+    let append = || {
+        let mut request = client.put(with_comp_last(url, suffix));
+        if azure {
+            // `finalize.ToString()`.
+            request = request.header(BLOB_SEALED, if last { "True" } else { "False" });
+        }
+        request.body(block.content.to_vec())
+    };
+    plain_send(url, append, policy, pause).await
+}
+
+/// The append blob create without the SDK. The runner adds its content type
+/// to a `StringContent("")` that already has one, which .NET refuses with a
+/// `FormatException` before the request goes out
+/// (`tests/fixtures/blob/plain-upload.jsonl`). `OpenRunner` sends the request
+/// the runner builds, with its content type in place of the default one.
+fn plain_create(client: &Client, url: &SignedUrl, azure: bool, block: Block<'_>) -> RequestBuilder {
+    let mut request = client.put(url.expose().clone());
+    if azure {
+        request = request.header(BLOB_TYPE, APPEND_BLOB);
+    }
+    let kind = block.content_type.map_or(
+        HeaderValue::from_static(STRING_CONTENT_TYPE),
+        ContentType::value,
+    );
+    request
+        .header(CONTENT_LENGTH, "0")
+        .header(CONTENT_TYPE, kind)
+        .body(Vec::new())
+}
+
+/// The runner appends `&{suffix}` to the URL text; the query is extended the
+/// same way, and a fragment, which no request carries, stays out of it.
+fn with_comp_last(url: &SignedUrl, suffix: &str) -> Url {
+    let mut target = url.expose().clone();
+    let signed = url.expose().query().unwrap_or_default();
+    target.set_query(Some(&format!("{signed}&{suffix}")));
+    target
+}
+
 /// `BlobClient.UploadAsync` with `IfNoneMatch = *` and the runner's retry
-/// options. One client request id serves every attempt.
+/// options.
 async fn sdk_upload(
     client: &Client,
     url: &SignedUrl,
     block: Block<'_>,
     pause: fn(Duration) -> Duration,
 ) -> Result<(), ResultsError> {
+    let upload = |id: &str| sdk_request(client, url, block, id);
+    sdk_send(url, upload, StatusCode::CREATED, pause).await
+}
+
+/// One SDK operation: one client request id serves every attempt, and only
+/// `expected` is a success.
+async fn sdk_send<B>(
+    url: &SignedUrl,
+    build: B,
+    expected: StatusCode,
+    pause: fn(Duration) -> Duration,
+) -> Result<(), ResultsError>
+where
+    B: Fn(&str) -> RequestBuilder,
+{
     let request_id = request_id();
     let mut retries = 0;
     loop {
-        let outcome = sdk_request(client, url, block, &request_id).send().await;
+        let outcome = build(&request_id).send().await;
         match sdk_wait(retries, &outcome, SystemTime::now()) {
             Some(wait) => {
                 tokio::time::sleep(pause(wait)).await;
                 retries += 1;
             }
-            None => return sdk_result(outcome, url.redacted()),
+            None => return sdk_result(outcome, expected, url.redacted()),
         }
     }
 }
 
-/// The request the SDK sends, header for header as recorded.
+/// The headers every SDK request carries.
+fn sdk_base(client: &Client, target: Url, request_id: &str) -> RequestBuilder {
+    client
+        .put(target)
+        .timeout(SDK_TIMEOUT)
+        .header("x-ms-version", SERVICE_VERSION)
+        .header(ACCEPT, "application/xml")
+        .header("x-ms-client-request-id", request_id)
+        .header("x-ms-return-client-request-id", "true")
+}
+
+/// The block blob upload the SDK sends, header for header as recorded.
 fn sdk_request(
     client: &Client,
     url: &SignedUrl,
     block: Block<'_>,
     request_id: &str,
 ) -> RequestBuilder {
-    let mut request = client
-        .put(url.expose().clone())
-        .timeout(SDK_TIMEOUT)
-        .header(BLOB_TYPE, BLOCK_BLOB);
+    let mut request =
+        sdk_base(client, url.expose().clone(), request_id).header(BLOB_TYPE, BLOCK_BLOB);
     if let Some(kind) = block.content_type {
-        request = request.header("x-ms-blob-content-type", kind.value());
+        request = request.header(BLOB_CONTENT_TYPE, kind.value());
     }
     request
         .header(IF_NONE_MATCH, "*")
-        .header("x-ms-version", SERVICE_VERSION)
-        .header(ACCEPT, "application/xml")
-        .header("x-ms-client-request-id", request_id)
-        .header("x-ms-return-client-request-id", "true")
         .header(CONTENT_TYPE, "application/octet-stream")
         .body(block.content.to_vec())
 }
 
-/// Only 201 is a success (`BlockBlobRestClient.cs:210-215`); the answer is
-/// dropped unread.
+/// Each SDK operation takes one status as success: 201 for a block blob
+/// upload (`BlockBlobRestClient.cs:210-215`), an append blob create and an
+/// append (`AppendBlobRestClient.cs:174-180`, `:339-345`), 200 for a seal
+/// (`:660-666`). The answer is dropped unread.
 fn sdk_result(
     outcome: Result<Response, reqwest::Error>,
+    expected: StatusCode,
     shown: String,
 ) -> Result<(), ResultsError> {
     match outcome {
-        Ok(response) if response.status() == StatusCode::CREATED => Ok(()),
+        Ok(response) if response.status() == expected => Ok(()),
         Ok(response) => Err(ResultsError::Status {
             url: shown,
             status: response.status(),
