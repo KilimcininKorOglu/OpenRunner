@@ -374,7 +374,6 @@ impl RunService {
     }
 }
 
-/// Sends `body` and returns the text of a successful answer.
 /// `lockedUntil` of a renew answer, found in any case as Json.NET finds a
 /// member. An answer that is not an object, repeats the member, or holds
 /// anything but a readable time fails as Json.NET does.
@@ -396,6 +395,7 @@ fn locked_until(url: &Url, text: &str) -> Result<Option<SystemTime>, RunServiceE
     }
 }
 
+/// Sends `body` and returns the text of a successful answer.
 async fn post<T: Serialize>(
     client: &Client,
     token: &Secret,
