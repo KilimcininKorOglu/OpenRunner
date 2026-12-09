@@ -22,3 +22,4 @@ pub mod remove;
 pub mod retries;
 pub mod serve;
 pub mod setup;
+pub mod slots;

@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use openrunner_protocol::vss;
 use openrunner_testkit::TlsMock;
 use serde_json::{Value, json};
@@ -7,10 +9,11 @@ use super::*;
 use crate::config_store::ConfigStore;
 use crate::listener::migration_tests::{both_tokens, migrating, queued};
 use crate::listener::tests::{
-    Run, SESSION_A, fixture_body, hosting, json_answer, mount, no_files, no_results, query,
-    registration, requests, session_answer, token_answer, with_host, with_listener,
+    Run, SESSION_A, TEST_LIMIT, fixture_body, hosting, json_answer, mount, no_files, no_results,
+    query, registration, requests, session_answer, token_answer, with_host, with_listener,
     with_listener_for,
 };
+use crate::slots::{Slot, Slots};
 
 const JOB_REQUEST: &str =
     include_str!("../../../tests/fixtures/protocol/official/get-message-200-RunnerJobRequest.json");
@@ -834,6 +837,108 @@ async fn a_failed_renew_within_the_lock_is_tried_again_and_the_job_goes_on() {
     // The first renew, one failed RenewJobAsync, and a renew that succeeded.
     assert!(renews(&tls).await > 1 + 5, "{}", renews(&tls).await);
     assert!(run.lines.has("Job basic completed with result: Failed"));
+}
+
+/// Handles the job request with one job slot, which `beside` gets taken,
+/// and runs the job beside `beside`, which also gets the job's cancel. The
+/// job's end drops `beside`; an end of `beside` leaves the job running.
+async fn run_beside(tls: &TlsMock, beside: impl AsyncFnOnce(Slot<'_>, watch::Sender<bool>)) -> Run {
+    let settings = JobSettings {
+        renew_interval: Duration::from_millis(100),
+        slots: Slots::new(1),
+        ..no_results()
+    };
+    let message = job_request(tls);
+    let registration = registration(tls, false);
+    let host = hosting(settings);
+    let (next, run) = with_host(
+        tls,
+        &registration,
+        no_files(),
+        vss::CONNECTION,
+        host,
+        async |listener| {
+            listener.open().await.unwrap();
+            let inputs = listener.job_inputs();
+            let taken = inputs.settings.slots.take().await.unwrap();
+            let mut dispatcher = Dispatcher::new(listener.busy());
+            let mut throttle = AcquireThrottle::default();
+            let next = handle(listener, &message, &mut throttle, &mut dispatcher).await;
+            let job = dispatcher.take_acquired().unwrap();
+            let (cancel, cancelled) = watch::channel(false);
+            let mut running = Box::pin(run(listener.job_inputs(), job, cancelled));
+            let both = async {
+                tokio::select! {
+                    ran = &mut running => ran,
+                    () = beside(taken, cancel) => running.await,
+                }
+            };
+            let ran = tokio::time::timeout(TEST_LIMIT, both).await;
+            ran.expect("the job did not end").unwrap();
+            next
+        },
+    )
+    .await;
+    assert_eq!(next.unwrap(), Next::Listen);
+    run
+}
+
+async fn completions(tls: &TlsMock) -> usize {
+    requests(tls, "POST", "/job/completejob").await.len()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_beyond_the_limit_renews_its_lock_while_it_waits_for_a_slot() {
+    // plan.md 2.7-4: a job acquired beyond max_concurrent_jobs keeps its
+    // lock renewed and starts no work until a slot is free.
+    let tls = TlsMock::start().await;
+    held_job(&tls, vec![(renewed(), 100)], Duration::ZERO).await;
+    let during = Cell::new((0, 0));
+    let run = run_beside(&tls, async |taken, _cancel| {
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        during.set((renews(&tls).await, completions(&tls).await));
+        drop(taken);
+    })
+    .await;
+    let (renewed, completed) = during.get();
+    assert!(renewed >= 3, "{renewed}");
+    assert_eq!(completed, 0);
+    assert_eq!(completions(&tls).await, 1);
+    assert!(run.lines.has("Job basic completed with result: Failed"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_cancelled_while_it_waits_for_a_slot_ends_without_a_completion() {
+    // plan.md 2.7-4: no worker has started, so the cancel ends the job as
+    // the cancel during the first renew does (JobDispatcher.cs:407-417).
+    let tls = TlsMock::start().await;
+    held_job(&tls, vec![(renewed(), 100)], Duration::ZERO).await;
+    let run = run_beside(&tls, async |_taken, cancel| {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        cancel.send_replace(true);
+        std::future::pending::<()>().await;
+    })
+    .await;
+    assert!(renews(&tls).await >= 2, "{}", renews(&tls).await);
+    assert_eq!(completions(&tls).await, 0);
+    assert!(!run.lines.has("completed with result"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_whose_lock_is_lost_while_it_waits_for_a_slot_ends_as_abandoned() {
+    // plan.md 2.7-4: the lost lock ends the job with result Abandoned
+    // (JobDispatcher.cs:612-615, :700-702); no worker ran, so nothing is
+    // completed.
+    let tls = TlsMock::start().await;
+    let answers = vec![(renewed_for_long(), 1), (renew_gone(), 100)];
+    held_job(&tls, answers, Duration::ZERO).await;
+    let run = run_beside(&tls, async |_taken, _cancel| {
+        std::future::pending::<()>().await;
+    })
+    .await;
+    assert_eq!(renews(&tls).await, 2);
+    assert_eq!(completions(&tls).await, 0);
+    assert!(run.lines.has("Job basic completed with result: Abandoned"));
 }
 
 #[test]

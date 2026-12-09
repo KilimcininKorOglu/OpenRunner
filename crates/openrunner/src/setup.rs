@@ -32,6 +32,7 @@ use reqwest::Client;
 
 use crate::job::{JobInputs, printable};
 use crate::listener::Output;
+use crate::slots::Slots;
 
 const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
 const UPLOAD_WITH_SDK: &str = "system.github.results_upload_with_sdk";
@@ -60,6 +61,8 @@ pub struct JobSettings {
     pub clock: fn() -> SystemTime,
     /// `Environment.MachineName`.
     pub machine_name: String,
+    /// The job slots of the process: a job runs only while it holds one.
+    pub slots: Slots,
 }
 
 #[derive(Debug, thiserror::Error)]

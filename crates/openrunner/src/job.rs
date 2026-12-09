@@ -89,9 +89,9 @@ enum Outcome {
     /// Canceled and, for a run service job, completes nothing
     /// (`JobDispatcher.cs:407-417`, `:1124-1128`).
     Cancelled,
-    /// The renew ended before the work and before a cancel: the run service
-    /// no longer knows the job, or the retries ran out
-    /// (`JobDispatcher.cs:612-615`, `:700-702`).
+    /// The renew ended before the work, or before a job slot was free, and
+    /// before a cancel: the run service no longer knows the job, or the
+    /// retries ran out (`JobDispatcher.cs:612-615`, `:700-702`).
     LockLost,
 }
 
@@ -424,11 +424,14 @@ where
     Ok(None)
 }
 
-/// Renews the job lock, sends the failed "Set up job" step of a readable
-/// job while the lock is renewed, then completes the job: as canceled when
-/// `cancel` turned true or the lock was lost before, else as failed.
-/// Without a first renew the job is abandoned and not completed; a cancel
-/// during it ends the job at once (`JobDispatcher.cs:399-417`).
+/// Renews the job lock, waits for a job slot, sends the failed "Set up job"
+/// step of a readable job while the lock is renewed, then completes the
+/// job: as canceled when `cancel` turned true or the lock was lost before,
+/// else as failed. Without a first renew the job is abandoned and not
+/// completed; a cancel during it ends the job at once
+/// (`JobDispatcher.cs:399-417`). A job that waits for a slot has started no
+/// worker yet, so a cancel or a lost lock then ends it without a
+/// completion too.
 async fn close<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
@@ -446,13 +449,22 @@ async fn close<O: Output>(
         },
         () = signalled(cancel) => return Ok(Outcome::Cancelled),
     };
+    // One renew runs from the first renew to the end of the work, through
+    // the wait for a slot. The renew and the work are boxed, so the job's
+    // future holds pointers to them and not the futures themselves.
+    let mut renew = Box::pin(keep_renewing(&renewal, locked));
+    let slot = tokio::select! {
+        slot = renewal.settings.slots.take() => slot?,
+        () = &mut renew => return Ok(Outcome::LockLost),
+        () = signalled(cancel) => return Ok(Outcome::Cancelled),
+    };
     // The setup step is sent to its end, so its queues drain and its log
     // directory is removed; the cancel and the lost lock are read when the
-    // job is completed. The work is boxed, so the job's future holds a
-    // pointer to it and not the work itself.
+    // job is completed.
     let (cancel, lost) = (&*cancel, Cell::new(false));
     let work = Box::pin(complete(inputs, job, cancel, &lost));
-    let conclusion = while_renewing(&renewal, locked, cancel, &lost, work).await?;
+    let conclusion = while_renewing(renew, cancel, &lost, work).await?;
+    drop(slot);
     Ok(if lost.get() {
         Outcome::LockLost
     } else {
@@ -562,19 +574,18 @@ async fn first_renew(renewal: &Renewal<'_>) -> Option<Locked> {
     None
 }
 
-/// Runs `work` while the job lock is renewed, and returns what `work`
+/// Runs `work` while `renew` renews the job lock, and returns what `work`
 /// returns. The renew stops with `work`. When the renew ends first and no
 /// cancel came before, `lost` turns true and `work` goes on, as the worker
 /// goes on after its cancel message (`JobDispatcher.cs:612-640`).
 async fn while_renewing<T>(
-    renewal: &Renewal<'_>,
-    locked: Locked,
+    renew: impl Future<Output = ()>,
     cancel: &watch::Receiver<bool>,
     lost: &Cell<bool>,
     work: impl Future<Output = T>,
 ) -> T {
     let renew = async {
-        keep_renewing(renewal, locked).await;
+        renew.await;
         if !*cancel.borrow() {
             lost.set(true);
         }
