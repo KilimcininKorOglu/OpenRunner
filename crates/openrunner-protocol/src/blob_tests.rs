@@ -405,6 +405,12 @@ fn the_server_wait_is_read_as_the_sdk_reads_it() {
             ],
             None,
         ),
+        // A repeated retry-after joins to "7,7", which DateTimeOffset.TryParse
+        // (ResponseHeaders.cs:101) reads as 7 July of the current year
+        // (measured in the SDK image tools/expr-probe/run.sh pins).
+        // OpenRunner reads HTTP-dates only, so it waits the computed delay:
+        // the SDK waits the same once that date has passed and until it
+        // otherwise (plan.md deviation).
         (&[("retry-after", "7"), ("retry-after", "7")], None),
         (&[("retry-after-ms", "1500")], millis(1_500)),
         (&[("x-ms-retry-after-ms", "250")], millis(250)),
