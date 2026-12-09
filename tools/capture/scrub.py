@@ -67,6 +67,9 @@ KEEP_STRING_KEYS = {
     "scheme",
     "Scheme",
     "serviceType",
+    # The upload limit the runner compares with the file size (ResultsHttpClient.cs:409);
+    # the results service sends it as a string.
+    "soft_size_limit",
     # The service that wrote an error body; the runner compares it
     # (BrokerHttpClient.cs:292).
     "source",
@@ -82,14 +85,22 @@ KEEP_INT_KEYS = {
     "conclusion",
     "count",
     "currentParallelism",
+    # Annotation positions in the capture workflows (RSWebApi/Contracts/Annotation.cs).
+    "endColumn",
+    "endLine",
     "expires_in",
     "file",
     "line",
     "line_count",
     "maxParallelism",
     "number",
+    "startColumn",
+    # The step log line of the first line of a live feed frame (ExecutionContext.cs:1105),
+    # and the first line of an annotation.
+    "startLine",
     "status",
     "statusCode",
+    "stepNumber",
     "t",
     "type",
 }

@@ -105,16 +105,16 @@
               "level": "example-c12d75974591",
               "message": "notice annotation",
               "title": "example-70c1db0af3ec",
-              "startLine": 41,
-              "endLine": 41,
-              "stepNumber": 1
+              "startLine": 12,
+              "endLine": 12,
+              "stepNumber": 7
             },
             {
               "level": "example-5ace42bdac86",
               "message": "warning annotation",
-              "startLine": 63,
-              "endLine": 63,
-              "stepNumber": 1
+              "startLine": 13,
+              "endLine": 13,
+              "stepNumber": 7
             }
           ]
         },
@@ -132,9 +132,9 @@
             {
               "level": "example-1734cb510b7f",
               "message": "Process completed with exit code 3.",
-              "startLine": 5,
-              "endLine": 5,
-              "stepNumber": 5
+              "startLine": 8,
+              "endLine": 8,
+              "stepNumber": 8
             }
           ]
         },

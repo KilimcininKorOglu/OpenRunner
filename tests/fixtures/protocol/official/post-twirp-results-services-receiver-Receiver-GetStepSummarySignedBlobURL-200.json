@@ -25,7 +25,7 @@
     },
     "body": {
       "summary_url": "https://example.blob.core.windows.net/example-7510fcea6cfb/dfb3bb70-1eec-48d7-8383-703a7f5bdd9b/example-084184612482/example-045989069a81/example-8970deaeea28?se=example-7a2d4b5add83&sig=example-aab02145f603&ske=example-f7cd8eaf1c4e&skoid=example-edae1cc01f05&sks=example-874ff63b0b92&skt=example-561c5f5dc2e8&sktid=example-9684eef9c3a7&skv=example-347b6edb6287&sp=cw&spr=example-3299dbf8da18&sr=b&st=example-da4acea75024&sv=2025-11-05",
-      "soft_size_limit": "example-e13c86a0b956",
+      "soft_size_limit": "1048576",
       "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE"
     }
   },
