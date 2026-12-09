@@ -65,7 +65,7 @@ pub struct SignedUrl(Url);
 impl SignedUrl {
     /// An https URL with a query. The SDK upload takes the credential from the
     /// query and fails on a URL without one (`ParseSasToken`,
-    /// `ResultsHttpClient.cs:181-192`); OpenRunner refuses it on every path.
+    /// `ResultsHttpClient.cs:181-192`); `OpenRunner` refuses it on every path.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         Url::parse(text)
             .ok()
