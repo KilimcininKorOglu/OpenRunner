@@ -663,3 +663,14 @@ async fn close_does_not_wait_for_a_stalled_socket() {
     assert_eq!(log.borrow().closed, [1]);
     assert!(feed.close().is_none());
 }
+
+// The sample key and accept value of RFC 6455 section 1.3; the test
+// server computes its answer with its own code, so only a known answer
+// catches a wrong GUID in both.
+#[test]
+fn the_accept_value_is_the_one_rfc_6455_gives_for_its_sample_key() {
+    assert_eq!(
+        accept_of("dGhlIHNhbXBsZSBub25jZQ=="),
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+}

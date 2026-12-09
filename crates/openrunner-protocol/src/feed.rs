@@ -55,7 +55,7 @@ pub const BACKOFF_MAX: Duration = Duration::from_millis(500);
 pub const RECONNECT_AFTER: Duration = Duration::from_mins(10);
 
 /// The GUID RFC 6455 section 1.3 appends to the key.
-const ACCEPT_GUID: &str = "258EAFA5-E914-47A5-95CA-C5AB0DC85B11";
+const ACCEPT_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /// The largest frame and message taken from the server. The runner never
 /// reads its socket, so the server has nothing to send but control frames,

@@ -15,7 +15,7 @@ use tokio_rustls::server::TlsStream;
 use crate::{HOST, acceptor, certified, read_head};
 
 /// The GUID RFC 6455 section 1.3 appends to the key.
-const ACCEPT_GUID: &str = "258EAFA5-E914-47A5-95CA-C5AB0DC85B11";
+const ACCEPT_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /// How long [`WsServer::wait`] waits for frames before the test fails.
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
@@ -309,4 +309,18 @@ fn accept_of(key: &str) -> String {
         format!("{key}{ACCEPT_GUID}").as_bytes(),
     );
     STANDARD.encode(digest.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accept_of;
+
+    // The sample key and accept value of RFC 6455 section 1.3.
+    #[test]
+    fn the_accept_value_is_the_one_rfc_6455_gives_for_its_sample_key() {
+        assert_eq!(
+            accept_of("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+    }
 }
