@@ -905,6 +905,7 @@ name = "openrunner"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "openrunner-expr",
  "openrunner-protocol",
  "openrunner-testkit",
  "openrunner-worker",
@@ -939,6 +940,7 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "httpdate",
+ "openrunner-expr",
  "openrunner-testkit",
  "percent-encoding",
  "reqwest",

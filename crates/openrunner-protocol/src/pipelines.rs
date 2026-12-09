@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use openrunner_expr::eq_ignore_case;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
@@ -72,24 +73,8 @@ pub fn choose_pool<'a>(pools: &'a [Pool], group: Option<&str>) -> Result<&'a Poo
         .unwrap_or(DEFAULT_GROUP);
     pools
         .iter()
-        .find(|pool| !pool.is_hosted && same_ignoring_case(&pool.name, name))
+        .find(|pool| !pool.is_hosted && eq_ignore_case(&pool.name, name))
         .ok_or_else(|| PoolError::NoGroupNamed(name.to_owned()))
-}
-
-/// `StringComparison.OrdinalIgnoreCase`: each character in its simple upper
-/// case.
-fn same_ignoring_case(left: &str, right: &str) -> bool {
-    left.chars()
-        .map(simple_upper)
-        .eq(right.chars().map(simple_upper))
-}
-
-fn simple_upper(c: char) -> char {
-    let mut upper = c.to_uppercase();
-    match (upper.next(), upper.next()) {
-        (Some(single), None) => single,
-        _ => c,
-    }
 }
 
 /// The architecture label of `VarUtil.OSArchitecture` for a Rust target

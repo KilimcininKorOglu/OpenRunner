@@ -13,6 +13,7 @@ aws-lc-rs = "1.19"
 base64 = "0.23"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 httpdate = "1.0"
+openrunner-expr = { path = "../openrunner-expr" }
 percent-encoding = "2.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 # Direct only to build the TLS settings reqwest would build, with session

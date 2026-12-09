@@ -285,6 +285,23 @@ fn labels_drop_empty_and_repeated_names_without_regard_to_case() {
     assert_eq!(command.get_labels(&[]).unwrap(), ["gpu", "Ä", "big gpu"]);
 }
 
+/// `StringComparer.OrdinalIgnoreCase` on the runner's .NET leaves `ı` and
+/// `ſ` unmapped and has no upper case for `ƛ` (Unicode 15), so each of
+/// these labels stays apart from the one it resembles.
+#[test]
+fn labels_differ_where_the_runner_has_no_upper_case() {
+    let mut command = settings(
+        &[("labels", "I,\u{131},S,\u{17f},\u{a7dc},\u{19b}")],
+        &[],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        command.get_labels(&[]).unwrap(),
+        ["I", "\u{131}", "S", "\u{17f}", "\u{a7dc}", "\u{19b}"]
+    );
+}
+
 #[test]
 fn the_labels_prompt_lists_the_system_labels_and_can_be_skipped() {
     let mut command = settings(&[], &[], &[], &[""]);

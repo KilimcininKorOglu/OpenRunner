@@ -48,8 +48,11 @@ const NEWER_MAPPINGS: &[(u32, u32)] = &[
     (0x1DF7F, 0x1DF7F),
 ];
 
-/// The simple uppercase mapping of `c` used by the ordinal comparison.
-pub(crate) fn upper(c: char) -> char {
+/// The simple uppercase mapping of `c` used by the ordinal comparison; a
+/// hash key for `StringComparer.OrdinalIgnoreCase` maps each character
+/// through it.
+#[must_use]
+pub fn upper(c: char) -> char {
     if let Some(mapped) = exception(c) {
         return mapped;
     }

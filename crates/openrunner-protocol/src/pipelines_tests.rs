@@ -164,6 +164,21 @@ fn group_names_compare_by_simple_upper_case() {
     assert!(choose_pool(&pools, Some("GRÜSE")).is_err());
 }
 
+#[test]
+fn group_names_differ_where_the_runner_has_no_upper_case() {
+    // The runner's .NET leaves ı and ſ unmapped and has no upper case for ƛ
+    // (Unicode 15).
+    let pools = [
+        pool(9, "\u{131}", false, false),
+        pool(10, "\u{17f}", false, false),
+        pool(11, "\u{19b}", false, false),
+    ];
+    assert!(choose_pool(&pools, Some("I")).is_err());
+    assert!(choose_pool(&pools, Some("S")).is_err());
+    assert!(choose_pool(&pools, Some("\u{a7dc}")).is_err());
+    assert_eq!(choose_pool(&pools, Some("\u{17f}")).unwrap().id, 10);
+}
+
 // labels (ConfigurationManager.cs:655-670, VarUtil.cs).
 
 #[test]

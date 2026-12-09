@@ -8,6 +8,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 
+use openrunner_expr::ordinal_upper;
+
 /// The prefix of the environment variables that carry arguments
 /// (`CommandSettings.cs:112`).
 pub const ENV_PREFIX: &str = "ACTIONS_RUNNER_INPUT_";
@@ -482,17 +484,10 @@ fn split_labels(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// `OrdinalIgnoreCase` compares each character in its simple upper case.
+/// The `StringComparer.OrdinalIgnoreCase` key: each character in the simple
+/// upper case of the runner's .NET.
 fn ordinal_key(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            let mut upper = c.to_uppercase();
-            match (upper.next(), upper.next()) {
-                (Some(single), None) => single,
-                _ => c,
-            }
-        })
-        .collect()
+    text.chars().map(ordinal_upper).collect()
 }
 
 #[cfg(test)]
