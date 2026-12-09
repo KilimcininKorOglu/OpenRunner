@@ -13,7 +13,7 @@ use crate::listener::tests::{
     no_files, query, registration, requests, session_answer, token_answer,
 };
 use crate::registration::{
-    CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, RegistrationDir, invalid,
+    CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, Registration, RegistrationDir, invalid,
 };
 
 const SHUTDOWN: &str =
@@ -47,13 +47,25 @@ async fn serve_from(
     let mut registration = registration(tls, false);
     registration.settings.options.ephemeral = ephemeral;
     let store = dir.map_or_else(no_files, |dir| ConfigStore::Dir(dir.to_path_buf()));
+    let code = serve_with(tls, &registration, store, lines.clone(), stop).await;
+    (code, lines)
+}
+
+/// Serves `registration` with its files in `store`, writing to `output`.
+async fn serve_with<O: Output + Clone + 'static>(
+    tls: &TlsMock,
+    registration: &Registration,
+    store: ConfigStore,
+    output: O,
+    stop: impl AsyncFnOnce(watch::Sender<bool>),
+) -> u8 {
     let listener = Listener::new(
         tls.trusting_client(),
         vss::CONNECTION,
-        &registration,
+        registration,
         store,
         host(),
-        lines.clone(),
+        output,
         no_wait as fn(Duration) -> Duration,
     )
     .unwrap();
@@ -67,11 +79,10 @@ async fn serve_from(
         }
     };
     // The job runs in a task of its own, as under `serve_all`.
-    let code = LocalSet::new()
+    LocalSet::new()
         .run_until(tokio::time::timeout(TEST_LIMIT, both))
         .await
-        .expect("serve did not stop");
-    (code, lines)
+        .expect("serve did not stop")
 }
 
 /// Sends the stop once the first poll has reached the broker.
@@ -678,6 +689,166 @@ async fn a_job_that_ends_while_a_message_is_handled_lets_the_pending_restart_go_
     assert_eq!(query(&polls[3], "sessionId"), SESSION_C);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_one_time_runner_whose_job_ends_while_a_message_is_handled_stops() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/message", job, 1).await;
+    mount(&tls, "GET", "/message", refresh_message("credentials"), 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let slow_renew = renewed().set_delay(Duration::from_millis(300));
+    run_service_with(&tls, slow_renew, ResponseTemplate::new(204)).await;
+    // The service has no new file (RunnerConfigUpdater.cs:91-96), and it
+    // answers after the job has ended.
+    let unchanged =
+        json_answer(200, &json!({ "count": 0, "value": "" })).set_delay(Duration::from_millis(900));
+    let refresh = "/pipelines/_apis/distributedtask/agents/7/runnerconfigrefresh/credentials";
+    mount(&tls, "POST", refresh, unchanged, 1).await;
+    delete_answer(&tls, 204).await;
+    let mut registration = registration(&tls, false);
+    registration.settings.server_url = Some(tls.url("/pipelines/"));
+    registration.settings.options.ephemeral = true;
+    let (_data, dir) = saved(&registration);
+    let store = ConfigStore::Dir(dir.clone());
+    let code = serve_with(
+        &tls,
+        &registration,
+        store,
+        Lines::default(),
+        async |sender| {
+            // A runner that went on would poll again.
+            stop_after_polls(&tls, 3, sender).await;
+        },
+    )
+    .await;
+    // Runner.cs:568-602: the end of its job stops a one-time runner, which
+    // then deletes its local configuration (:877-880).
+    assert_eq!(code, SUCCESS);
+    assert_eq!(requests(&tls, "POST", refresh).await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    assert_eq!(has_files(&dir), [false; 3]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_job_runs_only_once_the_first_has_ended() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/message", job, 2).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 2).await;
+    // The second job is acquired while the first is being completed.
+    let acquired = json_answer(200, &job_message(&tls, "basic"));
+    mount(&tls, "POST", "/run/acquirejob", acquired.clone(), 1).await;
+    let late = acquired.set_delay(Duration::from_millis(300));
+    mount(&tls, "POST", "/run/acquirejob", late, 1).await;
+    mount(&tls, "POST", "/job/renewjob", renewed(), 2).await;
+    let slow = ResponseTemplate::new(204).set_delay(Duration::from_millis(900));
+    mount(&tls, "POST", "/job/completejob", slow, 1).await;
+    let completed = ResponseTemplate::new(204);
+    mount(&tls, "POST", "/job/completejob", completed, 1).await;
+    delete_answer(&tls, 204).await;
+    let (code, lines) = serve_one(&tls, false, async |sender| {
+        until_received(&tls, "POST", "/job/completejob", 2).await;
+        sender.send_replace(true);
+    })
+    .await;
+    // JobDispatcher.cs:359-371: EnsureDispatchFinished waits for the job
+    // before it, so the second starts after the first has ended.
+    assert_eq!(code, SUCCESS);
+    let started = lines.positions("Running job: basic");
+    let ended = lines.positions("completed with result");
+    assert_eq!((started.len(), ended.len()), (2, 2));
+    assert!(ended[0] < started[1], "{started:?} {ended:?}");
+}
+
+/// [`Lines`] that refuse every line containing `refused`.
+#[derive(Clone)]
+struct Refusing {
+    lines: Lines,
+    refused: &'static str,
+}
+
+impl Output for Refusing {
+    fn line(&mut self, text: &str) -> std::io::Result<()> {
+        if text.contains(self.refused) {
+            return Err(std::io::Error::other("the output is closed"));
+        }
+        self.lines.line(text)
+    }
+
+    fn error(&mut self, text: &str) -> std::io::Result<()> {
+        self.lines.error(text)
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_that_cannot_write_its_lines_fails_the_runner_and_the_session_goes() {
+    let tls = TlsMock::start().await;
+    job_with(&tls, renewed(), ResponseTemplate::new(204)).await;
+    delete_answer(&tls, 204).await;
+    let lines = Lines::default();
+    let output = Refusing {
+        lines: lines.clone(),
+        refused: "Running job:",
+    };
+    let code = serve_with(
+        &tls,
+        &registration(&tls, false),
+        no_files(),
+        output,
+        async |sender| {
+            // A runner that went on would poll Online again after the job.
+            while !statuses(&tls, "GET", "/message")
+                .await
+                .iter()
+                .skip(1)
+                .any(|status| status == "Online")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            sender.send_replace(true);
+        },
+    )
+    .await;
+    // An exception out of the message loop fails the runner, and the
+    // session is deleted in the finally (Runner.cs:852-866).
+    assert_eq!(code, TERMINATED_ERROR);
+    assert!(lines.has("error: the job could not finish: the output is closed"));
+    assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_that_fails_after_a_stop_fails_the_runner_and_the_session_goes() {
+    let tls = TlsMock::start().await;
+    let slow_complete = ResponseTemplate::new(204).set_delay(Duration::from_millis(300));
+    job_with(&tls, renewed(), slow_complete).await;
+    delete_answer(&tls, 204).await;
+    let lines = Lines::default();
+    let output = Refusing {
+        lines: lines.clone(),
+        refused: "completed with result",
+    };
+    let code = serve_with(
+        &tls,
+        &registration(&tls, false),
+        no_files(),
+        output,
+        async |sender| {
+            until_received(&tls, "POST", "/job/completejob", 1).await;
+            sender.send_replace(true);
+        },
+    )
+    .await;
+    // ShutdownAsync awaits the job; its failure fails the runner, and the
+    // session is deleted after it (Runner.cs:852-866).
+    assert_eq!(code, TERMINATED_ERROR);
+    assert!(lines.has("error: the job could not finish: the output is closed"));
+    assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+}
+
 const CANCELLATION: &str =
     include_str!("../../../tests/fixtures/protocol/official/get-message-200-JobCancellation.json");
 
@@ -815,12 +986,15 @@ async fn an_unreadable_cancellation_is_reported_and_leaves_the_running_job() {
 
 /// The registration of `tls` saved in a new temporary directory.
 fn registration_dir(tls: &TlsMock) -> (tempfile::TempDir, PathBuf) {
+    saved(&registration(tls, false))
+}
+
+/// A registration directory with the files of `registration`.
+fn saved(registration: &Registration) -> (tempfile::TempDir, PathBuf) {
     let data = tempfile::tempdir().unwrap();
     let dir = data.path().join("runner");
     std::fs::create_dir(&dir).unwrap();
-    RegistrationDir::new(&dir)
-        .save(&registration(tls, false))
-        .unwrap();
+    RegistrationDir::new(&dir).save(registration).unwrap();
     (data, dir)
 }
 

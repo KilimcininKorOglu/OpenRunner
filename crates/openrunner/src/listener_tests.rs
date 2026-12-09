@@ -120,6 +120,17 @@ impl Lines {
             .filter(|line| line.contains(part))
             .count()
     }
+
+    /// The index of each line that contains `part`, in order.
+    pub(crate) fn positions(&self, part: &str) -> Vec<usize> {
+        self.0
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.contains(part))
+            .map(|(index, _)| index)
+            .collect()
+    }
 }
 
 /// What one test sees of a listener run.
