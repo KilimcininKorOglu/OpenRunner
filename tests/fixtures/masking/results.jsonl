@@ -99,3 +99,10 @@
 {"case":{"regexes":["tok\\z"],"inputs":["tok tok","tok\n"]},"inputs":["tok tok","tok\n"],"masked":["tok ***","tok\n"]}
 {"case":{"regexes":["\\141"],"inputs":["a","\\141"]},"inputs":["a","\\141"],"masked":["***","***"]}
 {"case":{"regexes":["()a"],"inputs":["a"]},"inputs":["a"],"masked":["***"]}
+{"case":{"regexes":["a\\.b\\+c\\*d\\?e\\(f\\)g\\[h\\]i\\{j\\}k\\|l\\^m\\$n\\\\o\\#p\\&q\\-r\\~s"],"inputs":["a.b+c*d?e(f)g[h]i{j}k|l^m$n\\o#p&q-r~s","axb"]},"inputs":["a.b+c*d?e(f)g[h]i{j}k|l^m$n\\o#p&q-r~s","axb"],"masked":["***","axb"]}
+{"case":{"regexes":["[\\.\\+\\*\\?\\(\\)\\[\\]\\{\\}\\|\\^\\$\\\\\\#\\&\\-\\~]+"],"inputs":[".+*?()[]{}|^$\\#&-~a"]},"inputs":[".+*?()[]{}|^$\\#&-~a"],"masked":["***a"]}
+{"case":{"regexes":["\\!\\\"\\%\\'\\,\\/\\:\\;\\=\\@\\`"],"inputs":["!\"%',/:;=@`"]},"inputs":["!\"%',/:;=@`"],"masked":["***"]}
+{"case":{"regexes":["[\\!\\\"\\%\\'\\,\\/\\:\\;\\=\\@\\`]+"],"inputs":["!\"%',/:;=@`a"]},"inputs":["!\"%',/:;=@`a"],"masked":["***a"]}
+{"case":{"regexes":["\\a\\f\\v"],"inputs":["\u0007\f\u000b"]},"inputs":["\u0007\f\u000b"],"masked":["***"]}
+{"case":{"regexes":["[^\\d\\s]+"],"inputs":["a1 b\u0661c\u00a0d\ud835\udfcee\u2167f"]},"inputs":["a1 b\u0661c\u00a0d\ud835\udfcee\u2167f"],"masked":["***1 ***\u0661***\u00a0***"]}
+{"case":{"regexes":["\\b[a-z]+\\b"],"inputs":["\u2167abc\u200cdef\u0903 ghi\ud801\udc00"]},"inputs":["\u2167abc\u200cdef\u0903 ghi\ud801\udc00"],"masked":["\u2167abc\u200cdef\u0903 ***\ud801\udc00"]}

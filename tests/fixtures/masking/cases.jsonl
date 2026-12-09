@@ -99,3 +99,10 @@
 {"regexes":["tok\\z"],"inputs":["tok tok","tok\n"]}
 {"regexes":["\\141"],"inputs":["a","\\141"]}
 {"regexes":["()a"],"inputs":["a"]}
+{"regexes":["a\\.b\\+c\\*d\\?e\\(f\\)g\\[h\\]i\\{j\\}k\\|l\\^m\\$n\\\\o\\#p\\&q\\-r\\~s"],"inputs":["a.b+c*d?e(f)g[h]i{j}k|l^m$n\\o#p&q-r~s","axb"]}
+{"regexes":["[\\.\\+\\*\\?\\(\\)\\[\\]\\{\\}\\|\\^\\$\\\\\\#\\&\\-\\~]+"],"inputs":[".+*?()[]{}|^$\\#&-~a"]}
+{"regexes":["\\!\\\"\\%\\'\\,\\/\\:\\;\\=\\@\\`"],"inputs":["!\"%',/:;=@`"]}
+{"regexes":["[\\!\\\"\\%\\'\\,\\/\\:\\;\\=\\@\\`]+"],"inputs":["!\"%',/:;=@`a"]}
+{"regexes":["\\a\\f\\v"],"inputs":["\u0007\u000c\u000b"]}
+{"regexes":["[^\\d\\s]+"],"inputs":["a1 b١c d𝟎eⅧf"]}
+{"regexes":["\\b[a-z]+\\b"],"inputs":["Ⅷabc‌defः ghi𐐀"]}
