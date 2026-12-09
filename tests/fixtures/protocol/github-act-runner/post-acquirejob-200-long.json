@@ -132,7 +132,7 @@
             "type": "script"
           },
           "id": "4561ee7c-d07c-4a36-8553-9cb219372080",
-          "contextName": "example-a0e7e105eac3",
+          "contextName": "__run",
           "name": "example-a0e7e105eac3",
           "displayNameToken": {
             "type": 0,
@@ -141,7 +141,7 @@
             "col": 15,
             "lit": "Long sleep to be cancelled"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {
@@ -169,7 +169,7 @@
             "type": "script"
           },
           "id": "515c1466-c844-40c9-8748-1937faa66dd4",
-          "contextName": "example-27f375804199",
+          "contextName": "__run_2",
           "name": "example-27f375804199",
           "displayNameToken": {
             "type": 0,
@@ -178,7 +178,7 @@
             "col": 15,
             "lit": "Runs only when cancelled"
           },
-          "condition": "example-69225fe648a2",
+          "condition": "cancelled()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {

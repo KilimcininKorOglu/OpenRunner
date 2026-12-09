@@ -132,7 +132,7 @@
             "type": "script"
           },
           "id": "2b440b4f-55ef-4494-88f5-aaeb715a2aeb",
-          "contextName": "example-a0e7e105eac3",
+          "contextName": "__run",
           "name": "example-a0e7e105eac3",
           "displayNameToken": {
             "type": 0,
@@ -141,7 +141,7 @@
             "col": 15,
             "lit": "Inside the job container"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {

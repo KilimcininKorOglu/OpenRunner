@@ -132,7 +132,7 @@
             "type": "script"
           },
           "id": "e1f4af60-9245-4ef2-80a8-f5e1724f24f7",
-          "contextName": "example-e15da10a4c74",
+          "contextName": "produce",
           "name": "example-e15da10a4c74",
           "displayNameToken": {
             "type": 0,
@@ -141,7 +141,7 @@
             "col": 15,
             "lit": "Produce a job output"
           },
-          "condition": "example-5c98a8d2cb71",
+          "condition": "success()",
           "continueOnError": null,
           "timeoutInMinutes": null,
           "inputs": {
