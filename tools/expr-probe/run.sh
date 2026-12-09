@@ -13,6 +13,7 @@ masking=$(cd "$here/../../tests/fixtures/masking" && pwd)
 blob=$(cd "$here/../../tests/fixtures/blob" && pwd)
 feed=$(cd "$here/../../tests/fixtures/feed" && pwd)
 unicode=$(cd "$here/../../tests/fixtures/unicode" && pwd)
+output=$(cd "$here/../../tests/fixtures/output" && pwd)
 image=mcr.microsoft.com/dotnet/sdk:8.0@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5
 
 docker run --rm \
@@ -23,10 +24,11 @@ docker run --rm \
     -v "$blob:/blob" \
     -v "$feed:/feed" \
     -v "$unicode:/unicode" \
+    -v "$output:/output" \
     "$image" sh -ec '
         mkdir -p /tmp/runner /tmp/probe
         cp -R /runner/Sdk /runner/Directory.Build.props /tmp/runner/
-        cp /probe/Program.cs /probe/MaskProbe.cs /probe/UploadProbe.cs /probe/FeedProbe.cs /probe/Probe.csproj /tmp/probe/
+        cp /probe/Program.cs /probe/MaskProbe.cs /probe/UploadProbe.cs /probe/FeedProbe.cs /probe/OutputProbe.cs /probe/Probe.csproj /tmp/probe/
         dotnet build -c Release -o /tmp/out /tmp/probe/Probe.csproj > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
         cd /fixtures
         dotnet /tmp/out/Test.dll context.json cases.tsv > results.jsonl
@@ -48,4 +50,6 @@ docker run --rm \
         dotnet /tmp/out/Test.dll feed cases.jsonl > frames.jsonl
         cd /unicode
         dotnet /tmp/out/Test.dll lower > lower-invariant.txt
+        cd /output
+        dotnet /tmp/out/Test.dll output cases.jsonl > lines.jsonl
     '

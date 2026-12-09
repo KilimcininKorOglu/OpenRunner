@@ -1,0 +1,67 @@
+{"name": "lf", "writes": [["610a620a"]]}
+{"name": "crlf", "writes": [["610d0a62"]]}
+{"name": "lone-cr", "writes": [["610d620d"]]}
+{"name": "empty-crlf-lines", "writes": [["0d0a0d0a"]]}
+{"name": "empty-lf-line", "writes": [["610a0a62"]]}
+{"name": "empty-stream", "writes": []}
+{"name": "empty-write", "writes": [[""]]}
+{"name": "only-lf", "writes": [["0a"]]}
+{"name": "only-cr", "writes": [["0d"]]}
+{"name": "trailing-cr", "writes": [["610d"]]}
+{"name": "cr-then-lf-in-next-write", "writes": [["610d"], ["0a62"]]}
+{"name": "cr-then-text-in-next-write", "writes": [["610d"], ["62"]]}
+{"name": "cr-cr-lf", "writes": [["610d0d0a62"]]}
+{"name": "lf-cr", "writes": [["610a0d62"]]}
+{"name": "cr-at-buffer-edge", "writes": [[{"hex": "61", "times": 4095}, "0d0a62"]]}
+{"name": "long-line", "writes": [[{"hex": "61", "times": 20000}, "0a62"]]}
+{"name": "utf8-bom-first", "writes": [["efbbbf610a62"]]}
+{"name": "utf8-bom-twice", "writes": [["efbbbfefbbbf61"]]}
+{"name": "utf8-bom-after-line", "writes": [["610aefbbbf62"]]}
+{"name": "utf8-bom-split-over-writes", "writes": [["efbb"], ["bf610a62"]]}
+{"name": "utf16le-bom-first", "writes": [["fffe61000a006200"]]}
+{"name": "utf16be-bom-first", "writes": [["feff0061000a0062"]]}
+{"name": "utf32le-bom-first", "writes": [["fffe0000610000000a00000062000000"]]}
+{"name": "utf16le-bom-after-line", "writes": [["610afffe6100"]]}
+{"name": "two-byte", "writes": [["c3a90a"]]}
+{"name": "four-byte", "writes": [["f09f988a0a"]]}
+{"name": "split-over-writes", "writes": [["e282"], ["ac0a"]]}
+{"name": "invalid-lead-before-lf", "writes": [["78c30a79"]]}
+{"name": "truncated-three-byte-before-lf", "writes": [["e2820a"]]}
+{"name": "truncated-at-end", "writes": [["61f09f98"]]}
+{"name": "encoded-surrogate", "writes": [["eda0800a"]]}
+{"name": "overlong-slash", "writes": [["c0af0a"]]}
+{"name": "stray-continuation", "writes": [["80bf610a"]]}
+{"name": "invalid-f5", "writes": [["f58080800a"]]}
+{"name": "nul", "writes": [["6100620a"]]}
+{"name": "line-separator", "writes": [["61e280a8620a"]]}
+{"name": "next-line", "writes": [["61c285620a"]]}
+{"name": "form-feed-and-vertical-tab", "writes": [["610c620b630a"]]}
+{"name": "one-byte-then-utf16le-bom", "writes": [["61"], ["fffe62000a006300"]]}
+{"name": "two-bytes-then-utf16le-bom", "writes": [["6162"], ["fffe63000a006400"]]}
+{"name": "three-bytes-then-utf16le-bom", "writes": [["616263"], ["fffe6400"]]}
+{"name": "one-byte-then-utf8-bom", "writes": [["61"], ["efbbbf620a63"]]}
+{"name": "utf8-bom-one-byte-first", "writes": [["ef"], ["bbbf610a62"]]}
+{"name": "utf16le-bom-alone-first", "writes": [["fffe"], ["61000a006200"]]}
+{"name": "utf16le-ff-fe-00-short", "writes": [["fffe00"], ["0061000a00"]]}
+{"name": "utf16le-crlf-and-cr", "writes": [["fffe61000d000a0062000d006300"]]}
+{"name": "utf16le-pair", "writes": [["fffe3dd80ade0a006100"]]}
+{"name": "utf16le-pair-split-over-writes", "writes": [["fffe3dd8"], ["0ade0a006100"]]}
+{"name": "utf16le-odd-split-over-writes", "writes": [["fffe61"], ["000a006200"]]}
+{"name": "utf16le-lone-high", "writes": [["fffe3dd861000a00"]]}
+{"name": "utf16le-lone-low", "writes": [["fffe0ade61000a00"]]}
+{"name": "utf16le-high-at-end", "writes": [["fffe61003dd8"]]}
+{"name": "utf16le-odd-byte-at-end", "writes": [["fffe610062"]]}
+{"name": "utf16be-crlf", "writes": [["feff0061000d000a0062"]]}
+{"name": "utf16be-lone-high-at-end", "writes": [["feff0061d83d"]]}
+{"name": "utf32be-bom", "writes": [["0000feff000000610000000a00000062"]]}
+{"name": "utf32le-crlf", "writes": [["fffe0000610000000d0000000a00000062000000"]]}
+{"name": "utf32le-above-max", "writes": [["fffe0000000011000a00000061000000"]]}
+{"name": "utf32le-surrogate-value", "writes": [["fffe000000d800000a00000061000000"]]}
+{"name": "utf32le-partial-at-end", "writes": [["fffe0000610000006200"]]}
+{"name": "utf32le-split-over-writes", "writes": [["fffe00006100"], ["00000a00000062000000"]]}
+{"name": "held-byte-then-utf16le-bom", "writes": [["61e2"], ["fffe62000a006300"]]}
+{"name": "held-byte-then-utf8-bom", "writes": [["61e2"], ["efbbbf620a63"]]}
+{"name": "cr-then-utf16le-bom", "writes": [["610d"], ["fffe0a006200"]]}
+{"name": "utf16le-high-and-odd-byte-at-end", "writes": [["fffe61003dd862"]]}
+{"name": "two-nuls-then-utf16be-bom", "writes": [["0000"], ["feff0061000a0062"]]}
+{"name": "two-short-reads-then-utf16le-bom", "writes": [["61"], ["62"], ["fffe63000a006400"]]}

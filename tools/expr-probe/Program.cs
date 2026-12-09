@@ -23,6 +23,7 @@ using Newtonsoft.Json.Linq;
 //   Test upload                                    see UploadProbe.cs
 //   Test feed <cases.jsonl>                        see FeedProbe.cs
 //   Test lower                                     what ToLowerInvariant changes
+//   Test output <cases.jsonl>                      see OutputProbe.cs
 //
 // A case line is "<job status>\t<expression as a JSON string>".
 public static class Program
@@ -40,6 +41,7 @@ public static class Program
         ["feed"] = args => FeedProbe.Run(args[1]),
         ["tokens"] = args => PrintTokens(args[1]),
         ["lower"] = _ => LowerInvariant(),
+        ["output"] = args => OutputProbe.Run(args[1]),
     };
 
     public static int Main(string[] args)
