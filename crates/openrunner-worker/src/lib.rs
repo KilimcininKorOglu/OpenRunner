@@ -1,6 +1,7 @@
 //! Runs the steps of a job as the actions/runner worker does.
 
 pub mod api;
+pub mod command;
 pub mod container;
 pub mod daemon;
 pub mod engine;

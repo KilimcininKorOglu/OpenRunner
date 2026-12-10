@@ -21,6 +21,11 @@ use crate::api::{self, ApiVersion, BODY_LIMIT, Refusal, Unreachable};
 /// (`DummyHost`).
 const HOST: &str = "api.moby.localhost";
 
+/// The largest success body `OpenRunner` reads. The CLI reads any size;
+/// `OpenRunner` bounds the memory a hostile engine can take (deviation, not
+/// runner behaviour).
+pub const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
+
 /// A failed engine request.
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
@@ -38,6 +43,10 @@ pub enum DaemonError {
     /// reqwest's (deviation, not runner behaviour).
     #[error("docker engine request failed: {0}")]
     Transport(#[source] reqwest::Error),
+    /// A success body went past [`ANSWER_LIMIT`] (deviation, not runner
+    /// behaviour).
+    #[error("the docker engine answer is larger than {ANSWER_LIMIT} bytes")]
+    TooLarge,
     #[error("cannot build the docker engine client: {0}")]
     Client(#[source] reqwest::Error),
     /// URL parsing would send another path than the one built, as it
@@ -115,6 +124,25 @@ impl Daemon {
             return Ok(response);
         }
         Err(self.refusal(response, &target).await)
+    }
+
+    /// Sends `GET` as [`Daemon::send`] does and reads the whole answer body.
+    ///
+    /// # Errors
+    ///
+    /// As [`Daemon::send`]; [`DaemonError::TooLarge`] for a body past
+    /// [`ANSWER_LIMIT`], [`DaemonError::Transport`] for a body cut by the
+    /// connection.
+    pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Vec<u8>, DaemonError> {
+        let mut response = self.send(Method::GET, path, query, None).await?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(DaemonError::Transport)? {
+            if body.len() + chunk.len() > ANSWER_LIMIT {
+                return Err(DaemonError::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
     }
 
     /// A connect failure as the CLI names it; any other failure as it is.

@@ -1,0 +1,482 @@
+//! The docker commands whose output the runner reads
+//! (`DockerCommandManager.cs`): the engine requests the docker CLI sends for
+//! them and what it prints for the answers, with its exit code.
+//!
+//! Every rule is measured: a stand-in engine gave the CLI crafted answers
+//! (`tests/fixtures/docker/command-answers.jsonl`). The CLI reads a success
+//! body with a Go `json.Decoder` into a typed answer: only the first value
+//! counts, keys match without regard to case, the last key wins, and a
+//! `null` leaves a field as it was.
+//!
+//! `OpenRunner` reads only the fields the CLI prints. The CLI also checks
+//! the type of every other field of the answer and fails on a wrong one
+//! (measured: `VersionResponse.Os`, `.0.Names`, `.0.Created`,
+//! `InspectResponse.Id`, `InspectResponse.Config.Image`); `OpenRunner`
+//! skips them (deviation, not runner behaviour).
+
+use std::fmt;
+
+use crate::api::ApiVersion;
+use crate::daemon::{Daemon, DaemonError};
+use crate::engine::version_output;
+use crate::jsonmessage::{Kind, PullError, Reader, field, first_value, object};
+
+/// What a docker command printed and the code it exited with.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Output {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub code: i32,
+}
+
+impl Output {
+    fn printed(stdout: Vec<u8>) -> Self {
+        Self {
+            stdout,
+            stderr: Vec::new(),
+            code: 0,
+        }
+    }
+
+    /// The CLI prints its error and a line break on stderr and exits with 1.
+    fn failed(stdout: Vec<u8>, error: &[u8]) -> Self {
+        let mut stderr = error.to_vec();
+        stderr.push(b'\n');
+        Self {
+            stdout,
+            stderr,
+            code: 1,
+        }
+    }
+}
+
+/// A name `OpenRunner` refuses to send to the engine.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the docker object name {0:?} holds a character OpenRunner does not send to the engine")]
+pub struct BadName(String);
+
+/// A container id or name. It starts with an ASCII letter or digit and
+/// holds only those, `_`, `.` and `-`, so it needs no escaping in a path or
+/// in a filter. The CLI sends any text the runner passes; `OpenRunner`
+/// refuses the rest (deviation, not runner behaviour).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerId(String);
+
+impl ContainerId {
+    /// # Errors
+    ///
+    /// [`BadName`] for a text outside the characters above.
+    pub fn new(text: &str) -> Result<Self, BadName> {
+        plain_name(text).map(|()| Self(text.to_owned()))
+    }
+}
+
+impl fmt::Display for ContainerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn plain_name(text: &str) -> Result<(), BadName> {
+    let starts = text
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphanumeric());
+    let rest = text
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte));
+    if starts && rest {
+        Ok(())
+    } else {
+        Err(BadName(text.to_owned()))
+    }
+}
+
+/// The part of `docker version --format` the runner asks for
+/// (`DockerCommandManager.cs:57-62`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionPart {
+    /// `'{{.Server.APIVersion}}'`: the engine's version from its answer.
+    Server,
+    /// `'{{.Client.APIVersion}}'`: the version the client settled after
+    /// the ping. The CLI asks the engine all the same and fails with it.
+    Client,
+}
+
+/// `docker version --format '{{.Server.APIVersion}}'` or the client form.
+pub async fn version(daemon: &Daemon, part: VersionPart) -> Output {
+    let answer = daemon.get("/version", &[]).await;
+    version_answer(answer, part, daemon.version())
+}
+
+fn version_answer(
+    answer: Result<Vec<u8>, DaemonError>,
+    part: VersionPart,
+    client: ApiVersion,
+) -> Output {
+    let server = answer
+        .map_err(|error| error_text(&error))
+        .and_then(|body| server_version(&body).map_err(|error| error.to_string().into_bytes()));
+    let stdout = match (part, &server) {
+        (VersionPart::Server, Ok(version)) => version_output(version),
+        // The template stops at the server part the engine did not give.
+        (VersionPart::Server, Err(_)) => "'\n".to_owned(),
+        (VersionPart::Client, _) => version_output(&client.to_string()),
+    };
+    match server {
+        Ok(_) => Output::printed(stdout.into_bytes()),
+        Err(error) => Output::failed(stdout.into_bytes(), &error),
+    }
+}
+
+/// `ApiVersion` of `system.VersionResponse`.
+fn server_version(body: &[u8]) -> Result<String, PullError> {
+    let mut reader = Reader::new(first_value(body)?);
+    let mut version = String::new();
+    match reader.kind()? {
+        Kind::Null => {}
+        // Go names the field by its tag in an error, not by the key it read.
+        Kind::Object => object(&mut reader, |reader, key| {
+            match field(key, &["ApiVersion"]) {
+                Some(name) => text(
+                    reader,
+                    &mut version,
+                    &Place::Field(&format!("VersionResponse.{name}")),
+                ),
+                None => reader.skip(),
+            }
+        })?,
+        kind => return Err(mismatch(kind, &Place::Root, "system.VersionResponse")),
+    }
+    Ok(version)
+}
+
+/// The `docker ps` calls of `ContainerOperationProvider.cs`, all with
+/// `--all` and `--no-trunc`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ps {
+    /// `--quiet --filter "label={label}"`: the ids of the containers an
+    /// earlier job left (`:76`).
+    Label(String),
+    /// `--filter id={id} --filter status=running --format "{{.ID}}
+    /// {{.Status}}"` (`:246`).
+    Running(ContainerId),
+    /// `--filter id={id} --format "{{.ID}} {{.Status}}"` (`:250`).
+    Any(ContainerId),
+}
+
+impl Ps {
+    /// The listing of the containers with `label`.
+    ///
+    /// # Errors
+    ///
+    /// [`BadName`] as for a [`ContainerId`].
+    pub fn label(label: &str) -> Result<Self, BadName> {
+        plain_name(label).map(|()| Self::Label(label.to_owned()))
+    }
+
+    /// The `filters` query: Go marshals the map with its keys in order.
+    fn filters(&self) -> String {
+        match self {
+            Self::Label(label) => format!(r#"{{"label":{{"{label}":true}}}}"#),
+            Self::Running(id) => format!(r#"{{"id":{{"{id}":true}},"status":{{"running":true}}}}"#),
+            Self::Any(id) => format!(r#"{{"id":{{"{id}":true}}}}"#),
+        }
+    }
+
+    /// One line for a container.
+    fn line(&self, summary: &Summary, out: &mut Vec<u8>) {
+        out.extend_from_slice(summary.id.as_bytes());
+        if !matches!(self, Self::Label(_)) {
+            out.push(b' ');
+            out.extend_from_slice(summary.status.as_bytes());
+        }
+        out.push(b'\n');
+    }
+}
+
+/// `docker ps` for `query`.
+pub async fn ps(daemon: &Daemon, query: &Ps) -> Output {
+    let filters = query.filters();
+    let answer = daemon
+        .get("/containers/json", &[("all", "1"), ("filters", &filters)])
+        .await;
+    ps_answer(answer, query)
+}
+
+fn ps_answer(answer: Result<Vec<u8>, DaemonError>, query: &Ps) -> Output {
+    let body = match answer {
+        Ok(body) => body,
+        Err(error) => return Output::failed(Vec::new(), &error_text(&error)),
+    };
+    match containers(&body) {
+        Ok(list) => {
+            let mut stdout = Vec::new();
+            for summary in &list {
+                query.line(summary, &mut stdout);
+            }
+            Output::printed(stdout)
+        }
+        Err(error) => Output::failed(Vec::new(), error.to_string().as_bytes()),
+    }
+}
+
+/// The two fields of `container.Summary` the runner's formats print.
+#[derive(Debug, Default)]
+struct Summary {
+    id: String,
+    status: String,
+}
+
+/// `[]container.Summary`.
+fn containers(body: &[u8]) -> Result<Vec<Summary>, PullError> {
+    let mut reader = Reader::new(first_value(body)?);
+    let mut list = Vec::new();
+    match reader.kind()? {
+        Kind::Null => {}
+        Kind::Array => array(&mut reader, |reader, index| {
+            list.push(summary(reader, index)?);
+            Ok(())
+        })?,
+        kind => return Err(mismatch(kind, &Place::Root, "[]container.Summary")),
+    }
+    Ok(list)
+}
+
+fn summary(reader: &mut Reader<'_>, index: usize) -> Result<Summary, PullError> {
+    let mut summary = Summary::default();
+    match reader.kind()? {
+        Kind::Null => reader.skip()?,
+        Kind::Object => object(reader, |reader, key| {
+            let Some(name) = field(key, &["Id", "Status"]) else {
+                return reader.skip();
+            };
+            let place = Place::Field(&format!(".{index}.{name}"));
+            let target = if name == "Id" {
+                &mut summary.id
+            } else {
+                &mut summary.status
+            };
+            text(reader, target, &place)
+        })?,
+        kind => {
+            let place = format!(".{index}");
+            return Err(mismatch(kind, &Place::Element(&place), "container.Summary"));
+        }
+    }
+    Ok(summary)
+}
+
+/// `docker inspect --format "{{range .Config.Env}}{{println .}}{{end}}"`
+/// for a container (`ContainerOperationProvider.cs:285-286`).
+///
+/// The CLI looks for the name among six kinds of objects when the engine
+/// has no such container; `OpenRunner` asks for the container alone and
+/// prints the CLI's final text for a missing object (deviation, not runner
+/// behaviour).
+pub async fn inspect_env(daemon: &Daemon, id: &ContainerId) -> Output {
+    let answer = daemon.get(&format!("/containers/{id}/json"), &[]).await;
+    inspect_answer(answer, id)
+}
+
+fn inspect_answer(answer: Result<Vec<u8>, DaemonError>, id: &ContainerId) -> Output {
+    // The CLI ends its output with a line break whatever happens.
+    let newline = b"\n".to_vec();
+    let body = match answer {
+        Ok(body) => body,
+        Err(DaemonError::Refused { code: 404, .. }) => {
+            return Output::failed(newline, format!("error: no such object: {id}").as_bytes());
+        }
+        Err(error) => return Output::failed(newline, &error_text(&error)),
+    };
+    match config_env(&body) {
+        Ok(Some(env)) => {
+            let mut stdout = Vec::new();
+            for entry in env {
+                stdout.extend_from_slice(entry.as_bytes());
+                stdout.push(b'\n');
+            }
+            stdout.push(b'\n');
+            Output::printed(stdout)
+        }
+        Ok(None) => Output::failed(newline, template_error(&body).as_bytes()),
+        Err(error) => Output::failed(newline, error.to_string().as_bytes()),
+    }
+}
+
+/// `Config.Env` of `container.InspectResponse`; `None` when `Config` is a
+/// nil pointer.
+fn config_env(body: &[u8]) -> Result<Option<Vec<String>>, PullError> {
+    let mut reader = Reader::new(first_value(body)?);
+    let mut config = None;
+    match reader.kind()? {
+        Kind::Null => {}
+        Kind::Object => object(&mut reader, |reader, key| {
+            if field(key, &["Config"]).is_some() {
+                config_field(reader, &mut config, "InspectResponse.Config")
+            } else {
+                reader.skip()
+            }
+        })?,
+        kind => return Err(mismatch(kind, &Place::Root, "container.InspectResponse")),
+    }
+    Ok(config)
+}
+
+/// A pointer field: an object fills the struct already there, `null` drops
+/// it.
+fn config_field(
+    reader: &mut Reader<'_>,
+    config: &mut Option<Vec<String>>,
+    path: &str,
+) -> Result<(), PullError> {
+    match reader.kind()? {
+        Kind::Null => {
+            *config = None;
+            reader.skip()
+        }
+        Kind::Object => {
+            let env = config.get_or_insert_default();
+            object(reader, |reader, key| {
+                if field(key, &["Env"]).is_some() {
+                    env_field(reader, env, &format!("{path}.Env"))
+                } else {
+                    reader.skip()
+                }
+            })
+        }
+        kind => Err(mismatch(kind, &Place::Field(path), "container.Config")),
+    }
+}
+
+/// `[]string`; `null` makes it nil and an element `null` an empty text.
+fn env_field(reader: &mut Reader<'_>, env: &mut Vec<String>, path: &str) -> Result<(), PullError> {
+    match reader.kind()? {
+        Kind::Null => {
+            env.clear();
+            reader.skip()
+        }
+        Kind::Array => {
+            env.clear();
+            array(reader, |reader, index| {
+                let mut entry = String::new();
+                text(
+                    reader,
+                    &mut entry,
+                    &Place::Element(&format!("{path}.{index}")),
+                )?;
+                env.push(entry);
+                Ok(())
+            })
+        }
+        kind => Err(mismatch(kind, &Place::Field(path), "[]string")),
+    }
+}
+
+/// The error of the template once the typed answer has no `Config`: the
+/// CLI runs the template again on the raw JSON as a map, where the key must
+/// be `Config` exactly. A raw `Config` that is not `null` while the typed
+/// one is nil (a key in another case came later) is not run through a
+/// template (deviation, not runner behaviour).
+fn template_error(body: &[u8]) -> String {
+    let reason = match raw_config(body) {
+        Ok(RawConfig::NoData) => r#"nil data; no entry for key "Config""#,
+        Ok(RawConfig::Missing) => r#"map has no entry for key "Config""#,
+        Ok(RawConfig::Null) => "nil pointer evaluating interface {}.Env",
+        Ok(RawConfig::Other) | Err(_) => "OpenRunner does not run the template on this answer",
+    };
+    format!(r#"template parsing error: template: :1:15: executing "" at <.Config.Env>: {reason}"#)
+}
+
+enum RawConfig {
+    NoData,
+    Missing,
+    Null,
+    Other,
+}
+
+fn raw_config(body: &[u8]) -> Result<RawConfig, PullError> {
+    let mut reader = Reader::new(first_value(body)?);
+    if reader.kind()? == Kind::Null {
+        return Ok(RawConfig::NoData);
+    }
+    let mut found = RawConfig::Missing;
+    object(&mut reader, |reader, key| {
+        if key == "Config" {
+            found = if reader.kind()? == Kind::Null {
+                RawConfig::Null
+            } else {
+                RawConfig::Other
+            };
+        }
+        reader.skip()
+    })?;
+    Ok(found)
+}
+
+/// Where a value sits in the answer, as a Go type error names it.
+enum Place<'a> {
+    Root,
+    /// A struct field: the path from the answer's struct.
+    Field(&'a str),
+    /// An element of a slice.
+    Element(&'a str),
+}
+
+fn mismatch(kind: Kind, place: &Place<'_>, type_name: &str) -> PullError {
+    let what = kind.name();
+    PullError::Cli(match place {
+        Place::Root => format!("json: cannot unmarshal {what} into Go value of type {type_name}"),
+        Place::Field(path) => {
+            format!("json: cannot unmarshal {what} into Go struct field {path} of type {type_name}")
+        }
+        Place::Element(path) => {
+            format!("json: cannot unmarshal {what} into {path} of type {type_name}")
+        }
+    })
+}
+
+/// A string; `null` leaves it as it was.
+fn text(reader: &mut Reader<'_>, target: &mut String, place: &Place<'_>) -> Result<(), PullError> {
+    match reader.kind()? {
+        Kind::String => {
+            *target = reader.string()?;
+            Ok(())
+        }
+        Kind::Null => reader.skip(),
+        kind => Err(mismatch(kind, place, "string")),
+    }
+}
+
+/// Reads the array at the reader and hands each element and its index to
+/// `element`, which reads it.
+fn array(
+    reader: &mut Reader<'_>,
+    mut element: impl FnMut(&mut Reader<'_>, usize) -> Result<(), PullError>,
+) -> Result<(), PullError> {
+    reader.expect(b'[')?;
+    if reader.peek()? == b']' {
+        return reader.expect(b']');
+    }
+    let mut index = 0;
+    loop {
+        element(reader, index)?;
+        index += 1;
+        if reader.peek()? == b']' {
+            return reader.expect(b']');
+        }
+        reader.expect(b',')?;
+    }
+}
+
+/// The text the CLI prints for a failed request.
+fn error_text(error: &DaemonError) -> Vec<u8> {
+    match error {
+        DaemonError::Refused { text, .. } | DaemonError::Unreachable(text) => text.clone(),
+        other => other.to_string().into_bytes(),
+    }
+}
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;

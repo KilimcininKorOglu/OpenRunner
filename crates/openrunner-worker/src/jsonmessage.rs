@@ -689,6 +689,38 @@ fn check_whole(body: &[u8]) -> Result<(), String> {
     }
 }
 
+/// The first value of an answer body as a Go `json.Decoder` reads one: the
+/// bytes after it are never looked at (measured,
+/// `tests/fixtures/docker/command-answers.jsonl`).
+///
+/// # Errors
+///
+/// The text the CLI prints: `EOF` for a body without a value,
+/// `unexpected EOF` for one cut inside it, else Go's syntax error.
+pub(crate) fn first_value(body: &[u8]) -> Result<&[u8], PullError> {
+    let mut scanner = Scanner::default();
+    let mut pos = 0;
+    let mut start = None;
+    while let Some(rest) = body.get(pos..).filter(|rest| !rest.is_empty()) {
+        if start.is_none() && !is_space(rest[0]) {
+            start = Some(pos);
+        }
+        match scanner.step(rest, true)? {
+            Step::Next(count) => pos += count,
+            Step::End(count) => {
+                let start = start.ok_or(PullError::Lost(pos))?;
+                return Ok(&body[start..pos + count]);
+            }
+            Step::Wait => return Err(eof()),
+        }
+    }
+    match start {
+        None => Err(PullError::Cli("EOF".to_owned())),
+        Some(start) if scanner.ends_at_eof() => Ok(&body[start..]),
+        Some(_) => Err(eof()),
+    }
+}
+
 /// The `message` of the engine's JSON error answer as the docker CLI reads
 /// it into `common.ErrorResponse` (moby client `checkResponseErr`): an
 /// empty text for `null` or a missing field.
@@ -738,7 +770,7 @@ fn error_field(reader: &mut Reader<'_>, key: &str, message: &mut String) -> Resu
 /// once each character is folded as Go folds it. Go folds a character to
 /// the smallest of its simple case folds; besides ASCII letters, only `ſ`
 /// and the Kelvin sign fold to an ASCII letter.
-fn field<'n>(key: &str, names: &[&'n str]) -> Option<&'n str> {
+pub(crate) fn field<'n>(key: &str, names: &[&'n str]) -> Option<&'n str> {
     names
         .iter()
         .copied()
@@ -921,7 +953,7 @@ fn bool_into(reader: &mut Reader<'_>, path: Path<'_>) -> Result<(), PullError> {
 
 /// Reads the object at the reader and hands each key to `field`, which
 /// reads its value.
-fn object(
+pub(crate) fn object(
     reader: &mut Reader<'_>,
     mut field: impl FnMut(&mut Reader<'_>, &str) -> Result<(), PullError>,
 ) -> Result<(), PullError> {
@@ -945,8 +977,9 @@ fn object(
     }
 }
 
+/// The kind of a JSON value, read from its first byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Object,
     Array,
     String,
@@ -957,7 +990,7 @@ enum Kind {
 
 impl Kind {
     /// The kind as a Go type error names it.
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Object => "object",
             Self::Array => "array",
@@ -970,14 +1003,22 @@ impl Kind {
 }
 
 /// Walks a whole value the scanner checked.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Reader<'a> {
+    /// A reader at the start of `value`, which [`first_value`] returned.
+    pub(crate) fn new(value: &'a [u8]) -> Self {
+        Self {
+            bytes: value,
+            pos: 0,
+        }
+    }
+
     /// The next byte that is not whitespace.
-    fn peek(&mut self) -> Result<u8, PullError> {
+    pub(crate) fn peek(&mut self) -> Result<u8, PullError> {
         while self.bytes.get(self.pos).copied().is_some_and(is_space) {
             self.pos += 1;
         }
@@ -987,7 +1028,7 @@ impl<'a> Reader<'a> {
             .ok_or(PullError::Lost(self.pos))
     }
 
-    fn expect(&mut self, byte: u8) -> Result<(), PullError> {
+    pub(crate) fn expect(&mut self, byte: u8) -> Result<(), PullError> {
         if self.peek()? != byte {
             return Err(PullError::Lost(self.pos));
         }
@@ -995,7 +1036,7 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    fn kind(&mut self) -> Result<Kind, PullError> {
+    pub(crate) fn kind(&mut self) -> Result<Kind, PullError> {
         Ok(match self.peek()? {
             b'{' => Kind::Object,
             b'[' => Kind::Array,
@@ -1007,7 +1048,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A string with its escapes read as Go reads them.
-    fn string(&mut self) -> Result<String, PullError> {
+    pub(crate) fn string(&mut self) -> Result<String, PullError> {
         self.expect(b'"')?;
         let mut text = String::new();
         loop {
@@ -1075,7 +1116,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Steps over the value at the reader, however deep, without recursion.
-    fn skip(&mut self) -> Result<(), PullError> {
+    pub(crate) fn skip(&mut self) -> Result<(), PullError> {
         let mut depth = 0_usize;
         loop {
             match self.peek()? {
