@@ -346,6 +346,46 @@ async fn a_json_body_goes_with_its_content_type() {
     assert!(requests[1].ends_with(&body), "{sent}");
 }
 
+/// The value of the header `name` in a raw request.
+fn header(request: &[u8], name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(request);
+    let head = text.split("\r\n\r\n").next().unwrap_or_default();
+    head.split("\r\n").skip(1).find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_owned())
+    })
+}
+
+/// Go's client announces a zero length for `POST`, `PUT` and `PATCH`
+/// without a body and none for other methods (`net/http/transfer.go`,
+/// `shouldSendContentLength`); the CLI's pull carried `Content-Length: 0`
+/// (measured against a stand-in engine).
+#[tokio::test]
+async fn a_request_without_a_body_announces_the_length_go_sends() {
+    let cases = [
+        (Method::POST, Some("0")),
+        (Method::PUT, Some("0")),
+        (Method::PATCH, Some("0")),
+        (Method::GET, None),
+        (Method::DELETE, None),
+    ];
+    for (method, expected) in cases {
+        let script = UnixScript::start(vec![ping_ok(), answer(b"204 No Content", &[], b"")]);
+        let daemon = Daemon::connect(script.path()).await.expect("a client");
+        daemon
+            .send(method.clone(), "/containers/c/start", &[], None)
+            .await
+            .expect("the request");
+        let requests = script.requests();
+        assert_eq!(
+            header(&requests[1], "content-length").as_deref(),
+            expected,
+            "{method}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_connection_closed_without_an_answer_is_a_transport_failure() {
     let script = UnixScript::start(vec![ping_ok(), Vec::new()]);

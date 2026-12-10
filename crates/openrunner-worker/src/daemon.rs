@@ -12,7 +12,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use reqwest::header::CONTENT_TYPE;
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Client, Method, Response, Url};
 
 use crate::api::{self, ApiVersion, BODY_LIMIT, Refusal, Unreachable};
@@ -115,9 +115,14 @@ impl Daemon {
         json: Option<Vec<u8>>,
     ) -> Result<Response, DaemonError> {
         let target = api::request_target(&format!("/v{}{path}", self.version), query);
+        // Go's client sends a zero length for these methods without a body
+        // (`net/http/transfer.go`, `shouldSendContentLength`).
+        let zero_length = [Method::POST, Method::PUT, Method::PATCH].contains(&method);
         let mut request = self.client.request(method, url(&target)?);
         if let Some(body) = json {
             request = request.header(CONTENT_TYPE, "application/json").body(body);
+        } else if zero_length {
+            request = request.header(CONTENT_LENGTH, "0");
         }
         let response = request.send().await.map_err(|error| self.failure(error))?;
         if (200..400).contains(&response.status().as_u16()) {
