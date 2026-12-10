@@ -11,11 +11,12 @@ library only) and the docker CLI, next to docker_refprobe.py.
 
 Each command gets the arguments the runner passes (the runner's quoting is
 undone as its process start undoes it). The first output line holds the client
-version and the socket path. A case line holds the case, the CLI arguments,
-the scripted answers (per request line, in the order they are given, the last
-one repeated), the requests the CLI sent (method, path, query, content type,
-body in base64), and the CLI's stdout and stderr (both in base64) and exit
-code.
+version, the socket path and the variable the CLI process has in its
+environment. A case line holds the case, the CLI arguments, the API version
+the engine names in its answers, the scripted answers (per request line, in
+the order they are given, the last one repeated), the requests the CLI sent
+(method, path, query, content type, body in base64, and the answer it got),
+and the CLI's stdout and stderr (both in base64) and exit code.
 
     python3 docker_cmdprobe.py OUTPUT_FILE
 
@@ -83,6 +84,15 @@ SERVER_VERSION = {
     "Arch": "arm64",
 }
 
+# A variable the CLI process has in its environment: `-e NAME` without a
+# value takes the CLI's own value.
+CLI_VARIABLE = "OPENRUNNER_PROBE_SET"
+CLI_VALUE = "from-cli"
+OLDER_API = "1.41"
+# The Api-Version the engine names in its answers for a case; the rest name
+# the CLI's own version.
+PING_VERSIONS = {"version older engine": OLDER_API, "client version older engine": OLDER_API}
+
 VERSION_ARGS = ["version", "--format", "'{{.Server.APIVersion}}'"]
 CLIENT_VERSION_ARGS = ["version", "--format", "'{{.Client.APIVersion}}'"]
 PS_LABEL_ARGS = ["ps", "--all", "--quiet", "--no-trunc", "--filter", "label=" + LABEL]
@@ -118,7 +128,76 @@ def version_cases() -> list[tuple[str, list[str], Script]]:
         ("version not json", VERSION_ARGS, {"GET /version": [(200, JSON, b"garbage")]}),
         ("client version", CLIENT_VERSION_ARGS, {"GET /version": [body(SERVER_VERSION)]}),
         ("client version failure", CLIENT_VERSION_ARGS, {"GET /version": [BOOM]}),
+        ("version older engine", VERSION_ARGS, {"GET /version": [body({**SERVER_VERSION, "ApiVersion": OLDER_API})]}),
+        (
+            "client version older engine",
+            CLIENT_VERSION_ARGS,
+            {"GET /version": [body({**SERVER_VERSION, "ApiVersion": OLDER_API})]},
+        ),
     ]
+
+
+# Success bodies of the wrong shape: (case suffix, body).
+WRONG_ROOTS = [
+    ("array", b"[]"),
+    ("null", b"null"),
+    ("empty object", b"{}"),
+    ("empty body", b""),
+    ("trailing bytes", b"{} x"),
+    ("number", b"1"),
+]
+
+
+def shape_cases() -> list[tuple[str, list[str], Script]]:
+    """Each command's success answer with bodies of the wrong shape."""
+    path = "/containers/" + ID
+    ok = 200
+    lines: list[tuple[str, list[str], str, int, list[bytes]]] = [
+        ("version", VERSION_ARGS, "GET /version", ok, [b'{"ApiVersion":1}', b'{"ApiVersion":null}']),
+        (
+            "ps label",
+            PS_LABEL_ARGS,
+            "GET /containers/json",
+            ok,
+            [b'[{"Id":1}]', b"[null]", b"{}", b'[{"Id":null}]', b"[1]"],
+        ),
+        (
+            "ps running",
+            PS_RUNNING_ARGS,
+            "GET /containers/json",
+            ok,
+            [b'[{"Id":"' + ID.encode() + b'","Status":1}]', b'[{"Status":"Up"}]'],
+        ),
+        (
+            "inspect",
+            INSPECT_ARGS,
+            "GET " + path + "/json",
+            ok,
+            [
+                b'{"Config":null}',
+                b'{"Config":{"Env":[1]}}',
+                b'{"Config":{"Env":null}}',
+                b'{"Config":{"Env":"A=1"}}',
+                b'{"Config":{"Env":["A=1",null]}}',
+            ],
+        ),
+        (
+            "create",
+            CREATE_ARGS,
+            "POST /containers/create",
+            201,
+            [b'{"Id":1}', b'{"Id":""}', b'{"Id":"x","Warnings":[1]}', b'{"Id":"x","Warnings":"w"}'],
+        ),
+        ("network create", NETWORK_CREATE_ARGS, "POST /networks/create", 201, [b'{"Id":1}', b'{"Id":""}']),
+        ("prune", PRUNE_ARGS, "POST /networks/prune", ok, [b'{"NetworksDeleted":[1]}', b'{"NetworksDeleted":"x"}']),
+    ]
+    found: list[tuple[str, list[str], Script]] = []
+    for name, args, line, status, shapes in lines:
+        bodies = list(WRONG_ROOTS)
+        bodies += [("shape " + str(index), payload) for index, payload in enumerate(shapes)]
+        for suffix, payload in bodies:
+            found.append((name + " " + suffix, args, {line: [(status, JSON, payload)]}))
+    return found
 
 
 def ps_cases() -> list[tuple[str, list[str], Script]]:
@@ -180,6 +259,32 @@ def network_cases() -> list[tuple[str, list[str], Script]]:
             {"GET /networks/" + NETWORK: found, "DELETE /networks/" + NETWORK: [BOOM]},
         ),
         ("network rm lookup failure", NETWORK_RM_ARGS, {"GET /networks/" + NETWORK: [BOOM]}),
+        (
+            "network rm lookup failure then removed",
+            NETWORK_RM_ARGS,
+            {"GET /networks/" + NETWORK: [BOOM], "DELETE /networks/" + NETWORK: [empty(204)]},
+        ),
+        (
+            "network rm lookup not json",
+            NETWORK_RM_ARGS,
+            {"GET /networks/" + NETWORK: [(200, JSON, b"garbage")], "DELETE /networks/" + NETWORK: [empty(204)]},
+        ),
+        (
+            "network rm ingress",
+            NETWORK_RM_ARGS,
+            {
+                "GET /networks/" + NETWORK: [body({**NETWORK_BODY, "Ingress": True})],
+                "DELETE /networks/" + NETWORK: [empty(204)],
+            },
+        ),
+        (
+            "network rm missing",
+            NETWORK_RM_ARGS,
+            {
+                "GET /networks/" + NETWORK: [message(404, "network " + NETWORK + " not found")],
+                "DELETE /networks/" + NETWORK: [message(404, "network " + NETWORK + " not found")],
+            },
+        ),
     ]
 
 
@@ -244,6 +349,49 @@ def create_cases() -> list[tuple[str, list[str], Script]]:
         ),
         ("create failure", CREATE_ARGS, {"POST /containers/create": [BOOM]}),
         ("create not json", CREATE_ARGS, {"POST /containers/create": [(201, JSON, b"garbage")]}),
+        (
+            "create missing network",
+            CREATE_ARGS,
+            {
+                "POST /containers/create": [message(404, "network " + NETWORK + " not found")],
+                "POST /images/create": [pulled],
+            },
+        ),
+        (
+            "create missing image failed pull",
+            CREATE_ARGS,
+            {"POST /containers/create": [missing], "POST /images/create": [BOOM]},
+        ),
+        (
+            "create missing image pull error",
+            CREATE_ARGS,
+            {
+                "POST /containers/create": [missing],
+                "POST /images/create": [(200, JSON, b'{"errorDetail":{"message":"denied"},"error":"denied"}\n')],
+            },
+        ),
+        (
+            "create missing untagged image",
+            CREATE_ARGS[:-3] + ["busybox", "-f", "/dev/null"],
+            {"POST /containers/create": [missing, created], "POST /images/create": [pulled]},
+        ),
+        (
+            "create missing image id",
+            CREATE_ARGS[:-3] + [ID, "-f", "/dev/null"],
+            {"POST /containers/create": [message(404, "No such image: " + ID)]},
+        ),
+        (
+            "create missing image digest",
+            CREATE_ARGS[:-3] + ["busybox@sha256:" + ID, "-f", "/dev/null"],
+            {"POST /containers/create": [missing, created], "POST /images/create": [pulled]},
+        ),
+        (
+            "create environment shapes",
+            CREATE_ARGS[:-3]
+            + ["-e", "DUP=1", "-e", "DUP=2", "-e", CLI_VARIABLE, "-e", "UNSET_IN_CLI", "-e", "EMPTY="]
+            + CREATE_ARGS[-3:],
+            {"POST /containers/create": [created]},
+        ),
     ]
 
 
@@ -268,7 +416,15 @@ def logs_cases() -> list[tuple[str, list[str], Script]]:
 
 
 def cases() -> list[tuple[str, list[str], Script]]:
-    return version_cases() + ps_cases() + network_cases() + container_cases() + create_cases() + logs_cases()
+    return (
+        version_cases()
+        + ps_cases()
+        + network_cases()
+        + container_cases()
+        + create_cases()
+        + logs_cases()
+        + shape_cases()
+    )
 
 
 class CmdDaemon(Daemon):
@@ -282,6 +438,7 @@ class CmdDaemon(Daemon):
         sent = self.rfile.read(length) if length else b""
         url = urllib.parse.urlsplit(self.path)
         server: CmdServer = self.server  # type: ignore[assignment]
+        given = server.next_answer(self.command + " " + VERSION_PREFIX.sub("", url.path))
         server.requests.append(
             {
                 "method": self.command,
@@ -289,11 +446,12 @@ class CmdDaemon(Daemon):
                 "query": urllib.parse.parse_qsl(url.query, keep_blank_values=True),
                 "content_type": self.headers.get("Content-Type"),
                 "body": base64.b64encode(sent).decode("ascii"),
+                "answer": encode(given),
             }
         )
-        status, content_type, payload = server.next_answer(self.command + " " + VERSION_PREFIX.sub("", url.path))
+        status, content_type, payload = given
         self.send_response(status)
-        self.send_header("Api-Version", API_VERSION)
+        self.send_header("Api-Version", server.ping_version)
         if content_type:
             self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
@@ -305,6 +463,7 @@ class CmdDaemon(Daemon):
 class CmdServer(Server):
     script: Script = {}
     given: dict[str, int] = {}
+    ping_version: str = API_VERSION
 
     def next_answer(self, line: str) -> Answer:
         """The next scripted answer for a request line; the last one repeats."""
@@ -331,12 +490,14 @@ def record(server: CmdServer, env: dict[str, str], case: tuple[str, list[str], S
     server.requests = []
     server.script = script
     server.given = {}
+    server.ping_version = PING_VERSIONS.get(name, API_VERSION)
     done = subprocess.run(
         ["docker", *args], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=60, check=False
     )
     return {
         "case": name,
         "args": args,
+        "api_version": server.ping_version,
         "answers": {line: [encode(answer) for answer in answers] for line, answers in script.items()},
         "requests": server.requests,
         "stdout": base64.b64encode(done.stdout).decode("ascii"),
@@ -352,8 +513,9 @@ def main(output: str) -> None:
         os.mkdir(config, 0o700)
         server = CmdServer(socket_path, CmdDaemon)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        env = client_env(socket_path, config)
-        file.write(json.dumps({**client_line(server, env), "socket": socket_path}) + "\n")
+        env = {**client_env(socket_path, config), CLI_VARIABLE: CLI_VALUE}
+        line = {**client_line(server, env), "socket": socket_path, "cli_env": {CLI_VARIABLE: CLI_VALUE}}
+        file.write(json.dumps(line) + "\n")
         for case in cases():
             file.write(json.dumps(record(server, env, case)) + "\n")
         server.shutdown()
