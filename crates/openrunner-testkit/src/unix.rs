@@ -28,6 +28,12 @@ pub enum UnixAnswer {
         stream: Vec<u8>,
         together: bool,
     },
+    /// Written as it is; then the connection stays open until the socket
+    /// is dropped, so a request whose answer is not complete never ends.
+    /// The socket goes on to the next connection.
+    Hold(Vec<u8>),
+    /// Written after the wait; then the socket closes.
+    Late(Vec<u8>, Duration),
 }
 
 /// What the client did on a switched connection.
@@ -146,6 +152,8 @@ struct Kept {
 }
 
 async fn answer(listener: UnixListener, answers: Vec<UnixAnswer>, kept: Kept) {
+    // The held connections stay open until the task ends.
+    let mut held = Vec::new();
     for answer in answers {
         let (mut stream, _) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -171,7 +179,24 @@ async fn answer(listener: UnixListener, answers: Vec<UnixAnswer>, kept: Kept) {
                 let switched = switch(&mut stream, head, &output, together).await;
                 kept.switched.lock().expect("switched lock").push(switched);
             }
+            UnixAnswer::Hold(bytes) => {
+                stream
+                    .write_all(&bytes)
+                    .await
+                    .expect("write the held answer");
+                held.push(stream);
+            }
+            UnixAnswer::Late(bytes, wait) => {
+                tokio::time::sleep(wait).await;
+                write_and_close(&mut stream, &bytes).await;
+            }
         }
+    }
+    // The socket refuses new connections, as it did before `Hold`, but the
+    // held connections stay open.
+    drop(listener);
+    if !held.is_empty() {
+        std::future::pending::<()>().await;
     }
 }
 
