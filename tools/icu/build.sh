@@ -12,9 +12,17 @@
 #
 # The host target builds with the system C and C++ compilers and also gives
 # the ICU tools a cross build needs. The musl targets build with zig: `zig`
-# on PATH, or the command in ZIG (for example "python3 -m ziglang").
+# on PATH, or the command in ZIG (for example "python3 -m ziglang"). It must
+# be the zig release zig_pin names; the script stops for any other.
 set -eu
 
+# The zig release of every musl build (the ICU archives here and the binary
+# through cargo-zigbuild). Newer zig gives musl targets its own malloc over
+# std.heap.SmpAllocator, which keeps freed memory on other CPUs' free lists:
+# the runner's anonymous memory grew with every job. See
+# https://codeberg.org/ziglang/zig/issues/36969. Older zig uses musl's own
+# malloc, which stays flat.
+zig_pin=0.15.2
 release=72-1
 files=72_1
 src_sha512=848c341b37c0ff077e34a95d92c6200d5aaddd0ee5e06134101a74e04deb08256a5e817c8aefab020986abe810b7827dd7b2169a60dacd250c298870518dcae8
@@ -118,9 +126,17 @@ zig_triple() {
     esac
 }
 
+# Stops when the zig of a cross build is not the pinned release.
+check_zig() {
+    got=$($zig version)
+    if [ "$got" != "$zig_pin" ]; then
+        echo "$zig: zig $got; the musl builds need zig $zig_pin (zig_pin in $here/build.sh)" >&2
+        exit 1
+    fi
+}
+
 build_cross() {
     triple=$(zig_triple "$1")
-    zig=${ZIG:-zig}
     build=$root/build-$1
     rm -rf "$build" "$root/$1"
     mkdir -p "$build"
@@ -141,7 +157,13 @@ if [ $# -eq 0 ]; then
     echo "usage: $0 RUST_TARGET..." >&2
     exit 2
 fi
+zig=${ZIG:-zig}
 for target in "$@"; do
+    # Before the shortcut below: current archives do not make a wrong zig
+    # right for the binary that links them.
+    if [ "$target" != "$host" ]; then
+        check_zig
+    fi
     if [ -f "$root/$target/lib/libicudata.a" ] && current "$root/$target"; then
         continue
     fi

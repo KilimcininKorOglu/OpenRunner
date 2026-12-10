@@ -27,7 +27,7 @@ OpenRunner is in early development. It cannot run jobs yet.
 The Rust toolchain is pinned in `rust-toolchain.toml`.
 
 - `make check`: formatting, clippy, tests, the cyclomatic complexity limit and the checks of the capture tools. The `lizard`, `uv` and `pyright` commands must be installed.
-- `make musl`: static release binaries for x64 and arm64 Linux. It needs `zig` and `cargo-zigbuild`.
+- `make musl`: static release binaries for x64 and arm64 Linux. It needs `cargo-zigbuild` and the zig release that `zig_pin` in `tools/icu/build.sh` names, from the Python `ziglang` package: `uv tool install ziglang==<zig_pin>`. Another zig stops the build, because the malloc that newer zig gives musl targets keeps freed memory and the runner's memory grows with every job. `ZIG_PYTHON` names another python that has the package.
 
 ## License
 

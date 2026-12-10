@@ -5,6 +5,10 @@ MUSL_TARGETS := x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 # Lazy, so only the icu recipe runs rustc.
 HOST_TARGET = $(shell rustc -vV | sed -n 's/^host: //p')
 LIZARD_EXCLUDE := --exclude 'tools/capture/.venv/*'
+# The python of the ziglang package with the zig that tools/icu/build.sh pins
+# (zig_pin), installed with `uv tool install ziglang==<zig_pin>`. Both the ICU
+# build and cargo-zigbuild, which tries `python -m ziglang` before `zig`, use it.
+ZIG_PYTHON ?= $(shell uv tool dir)/ziglang/bin/python
 
 .PHONY: icu build test fmt-check clippy lint complexity capture-check musl check
 
@@ -34,6 +38,6 @@ capture-check:
 	pyright
 
 musl:
-	for target in $(MUSL_TARGETS); do tools/icu/build.sh $$target && $(CARGO) zigbuild --release --target $$target || exit 1; done
+	for target in $(MUSL_TARGETS); do ZIG="$(ZIG_PYTHON) -m ziglang" tools/icu/build.sh $$target && CARGO_ZIGBUILD_PYTHON_PATH="$(ZIG_PYTHON)" $(CARGO) zigbuild --release --target $$target || exit 1; done
 
 check: lint test complexity capture-check

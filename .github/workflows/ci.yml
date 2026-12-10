@@ -18,7 +18,6 @@ env:
   CARGO_TERM_COLOR: always
   # Same tool versions as the local development machine.
   CARGO_ZIGBUILD_VERSION: 0.24.1
-  ZIG_VERSION: 0.16.0
   LIZARD_VERSION: 1.24.0
   PYRIGHT_VERSION: 1.1.408
 
@@ -93,9 +92,11 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      # tools/icu/build.sh pins the zig of every musl build and stops for any other.
       - name: Install zig and cargo-zigbuild
         run: |
-          pip install "ziglang==${ZIG_VERSION}"
+          zig_pin=$(sed -n 's/^zig_pin=//p' tools/icu/build.sh)
+          pip install "ziglang==${zig_pin}"
           cargo install --locked cargo-zigbuild --version "${CARGO_ZIGBUILD_VERSION}"
       - name: Restore the ICU archives
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

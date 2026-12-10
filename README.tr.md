@@ -27,7 +27,7 @@ OpenRunner geliştirmenin ilk aşamasındadır. Henüz job çalıştıramaz.
 Rust toolchain'i `rust-toolchain.toml` dosyasında sabitlenmiştir.
 
 - `make check`: biçim kontrolü, clippy, testler, cyclomatic complexity sınırı ve capture araçlarının kontrolleri. `lizard`, `uv` ve `pyright` komutları kurulu olmalıdır.
-- `make musl`: x64 ve arm64 Linux için statik release binary'leri. `zig` ve `cargo-zigbuild` gerekir.
+- `make musl`: x64 ve arm64 Linux için statik release binary'leri. `cargo-zigbuild` ve `tools/icu/build.sh` içindeki `zig_pin` değerinin adlandırdığı zig sürümü gerekir. Bu zig, Python `ziglang` paketiyle kurulur: `uv tool install ziglang==<zig_pin>`. Başka bir zig derlemeyi durdurur, çünkü yeni zig sürümlerinin musl hedeflerine verdiği malloc boşaltılan belleği geri kullanmaz ve runner'ın belleği her job'da büyür. Paketi taşıyan başka bir python'u `ZIG_PYTHON` ile verebilirsiniz.
 
 ## Lisans
 
