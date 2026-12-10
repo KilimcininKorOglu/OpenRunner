@@ -589,3 +589,86 @@ async fn serve_returns_the_work_value_after_the_drain() {
     assert!(sent.contains(&line), "{sent:?}");
     assert_eq!(sent.last(), Some(&Sent::CloseFeed));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_set_up_job_that_succeeds_holds_the_runner_lines_alone() {
+    // InitializeJob writes the runner lines, and its `finally` completes the
+    // step without a result, which is Succeeded (JobExtension.cs:76-100,
+    // :756).
+    let dir = Dir::new("succeeded");
+    let queues = Queues::new(Fake::default());
+    let runner = runner(Some("group-a"));
+    queues
+        .serve(async {
+            let mut timeline = Timeline::new(&queues, masker(), &dir.0, JOB, clock)?;
+            let step = start_setup(&mut timeline, SETUP, &runner)?;
+            timeline.complete(step, TaskResult::Succeeded)?;
+            timeline.end()
+        })
+        .await
+        .expect("the setup record is written");
+    dir.remove();
+    let sent = queues.sender().sent.take();
+    assert_eq!(uploads(&sent)[0], (SETUP, block(&LINES[..4]).as_str()));
+    let conclusions: Vec<StepConclusion> = sent
+        .iter()
+        .filter_map(|sent| match sent {
+            Sent::Update(_, steps) => Some(steps.iter().map(|step| step.conclusion)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(conclusions.last(), Some(&StepConclusion::Success));
+}
+
+const POST: &str = "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
+const SECOND_POST: &str = "3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a";
+const LATER: &str = "4e5f6a7b-8c9d-4e0f-9a1b-2c3d4e5f6a7b";
+
+/// The order each record id was last sent with.
+fn orders(sent: &[Sent]) -> Vec<(String, i32)> {
+    let mut orders: Vec<(String, i32)> = Vec::new();
+    for step in sent.iter().filter_map(|sent| match sent {
+        Sent::Update(_, steps) => Some(steps),
+        _ => None,
+    }) {
+        for step in step {
+            orders.retain(|(id, _)| *id != step.id);
+            orders.push((step.id.clone(), step.number));
+        }
+    }
+    orders.sort();
+    orders
+}
+
+#[tokio::test(start_paused = true)]
+async fn post_job_steps_take_the_orders_after_the_doubled_child_count() {
+    // CreatePostChild (ExecutionContext.cs:1384-1395): with two children,
+    // the first post job step doubles the order to 4 and takes 4 - 0, the
+    // second 4 - 1; a later child without an order takes ++order, 5
+    // (:463-470).
+    let dir = Dir::new("post");
+    let queues = Queues::new(Fake::default());
+    queues
+        .serve(async {
+            let mut timeline = Timeline::new(&queues, masker(), &dir.0, JOB, clock)?;
+            timeline.step(SETUP, "Set up job")?;
+            timeline.step(SECOND, "Initialize containers")?;
+            timeline.post_step(POST, "Stop containers")?;
+            timeline.post_step(SECOND_POST, "Post step")?;
+            timeline.step(LATER, "Complete job")?;
+            Ok::<(), LogError>(())
+        })
+        .await
+        .expect("the records are queued");
+    dir.remove();
+    let mut expected = vec![
+        (SETUP.to_owned(), 1),
+        (SECOND.to_owned(), 2),
+        (POST.to_owned(), 4),
+        (SECOND_POST.to_owned(), 3),
+        (LATER.to_owned(), 5),
+    ];
+    expected.sort();
+    assert_eq!(orders(&queues.sender().sent.take()), expected);
+}

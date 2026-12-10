@@ -40,6 +40,10 @@ pub struct Timeline<'q, S> {
     clock: fn() -> SystemTime,
     /// `_childTimelineRecordOrder`.
     order: i32,
+    /// `_expandedForPostJob`.
+    expanded: bool,
+    /// `PostJobSteps.Count`.
+    posts: i32,
 }
 
 /// One step: its record and its log.
@@ -87,6 +91,8 @@ impl<'q, S: Sender> Timeline<'q, S> {
             job_log: PagingLog::new(dir, job_id)?,
             clock,
             order: 0,
+            expanded: false,
+            posts: 0,
         })
     }
 
@@ -100,11 +106,36 @@ impl<'q, S: Sender> Timeline<'q, S> {
     pub fn step(&mut self, id: &str, name: &str) -> Result<StepRun, LogError> {
         let log = PagingLog::new(&self.dir, id)?;
         self.order = self.order.saturating_add(1);
+        Ok(self.child(id, name, self.order, log))
+    }
+
+    /// `RegisterPostJobStep`: the record of a post job step. The first one
+    /// doubles the child order, which keeps the orders after the children
+    /// made so far for post job steps; each one takes the highest order
+    /// still free, so the last registered runs first and comes first
+    /// (`CreatePostChild`, `ExecutionContext.cs:1384-1395`).
+    ///
+    /// # Errors
+    ///
+    /// `RecordId` when `id` is not a lower-case GUID.
+    pub fn post_step(&mut self, id: &str, name: &str) -> Result<StepRun, LogError> {
+        let log = PagingLog::new(&self.dir, id)?;
+        if !self.expanded {
+            self.expanded = true;
+            self.order = self.order.saturating_mul(2);
+        }
+        let order = self.order.saturating_sub(self.posts);
+        self.posts = self.posts.saturating_add(1);
+        Ok(self.child(id, name, order, log))
+    }
+
+    /// Queues the `Pending` record of a new child and returns its step.
+    fn child(&self, id: &str, name: &str, order: i32, log: PagingLog) -> StepRun {
         let record = Record {
             id: id.to_owned(),
             parent_id: self.job_id.clone(),
             record_type: RecordType::Task,
-            order: self.order,
+            order,
             name: name.to_owned(),
             state: RecordState::Pending,
             start_time: None,
@@ -112,7 +143,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
             result: None,
         };
         self.queues.queue_record(record.clone());
-        Ok(StepRun { record, log })
+        StepRun { record, log }
     }
 
     /// `Start`: the record is in progress from now.
@@ -294,9 +325,33 @@ impl<S: Sender> Log for StepLog<'_, '_, S> {
     }
 }
 
-/// A job that fails while it is set up: the "Set up job" record `step_id`
-/// starts, writes the runner lines and `error`, and completes as failed
-/// (`JobExtension.cs:63-100`, `:710-737`); then the job log ends, as
+/// The start of "Set up job": its record `step_id`, the first child of the
+/// job, starts and writes the runner lines (`JobExtension.cs:63-100`).
+///
+/// # Errors
+///
+/// `RecordId` when `step_id` is not a lower-case GUID, `Io` when a block
+/// file cannot be written.
+pub fn start_setup<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_id: &str,
+    runner: &RunnerLines<'_>,
+) -> Result<StepRun, LogError> {
+    let mut step = timeline.step(step_id, SET_UP_JOB)?;
+    timeline.start(&mut step);
+    let version = format!("Current runner version: '{}'", runner.version);
+    timeline.output(&mut step, &version)?;
+    timeline.output(&mut step, &format!("Runner name: '{}'", runner.name))?;
+    if let Some(group) = runner.group {
+        timeline.output(&mut step, &format!("Runner group name: '{group}'"))?;
+    }
+    timeline.output(&mut step, &format!("Machine name: '{}'", runner.machine))?;
+    Ok(step)
+}
+
+/// A job that fails while it is set up: "Set up job" starts as
+/// [`start_setup`] starts it, writes `error`, and completes as failed
+/// (`JobExtension.cs:710-737`); then the job log ends, as
 /// `CompleteJobAsync` completes the job context (`JobRunner.cs:290-293`).
 ///
 /// # Errors
@@ -309,15 +364,7 @@ pub fn fail_setup<S: Sender>(
     runner: &RunnerLines<'_>,
     error: &str,
 ) -> Result<(), LogError> {
-    let mut step = timeline.step(step_id, SET_UP_JOB)?;
-    timeline.start(&mut step);
-    let version = format!("Current runner version: '{}'", runner.version);
-    timeline.output(&mut step, &version)?;
-    timeline.output(&mut step, &format!("Runner name: '{}'", runner.name))?;
-    if let Some(group) = runner.group {
-        timeline.output(&mut step, &format!("Runner group name: '{group}'"))?;
-    }
-    timeline.output(&mut step, &format!("Machine name: '{}'", runner.machine))?;
+    let mut step = start_setup(&mut timeline, step_id, runner)?;
     timeline.error(&mut step, error)?;
     timeline.complete(step, TaskResult::Failed)?;
     timeline.end()
