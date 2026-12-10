@@ -1,8 +1,8 @@
-//! The pipelines (VSS) calls of `config.sh` when runner-registration does not
+//! The pipelines (VSS) calls of the runner's configuration when runner-registration does not
 //! select the runner-admin flow: the connection check, the runner groups, the
-//! search for a runner with the same name, and adding or replacing the runner
-//! (`ConfigurationManager.cs:218-420`, `RunnerServer.cs`). Every call carries
-//! the tenant token and goes through the VSS retry policy.
+//! search for a runner with the same name, and adding or replacing the
+//! runner. Every call carries the tenant token and goes through the runner's
+//! pipelines retry policy.
 
 use std::time::Duration;
 
@@ -27,15 +27,15 @@ const ACCEPT_POOLS: &str = "application/json; api-version=5.1-preview.1";
 const ACCEPT_AGENTS: &str = "application/json; api-version=6.0-preview.2";
 const AGENT_BODY: &str = "application/json; charset=utf-8; api-version=6.0-preview.2";
 
-/// The agent search covers every pool (`RunnerServer.cs:236`).
+/// The agent search covers every pool.
 const ALL_POOLS: i32 = 0;
-/// `GetRunnerGroupName` without a default pool.
+/// The runner group name when no pool is the default.
 const DEFAULT_GROUP: &str = "default";
 /// A new agent's fields the server fills in, as the recorded POST sends them.
 const NEW_CREATED_ON: &str = "0001-01-01T00:00:00";
 const PROVISIONED: &str = "Provisioned";
 
-/// A runner group (`TaskAgentPool`).
+/// A runner group.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pool {
@@ -55,7 +55,7 @@ pub enum PoolError {
     NoGroupNamed(String),
 }
 
-/// The pool a runner joins (`ConfigurationManager.cs:226-251`): when a
+/// The pool a runner joins: when a
 /// self-hosted pool exists, the one named `group` (default: the internal
 /// pool's name, else `default`), compared without case; otherwise the
 /// internal pool.
@@ -77,7 +77,7 @@ pub fn choose_pool<'a>(pools: &'a [Pool], group: Option<&str>) -> Result<&'a Poo
         .ok_or_else(|| PoolError::NoGroupNamed(name.to_owned()))
 }
 
-/// The architecture label of `VarUtil.OSArchitecture` for a Rust target
+/// The runner's architecture label for a Rust target
 /// architecture (`std::env::consts::ARCH`).
 #[must_use]
 pub fn architecture_label(arch: &str) -> Option<&'static str> {
@@ -90,7 +90,7 @@ pub fn architecture_label(arch: &str) -> Option<&'static str> {
     }
 }
 
-/// `AgentLabel` with its default id.
+/// A runner label with its default id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Label {
     id: i32,
@@ -125,7 +125,7 @@ impl Label {
 )]
 pub struct NoLabels;
 
-/// The labels of a runner (`ConfigurationManager.cs:655-670`): the system
+/// The labels of a runner: the system
 /// labels `self-hosted`, `Linux`, the architecture and the `OpenRunner`
 /// label, then the user labels. `--no-default-labels` drops every system
 /// label.
@@ -152,7 +152,7 @@ pub fn labels(
     Ok(system.chain(user).collect())
 }
 
-/// What `config.sh` sends about a runner.
+/// What the runner's configuration sends about a runner.
 #[derive(Clone, Debug)]
 pub struct NewAgent {
     pub name: String,
@@ -187,7 +187,7 @@ impl WireAuthorization {
     }
 }
 
-/// The body of `POST pools/{pool}/agents` (`CreateNewAgent`).
+/// The body of `POST pools/{pool}/agents` for a new runner.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AddBody<'a> {
@@ -241,7 +241,7 @@ pub struct ExistingAgent {
     provisioning_state: Value,
 }
 
-/// The body of `PUT pools/{pool}/agents/{id}` (`UpdateExistingAgent`).
+/// The body of `PUT pools/{pool}/agents/{id}` for a replaced runner.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReplaceBody<'a> {
@@ -294,8 +294,7 @@ pub struct Registered {
     /// The URL the token request goes to.
     pub authorization_url: Url,
     /// Set when the server turns on the token URL migration; `.credentials`
-    /// then also holds `enableAuthMigrationByDefault` and `authorizationUrlV2`
-    /// (`ConfigurationManager.cs:409-415`).
+    /// then also holds `enableAuthMigrationByDefault` and `authorizationUrlV2`.
     pub authorization_url_v2: Option<Url>,
     pub require_fips_cryptography: bool,
     pub server_url_v2: Option<Url>,
@@ -423,7 +422,7 @@ impl Pipelines {
         Ok(response)
     }
 
-    /// `GET _apis/connectionData`, the connection check of `ConnectAsync`.
+    /// `GET _apis/connectionData`, the runner's connection check.
     ///
     /// # Errors
     ///
@@ -444,7 +443,7 @@ impl Pipelines {
         github::json::<Value>(&endpoint, response).await.map(drop)
     }
 
-    /// The runner groups (`GetAgentPoolsAsync`).
+    /// The runner groups.
     ///
     /// # Errors
     ///
@@ -464,7 +463,7 @@ impl Pipelines {
         Ok(list.value)
     }
 
-    /// The first runner named `name` in any pool (`GetAgentsAsync`).
+    /// The first runner named `name` in any pool.
     ///
     /// # Errors
     ///
@@ -489,8 +488,8 @@ impl Pipelines {
         Ok(list.value.into_iter().next())
     }
 
-    /// Deletes runner `agent_id` (`DeleteAgentAsync`). The runner sends pool
-    /// 0; the server ignores the pool (`RunnerServer.cs:251-254`).
+    /// Deletes runner `agent_id`. The runner sends pool 0; the server ignores
+    /// the pool.
     ///
     /// # Errors
     ///
@@ -513,7 +512,7 @@ impl Pipelines {
         Ok(())
     }
 
-    /// Adds a runner to `pool_id` (`AddAgentAsync`).
+    /// Adds a runner to `pool_id`.
     ///
     /// # Errors
     ///
@@ -541,7 +540,7 @@ impl Pipelines {
         Ok(registered(pool_id, agent, &answer)?)
     }
 
-    /// Replaces `existing` with `agent` in `pool_id` (`ReplaceAgentAsync`).
+    /// Replaces `existing` with `agent` in `pool_id`.
     ///
     /// # Errors
     ///
@@ -583,8 +582,7 @@ fn agent_request(builder: RequestBuilder, body: &str) -> RequestBuilder {
         .body(body.to_owned())
 }
 
-/// Checks the answer of add or replace (`ConfigurationManager.cs:310-320`,
-/// `:372-382`, `:389-404`).
+/// Checks the answer of add or replace.
 fn registered(
     pool_id: i32,
     agent: &NewAgent,
@@ -629,8 +627,8 @@ fn check_flags(agent: &NewAgent, answer: &AgentAnswer) -> Result<(), &'static st
     Ok(())
 }
 
-/// A non-empty GUID in any form .NET reads, in the `D` format the credentials
-/// file keeps (`ToString("D")`, `ConfigurationManager.cs:401-406`).
+/// A non-empty GUID in any form the runner reads, in the `D` format the
+/// credentials file keeps.
 pub(crate) fn client_id(value: Option<&str>) -> Result<String, &'static str> {
     let value = value.ok_or("the answer has no client id")?;
     let guid = Guid::parse(value).ok_or("the client id is not a GUID")?;
@@ -679,7 +677,7 @@ impl Properties {
 }
 
 /// `AuthorizationUrlV2`: the runner keeps it only when it is a non-empty
-/// string (`TryGetValue<string>` and `IsNullOrEmpty`); a value it would keep
+/// string; a value it would keep
 /// must be an https URL.
 fn migration_url(map: &serde_json::Map<String, Value>) -> Result<Option<Url>, &'static str> {
     let refused = "AuthorizationUrlV2 is not an https URL";
@@ -699,7 +697,7 @@ fn property<'a>(map: &'a serde_json::Map<String, Value>, name: &str) -> Option<&
     map.get(name).and_then(|entry| entry.get("$value"))
 }
 
-/// `PropertiesCollection.GetValue(name, default)`.
+/// A property flag as the runner reads it, `default` when absent.
 fn flag(
     map: &serde_json::Map<String, Value>,
     name: &str,

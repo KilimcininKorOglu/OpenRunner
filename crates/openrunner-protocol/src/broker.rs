@@ -1,10 +1,10 @@
 //! The broker calls of a listening runner: create and delete the session,
-//! poll for a message and acknowledge a job request (`BrokerHttpClient`,
-//! `BrokerServer`). Sections 3 and 4 of `docs/protocol.md`.
+//! poll for a message and acknowledge a job request. Sections 3 and 4 of
+//! `docs/protocol.md`.
 //!
 //! The calls hold no state; the caller keeps the access token, renews it
 //! after [`BrokerError::Unauthorized`] and decides what each error means for
-//! the session (`BrokerMessageListener`).
+//! the session, as the runner's listener does.
 
 use std::time::Duration;
 
@@ -17,34 +17,32 @@ use crate::guid::Guid;
 use crate::http::{self, HttpError};
 use crate::retry;
 
-/// The broker answers only errors from its listener
-/// (`BrokerHttpClient.TryParseErrorBody`).
+/// The runner reads the error kind only from errors of the broker's
+/// listener.
 const LISTENER_SOURCE: &str = "actions-broker-listener";
 
-/// A new session carries `Guid.Empty`: the runner never sets
-/// `TaskAgentSession.SessionId` (`BrokerMessageListener.cs:107-110`).
+/// A new session carries the empty GUID: the runner never sets the session
+/// id of a new session.
 const EMPTY_SESSION: &str = "00000000-0000-0000-0000-000000000000";
 
 const JSON: &str = "application/json";
 const JSON_UTF8: &str = "application/json; charset=utf-8";
 
-/// The acknowledge call gives up after five seconds
-/// (`BrokerMessageListener.cs:435`).
+/// The acknowledge call gives up after five seconds.
 pub const ACKNOWLEDGE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The session is deleted within thirty seconds
-/// (`BrokerMessageListener.cs:252`).
+/// The session is deleted within thirty seconds.
 pub const DELETE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// `RetryRequest` sends a poll at most five times, waiting five to fifteen
-/// seconds between attempts (`RunnerService.cs:85-110`).
+/// The runner sends a poll at most five times, waiting five to fifteen
+/// seconds between attempts.
 pub const POLL_ATTEMPTS: u32 = retry::REQUEST_ATTEMPTS;
-/// The wait in milliseconds: `BackoffTimerHelper.GetRandomBackoff` calls
-/// `Random.Next(min, max)`, which never returns `max`.
+/// The wait in milliseconds: a random value from the minimum up to, but not
+/// including, the maximum.
 #[cfg(test)]
 const POLL_WAIT_MS: std::ops::Range<u64> = retry::REQUEST_WAIT_MS;
 
-/// `TaskAgentStatus` as the poll and acknowledge queries name it.
+/// The runner status as the poll and acknowledge queries name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Online,
@@ -60,12 +58,12 @@ impl Status {
     }
 }
 
-/// `BrokerErrorKind` values the runner acts on.
+/// The broker error kinds the runner acts on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     RunnerNotFound,
-    /// The reported `runnerVersion` is refused (`AccessDeniedException`
-    /// with error code 1).
+    /// The reported `runnerVersion` is refused (an access denial with error
+    /// code 1).
     RunnerVersionTooOld,
     HostedRunnerDeprovisioned,
     /// The session is gone; the runner opens a new one.
@@ -87,7 +85,7 @@ impl ErrorKind {
     }
 }
 
-/// The poll reads these kinds (`BrokerHttpClient.cs:116-134`).
+/// The poll reads these kinds.
 const POLL_KINDS: &[ErrorKind] = &[
     ErrorKind::RunnerNotFound,
     ErrorKind::RunnerVersionTooOld,
@@ -95,7 +93,7 @@ const POLL_KINDS: &[ErrorKind] = &[
     ErrorKind::RunnerSessionInvalid,
 ];
 
-/// The acknowledge call reads these kinds (`BrokerHttpClient.cs:271-280`).
+/// The acknowledge call reads these kinds.
 const ACKNOWLEDGE_KINDS: &[ErrorKind] =
     &[ErrorKind::AcknowledgeJobNotFound, ErrorKind::RunnerNotFound];
 
@@ -105,13 +103,13 @@ pub enum BrokerError {
     NotHttps(String),
     #[error(transparent)]
     Http(#[from] HttpError),
-    /// 401: the access token is refused (`VssUnauthorizedException`).
+    /// 401: the access token is refused.
     #[error("{url} refused the access token")]
     Unauthorized { url: String },
-    /// 403 on session creation (`AccessDeniedException`).
+    /// 403 on session creation: access is denied.
     #[error("{url} denied access: {body}")]
     AccessDenied { url: String, body: String },
-    /// 409 on session creation (`TaskAgentSessionConflictException`).
+    /// 409 on session creation: a session already exists.
     #[error("a session for this runner already exists")]
     SessionConflict,
     #[error("the broker answered {kind:?}: {message}")]
@@ -127,7 +125,7 @@ pub enum BrokerError {
 }
 
 impl BrokerError {
-    /// `BrokerServer.ShouldRetryException`: everything but a refused token,
+    /// As the runner's broker client decides: everything but a refused token,
     /// a denied access and the kinds that end the listener is tried again.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
@@ -141,7 +139,7 @@ impl BrokerError {
     }
 }
 
-/// The runner a session is opened for (`TaskAgentReference`).
+/// The runner a session is opened for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
     pub id: u64,
@@ -156,14 +154,14 @@ pub struct Report<'a> {
     pub session_id: &'a str,
     pub status: Status,
     pub runner_version: &'a str,
-    /// `VarUtil.OS`, for example `Linux`.
+    /// The operating system as the runner names it, for example `Linux`.
     pub os: &'a str,
-    /// `VarUtil.OSArchitecture`, for example `X64` or `ARM64`.
+    /// The architecture as the runner names it, for example `X64` or `ARM64`.
     pub architecture: &'a str,
 }
 
-/// A broker message (`TaskAgentMessage`). `body` is JSON text. Json.NET
-/// leaves a missing or null member at its default, so these do too.
+/// A broker message. `body` is JSON text. The runner leaves a missing or
+/// null member at its default, so these do too.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -193,7 +191,7 @@ struct SessionRequest<'a> {
     broker_session: bool,
 }
 
-/// `TaskAgentReference` as the session request serializes it: the runner
+/// The runner reference as the session request serializes it: the runner
 /// sets only id, name, version and OS description, so `ephemeral` and
 /// `provisioningState` are null and `status` is 0.
 #[derive(Serialize)]
@@ -222,7 +220,7 @@ struct ErrorBody {
     error_message: Option<String>,
 }
 
-/// The broker at `ServerUrlV2`.
+/// The broker at the `ServerUrlV2` setting.
 #[derive(Clone, Debug)]
 pub struct Broker {
     base: Url,
@@ -311,7 +309,7 @@ impl Broker {
         Ok((request, url))
     }
 
-    /// Long-polls for the next message, with `RetryRequest`: up to
+    /// Long-polls for the next message with the runner's retry: up to
     /// [`POLL_ATTEMPTS`] attempts while the error is retryable. `pause`
     /// turns each wait into the time actually slept. `None` means the broker
     /// had no message.
@@ -390,7 +388,7 @@ impl Broker {
         Err(failure(&url, status, &text, ACKNOWLEDGE_KINDS))
     }
 
-    /// `new Uri(BaseAddress, path)`: RFC 3986 reference resolution.
+    /// The path resolved against the base address: RFC 3986 reference resolution.
     fn endpoint(&self, path: &str) -> Result<Url, BrokerError> {
         self.base.join(path).map_err(|_| BrokerError::Invalid {
             url: self.base.to_string(),
@@ -481,12 +479,11 @@ fn session_from(url: &Url, status: StatusCode, text: &str) -> Result<String, Bro
         })
 }
 
-/// `ReadContentAsAsync` (`RawHttpClientBase.cs:261-288`): a success with a
-/// JSON body is a message; a success without one (202, no content) means no
-/// message. A body that is not JSON at all is no message either, because
-/// the runner swallows `JsonReaderException`; a value of the wrong type
-/// raises `JsonSerializationException` (`JsonSerializerInternalReader`
-/// `EnsureType`), which reaches the caller and is retried.
+/// The runner's reading of a poll answer: a success with a JSON body is a
+/// message; a success without one (202, no content) means no message. A
+/// body that is not JSON at all is no message either, because the runner
+/// drops that read error; a value of the wrong type raises a conversion
+/// error, which reaches the caller and is retried.
 fn message_from(url: &Url, is_json: bool, text: &str) -> Result<Option<Message>, BrokerError> {
     if !is_json || text.is_empty() {
         return Ok(None);
@@ -520,8 +517,7 @@ fn plain_failure(url: &Url, status: StatusCode, text: &str) -> Option<BrokerErro
 
 /// A failed status: a broker error of one of `kinds` when the listener
 /// wrote the body, else a plain failure. A 401 never reaches the body: the
-/// message handler turns it into `VssUnauthorizedException` first
-/// (`RawHttpMessageHandler.cs:202-214`).
+/// runner's message handler turns it into an authorization error first.
 fn failure(url: &Url, status: StatusCode, text: &str, kinds: &[ErrorKind]) -> BrokerError {
     let kind = if status == StatusCode::UNAUTHORIZED {
         None

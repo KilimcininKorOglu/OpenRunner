@@ -1,16 +1,15 @@
-//! The results service calls of a job (`ResultsHttpClient`, `ResultsServer`):
+//! The results service calls of a job:
 //! the signed upload URL of a step log and of the job log, the metadata that
 //! marks such an upload complete, and the step updates. Section 6 of
 //! `docs/protocol.md`.
 //!
 //! The base URL is the job variable `system.github.results_endpoint` and the
-//! token the `AccessToken` of `SystemVssConnection` (`JobServerQueue.cs:121`).
-//! Every call goes through the VSS retry handler (`ResultsServer.cs:68-86`)
-//! and keeps the timeout `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` sets
-//! (`VssUtil.cs:136-157`), which is the client's.
+//! token the access token of `SystemVssConnection`. Every call goes through
+//! the runner's VSS retry and keeps the timeout
+//! `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` sets, which is the client's.
 //!
 //! The official runner reads an error answer as the expected answer and fails
-//! later on its empty fields (`RawHttpClientBase.SendAsync`). Here any answer
+//! later on its empty fields. Here any answer
 //! that is not a success is an error at once, and its body is never kept: it
 //! can carry a signed URL.
 
@@ -65,8 +64,8 @@ pub struct SignedUrl(Url);
 
 impl SignedUrl {
     /// An https URL with a query. The SDK upload takes the credential from the
-    /// query and fails on a URL without one (`ParseSasToken`,
-    /// `ResultsHttpClient.cs:181-192`); `OpenRunner` refuses it on every path.
+    /// query and fails on a URL without one; `OpenRunner` refuses it on
+    /// every path.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         Url::parse(text)
             .ok()
@@ -95,13 +94,11 @@ impl fmt::Debug for SignedUrl {
     }
 }
 
-/// Where a log goes (`GetSignedStepLogsURLResponse`,
-/// `GetSignedJobLogsURLResponse`).
+/// Where a log goes: the answer of a signed step or job log URL call.
 #[derive(Debug, PartialEq, Eq)]
 pub struct LogUpload {
     pub url: SignedUrl,
-    /// `soft_size_limit`; only a step summary is compared with it
-    /// (`ResultsHttpClient.cs:408-412`).
+    /// `soft_size_limit`; only a step summary is compared with it.
     pub soft_size_limit: Option<i64>,
     /// `blob_storage_type`, such as `BLOB_STORAGE_TYPE_AZURE`.
     pub blob_storage_type: Option<String>,
@@ -114,7 +111,7 @@ pub struct JobIds<'a> {
     pub job_id: &'a str,
 }
 
-/// `Status` (`Contracts.cs:192-198`).
+/// The status of a step, as the results service names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepStatus {
     Unknown = 0,
@@ -123,7 +120,7 @@ pub enum StepStatus {
     Completed = 6,
 }
 
-/// `Conclusion` (`Contracts.cs:200-207`).
+/// The conclusion of a step, as the results service names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepConclusion {
     Unknown = 0,
@@ -133,7 +130,8 @@ pub enum StepConclusion {
     Skipped = 7,
 }
 
-/// One step of a step update (`Step`, `ConvertTimelineRecordToStep`).
+/// One step of a step update, made from a timeline record as the runner
+/// makes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Step<'a> {
     /// The id of the timeline record.
@@ -149,15 +147,14 @@ pub struct Step<'a> {
 /// The results service of a job.
 #[derive(Debug)]
 pub struct Results {
-    /// RFC 3986 base of every call (`new Uri(baseUrl, path)`).
+    /// RFC 3986 base of every call, which each path is resolved against.
     base: Url,
     token: Secret,
     policy: vss::Policy,
     pause: fn(Duration) -> Duration,
-    /// `m_changeIdCounter`: starts at 1 and is taken by each step update
-    /// before it is sent (`ResultsHttpClient.cs:34`, `:592`). A `Cell`, so
-    /// the step update and the log uploads of a job share one client, as the
-    /// runner's queues do (`JobServerQueue.cs:168-181`).
+    /// The change counter: starts at 1 and is taken by each step update
+    /// before it is sent. A `Cell`, so the step update and the log uploads
+    /// of a job share one client, as the runner's queues do.
     next_change: Cell<i64>,
 }
 
@@ -357,8 +354,7 @@ fn parse<T: DeserializeOwned>(url: &Url, bytes: &[u8]) -> Result<T, ResultsError
     })
 }
 
-/// The upload URL an answer gives. The official runner stops without one
-/// (`ResultsHttpClient.cs:458-461`).
+/// The upload URL an answer gives. The official runner stops without one.
 fn upload_from(url: &Url, bytes: &[u8]) -> Result<LogUpload, ResultsError> {
     let answer: UrlAnswer = parse(url, bytes)?;
     let logs_url = answer
@@ -381,8 +377,8 @@ fn upload_from(url: &Url, bytes: &[u8]) -> Result<LogUpload, ResultsError> {
     })
 }
 
-/// `CreateMetadataResponse`: anything but `ok` true fails, as the official
-/// runner throws on `!Ok` (`ResultsHttpClient.cs:124-128`).
+/// The answer to a metadata create: anything but `ok` true fails, as the
+/// official runner fails when `ok` is not true.
 fn created(url: &Url, bytes: &[u8]) -> Result<(), ResultsError> {
     let answer: Created = parse(url, bytes)?;
     if answer.ok == Some(true) {
@@ -392,7 +388,7 @@ fn created(url: &Url, bytes: &[u8]) -> Result<(), ResultsError> {
     }
 }
 
-/// Json.NET reads a string into a `long` with `NumberStyles.Integer`: white
+/// The runner reads a string into a 64-bit integer: white
 /// space before and after, an optional sign, digits.
 fn int64(text: &str) -> Option<i64> {
     text.trim_matches(|c| matches!(c, '\t'..='\r' | ' '))
@@ -442,8 +438,7 @@ struct StepsUpdate<'a> {
 }
 
 /// A step as the official runner writes it: the times are null when unset,
-/// the background fields are left out at their defaults
-/// (`Contracts.cs:166-190`).
+/// the background fields are left out at their defaults.
 #[derive(Serialize)]
 struct StepBody<'a> {
     external_id: &'a str,
@@ -476,7 +471,7 @@ struct UrlAnswer {
     blob_storage_type: Option<String>,
 }
 
-/// protojson writes an int64 as a string; Json.NET reads a number too.
+/// protojson writes an int64 as a string; the runner reads a number too.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum SizeLimit {

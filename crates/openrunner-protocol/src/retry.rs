@@ -1,7 +1,6 @@
 //! The retry loop the official runner uses for its GitHub API calls during
 //! configuration: every error but a 404 is retried, with a random wait of one
-//! to five seconds between attempts (`ConfigurationManager.GetTenantCredential`,
-//! `RunnerDotcomServer.RetryRequest`).
+//! to five seconds between attempts.
 
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
@@ -9,8 +8,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 /// The wait between attempts in milliseconds,
-/// `BackoffTimerHelper.GetRandomBackoff(1 s, 5 s)`: `Random.Next(min, max)`
-/// never returns `max`.
+/// a random wait from 1 s up to but not including 5 s, as the runner draws it.
 const WAIT_MS: Range<u64> = 1_000..5_000;
 
 /// The shortest wait between attempts, and the bound every wait stays below.
@@ -63,14 +61,14 @@ pub fn random_wait() -> Duration {
     Duration::from_millis(random_millis(WAIT_MS))
 }
 
-/// `RunnerService.RetryRequest` sends a listener or run service call at most
-/// five times (`RunnerService.cs:85-110`).
+/// The runner's retry sends a listener or run service call at most five
+/// times.
 pub const REQUEST_ATTEMPTS: u32 = 5;
 /// The wait between those attempts in milliseconds,
-/// `BackoffTimerHelper.GetRandomBackoff(5 s, 15 s)`.
+/// a random wait from 5 s up to but not including 15 s.
 pub const REQUEST_WAIT_MS: Range<u64> = 5_000..15_000;
 
-/// `RunnerService.RetryRequest`: runs `attempt` up to [`REQUEST_ATTEMPTS`]
+/// The runner's request retry: runs `attempt` up to [`REQUEST_ATTEMPTS`]
 /// times while `should_retry` accepts the error, with a random wait of
 /// [`REQUEST_WAIT_MS`] between attempts. `pause` turns each wait into the
 /// time actually slept.
@@ -102,8 +100,8 @@ where
     }
 }
 
-/// A random number in `range` (`range.start` when it is empty), like .NET
-/// `Random.Next(min, max)`.
+/// A random number in `range` (`range.start` when it is empty), as the
+/// runner draws one.
 #[must_use]
 pub fn random_millis(range: Range<u64>) -> u64 {
     let span = range.end.saturating_sub(range.start).max(1);
@@ -180,20 +178,20 @@ mod tests {
 
     #[test]
     fn the_wait_never_reaches_five_seconds() {
-        // GetRandomBackoff(1 s, 5 s) calls Random.Next(1000, 5000).
+        // The runner draws a whole number of milliseconds from 1000 up to 5000.
         assert_eq!(WAIT_MS, 1_000..5_000);
     }
 
     #[test]
     fn the_wait_is_random() {
-        // GetRandomBackoff picks a new random value for every attempt.
+        // The runner picks a new random wait for every attempt.
         let waits: HashSet<Duration> = (0..50).map(|_| random_wait()).collect();
         assert!(waits.len() > 10, "{waits:?}");
     }
 
     #[test]
     fn random_millis_stays_in_the_half_open_range() {
-        // .NET Random.Next(min, max): min <= result < max, and min when the
+        // The runner's draw: min <= result < max, and min when the
         // range is empty.
         for _ in 0..1_000 {
             let value = random_millis(800..1_200);

@@ -1,6 +1,6 @@
 //! The github.com API calls that start a registration: a registration token
 //! from a personal access token, and the runner-registration exchange that
-//! returns the tenant URL and its token (`ConfigurationManager.cs:738-886`).
+//! returns the tenant URL and its token.
 
 use std::fmt;
 use std::time::Duration;
@@ -12,15 +12,13 @@ use serde::Deserialize;
 use crate::http::{self, HttpError};
 use crate::retry::{self, Retryable};
 
-/// The API host for github.com (`UrlUtil.IsHostedServer`).
+/// The API host for github.com.
 pub const API_BASE: &str = "https://api.github.com/";
 
-/// Attempts for the token and runner-registration calls
-/// (`ConfigurationManager.cs:777`, `:839`).
+/// Attempts for the token and runner-registration calls.
 ///
-/// These calls and those of `RunnerDotcomServer` go through a plain
-/// `HttpClient` (`ConfigurationManager.cs:781-782`, `:841-842`,
-/// `RunnerDotcomServer.cs:118-119`), whose timeout stays at its default
+/// These calls and the runner-admin calls go through a plain HTTP client in
+/// the runner, whose timeout stays at its default
 /// of 100 seconds whatever `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` says; each
 /// request sets [`http::REQUEST_TIMEOUT`].
 pub(crate) const ATTEMPTS: u32 = 3;

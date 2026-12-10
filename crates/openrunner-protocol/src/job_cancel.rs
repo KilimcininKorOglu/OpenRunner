@@ -1,13 +1,12 @@
-//! The body of a `JobCancellation` message (`JobCancelMessage.cs`), which the
-//! runner reads with `JsonUtility.FromString<JobCancelMessage>` and hands to
-//! `JobDispatcher.Cancel` (`Runner.cs:772-776`). Only the job id is read: the
+//! The body of a `JobCancellation` message, which the runner reads and hands
+//! to its job dispatcher. Only the job id is read: the
 //! cancel timeout is for a worker that runs steps.
 
 use crate::guid::Guid;
 use crate::json_tree::{Fields, Node};
 
-/// `Guid.Empty`, which Json.NET leaves in a missing `jobId`. No running job
-/// has it, so such a cancellation is ignored (`JobDispatcher.cs:145-149`).
+/// The empty GUID, which the runner leaves in a missing `jobId`. No running
+/// job has it, so such a cancellation is ignored.
 const EMPTY: &str = "00000000-0000-0000-0000-000000000000";
 
 /// Why a cancellation body cannot be read. It names a JSON kind, never a
@@ -18,7 +17,7 @@ pub enum CancelError {
     NotJson,
     #[error("it is {0}, not an object")]
     NotObject(&'static str),
-    /// Json.NET would keep the last of the two; the job message reader
+    /// The runner would keep the last of the two; the job message reader
     /// refuses a repeated name, and so does this one.
     #[error("a member name appears twice")]
     Repeated,
@@ -30,14 +29,14 @@ pub enum CancelError {
 
 /// The job a cancellation names, in the lower-case `D` form of
 /// [`AcquiredJob::job_id`](crate::run_service::AcquiredJob), so the two
-/// compare as the runner compares two `Guid` values. The member name is
-/// matched without case, as Json.NET matches it; the id is read like
-/// `new Guid(text)`.
+/// compare as the runner compares two GUID values. The member name is
+/// matched without case, as the runner matches it; the id is read as the
+/// runner reads a GUID.
 ///
 /// # Errors
 ///
-/// Fails where Json.NET or the dispatcher would throw: a body that is not a
-/// JSON object (`null` included, which `Cancel` cannot read), and a `jobId`
+/// Fails where the runner's reader or dispatcher would fail: a body that is
+/// not a JSON object (`null` included, which the dispatcher cannot read), and a `jobId`
 /// that is not a GUID string. A repeated member name fails too.
 pub fn cancelled_job(body: &str) -> Result<String, CancelError> {
     let members = match serde_json::from_str(body) {

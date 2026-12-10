@@ -40,7 +40,7 @@ async fn a_body_one_byte_over_the_limit_is_refused() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_error_status_is_refused_with_the_status_and_the_body() {
-    // The official runner prints the error body (ConfigurationManager.cs:806-808).
+    // The official runner prints the error body.
     let answer = r#"{"message":"Not Found"}"#;
     let tls = mock(404, answer.as_bytes().to_vec()).await;
     match fetch(&tls).await {
@@ -86,7 +86,7 @@ async fn a_refused_certificate_is_named_in_the_error() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_redirect_is_not_followed() {
-    // VssHttpRequestSettings sets AllowAutoRedirect to false.
+    // The runner's HTTP settings turn redirects off.
     let tls = TlsMock::start().await;
     Mock::given(method("GET"))
         .and(path("/item"))
@@ -110,7 +110,7 @@ async fn a_redirect_is_not_followed() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_request_times_out_after_100_seconds() {
-    // VssHttpRequestSettings.s_defaultTimeout is 100 seconds. The test clock
+    // The runner's default request timeout is 100 seconds. The test clock
     // is paused, so it jumps to the timeout while the server waits.
     let tls = TlsMock::start().await;
     Mock::given(method("GET"))
@@ -143,19 +143,20 @@ fn expected(max_retries: u32, timeout_secs: u64) -> Settings {
 
 #[test]
 fn values_in_range_are_kept() {
-    // VssUtilL0.VerifyOverwriteVssConnectionSetting: 10 and 360.
+    // The runner's own test case: 10 and 360.
     assert_eq!(settings_of("10", "360"), expected(10, 360));
 }
 
 #[test]
 fn values_over_the_range_are_cut_to_its_top() {
-    // VssUtilL0: 100 and 3600 give 10 and 1200.
+    // The runner's own test case: 100 and 3600 give 10 and 1200.
     assert_eq!(settings_of("100", "3600"), expected(10, 1_200));
 }
 
 #[test]
 fn values_under_the_range_are_raised_to_its_bottom() {
-    // VssUtil.GetHttpRequestSettings: Math.Max(x, 3) and Math.Max(x, 100).
+    // The runner raises the retries to at least 3 and the timeout to at
+    // least 100.
     assert_eq!(settings_of("1", "99"), expected(3, 100));
     assert_eq!(settings_of("-5", "-2147483648"), expected(3, 100));
 }
@@ -164,7 +165,7 @@ fn values_under_the_range_are_raised_to_its_bottom() {
 fn without_the_variables_the_defaults_hold() {
     assert_eq!(Settings::from_env(&|_| None), expected(3, 100));
     assert_eq!(Settings::default(), expected(3, 100));
-    // VssUtilL0 clears both variables with empty values.
+    // The runner's own test clears both variables with empty values.
     assert_eq!(settings_of("", ""), expected(3, 100));
 }
 
@@ -181,7 +182,7 @@ fn a_value_int32_try_parse_refuses_gives_the_default() {
 
 #[test]
 fn white_space_around_and_a_sign_are_read_like_int32_try_parse() {
-    // NumberStyles.Integer: leading and trailing white space (U+0009 to
+    // The runner's integer style: leading and trailing white space (U+0009 to
     // U+000D, U+0020) and a leading sign.
     assert_eq!(settings_of(" \t7\n", "+500\r"), expected(7, 500));
     assert_eq!(settings_of("\u{00a0}7", "\u{2003}500"), expected(3, 100));

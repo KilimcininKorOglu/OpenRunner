@@ -120,7 +120,7 @@ async fn a_refresh_sends_the_file_as_a_json_string_and_reads_the_new_one() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_value_member_is_matched_without_case() {
-    // Json.NET matches member names without case.
+    // The runner matches member names without case.
     let tls = TlsMock::start().await;
     answer_with(&tls, json_answer(&json!({ "Count": 4, "VALUE": "e30=" }))).await;
     let new = refresh(&tls, ConfigType::Runner).await.unwrap();
@@ -149,7 +149,7 @@ async fn an_empty_or_null_value_and_no_content_mean_no_change() {
 async fn an_answer_that_is_not_a_wrapped_string_is_refused() {
     let answers = [
         // A good wrapper under another media type: the SDK reads only
-        // application/json (VssHttpClientBase.cs:1106-1117).
+        // application/json.
         ResponseTemplate::new(200).set_body_raw(r#"{"count":4,"value":"e30="}"#, "text/plain"),
         // A bare string is not the wrapper the SDK reads.
         json_answer(&json!("e30=")),
@@ -241,7 +241,7 @@ async fn an_update_puts_the_state_and_trace_in_the_query_without_a_body() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_trace_is_escaped_like_uri_escape_data_string() {
-    // [Uri]::EscapeDataString of the same text, run on .NET (the value of
+    // The runner's URI data escape of the same text, measured (the value of
     // the runner-admin name test).
     let tls = TlsMock::start().await;
     Mock::given(method("PUT"))

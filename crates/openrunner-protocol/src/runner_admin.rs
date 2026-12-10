@@ -1,9 +1,8 @@
-//! The runner-admin calls of `config.sh`, used when runner-registration
+//! The runner-admin calls of the runner's configuration, used when runner-registration
 //! selects that flow (`use_v2_flow`): the runner groups, the search for a
-//! runner with the same name, and adding or replacing the runner
-//! (`RunnerDotcomServer.cs:45-176`, `ConfigurationManager.cs:218-363`). Every
-//! call goes to the github.com API with the registration token as
-//! `RemoteAuth`, and `RetryRequest` tries it three times on any error but 404.
+//! runner with the same name, and adding or replacing the runner. Every call
+//! goes to the github.com API with the registration token as `RemoteAuth`,
+//! and the runner's retry tries it three times on any error but 404.
 //! The checks of the answer run after the retry, so a refused answer never
 //! sends the registration again.
 
@@ -17,20 +16,20 @@ use crate::http;
 use crate::pipelines::{self, AgentError, Label, NewAgent, Pool, Registered, Unusable};
 use crate::retry;
 
-/// A runner the name search found (`ListRunnersResponse.ToTaskAgents`).
+/// A runner the name search found.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ExistingRunner {
     pub id: u64,
     pub name: String,
 }
 
-/// `RunnerGroupList`.
+/// The answer of the runner group call.
 #[derive(Deserialize)]
 struct GroupList {
     runner_groups: Option<Vec<Group>>,
 }
 
-/// `RunnerGroup`, read as a pool the way `ToAgentPoolList` does: the default
+/// A runner group, read as a pool the way the runner reads it: the default
 /// group is the internal pool.
 #[derive(Deserialize)]
 struct Group {
@@ -53,14 +52,13 @@ impl Group {
     }
 }
 
-/// `ListRunnersResponse`.
+/// The answer of the name search.
 #[derive(Deserialize)]
 struct RunnerList {
     runners: Option<Vec<ExistingRunner>>,
 }
 
-/// The body of `POST actions/runners/register`, in the order of
-/// `AddOrReplaceRunner`.
+/// The body of `POST actions/runners/register`, in the runner's member order.
 #[derive(Serialize)]
 struct RegisterBody<'a> {
     url: &'a str,
@@ -77,7 +75,8 @@ struct RegisterBody<'a> {
     replace: Option<bool>,
 }
 
-/// `Runner`; the fields are checked after the retry.
+/// A registered runner as the answer gives it; the fields are checked after
+/// the retry.
 #[derive(Deserialize)]
 struct RunnerAnswer {
     id: Option<u64>,
@@ -93,7 +92,7 @@ struct RunnerAuthorization {
 }
 
 impl Api {
-    /// The runner groups of the scope (`GetRunnerGroupsAsync`).
+    /// The runner groups of the scope.
     ///
     /// # Errors
     ///
@@ -113,7 +112,7 @@ impl Api {
         Ok(groups.into_iter().map(Group::into_pool).collect())
     }
 
-    /// The first runner named `name` (`GetRunnerByNameAsync`).
+    /// The first runner named `name`.
     ///
     /// # Errors
     ///
@@ -135,7 +134,7 @@ impl Api {
         Ok(runners.into_iter().next())
     }
 
-    /// Registers a new runner in group `group_id` (`AddRunnerAsync`).
+    /// Registers a new runner in group `group_id`.
     ///
     /// # Errors
     ///
@@ -152,7 +151,7 @@ impl Api {
             .await
     }
 
-    /// Registers `agent` in place of `existing` (`ReplaceRunnerAsync`).
+    /// Registers `agent` in place of `existing`.
     ///
     /// # Errors
     ///
@@ -172,9 +171,9 @@ impl Api {
             .await
     }
 
-    /// Deletes runner `runner_id` with a remove token (`DeleteRunnerAsync`).
-    /// Any success status ends the call; a body is read as JSON, as
-    /// `RetryRequest` does, and the call is tried again when it is not.
+    /// Deletes runner `runner_id` with a remove token. Any success status
+    /// ends the call; a body is read as JSON, as the runner's retry does,
+    /// and the call is tried again when it is not.
     ///
     /// # Errors
     ///
@@ -274,8 +273,7 @@ impl Api {
     }
 }
 
-/// What the runner keeps of a runner-admin answer
-/// (`ConfigurationManager.cs:288-299`, `:346-360`): the broker URL, the V2
+/// What the runner keeps of a runner-admin answer: the broker URL, the V2
 /// flow, and, when a legacy token URL is given, the legacy URL for tokens
 /// with the new one kept for the migration. The name is the runner's own.
 fn registered(
@@ -342,8 +340,7 @@ impl AnswerUrls {
     }
 }
 
-/// A present, non-empty https URL. Json.NET reads `""` as no URL
-/// (`CoerceEmptyStringToNull`).
+/// A present, non-empty https URL. The runner reads `""` as no URL.
 fn https_url(value: Option<&str>) -> Option<Url> {
     value
         .filter(|text| !text.is_empty())
@@ -361,7 +358,7 @@ fn legacy_url(value: Option<&str>) -> Result<Option<Url>, &'static str> {
     }
 }
 
-/// `Uri.EscapeDataString`: every byte of the UTF-8 text but the RFC 3986
+/// The runner's URI data escape: every byte of the UTF-8 text but the RFC 3986
 /// unreserved characters becomes `%XX` with upper-case digits.
 pub(crate) fn escape_data_string(text: &str) -> String {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";

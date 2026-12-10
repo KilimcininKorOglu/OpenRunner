@@ -49,7 +49,7 @@ async fn answering(tls: &TlsMock, template: ResponseTemplate, times: u64) {
 }
 
 // The request: the recorded headers and the three form fields of the
-// recorded body, encoded as FormUrlEncodedContent does.
+// recorded body, form encoded as the runner encodes them.
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_request_carries_the_recorded_fields_and_returns_the_token() {
@@ -94,7 +94,7 @@ fn the_form_escapes_like_uri_escape_data_string() {
     );
 }
 
-// Answers the token client reads (IsValidTokenResponse, OnGetTokenAsync).
+// Answers the runner's token client reads.
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_oauth_error_names_the_error_and_marks_a_deleted_registration() {
@@ -217,7 +217,7 @@ async fn a_body_over_the_limit_is_refused() {
     );
 }
 
-// Retries: the token client's VssHttpRetryOptions (MaxRetries 5) plus 500.
+// Retries: the token client's retry options (five retries) plus 500.
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_server_error_is_tried_again() {
@@ -252,8 +252,8 @@ async fn six_attempts_end_with_the_last_answer() {
     assert_eq!(waits.borrow().len(), 5);
 }
 
-// Timeout: VssOAuthTokenHttpClient builds a plain HttpClient, whose timeout
-// stays at its default of 100 s (VssOAuthTokenHttpClient.cs:58), even when
+// Timeout: the runner's token client builds a plain HTTP client, whose
+// timeout stays at its default of 100 s, even when
 // GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT gives the other connections 1200 s.
 // A client timeout is not retried (`vss`), so the call makes one attempt.
 

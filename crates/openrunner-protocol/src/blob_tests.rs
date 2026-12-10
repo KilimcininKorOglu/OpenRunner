@@ -97,7 +97,7 @@ fn header<'a>(request: &'a wiremock::Request, name: &str) -> Option<&'a str> {
         .map(|value| value.to_str().unwrap())
 }
 
-/// The lower-case `D` form of a version 4 GUID (`Guid.NewGuid`).
+/// The lower-case hyphenated form of a version 4 GUID.
 fn is_guid_v4(text: &str) -> bool {
     let parts: Vec<&str> = text.split('-').collect();
     let lengths: Vec<usize> = parts.iter().map(|part| part.len()).collect();
@@ -115,7 +115,7 @@ fn assert_hides_planted(error: &ResultsError) {
     assert!(text.contains("/container/blob"), "{text}");
 }
 
-// The SDK upload (`m_useSdk` and an Azure blob).
+// The SDK upload (the runner's SDK switch on and an Azure blob).
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_upload_sends_what_the_runner_sends() {
@@ -163,7 +163,7 @@ async fn a_block_without_a_content_type_names_none() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_retries_keep_the_request_id_and_the_body() {
-    // HttpClientTransport.Request.cs:34-36: the id is made once per request,
+    // The SDK makes the id once per request,
     // and the retry policy sends the same message again.
     let tls = TlsMock::start().await;
     Mock::given(method("PUT"))
@@ -216,7 +216,7 @@ fn failed_with(result: &Result<(), ResultsError>, expected: u16) -> bool {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_retries_the_statuses_its_classifier_retries() {
-    // ResponseClassifier.cs:20-34; the first attempt and MaxRetries 3.
+    // The SDK's retried statuses; the first attempt and 3 retries.
     for status in [408, 429, 500, 502, 503, 504] {
         let (result, sent) = sdk_attempts(ResponseTemplate::new(status)).await;
         assert!(failed_with(&result, status), "{status}");
@@ -226,7 +226,7 @@ async fn the_sdk_retries_the_statuses_its_classifier_retries() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_takes_only_201_and_does_not_retry_other_statuses() {
-    // BlockBlobRestClient.cs:210-215. 409 is what a retry after a lost 201
+    // A block blob upload takes only 201. 409 is what a retry after a lost 201
     // meets under If-None-Match: *.
     for status in [200, 202, 204, 400, 401, 403, 404, 409, 412, 501] {
         let (result, sent) = sdk_attempts(ResponseTemplate::new(status)).await;
@@ -237,7 +237,7 @@ async fn the_sdk_takes_only_201_and_does_not_retry_other_statuses() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_retries_the_storage_error_codes_it_names() {
-    // StorageResponseClassifier.cs:33-56.
+    // The Storage error codes the SDK retries at any error status.
     for name in ["x-ms-error-code", "x-ms-copy-source-error-code"] {
         for code in ["InternalError", "OperationTimedOut", "ServerBusy"] {
             let template = ResponseTemplate::new(400).insert_header(name, code);
@@ -265,8 +265,7 @@ async fn other_error_codes_are_not_retried() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_repeated_error_code_is_not_retried() {
-    // TryGetValue joins repeated values with a comma
-    // (HttpClientTransport.Request.cs:404-439), so "ServerBusy,ServerBusy"
+    // The SDK reads repeated values joined with a comma, so "ServerBusy,ServerBusy"
     // matches no retried code.
     for name in ["x-ms-error-code", "x-ms-copy-source-error-code"] {
         let template = ResponseTemplate::new(400)
@@ -280,7 +279,7 @@ async fn a_repeated_error_code_is_not_retried() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_created_answer_with_an_error_code_is_not_retried() {
-    // RetryPolicy.cs:117: only an error answer is classified.
+    // The SDK classifies only an error answer.
     let template = ResponseTemplate::new(201).insert_header("x-ms-error-code", "ServerBusy");
     let (result, sent) = sdk_attempts(template).await;
     assert!(result.is_ok());
@@ -289,8 +288,7 @@ async fn a_created_answer_with_an_error_code_is_not_retried() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_waits_grow_from_eight_tenths_of_a_second_with_jitter() {
-    // ExponentialDelayStrategy.cs:18-19 and DelayStrategy.cs:86-96: retry n
-    // waits 0.8 s * 2^(n-1), 80 to 120 percent of it.
+    // The SDK's exponential wait: retry n waits 0.8 s * 2^(n-1), 80 to 120 percent of it.
     WAITS.with(|waits| waits.borrow_mut().clear());
     let tls = answered(ResponseTemplate::new(503)).await;
     let target = planted_at(&tls, Some(AZURE));
@@ -342,14 +340,14 @@ fn the_computed_wait_doubles_scales_with_the_jitter_and_stops_at_a_minute() {
     assert_eq!(sdk_delay(3, 1_000, None), Duration::from_millis(3_200));
     assert_eq!(sdk_delay(1, 800, None), Duration::from_millis(640));
     assert_eq!(sdk_delay(3, 1_199, None), Duration::from_micros(3_836_800));
-    // 0.8 s * 2^7 is 102.4 s; RetryOptions.MaxDelay is one minute.
+    // 0.8 s * 2^7 is 102.4 s; the SDK's longest wait is one minute.
     assert_eq!(sdk_delay(8, 1_000, None), Duration::from_secs(60));
     assert_eq!(sdk_delay(u32::MAX, 1_199, None), Duration::from_secs(60));
 }
 
 #[test]
 fn the_server_wait_wins_when_longer_and_has_no_upper_bound() {
-    // DelayStrategy.cs:83: Max(retryAfter, cappedDefault).
+    // The longer of the server's wait and the capped computed wait.
     let longest = Duration::from_secs(2_147_483_647);
     assert_eq!(
         sdk_delay(1, 1_000, Some(Duration::from_secs(5))),
@@ -379,16 +377,16 @@ type WaitCase<'a> = (&'a [(&'static str, &'a str)], Option<Duration>);
 
 #[test]
 fn the_server_wait_is_read_as_the_sdk_reads_it() {
-    // ResponseHeaders.cs:81-108 with int.TryParse (NumberStyles.Integer).
+    // The SDK reads the numbers as signed 32-bit integers with optional
+    // surrounding whitespace.
     let now = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     let later = httpdate::fmt_http_date(now + Duration::from_secs(90));
     let earlier = httpdate::fmt_http_date(now - Duration::from_secs(90));
     let secs = |seconds| Some(Duration::from_secs(seconds));
     let millis = |millis| Some(Duration::from_millis(millis));
     let cases: [WaitCase; 19] = [
-        // A repeated header reads as its values joined with a comma
-        // (HttpClientTransport.Request.cs:404-439), which int.TryParse
-        // refuses; a present retry-after-ms still hides x-ms-retry-after-ms.
+        // A repeated header reads as its values joined with a comma, which
+        // the integer reading refuses; a present retry-after-ms still hides x-ms-retry-after-ms.
         (
             &[
                 ("retry-after-ms", "100"),
@@ -405,8 +403,8 @@ fn the_server_wait_is_read_as_the_sdk_reads_it() {
             ],
             None,
         ),
-        // A repeated retry-after joins to "7,7", which DateTimeOffset.TryParse
-        // (ResponseHeaders.cs:101) reads as 7 July of the current year
+        // A repeated retry-after joins to "7,7", which the SDK's date reading
+        // takes as 7 July of the current year
         // (measured in the SDK image tools/expr-probe/run.sh pins).
         // OpenRunner reads HTTP-dates only, so it waits the computed delay:
         // the SDK waits the same once that date has passed and until it
@@ -451,7 +449,7 @@ fn the_server_wait_is_read_as_the_sdk_reads_it() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn each_sdk_attempt_gives_up_after_thirty_seconds() {
-    // NetworkTimeout 30 s per attempt, four attempts, no wait between them
+    // The SDK's network timeout of 30 s per attempt, four attempts, no wait between them
     // in this test: 120 s, under the client's own 100 s timeout per request.
     let silent = SilentServer::start().await;
     let client = http::client(&Proxies::default(), &http::Settings::default()).unwrap();
@@ -464,7 +462,7 @@ async fn each_sdk_attempt_gives_up_after_thirty_seconds() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_plain_upload_sends_the_blob_type_and_the_content_type_only() {
-    // ResultsHttpClient.cs:260-288: the custom header is the content type,
+    // The runner's only custom header is the content type,
     // and nothing of the SDK request is sent.
     let tls = answered(ResponseTemplate::new(201)).await;
     upload(&tls, &planted_at(&tls, Some(AZURE)), false, LOG)

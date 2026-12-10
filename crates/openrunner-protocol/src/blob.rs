@@ -1,20 +1,15 @@
-//! The upload of one log block to the signed URL the results service gives
-//! (`ResultsHttpClient.UploadBlockFileAsync`, `ResultsHttpClient.cs:226-289`),
-//! and of the blocks of a longer log to one append blob (`UploadLogFile`,
-//! `CreateAppendFileAsync`, `UploadAppendFileAsync`, `:291-395`, `:424-451`).
-//! Section 6 of `docs/protocol.md`.
+//! The upload of one log block to the signed URL the results service gives,
+//! and of the blocks of a longer log to one append blob. Section 6 of
+//! `docs/protocol.md`.
 //!
 //! With the job variable `system.github.results_upload_with_sdk` and an Azure
-//! blob the official runner uploads through the Azure Storage SDK: a
+//! blob the official runner uploads through the storage SDK: a
 //! `Put Blob` with `If-None-Match: *` and the retry rules of the SDK. In every
-//! other case it sends a plain PUT through the results client and its VSS
-//! retry handler. Neither carries the results token: the query of the URL is
-//! the credential, so no error shows it.
+//! other case it sends a plain PUT through the results client and its retry
+//! handler. Neither carries the results token: the query of the URL is the
+//! credential, so no error shows it.
 //!
-//! The SDK rules are read from azure-sdk-for-net commit
-//! `84e76f0ebc1bb8ce92b5c28b2eddfa6016cfdc4a` (Azure.Core) and
-//! `ee03a772f5ed0c3561ce7e66cbf9855a8ffbd98a` (Azure.Storage.Blobs and
-//! Azure.Storage.Common), the packages the runner's `Sdk.csproj` names.
+//! The SDK releases these rules come from are named in `docs/protocol.md`.
 
 use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
@@ -30,32 +25,30 @@ use crate::results::{LogUpload, ResultsError, SignedUrl};
 use crate::retry::random_millis;
 use crate::vss;
 
-/// `BlobStorageTypes.AzureBlobStorage` (`Contracts.cs:209-213`).
+/// The blob storage type of an Azure blob.
 pub const AZURE: &str = "BLOB_STORAGE_TYPE_AZURE";
 
-/// The retries the runner gives the SDK client after the first attempt
-/// (`DefaultBlobUploadRetries`, `ResultsHttpClient.cs:198-205`, `:627`); the
-/// options' own default of 5 (`StorageClientOptions.cs:33`) is replaced.
+/// The attempts the runner gives the SDK client: the first and 3 retries;
+/// the SDK's own default of 5 retries is replaced.
 const SDK_ATTEMPTS: u32 = 4;
 
-/// `DefaultNetworkTimeoutInSeconds` (`ResultsHttpClient.cs:626`). The
-/// response policy that applies it sits after the retry policy
-/// (`HttpPipelineBuilder.cs:158-186`), so each attempt has its own.
+/// The network timeout the runner gives the SDK client. The SDK applies it
+/// after its retry step, so each attempt has its own.
 pub const SDK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// `RetryOptions`: the first wait and the longest computed wait.
+/// The SDK's retry options: the first wait and the longest computed wait.
 const SDK_DELAY_MS: u64 = 800;
 const SDK_MAX_DELAY: Duration = Duration::from_secs(60);
 
-/// `DelayStrategy.DefaultJitterFactor` 0.2: each wait is 80 to 120 percent
-/// of the computed one, in thousandths.
+/// The SDK's jitter factor 0.2: each wait is 80 to 120 percent of the
+/// computed one, in thousandths.
 const JITTER_PER_MILLE: Range<u64> = 800..1_200;
 
-/// The service version the SDK sends (`StorageVersionExtensions.LatestVersion`).
+/// The service version the SDK sends.
 const SERVICE_VERSION: &str = "2026-10-06";
 
-/// The Storage error codes that are retried at any error status
-/// (`StorageResponseClassifier.cs:33-56`); compared as written.
+/// The Storage error codes that are retried at any error status; compared
+/// as written.
 const RETRIED_CODES: [&str; 3] = ["InternalError", "OperationTimedOut", "ServerBusy"];
 
 const BLOB_TYPE: &str = "x-ms-blob-type";
@@ -64,14 +57,14 @@ const APPEND_BLOB: &str = "AppendBlob";
 const BLOB_CONTENT_TYPE: &str = "x-ms-blob-content-type";
 const BLOB_SEALED: &str = "x-ms-blob-sealed";
 
-/// The content type `StringContent("")` carries before the runner adds its
-/// own (`ResultsHttpClient.cs:327-330`).
+/// The content type the runner's empty text body carries before the runner
+/// adds its own.
 const STRING_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 /// The content type of an uploaded block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentType {
-    /// Step and job logs (`ResultsHttpClient.cs:463-466`, `:488-491`).
+    /// Step and job logs.
     TextPlain,
 }
 
@@ -139,7 +132,7 @@ async fn plain_upload(
 }
 
 /// Sends a plain request through the results client's retry; any 2xx is a
-/// success (`IsSuccessStatusCode`).
+/// success.
 async fn plain_send<B>(
     url: &SignedUrl,
     build: B,
@@ -159,8 +152,8 @@ where
     }
 }
 
-/// Where a block sits in its log. The runner passes it as `firstBlock` and
-/// `finalize` (`UploadLogFile`, `ResultsHttpClient.cs:424-451`).
+/// Where a block sits in its log: whether it is the first block and whether
+/// it ends the log, as the runner tells its upload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     /// The one and only block: a block blob.
@@ -211,9 +204,8 @@ pub async fn upload_log_block(
     }
 }
 
-/// `CreateAsync` with `IfNoneMatch = *`, `AppendBlockAsync`, `SealAsync`
-/// (`ResultsHttpClient.cs:291-324`, `:354-371`). Each is its own SDK request
-/// with its own request id and retries.
+/// The SDK's append blob create with `If-None-Match: *`, its append and its
+/// seal. Each is its own SDK request with its own request id and retries.
 async fn sdk_append(
     client: &Client,
     url: &SignedUrl,
@@ -242,8 +234,7 @@ async fn sdk_append(
     Ok(())
 }
 
-/// The append blob create (`AppendBlobRestClient.cs:42-141`): no body and
-/// no `Content-Type`.
+/// The SDK's append blob create: no body and no `Content-Type`.
 fn sdk_create(
     client: &Client,
     url: &SignedUrl,
@@ -262,9 +253,7 @@ fn sdk_create(
 }
 
 /// The URL of an SDK operation with `comp`. The SDK keeps the signed query
-/// apart and appends it after its own query
-/// (`ResultsHttpClient.cs:181-192`, `:210-224`;
-/// `AzureSasCredentialSynchronousPolicy.cs:26-55`), so `comp` comes first.
+/// apart and appends it after its own query, so `comp` comes first.
 fn with_comp_first(url: &SignedUrl, comp: &str) -> Url {
     let mut target = url.expose().clone();
     let signed = url.expose().query().unwrap_or_default();
@@ -272,7 +261,7 @@ fn with_comp_first(url: &SignedUrl, comp: &str) -> Url {
     target
 }
 
-/// The upload without the SDK (`ResultsHttpClient.cs:325-351`, `:372-394`).
+/// The upload without the SDK.
 async fn plain_append(
     client: &Client,
     url: &SignedUrl,
@@ -295,7 +284,7 @@ async fn plain_append(
     let append = || {
         let mut request = client.put(with_comp_last(url, suffix));
         if azure {
-            // `finalize.ToString()`.
+            // The runner writes the flag as "True" or "False".
             request = request.header(BLOB_SEALED, if last { "True" } else { "False" });
         }
         request.body(block.content.to_vec())
@@ -304,8 +293,8 @@ async fn plain_append(
 }
 
 /// The append blob create without the SDK. The runner adds its content type
-/// to a `StringContent("")` that already has one, which .NET refuses with a
-/// `FormatException` before the request goes out
+/// to an empty text body that already has one, which the runner's HTTP stack
+/// refuses with an exception before the request goes out
 /// (`tests/fixtures/blob/plain-upload.jsonl`). `OpenRunner` sends the request
 /// the runner builds, with its content type in place of the default one.
 fn plain_create(client: &Client, url: &SignedUrl, azure: bool, block: Block<'_>) -> RequestBuilder {
@@ -332,8 +321,8 @@ fn with_comp_last(url: &SignedUrl, suffix: &str) -> Url {
     target
 }
 
-/// `BlobClient.UploadAsync` with `IfNoneMatch = *` and the runner's retry
-/// options.
+/// The SDK's block blob upload with `If-None-Match: *` and the runner's
+/// retry options.
 async fn sdk_upload(
     client: &Client,
     url: &SignedUrl,
@@ -399,9 +388,8 @@ fn sdk_request(
 }
 
 /// Each SDK operation takes one status as success: 201 for a block blob
-/// upload (`BlockBlobRestClient.cs:210-215`), an append blob create and an
-/// append (`AppendBlobRestClient.cs:174-180`, `:339-345`), 200 for a seal
-/// (`:660-666`). The answer is dropped unread.
+/// upload, an append blob create and an append, 200 for a seal. The answer
+/// is dropped unread.
 fn sdk_result(
     outcome: Result<Response, reqwest::Error>,
     expected: StatusCode,
@@ -422,9 +410,8 @@ fn sdk_result(
 }
 
 /// The wait before the next attempt after `retries` retries, or `None` when
-/// `outcome` is final (`RetryPolicy.cs:112-146`, `:198-213`). Every
-/// transport error is retried, the attempt timeout included
-/// (`ResponseClassifier.IsRetriable`).
+/// `outcome` is final, as the SDK's retry decides. Every transport error is
+/// retried, the attempt timeout included.
 fn sdk_wait(
     retries: u32,
     outcome: &Result<Response, reqwest::Error>,
@@ -447,8 +434,7 @@ fn sdk_wait(
     ))
 }
 
-/// An error answer (4xx or 5xx, `ResponseClassifier.IsErrorResponse`) the
-/// SDK sends again: 408, 429, 500, 502, 503, 504, or a retried Storage error
+/// An error answer (4xx or 5xx) the SDK sends again: 408, 429, 500, 502, 503, 504, or a retried Storage error
 /// code.
 fn sdk_retries(status: StatusCode, headers: &HeaderMap) -> bool {
     let code = status.as_u16();
@@ -466,9 +452,8 @@ fn retried_code(headers: &HeaderMap, name: &str) -> bool {
         .is_some_and(|value| RETRIED_CODES.iter().any(|code| value == *code))
 }
 
-/// A response header as `Response.Headers.TryGetValue` gives it to the SDK.
-/// Repeated values are joined with a comma
-/// (`HttpClientTransport.Request.cs:404-439`), and no integer or error code
+/// A response header as the SDK reads it. Repeated values are joined with a
+/// comma, and no integer or error code
 /// the SDK compares holds one, so a repeated header is present but unreadable.
 enum Sent<'a> {
     Absent,
@@ -494,7 +479,7 @@ impl<'a> Sent<'a> {
     }
 }
 
-/// `DelayStrategy.GetNextDelay` for retry `retry` (1 for the first):
+/// The SDK's wait before retry `retry` (1 for the first):
 /// `0.8 s * 2^(retry - 1)` scaled by `jitter_per_mille` thousandths, at most
 /// 60 s, and never shorter than the wait the server `asked` for. The server's
 /// wait has no upper bound, as in the SDK.
@@ -506,7 +491,7 @@ fn sdk_delay(retry: u32, jitter_per_mille: u64, asked: Option<Duration>) -> Dura
     asked.map_or(capped, |asked| asked.max(capped))
 }
 
-/// `ResponseHeaders.RetryAfter` (`ResponseHeaders.cs:81-108`): milliseconds
+/// The wait the server asks for, as the SDK reads it: milliseconds
 /// from `retry-after-ms`, else from `x-ms-retry-after-ms`, then seconds or an
 /// HTTP date from `Retry-After`. A negative value asks for no wait; a date in
 /// the past and an unreadable value ask for nothing.
@@ -533,8 +518,8 @@ fn int32(value: &HeaderValue) -> Option<i32> {
     value.to_str().ok().and_then(http::int32)
 }
 
-/// A new GUID in the lower-case `D` form, as `Guid.NewGuid` gives the SDK
-/// (`HttpClientTransport.Request.cs:34-36`): random, version 4. The bits come
+/// A new GUID in the lower-case hyphenated form, as the SDK makes it for each
+/// request: random, version 4. The bits come
 /// from the standard library's per-process random hash keys.
 fn request_id() -> String {
     let high = RandomState::new().hash_one(0_u8);

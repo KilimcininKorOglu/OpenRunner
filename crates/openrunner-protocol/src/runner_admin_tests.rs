@@ -54,7 +54,7 @@ async fn requests(tls: &TlsMock) -> Vec<wiremock::Request> {
     tls.server().received_requests().await.unwrap()
 }
 
-// Runner groups (RunnerDotcomServer.cs:52-57, RunnerGroup.cs:82-87).
+// Runner groups.
 
 async fn groups_answered(tls: &TlsMock, body: ResponseTemplate) -> Result<Vec<Pool>, RequestError> {
     Mock::given(method("GET"))
@@ -86,7 +86,7 @@ async fn the_default_group_is_the_internal_pool() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn every_scope_has_its_own_actions_path() {
-    // GetEntityUrl: orgs/{org}/actions and enterprises/{enterprise}/actions.
+    // The runner's scope paths: orgs/{org}/actions and enterprises/{enterprise}/actions.
     for (text, expected) in [
         (
             "https://github.com/example-org",
@@ -113,8 +113,8 @@ async fn every_scope_has_its_own_actions_path() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_without_a_group_list_is_refused_at_once() {
-    // ToAgentPoolList runs after RetryRequest, so the official runner fails
-    // without a second request.
+    // The runner reads the group list after its retry, so it fails without
+    // a second request.
     let tls = TlsMock::start().await;
     let body = ResponseTemplate::new(200).set_body_json(json!({ "total_count": 0 }));
     let error = groups_answered(&tls, body).await.unwrap_err();
@@ -124,7 +124,7 @@ async fn an_answer_without_a_group_list_is_refused_at_once() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_group_call_is_tried_three_times_but_not_after_404() {
-    // RetryRequest: three attempts on any error but NotFound, parsing included.
+    // The runner's retry: three attempts on any error but 404, parsing included.
     for (body, calls) in [
         (ResponseTemplate::new(500), 3),
         (ResponseTemplate::new(200).set_body_string("not json"), 3),
@@ -136,7 +136,7 @@ async fn the_group_call_is_tried_three_times_but_not_after_404() {
     }
 }
 
-// Removal (RunnerDotcomServer.cs:106-110, RetryRequest 112-171).
+// Removal.
 
 const DELETE: &str =
     include_str!("../../../tests/fixtures/protocol/source/delete-actions-runners.json");
@@ -178,8 +178,8 @@ async fn a_success_with_a_json_body_also_ends_the_delete() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_delete_is_tried_three_times_but_not_after_404() {
-    // RetryRequest: ConvertFromJson of a body that is not JSON throws, and
-    // the call is tried again like any error but NotFound.
+    // The runner's retry: reading a body that is not JSON fails, and the
+    // call is tried again like any error but 404.
     for (body, calls) in [
         (ResponseTemplate::new(500), 3),
         (ResponseTemplate::new(200).set_body_string("not json"), 3),
@@ -191,7 +191,7 @@ async fn the_delete_is_tried_three_times_but_not_after_404() {
     }
 }
 
-// The name search (RunnerDotcomServer.cs:45-50).
+// The name search.
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_empty_runner_list_means_a_new_runner() {
@@ -214,7 +214,7 @@ async fn an_empty_runner_list_means_a_new_runner() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_name_is_escaped_like_uri_escape_data_string() {
-    // [Uri]::EscapeDataString of the same text, run on .NET.
+    // The runner's URI data escape of the same text, measured.
     let tls = TlsMock::start().await;
     Mock::given(method("GET"))
         .respond_with(answer(&fixture(BY_NAME)))
@@ -274,7 +274,7 @@ async fn an_answer_without_a_runner_list_is_refused_at_once() {
     assert_eq!(requests(&tls).await.len(), 1);
 }
 
-// Register and replace (RunnerDotcomServer.cs:69-104, ConfigurationManager.cs:288-299, 346-360).
+// Register and replace.
 
 fn new_agent(ephemeral: bool, disable_update: bool) -> NewAgent {
     NewAgent {
@@ -438,7 +438,7 @@ async fn an_empty_legacy_url_is_no_legacy_url() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_unreadable_answer_sends_the_registration_again() {
-    // ConvertFromJson runs inside RetryRequest.
+    // The runner reads the answer inside its retry.
     let tls = TlsMock::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
@@ -549,11 +549,10 @@ async fn an_answer_without_a_runner_id_is_refused() {
     }
 }
 
-// Timeout: RetryRequest builds a plain HttpClient, whose timeout stays at its
-// default of 100 s (RunnerDotcomServer.cs:118-119), even when
-// GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT gives the other connections 1200 s.
-// Each call makes three attempts (`RetryRequest(..., 3, ...)`,
-// RunnerDotcomServer.cs:48-109); the waits between them are zero here.
+// Timeout: the runner's retry builds a plain HTTP client, whose timeout stays
+// at its default of 100 s, even when GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT gives
+// the other connections 1200 s. Each call makes three attempts; the waits
+// between them are zero here.
 
 fn client_with_the_longest_timeout() -> Client {
     let settings = http::Settings {

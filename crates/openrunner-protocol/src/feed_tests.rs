@@ -44,7 +44,7 @@ fn header(head: &str, name: &str) -> Option<String> {
     openrunner_testkit::ws_header(head, name)
 }
 
-// RFC 6455 section 4.1 and `CreateWebSocketClient` (`ResultsServer.cs:287-296`).
+// RFC 6455 section 4.1 and the runner's feed client.
 #[tokio::test(flavor = "current_thread")]
 async fn the_upgrade_request_carries_the_websocket_headers_and_the_token() {
     let server = WsServer::start(WsAnswer::Upgrade, None).await;
@@ -85,7 +85,7 @@ async fn each_connection_sends_a_new_key() {
     assert_ne!(keys[0], keys[1]);
 }
 
-// `ResultsServer.cs:244-258`; the bytes are the runner's own (`frames.jsonl`).
+// The runner's frames; the bytes are the runner's own (`frames.jsonl`).
 #[tokio::test(flavor = "current_thread")]
 async fn a_message_goes_in_the_fragments_the_runner_sends() {
     let server = WsServer::start(WsAnswer::Upgrade, None).await;
@@ -484,7 +484,7 @@ async fn a_failed_send_waits_connects_again_and_sends_the_whole_message() {
     assert!(wait >= BACKOFF_MIN && wait < BACKOFF_MAX, "{wait:?}");
 }
 
-// `Random.Next(100, 500)` takes 100 and leaves 500 out.
+// The runner's draw takes 100 ms and leaves 500 ms out.
 #[test]
 fn the_wait_takes_the_lower_bound_and_leaves_out_the_upper() {
     assert_eq!(wait_for(0), Duration::from_millis(100));
@@ -494,7 +494,7 @@ fn the_wait_takes_the_lower_bound_and_leaves_out_the_upper() {
     assert_eq!(wait_for(u64::MAX), Duration::from_millis(115));
 }
 
-// `Random.Next(100, 500)`: 64 draws all fall in [100, 500) ms.
+// The runner's draw: 64 draws all fall in [100, 500) ms.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn every_wait_falls_in_the_source_range() {
     for _ in 0..64 {
@@ -539,7 +539,7 @@ async fn lost_feed() -> (Feed<Fake>, Rc<RefCell<Log>>) {
     (feed, log)
 }
 
-// `ResultsServer.cs:276-281`: after ten minutes, one new attempt.
+// After ten minutes, one new attempt.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn the_feed_connects_again_once_ten_minutes_have_passed() {
     let (feed, log) = lost_feed().await;
@@ -612,7 +612,7 @@ async fn close_closes_the_open_socket_once() {
     assert_eq!(log.borrow().closed, [1]);
 }
 
-// The close comes last (`JobServerQueue.cs:201-232`), so nothing connects
+// The runner's queue closes the feed last, so nothing connects
 // after it.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_closed_feed_does_not_connect_again() {
@@ -626,8 +626,8 @@ async fn a_closed_feed_does_not_connect_again() {
     assert_eq!(log.borrow().sent, [(1, b"line".to_vec())]);
 }
 
-// The source keeps the time of a failure for good
-// (`ResultsServer.cs:218`); a close still ends the feed.
+// The runner keeps the time of a failure for good; a close still ends the
+// feed.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_feed_closed_after_a_loss_does_not_connect_again() {
     let (feed, log) = lost_feed().await;
@@ -651,7 +651,7 @@ async fn a_feed_closed_before_it_started_does_not_connect() {
     assert_eq!(connects(&log), 0);
 }
 
-// `ResultsServer.cs:298-309` does not await the close.
+// The runner does not wait for the close.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn close_does_not_wait_for_a_stalled_socket() {
     let (feed, log) = fake(&[Plan::Open {

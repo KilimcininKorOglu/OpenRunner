@@ -1,5 +1,5 @@
 //! The OAuth access token: the client credentials grant with a signed JWT
-//! assertion (`VssOAuthTokenHttpClient`, `VssOAuthTokenProvider`). Section 2
+//! assertion, as the runner's OAuth client sends it. Section 2
 //! of `docs/protocol.md`.
 
 use std::time::Duration;
@@ -12,14 +12,14 @@ use crate::github::Secret;
 use crate::http::{self, HttpError};
 use crate::vss;
 
-/// `VssOAuthGrantType.ClientCredentials`.
+/// The grant type of a client credentials token request.
 const GRANT_TYPE: &str = "client_credentials";
 
-/// `VssOAuthConstants.JwtBearerClientAssertionType`.
+/// The JWT bearer client assertion type.
 const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
 /// The text the token service puts in the error description when the
-/// assertion's clock is off (`BrokerMessageListener.cs:497`).
+/// assertion's clock is off.
 const CLOCK_SKEW: &str = "Current server time is";
 
 const FORM: &str = "application/x-www-form-urlencoded";
@@ -37,8 +37,7 @@ pub enum TokenError {
         #[source]
         source: serde_json::Error,
     },
-    /// The token service answered with an OAuth error
-    /// (`VssOAuthTokenRequestException`).
+    /// The token service answered with an OAuth error.
     #[error("the token service refused the request: {error}: {description}")]
     Refused { error: String, description: String },
     #[error("the answer from {url} has no access token")]
@@ -46,15 +45,13 @@ pub enum TokenError {
 }
 
 impl TokenError {
-    /// The registration is gone from the server (`invalid_client`,
-    /// `BrokerMessageListener.cs:193-198`).
+    /// The registration is gone from the server (`invalid_client`).
     #[must_use]
     pub fn is_invalid_client(&self) -> bool {
         matches!(self, Self::Refused { error, .. } if error.eq_ignore_ascii_case("invalid_client"))
     }
 
-    /// The local clock differs from the server's
-    /// (`BrokerMessageListener.cs:497-518`).
+    /// The local clock differs from the server's.
     #[must_use]
     pub fn is_clock_skew(&self) -> bool {
         matches!(self, Self::Refused { description, .. } if description.contains(CLOCK_SKEW))
@@ -106,8 +103,8 @@ where
                 .header(ACCEPT, JSON)
                 .header(CONTENT_TYPE, FORM)
                 .body(body.clone())
-                // A plain HttpClient with its default timeout
-                // (VssOAuthTokenHttpClient.cs:58), not the variable's.
+                // A plain HTTP client with its default timeout, not the
+                // variable's.
                 .timeout(http::REQUEST_TIMEOUT)
         },
         pause,
@@ -116,7 +113,7 @@ where
     read_answer(url.as_str(), response).await
 }
 
-/// `IsValidTokenResponse`: a 200, or a 400 with a JSON body, carries the
+/// A valid token answer: a 200, or a 400 with a JSON body, carries the
 /// token answer; any other status is an error.
 async fn read_answer(url: &str, response: Response) -> Result<Secret, TokenError> {
     let status = response.status();
@@ -162,8 +159,8 @@ pub(crate) fn is_json(value: Option<&HeaderValue>) -> bool {
         .is_some_and(|media| media.trim().eq_ignore_ascii_case(JSON))
 }
 
-/// `FormUrlEncodedContent`: each name and value as `Uri.EscapeDataString`
-/// writes it (RFC 3986 unreserved characters stay, every other byte becomes
+/// The runner's form body: each name and value escaped as the runner
+/// escapes URI data (RFC 3986 unreserved characters stay, every other byte becomes
 /// `%XX`), a space as `+`, pairs joined with `&`.
 fn form(pairs: &[(&str, &str)]) -> String {
     let mut text = String::new();

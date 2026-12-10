@@ -25,8 +25,8 @@ fn the_recorded_cancellation_names_its_job() {
 
 #[test]
 fn the_job_id_is_read_like_a_dotnet_guid_and_written_in_the_d_form() {
-    // `new Guid(text)` reads upper-case digits, braces and the N form
-    // (Guid.cs:419, 432, 518); the dispatcher compares Guid values, so the
+    // The runner reads upper-case digits, braces and the N form; the
+    // dispatcher compares GUID values, so the
     // form does not matter.
     let (_, job) = recorded();
     let upper = format!("{{{}}}", job.to_uppercase());
@@ -46,7 +46,7 @@ fn the_member_name_is_matched_without_case() {
 
 #[test]
 fn a_missing_job_id_names_the_empty_guid() {
-    // Json.NET leaves the member at `default(Guid)`.
+    // The runner leaves the member at the empty GUID.
     assert_eq!(
         cancelled_job(r#"{"timeout":"00:05:00"}"#).as_deref(),
         Ok("00000000-0000-0000-0000-000000000000")

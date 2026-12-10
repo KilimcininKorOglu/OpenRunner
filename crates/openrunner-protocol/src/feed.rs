@@ -1,15 +1,15 @@
-//! The live console feed: the websocket of the runner's `ResultServer`
-//! (`ResultsServer.cs:44-310`) that carries the lines of a running step.
+//! The live console feed: the runner's results websocket that carries the
+//! lines of a running step.
 //!
 //! reqwest sends the upgrade request, so the feed goes through the proxy and
 //! TLS rules of every other call; tokio-tungstenite frames the upgraded
 //! stream. The feed is best effort: a failure costs lines, never the job.
 //!
-//! The runner retries a failed send on a new client it does not wait for
-//! (`:241-268`), which cannot succeed. [`Feed`] keeps the intent: wait a
-//! random 100 to 500 ms, connect again and send the whole message again, three
-//! tries in all; then go on without a socket and connect once more when ten
-//! minutes have passed since the socket was lost (`:271-282`).
+//! The runner retries a failed send on a new client it does not wait for,
+//! which cannot succeed. [`Feed`] keeps the intent: wait a random 100 to
+//! 500 ms, connect again and send the whole message again, three tries in
+//! all; then go on without a socket and connect once more when ten minutes
+//! have passed since the socket was lost.
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -32,26 +32,24 @@ use url::Url;
 
 use crate::github::Secret;
 
-/// The bytes of one websocket frame (`ResultsServer.cs:246-251`).
+/// The bytes of one websocket frame.
 pub const FRAGMENT_BYTES: usize = 1024;
 
-/// Connection attempts when the feed starts (`ResultsServer.cs:219`).
+/// Connection attempts when the feed starts.
 pub const CONNECT_ATTEMPTS: usize = 3;
 
-/// The limit of one connection attempt (`ResultsServer.cs:199`).
+/// The limit of one connection attempt.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Sends of one message before it is given up (`ResultsServer.cs:248`).
+/// Sends of one message before it is given up.
 pub const SEND_TRIES: usize = 3;
 
 /// The range of the wait before a new connection, lower bound included and
-/// upper bound left out (`ResultsServer.cs:49-50`, `Random.Next` in
-/// `BackoffTimerHelper.GetRandomBackoff`).
+/// upper bound left out.
 pub const BACKOFF_MIN: Duration = Duration::from_millis(100);
 pub const BACKOFF_MAX: Duration = Duration::from_millis(500);
 
-/// The time after a lost socket before one new attempt
-/// (`ResultsServer.cs:277-281`).
+/// The time after a lost socket before one new attempt.
 pub const RECONNECT_AFTER: Duration = Duration::from_mins(10);
 
 /// The GUID RFC 6455 section 1.3 appends to the key.
@@ -93,7 +91,7 @@ pub enum FeedError {
 }
 
 /// The URL to send the upgrade request to: `FeedStreamUrl` with `wss`
-/// turned into `https`, as .NET's `ClientWebSocket` does. Any other scheme
+/// turned into `https`, as the runner's websocket client does. Any other scheme
 /// is refused before a request is made. A `wss` URL that parses always has a
 /// host: the URL standard refuses an empty one for this scheme.
 ///
@@ -154,8 +152,8 @@ pub struct Socket {
     ws: WebSocketStream<Upgraded>,
 }
 
-/// The upgrade request of RFC 6455 section 4.1 with the bearer token of
-/// `CreateWebSocketClient` (`ResultsServer.cs:287-296`).
+/// The upgrade request of RFC 6455 section 4.1 with the bearer token the
+/// runner's feed client sends.
 ///
 /// # Errors
 ///
@@ -260,7 +258,7 @@ impl Socket {
 
 impl Link for Socket {
     /// `message` in frames of [`FRAGMENT_BYTES`]: a text frame, then
-    /// continuation frames, the last one final (`ResultsServer.cs:244-258`).
+    /// continuation frames, the last one final.
     async fn send(&mut self, message: &[u8]) -> Result<(), FeedError> {
         self.check_open()?;
         let last = message.len().div_ceil(FRAGMENT_BYTES).saturating_sub(1);
@@ -279,8 +277,8 @@ impl Link for Socket {
         self.ws.flush().await.map_err(FeedError::Socket)
     }
 
-    /// `CloseOutputAsync(NormalClosure, "Closing websocket")`
-    /// (`ResultsServer.cs:298-309`).
+    /// A close frame with the normal closure code and the reason
+    /// "Closing websocket".
     async fn close(mut self) -> Result<(), FeedError> {
         let frame = CloseFrame {
             code: CloseCode::Normal,
@@ -318,9 +316,9 @@ impl<C: Connect> Feed<C> {
         }
     }
 
-    /// `InitializeWebsocketClient` with `retryConnection`: up to
-    /// [`CONNECT_ATTEMPTS`] attempts of at most [`CONNECT_TIMEOUT`] each
-    /// (`ResultsServer.cs:173-220`). Later calls do nothing.
+    /// Connects as the runner does when the feed starts: up to
+    /// [`CONNECT_ATTEMPTS`] attempts of at most [`CONNECT_TIMEOUT`] each.
+    /// Later calls do nothing.
     pub async fn start(&self) -> Vec<FeedError> {
         let mut errors = Vec::new();
         if self.started.replace(true) {
@@ -340,8 +338,8 @@ impl<C: Connect> Feed<C> {
         errors
     }
 
-    /// `AppendLiveConsoleFeedAsync` (`ResultsServer.cs:223-285`) for one
-    /// message, as the module documentation describes. A feed not started
+    /// Sends one message of live console lines, as the module documentation
+    /// describes. A feed not started
     /// yet is started first.
     pub async fn append(&self, message: &[u8]) -> Outcome {
         let mut errors = self.start().await;
@@ -353,12 +351,11 @@ impl<C: Connect> Feed<C> {
     }
 
     /// Sends a close frame on the open socket, if there is one, as far as it
-    /// goes without waiting: the runner does not await `CloseOutputAsync`
-    /// either (`ResultsServer.cs:298-309`), so a stalled server cannot hold
-    /// the end of the job.
+    /// goes without waiting: the runner does not wait for its close either,
+    /// so a stalled server cannot hold the end of the job.
     ///
-    /// The close ends the feed: the queue closes it last
-    /// (`JobServerQueue.cs:201-232`), so a later call neither starts it nor
+    /// The close ends the feed: the runner's queue closes it last, so a later
+    /// call neither starts it nor
     /// connects again, even after a loss ten minutes old.
     pub fn close(&self) -> Option<FeedError> {
         self.started.set(true);
@@ -463,7 +460,7 @@ fn backoff() -> Result<Duration, FeedError> {
 }
 
 /// The wait a random `draw` picks: whole milliseconds from [`BACKOFF_MIN`]
-/// up to [`BACKOFF_MAX`] left out, as `Random.Next(100, 500)` gives.
+/// up to [`BACKOFF_MAX`] left out, as the runner draws it.
 fn wait_for(draw: u64) -> Duration {
     let min = BACKOFF_MIN.as_secs() * 1000 + u64::from(BACKOFF_MIN.subsec_millis());
     let max = BACKOFF_MAX.as_secs() * 1000 + u64::from(BACKOFF_MAX.subsec_millis());

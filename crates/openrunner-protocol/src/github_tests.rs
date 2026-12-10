@@ -69,7 +69,7 @@ async fn answer_token_calls(tls: &TlsMock, answer: ResponseTemplate, calls: u64)
 
 #[test]
 fn a_repository_an_organization_and_an_enterprise_url_are_read() {
-    // ConfigurationManager.cs:743-771: one part is an org, two parts are a
+    // One part is an org, two parts are a
     // repository, or an enterprise when the first part is "enterprises".
     let cases = [
         (
@@ -242,7 +242,7 @@ async fn the_registration_token_request_matches_the_source() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn each_scope_and_token_kind_has_its_own_path() {
-    // ConfigurationManager.cs:743-771 and the remove flow (:562).
+    // The registration and the remove flows of the runner.
     let cases = [
         (
             "https://github.com/example-org",
@@ -326,8 +326,8 @@ async fn a_failure_then_a_success_returns_the_token() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_without_a_token_is_refused() {
-    // The source parses the answer inside its retry loop, so a bad answer is
-    // also tried three times (ConfigurationManager.cs:790-812).
+    // The runner parses the answer inside its retry loop, so a bad answer is
+    // also tried three times.
     for body in [r"{}", r#"{"token":""}"#, r#"{"token":null}"#] {
         let tls = TlsMock::start().await;
         answer_token_calls(&tls, ResponseTemplate::new(201).set_body_string(body), 3).await;
@@ -423,7 +423,7 @@ async fn use_v2_flow_selects_the_runner_admin_path() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_remove_event_is_sent_for_removal() {
-    // Constants.RunnerEvent.Remove (Constants.cs:250).
+    // The runner's remove event name.
     let tls = TlsMock::start().await;
     Mock::given(method("POST"))
         .and(body_json(serde_json::json!({
@@ -514,10 +514,10 @@ async fn errors_and_answers_never_show_a_token() {
     assert!(!shown.contains(REGISTRATION), "{shown}");
 }
 
-// Timeout: these calls use a plain HttpClient, whose timeout stays at its
-// default of 100 s (ConfigurationManager.cs:781-782, :841-842), even when
+// Timeout: the runner sends these calls through a plain HTTP client, whose
+// timeout stays at its default of 100 s, even when
 // GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT gives the other connections 1200 s.
-// Each call makes three attempts (`retryCount < 3`); the waits between them
+// Each call makes three attempts; the waits between them
 // are zero here.
 
 fn client_with_the_longest_timeout() -> Client {

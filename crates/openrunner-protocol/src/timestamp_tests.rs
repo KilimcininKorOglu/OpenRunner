@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn the_round_trip_format_has_seven_fraction_digits() {
-    // DateTime "O": yyyy-MM-ddTHH:mm:ss.fffffffZ for UTC. 951827696 s is
+    // The runner's round-trip format: yyyy-MM-ddTHH:mm:ss.fffffffZ for UTC. 951827696 s is
     // 2000-02-29 12:34:56 (11016 days and 45296 s after 1970-01-01);
     // 1735689600 s is 2025-01-01.
     assert_eq!(round_trip_utc(UNIX_EPOCH), "1970-01-01T00:00:00.0000000Z");
@@ -30,7 +30,7 @@ fn a_run_service_time_reads_as_the_utc_instant_it_names() {
     assert_eq!(parse_utc("2000-02-29T09:04:56-03:30"), Some(whole));
     // Digits past the ninth are dropped.
     assert_eq!(parse_utc("2000-02-29T12:34:56.7891234569Z"), Some(leap));
-    // Before 1970 and the last instant DateTime holds (9999-12-31, 2932896
+    // Before 1970 and the last instant the runner's date holds (9999-12-31, 2932896
     // days after 1970-01-01).
     let before = UNIX_EPOCH.checked_sub(Duration::from_secs(1));
     assert_eq!(parse_utc("1969-12-31T23:59:59Z"), before);
@@ -85,7 +85,7 @@ fn a_text_that_is_not_such_a_time_is_refused() {
 #[test]
 fn the_results_format_keeps_three_fraction_digits_without_rounding() {
     // yyyy-MM-dd'T'HH:mm:ss.fffK: "fff" is the three most significant
-    // fraction digits (.NET custom date format docs), K is "Z" for UTC.
+    // fraction digits, K is "Z" for UTC.
     // .7899999 s would round to .790.
     assert_eq!(millisecond_utc(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
     let leap = UNIX_EPOCH + Duration::new(951_827_696, 789_999_900);

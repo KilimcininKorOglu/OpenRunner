@@ -92,7 +92,7 @@ fn recorded_body(exchange: &Value, agent: &NewAgent) -> Value {
     body
 }
 
-// choose_pool (ConfigurationManager.cs:226-251).
+// choose_pool.
 
 fn pool(id: i32, name: &str, is_hosted: bool, is_internal: bool) -> Pool {
     Pool {
@@ -156,7 +156,7 @@ fn with_only_hosted_pools_the_internal_pool_or_nothing() {
 
 #[test]
 fn group_names_compare_by_simple_upper_case() {
-    // OrdinalIgnoreCase maps each character on its own: ß has no single
+    // The runner's case-blind compare maps each character on its own: ß has no single
     // upper-case character and stays ß.
     let pools = [pool(9, "Grüße", false, false)];
     assert_eq!(choose_pool(&pools, Some("GRÜßE")).unwrap().id, 9);
@@ -166,7 +166,7 @@ fn group_names_compare_by_simple_upper_case() {
 
 #[test]
 fn group_names_differ_where_the_runner_has_no_upper_case() {
-    // The runner's .NET leaves ı and ſ unmapped and has no upper case for ƛ
+    // The runner leaves ı and ſ unmapped and has no upper case for ƛ
     // (Unicode 15).
     let pools = [
         pool(9, "\u{131}", false, false),
@@ -179,7 +179,7 @@ fn group_names_differ_where_the_runner_has_no_upper_case() {
     assert_eq!(choose_pool(&pools, Some("\u{17f}")).unwrap().id, 10);
 }
 
-// labels (ConfigurationManager.cs:655-670, VarUtil.cs).
+// labels.
 
 #[test]
 fn the_system_labels_come_first_then_the_user_labels() {
@@ -294,7 +294,7 @@ async fn connect_asks_for_connection_data_like_the_official_runner() {
 #[tokio::test(flavor = "current_thread")]
 async fn the_policy_of_the_connection_sets_how_often_a_call_is_sent() {
     // GITHUB_ACTIONS_RUNNER_HTTP_RETRY=10 gives every VSS connection 10
-    // retries (VssUtil.CreateConnection), so 11 attempts.
+    // retries, so 11 attempts.
     let tls = TlsMock::start().await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(503))
@@ -417,7 +417,7 @@ async fn add_exchange(tls: &TlsMock, agent: &NewAgent, response: ResponseTemplat
 
 fn added_body(exchange: &Value, agent: &NewAgent) -> Value {
     let mut body = recorded_body(exchange, agent);
-    // Scrubbed in the fixture; the raw recording holds the .NET defaults.
+    // Scrubbed in the fixture; the raw recording holds the runner's defaults.
     body["createdOn"] = json!("0001-01-01T00:00:00");
     body["id"] = json!(0);
     body["name"] = json!(agent.name);
@@ -477,7 +477,7 @@ async fn replace_sends_the_found_runner_with_the_new_fields() {
     assert_eq!(registered.agent_id, 36);
 }
 
-/// An id above both `i32` and `u32` (`TaskAgentReference.Id` is a `ulong`).
+/// An id above both `i32` and `u32` (the runner keeps it in 64 unsigned bits).
 const WIDE_ID: u64 = 4_294_967_297;
 
 #[tokio::test(flavor = "current_thread")]
@@ -607,8 +607,8 @@ async fn a_client_id_that_is_not_a_guid_is_refused() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_client_id_in_another_dotnet_form_is_kept_in_the_d_form() {
-    // Json.NET reads the Guid with `new Guid(s)`; `.credentials` holds
-    // `ToString("D")` (ConfigurationManager.cs:404).
+    // The runner reads the GUID in any form it accepts; `.credentials` holds
+    // the `D` form.
     let tls = TlsMock::start().await;
     let agent = new_agent(false, false);
     let mut body = recorded_answer();
@@ -681,15 +681,14 @@ async fn missing_properties_take_the_official_defaults() {
     body.as_object_mut().unwrap().remove("properties");
     add_exchange(&tls, &agent, ResponseTemplate::new(200).set_body_json(body)).await;
     let registered = pipelines(&tls).add(&client(&tls), 4, &agent).await.unwrap();
-    // GetValue("RequireFipsCryptography", true); UseV2Flow is false when absent.
+    // RequireFipsCryptography is true when absent; UseV2Flow is false when absent.
     assert!(registered.require_fips_cryptography);
     assert!(!registered.use_v2_flow);
     assert_eq!(registered.server_url_v2, None);
 }
 
-// The token URL migration (ConfigurationManager.cs:409-415): both properties
-// are needed, the flag through GetValue(.., false) and the URL through
-// TryGetValue<string> with IsNullOrEmpty.
+// The token URL migration: both properties are needed, the flag with false
+// when absent and the URL as a non-empty string.
 
 const MIGRATION_URL: &str = "https://example.com/token-v2";
 

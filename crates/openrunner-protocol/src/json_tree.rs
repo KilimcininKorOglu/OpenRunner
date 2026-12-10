@@ -1,8 +1,7 @@
 //! A JSON tree that keeps every object member in order, duplicates included.
 //!
-//! Json.NET matches member names without regard to case
-//! (`JObject.TryGetValue(..., OrdinalIgnoreCase)` in the converters of the
-//! job message). A plain map would merge two spellings of one name, so the
+//! The runner matches the member names of the job message without regard to
+//! case. A plain map would merge two spellings of one name, so the
 //! job message reader works on this tree: it can find a member in any case
 //! and refuse a name that appears twice.
 
@@ -13,8 +12,8 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Number;
 
 /// A JSON value. Readers turn a number into `f64` with `Number::as_f64`, as
-/// Json.NET reads integer and float tokens into the `Double` of a number
-/// token (`TemplateTokenJsonConverter`).
+/// the runner reads integer and float tokens into the 64-bit float of a
+/// number token.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Node {
     Null,

@@ -1,16 +1,12 @@
 //! The GUID parser of the official runner. Both registration paths read the
-//! client id with .NET `Guid(String)`: the runner-admin path calls it directly
-//! (`ConfigurationManager.cs:293,351`), the pipelines path through Json.NET
-//! (`ConvertUtils.cs:471-473` at Json.NET commit
-//! `0a2e291c0d9c0c7675d445703e51750363a549ef`). This is a port of
-//! `TryParseGuid` in `Guid.cs:395-841` of dotnet/runtime commit
-//! `8d6803926e5c9d407b1d71fd33b46cae5a1e0fca`, the runtime the runner targets.
-//! It works on UTF-16 code units, so every position and length is the one
-//! .NET sees.
+//! client id with the runner's GUID parser: the runner-admin path calls it
+//! directly, the pipelines path through the runner's JSON reader. This is a
+//! port of that parser in the runtime the runner targets. It works on UTF-16
+//! code units, so every position and length is the one the runner sees.
 
 use std::fmt;
 
-/// A GUID in the field order of .NET `Guid`: `_a`, `_b`, `_c`, `_d` to `_k`.
+/// A GUID in the runner's field order: three leading fields, then eight bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Guid {
     a: u32,
@@ -20,7 +16,7 @@ pub(crate) struct Guid {
 }
 
 impl Guid {
-    /// Parses `text` like `new Guid(text)`; `None` where .NET throws.
+    /// Parses `text` as the runner does; `None` where the runner fails.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let units: Vec<u16> = text.encode_utf16().collect();
         let trimmed = trim(&units);
@@ -37,15 +33,15 @@ impl Guid {
         }
     }
 
-    /// `Guid.Empty`.
+    /// The empty GUID: every field zero.
     pub(crate) fn is_empty(&self) -> bool {
         self.a == 0 && self.b == 0 && self.c == 0 && self.rest == [0; 8]
     }
 
-    /// `NewGuid` on `bytes` (`Guid.Unix.cs` of the same commit): the bytes
-    /// fill the fields in memory order on a little-endian machine, then
-    /// the version nibble of `_c` becomes 4 and the top two bits of `_d`
-    /// become `10`.
+    /// A new GUID from `bytes` as the runner makes it: the bytes fill the
+    /// fields in memory order on a little-endian machine, then the version
+    /// nibble of the third field becomes 4 and the top two bits of the first
+    /// trailing byte become `10`.
     fn from_random(bytes: [u8; 16]) -> Self {
         let [a0, a1, a2, a3, b0, b1, c0, c1, rest @ ..] = bytes;
         let mut rest = rest;
@@ -64,8 +60,8 @@ impl Guid {
 #[error("the system random generator failed")]
 pub struct RandomError;
 
-/// A new random GUID in the lower-case `D` form, as `Guid.NewGuid` makes
-/// it from the system's secure random generator.
+/// A new random GUID in the lower-case `D` form, as the runner makes it from
+/// the system's secure random generator.
 ///
 /// # Errors
 ///
@@ -76,7 +72,7 @@ pub fn new_guid() -> Result<String, RandomError> {
     Ok(Guid::from_random(bytes).to_string())
 }
 
-/// The `D` format with lower-case digits, as `ToString("D")` writes it.
+/// The `D` format with lower-case digits, as the runner writes it.
 impl fmt::Display for Guid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let r = &self.rest;
@@ -97,12 +93,13 @@ const CLOSE_BRACE: u16 = b'}' as u16;
 const OPEN_PAREN: u16 = b'(' as u16;
 const CLOSE_PAREN: u16 = b')' as u16;
 
-/// `char.IsWhiteSpace` for one UTF-16 unit; a surrogate is not white space.
+/// The runner's white space test for one UTF-16 unit; a surrogate is not
+/// white space.
 fn is_white(unit: u16) -> bool {
     char::from_u32(u32::from(unit)).is_some_and(char::is_whitespace)
 }
 
-/// `ReadOnlySpan<char>.Trim()`.
+/// White space cut from both ends, as the runner trims.
 fn trim(units: &[u16]) -> &[u16] {
     let start = units
         .iter()
@@ -115,7 +112,7 @@ fn trim(units: &[u16]) -> &[u16] {
     &units[start..end]
 }
 
-/// `HexConverter.FromChar`.
+/// The value of one hex digit, or none.
 fn hex_value(unit: u16) -> Option<u32> {
     char::from_u32(u32::from(unit)).and_then(|c| c.to_digit(16))
 }
@@ -127,15 +124,15 @@ fn plain_hex(units: &[u16]) -> Option<u32> {
     })
 }
 
-/// A number read by `TryParseHex` (`Guid.cs:766-804`): its value and whether it
+/// A number read by [`parse_hex`]: its value and whether it
 /// had more than eight significant digits.
 struct Hex {
     value: u32,
     overflow: bool,
 }
 
-/// `TryParseHex`: one optional `+`, then one optional `0x` or `0X`, leading
-/// zeros, then hex digits. The value wraps like the unchecked C# loop.
+/// The runner's hex number read: one optional `+`, then one optional `0x` or
+/// `0X`, leading zeros, then hex digits. The value wraps at 32 bits.
 fn parse_hex(units: &[u16]) -> Option<Hex> {
     let units = units.strip_prefix(&[PLUS]).unwrap_or(units);
     let units = if is_hex_prefix(units, 0) {
@@ -152,7 +149,7 @@ fn parse_hex(units: &[u16]) -> Option<Hex> {
     })
 }
 
-/// `IsHexPrefix`: `0x` or `0X` at `at`.
+/// A hex prefix: `0x` or `0X` at `at`.
 fn is_hex_prefix(units: &[u16], at: usize) -> bool {
     at + 1 < units.len() && units[at] == ZERO && (units[at + 1] | 0x20) == u16::from(b'x')
 }
@@ -189,7 +186,8 @@ fn exact_d(units: &[u16]) -> Option<Guid> {
     from_groups(groups).or_else(|| compat_d(units))
 }
 
-/// The fast path of `D` and `N`: `a`, `b`, `c` and the 16 digits of `_d` to `_k`.
+/// The fast path of `D` and `N`: `a`, `b`, `c` and the 16 digits of the
+/// eight trailing bytes.
 fn from_groups(groups: [&[u16]; 4]) -> Option<Guid> {
     let mut rest = [0u8; 8];
     for (byte, pair) in rest.iter_mut().zip(groups[3].chunks(2)) {
@@ -203,9 +201,9 @@ fn from_groups(groups: [&[u16]; 4]) -> Option<Guid> {
     })
 }
 
-/// The leftover `D` behaviour (`Guid.cs:469-513`): a group may start with `+`
-/// and `0x` inside its fixed length; the last eight digits stay plain hex.
-/// .NET runs it only when the text holds `+`, `x` or `X`; without them it
+/// The leftover `D` behaviour: a group may start with `+` and `0x` inside
+/// its fixed length; the last eight digits stay plain hex. The runner runs
+/// it only when the text holds `+`, `x` or `X`; without them it
 /// cannot succeed where the fast path failed, so the result is the same.
 fn compat_d(units: &[u16]) -> Option<Guid> {
     let short =
@@ -223,7 +221,7 @@ fn compat_d(units: &[u16]) -> Option<Guid> {
     })
 }
 
-/// The `X` format (`Guid.cs:572-735`), white space anywhere:
+/// The `X` format, white space anywhere:
 /// `{0xa,0xb,0xc,{0xd,0xe,0xf,0xg,0xh,0xi,0xj,0xk}}`.
 fn exact_x(units: &[u16]) -> Option<Guid> {
     let units: Vec<u16> = units.iter().copied().filter(|&u| !is_white(u)).collect();
@@ -240,7 +238,7 @@ fn exact_x(units: &[u16]) -> Option<Guid> {
     let closed = units.get(end + 1) == Some(&CLOSE_BRACE) && end + 2 == units.len();
     closed.then_some(Guid {
         a,
-        // The short groups are read as 32 bits and cut (`Guid.cs:579`).
+        // The short groups are read as 32 bits and cut.
         b: low_16(b),
         c: low_16(c),
         rest,

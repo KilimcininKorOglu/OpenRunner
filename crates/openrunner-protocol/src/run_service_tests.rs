@@ -136,7 +136,7 @@ async fn call_job(tls: &TlsMock, call: &str) -> Result<(), RunServiceError> {
         .await
 }
 
-// Acquire (RunServiceHttpClient.GetJobMessageAsync, recorded post-acquirejob-200).
+// Acquire (recorded post-acquirejob-200).
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_acquire_request_matches_the_recorded_one() {
@@ -285,7 +285,7 @@ async fn a_job_message_larger_than_other_answers_is_read() {
     assert!(result.is_ok());
 }
 
-// Renew (RunServiceHttpClient.RenewJobAsync, recorded post-renewjob-200).
+// Renew (recorded post-renewjob-200).
 
 /// A renew answer in the measured form: the recorded body, whose scrubbed
 /// `lockedUntil` gets a time with nine fraction digits and `Z`.
@@ -348,8 +348,8 @@ async fn the_renew_request_matches_the_recorded_one_and_returns_the_lock_end() {
     assert!(locked.is_some());
 }
 
-// Json.NET finds a member in any case and leaves a missing DateTime at
-// DateTime.MinValue: a lock that is already over.
+// The runner finds a member in any case and leaves a missing time at the
+// smallest time value: a lock that is already over.
 #[tokio::test(flavor = "current_thread")]
 async fn a_renew_answer_without_the_member_has_no_lock_end_and_any_case_is_read() {
     assert_eq!(renew_answering(200, "{}", 1).await.unwrap(), None);
@@ -358,7 +358,7 @@ async fn a_renew_answer_without_the_member_has_no_lock_end_and_any_case_is_read(
     assert_eq!(locked, timestamp::parse_utc(LOCKED_UNTIL));
 }
 
-// A renew answer Json.NET cannot read fails the call, which RetryRequest
+// A renew answer the runner cannot read fails the call, which its retry
 // tries five times; the error never quotes the value.
 #[tokio::test(flavor = "current_thread")]
 async fn a_renew_answer_that_cannot_be_read_is_tried_five_times_and_not_quoted() {
@@ -412,13 +412,13 @@ async fn renew_404_from_the_run_service_is_sent_once_and_a_500_five_times() {
     );
 }
 
-// Complete (RunServiceHttpClient.CompleteJobAsync, as ForceFailJob fills it).
+// Complete, filled as the runner fills it when it force-fails a job.
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_job_is_completed_with_one_annotation_and_no_null_members() {
     let recorded = fixture(COMPLETE);
     let tls = TlsMock::start().await;
-    // CompleteJobRequest leaves null members out (EmitDefaultValue = false);
+    // The runner leaves null members of the complete job body out;
     // the conclusion is written like the recorded "succeeded".
     let expected = json!({
         "planId": "dfb3bb70-1eec-48d7-8383-703a7f5bdd9b",

@@ -1,6 +1,6 @@
 //! The HTTP client every protocol call goes through, with the policy of the
-//! official runner: no redirects and a 100-second timeout per request
-//! (`VssHttpRequestSettings`), plus a cap on response bodies.
+//! official runner: no redirects and a 100-second timeout per request, plus
+//! a cap on response bodies.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,17 +12,17 @@ use rustls::crypto::CryptoProvider;
 
 use crate::proxy::Proxies;
 
-/// The official runner's request timeout (`VssHttpRequestSettings.s_defaultTimeout`).
+/// The official runner's request timeout.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(100);
 
-/// The variable that sets how often a VSS retry handler sends a request
-/// again (`VssUtil.GetHttpRequestSettings`, `VssUtil.CreateConnection`).
+/// The variable that sets how often the runner's pipelines retry sends a
+/// request again.
 pub const RETRY_VARIABLE: &str = "GITHUB_ACTIONS_RUNNER_HTTP_RETRY";
 
 /// The variable that sets the request timeout in seconds.
 pub const TIMEOUT_VARIABLE: &str = "GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT";
 
-/// `MaxRetryRequest` without the variable, and its range.
+/// The retries without the variable, and its range.
 const DEFAULT_RETRIES: i32 = 3;
 const MAX_RETRIES: i32 = 10;
 
@@ -34,9 +34,9 @@ const MAX_TIMEOUT_SECS: i32 = 1_200;
 /// every connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// `SendTimeout`.
+    /// The timeout of one request.
     pub timeout: Duration,
-    /// `MaxRetryRequest`: the retries after the first attempt.
+    /// The retries after the first attempt.
     pub max_retries: u32,
 }
 
@@ -47,7 +47,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The settings `lookup` gives: a value `Int32.TryParse` cannot read is
+    /// The settings `lookup` gives: a value [`int32`] cannot read is
     /// left out; the retries are kept between 3 and 10 and the timeout
     /// between 100 and 1200 seconds.
     #[must_use]
@@ -71,7 +71,7 @@ impl Settings {
     }
 }
 
-/// `Int32.TryParse` with `NumberStyles.Integer`: white space before and
+/// A signed 32-bit integer as the runner reads it: white space before and
 /// after, an optional sign, digits.
 pub(crate) fn int32(text: &str) -> Option<i32> {
     text.trim_matches(|c| matches!(c, '\t'..='\r' | ' '))
@@ -94,8 +94,7 @@ pub enum HttpError {
         #[source]
         source: reqwest::Error,
     },
-    /// The official runner prints the error body of the answer
-    /// (`ConfigurationManager.cs:806-808`).
+    /// The official runner prints the error body of the answer.
     #[error("{url} answered {status}: {body}")]
     Status {
         url: String,

@@ -1,8 +1,8 @@
-//! The two pipelines calls of a config refresh (`RunnerConfigUpdater.cs`):
-//! the exchange of a settings file for its new version and the update-state
-//! call that carries the telemetry of a refresh and of auth migration. Both go
-//! through the generic pipelines connection, so they carry the tenant token
-//! and follow the VSS retry policy (`RunnerServer.cs:321-332`).
+//! The two pipelines calls of a config refresh: the exchange of a settings
+//! file for its new version and the update-state call that carries the
+//! telemetry of a refresh and of auth migration. Both go through the generic
+//! pipelines connection, so they carry the tenant token and follow the
+//! runner's pipelines retry policy.
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Response, Url};
@@ -14,18 +14,17 @@ use crate::oauth::is_json;
 use crate::pipelines::Pipelines;
 use crate::runner_admin::escape_data_string;
 
-/// `ApiResourceVersion(6.0, 1)` against a location released at 0.0, so the
-/// version is a preview (`VssHttpClientBase.cs:984-995`).
+/// API version 6.0, revision 1, against a location released at 0.0, so the
+/// version is a preview.
 const ACCEPT_REFRESH: &str = "application/json; api-version=6.0-preview.1";
 const REFRESH_BODY: &str = "application/json; charset=utf-8; api-version=6.0-preview.1";
-/// `ApiResourceVersion(5.1, 1)` against a location released at 0.0.
+/// API version 5.1, revision 1, against a location released at 0.0.
 const ACCEPT_UPDATES: &str = "application/json; api-version=5.1-preview.1";
 
 /// The state every update of a refresh and of auth migration reports.
 pub const REFRESH_STATE: &str = "RefreshConfig";
 
-/// The file a refresh exchanges; the runner sends these literal names
-/// (`RunnerConfigUpdater.cs:90`, `:159`).
+/// The file a refresh exchanges; the runner sends these literal names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigType {
     Runner,
@@ -43,13 +42,12 @@ impl ConfigType {
 }
 
 impl Pipelines {
-    /// `RefreshRunnerConfigAsync`: sends `encoded`, the base64 of the current
-    /// file, and returns the base64 of the new one. The SDK reads a string
-    /// answer as a collection, so the string comes in the `value` member of
-    /// a `{count, value}` wrapper (`VssHttpClientBase.cs:764-771`); github.com
-    /// answers that way. `None` means the file has not changed: an answer
-    /// without content, a missing or null `value` and an empty one all say
-    /// so (`VssHttpClientBase.cs:785-792`, `RunnerConfigUpdater.cs:92-96`).
+    /// Sends `encoded`, the base64 of the current file, and returns the
+    /// base64 of the new one. The runner's client reads a string answer as a
+    /// collection, so the string comes in the `value` member of a
+    /// `{count, value}` wrapper; github.com answers that way. `None` means
+    /// the file has not changed: an answer without content, a missing or
+    /// null `value` and an empty one all say so.
     ///
     /// The runner casts the agent id to a 32-bit number; ids above that
     /// range would wrap there, and are sent as they are here.
@@ -94,10 +92,9 @@ impl Pipelines {
         refreshed(&endpoint, response).await
     }
 
-    /// `UpdateAgentUpdateStateAsync(poolId, agentId, "RefreshConfig",
-    /// trace)`: a PUT without a body, the state and the trace in the query
-    /// as `Uri.EscapeDataString` writes them (`UriExtensions.cs:149-158`).
-    /// The answer, the runner, is not used.
+    /// Reports the `RefreshConfig` state with `trace`: a PUT without a body,
+    /// the state and the trace in the query, escaped as the runner escapes
+    /// URI data. The answer, the runner, is not used.
     ///
     /// # Errors
     ///
@@ -158,7 +155,7 @@ async fn refreshed(endpoint: &Url, response: Response) -> Result<Option<String>,
             url: endpoint.to_string(),
             source,
         })?;
-    // Json.NET matches member names without case.
+    // The runner matches member names without case.
     let value = wrapper
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("value"))

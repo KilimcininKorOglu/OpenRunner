@@ -1,5 +1,5 @@
-//! The proxy the official runner takes from the environment
-//! (`RunnerWebProxy.cs`): `https_proxy` and `http_proxy`, each read under its
+//! The proxy the official runner takes from the environment:
+//! `https_proxy` and `http_proxy`, each read under its
 //! lower-case name first, and the `no_proxy` bypass list. `ALL_PROXY` is not
 //! read, and loopback destinations never go through a proxy.
 
@@ -95,10 +95,9 @@ impl Proxies {
         (proxies, unusable)
     }
 
-    /// The proxy variables the runner gives a job container
-    /// (`ContainerInfo.cs:253-271`), in its order: each proxy address as
-    /// written, credentials included, under both cases, then the `no_proxy`
-    /// value as the environment holds it (`RunnerWebProxy.cs:76-145`).
+    /// The proxy variables the runner gives a job container, in its order:
+    /// each proxy address as written, credentials included, under both
+    /// cases, then the `no_proxy` value as the environment holds it.
     #[must_use]
     pub fn container_env(&self) -> Vec<(&'static str, &str)> {
         let mut env = Vec::new();
@@ -123,8 +122,7 @@ impl Proxies {
         env
     }
 
-    /// The proxy for `destination`, or `None` when it goes direct
-    /// (`GetProxy` and `IsBypassed`, `RunnerWebProxy.cs:181-211`).
+    /// The proxy for `destination`, or `None` when it goes direct.
     #[must_use]
     pub fn proxy_for(&self, destination: &Url) -> Option<&Url> {
         let address = if is_secure(destination) {
@@ -140,10 +138,10 @@ impl Proxies {
 
     /// The proxy passwords for the secret masker: the http proxy's, then the
     /// https proxy's, each unescaped and only when it is not empty, as the
-    /// runner adds them (`HostContext.cs:178-212`). After each comes the
-    /// password as the address text writes it, when that differs (deviation,
-    /// not runner behaviour): the runner's encoders give only the
-    /// `Uri.EscapeDataString` form, so a password written with other escapes,
+    /// runner adds them. After each comes the password as the address text
+    /// writes it, when that differs (deviation, not runner behaviour): the
+    /// runner's encoders give only its own escaped form, so a password
+    /// written with other escapes,
     /// such as `%2f` or `%41` or an unescaped `!`, stayed visible in the proxy
     /// variables of the container's command line.
     #[must_use]
@@ -189,7 +187,7 @@ impl Proxies {
         builder
     }
 
-    /// `IsUriInBypassList` (`RunnerWebProxy.cs:213-250`).
+    /// Whether the runner's bypass list holds the destination.
     fn is_listed(&self, destination: &Url) -> bool {
         let host = destination
             .host_str()
@@ -206,7 +204,7 @@ impl Proxies {
 }
 
 /// The lower-case variable when it is not empty, else the upper-case one,
-/// trimmed (`RunnerWebProxy.cs:47-65`); `None` when that leaves nothing.
+/// trimmed; `None` when that leaves nothing.
 fn read(
     variable: &dyn Fn(&str) -> Option<String>,
     names: [&'static str; 2],
@@ -221,7 +219,7 @@ fn read(
 }
 
 /// A proxy URL. A value with no scheme gets `http://`, which the official
-/// runner does after Go's rule (`RunnerWebProxy.cs:252-265`). Only `http`
+/// runner does after Go's rule. Only `http`
 /// and `https` proxies with a host are taken.
 fn parse_address(value: &str) -> Option<Address> {
     let text = if value.contains("://") {
@@ -257,8 +255,7 @@ fn written_password(text: &str) -> Option<String> {
     (!password.is_empty()).then(|| password.to_owned())
 }
 
-/// The user information unescaped and split as the runner splits it
-/// (`RunnerWebProxy.cs:85-103`).
+/// The user information unescaped and split as the runner splits it.
 fn credentials(url: &Url) -> Option<(String, String)> {
     let raw = match url.password() {
         Some(password) => format!("{}:{password}", url.username()),
@@ -269,8 +266,9 @@ fn credentials(url: &Url) -> Option<(String, String)> {
     Some((username.to_owned(), password.to_owned()))
 }
 
-/// `Split(':', 2, StringSplitOptions.RemoveEmptyEntries)`, measured on the
-/// runner's target framework: colons at the start are skipped, the user name runs to the next
+/// The runner's two-part split at colons with empty parts dropped, measured
+/// on the runner's target framework: colons at the start are skipped, the
+/// user name runs to the next
 /// colon, the colons after it are skipped, and the password is the rest,
 /// colons at its end kept (`::u` gives `u`; `u::p:` gives `u` and `p:`).
 /// With `escaped`, `%3A` in either case is a colon too. `None` when only
@@ -309,7 +307,7 @@ fn colon_at(info: &str, at: usize, escaped: bool) -> Option<usize> {
 }
 
 /// The `no_proxy` entries: split at commas, trimmed, each once whatever
-/// its case; IPv4 addresses are left out (`RunnerWebProxy.cs:140-178`).
+/// its case; IPv4 addresses are left out.
 fn bypass_list(value: &str) -> Vec<Bypass> {
     let mut seen = HashSet::new();
     let mut list = Vec::new();
@@ -333,7 +331,7 @@ fn bypass_list(value: &str) -> Vec<Bypass> {
 }
 
 /// The runner's IPv4 pattern: four decimal numbers from 0 to 255 without
-/// leading zeros (`RunnerWebProxy.cs:28`).
+/// leading zeros.
 fn is_ipv4(text: &str) -> bool {
     let parts: Vec<&str> = text.split('.').collect();
     parts.len() == 4 && parts.iter().all(|part| is_octet(part))
@@ -346,7 +344,7 @@ fn is_octet(part: &str) -> bool {
 }
 
 /// A `.suffix` entry matches the end of the host; any other entry matches
-/// the host or a name under it (`RunnerWebProxy.cs:234-241`).
+/// the host or a name under it.
 fn host_matches(entry: &str, host: &str) -> bool {
     if entry.starts_with('.') {
         return host.ends_with(entry);
@@ -358,7 +356,7 @@ fn is_secure(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "wss")
 }
 
-/// `Uri.IsLoopback`: the names `localhost` and `loopback`, 127.0.0.0/8,
+/// The runner's loopback test: the names `localhost` and `loopback`, 127.0.0.0/8,
 /// `::1`, and 127.0.0.1 written as `::127.0.0.1` or `::ffff:127.0.0.1`.
 fn is_loopback(url: &Url) -> bool {
     match url.host() {

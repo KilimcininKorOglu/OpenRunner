@@ -13,12 +13,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::der::{self, DerError, OCTET_STRING, Reader, SEQUENCE};
 
-/// The smallest modulus the official runner signs with
-/// (`VssSigningCredentials.c_minKeySize`).
+/// The smallest modulus the official runner signs with.
 pub const MIN_KEY_BITS: usize = 2048;
 
 /// The parts of an RSA private key as unsigned big-endian bytes, named as
-/// .NET `RSAParameters` names them.
+/// the runner's key export names them.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RsaParameters {
     pub modulus: Vec<u8>,
@@ -66,8 +65,7 @@ pub enum SigningAlgorithm {
 }
 
 impl SigningAlgorithm {
-    /// PS256 when the credentials require FIPS cryptography, RS256 otherwise
-    /// (`VssSigningCredentials.Create`).
+    /// PS256 when the credentials require FIPS cryptography, RS256 otherwise.
     #[must_use]
     pub fn for_credentials(require_fips_cryptography: bool) -> Self {
         if require_fips_cryptography {
@@ -95,7 +93,7 @@ impl SigningAlgorithm {
 }
 
 /// The public part of the key, unsigned big-endian without leading zeros, as
-/// .NET `ExportParameters(false)` gives it.
+/// the runner's public key export gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicKey {
     pub modulus: Vec<u8>,
@@ -103,8 +101,7 @@ pub struct PublicKey {
 }
 
 impl PublicKey {
-    /// The `RSA.ToXmlString(false)` form the runner-admin registration sends
-    /// (`ConfigurationManager.cs:209`).
+    /// The public key XML form the runner-admin registration sends.
     #[must_use]
     pub fn to_xml(&self) -> String {
         format!(
@@ -130,8 +127,7 @@ impl fmt::Debug for RunnerKey {
 }
 
 impl RunnerKey {
-    /// A new 2048-bit key, as `RSA.Create(2048)` makes in
-    /// `RSAFileKeyManager.cs:23`.
+    /// A new 2048-bit key, as the runner makes it.
     ///
     /// # Errors
     ///
@@ -218,9 +214,10 @@ fn private_key_der(parameters: &RsaParameters) -> Vec<u8> {
 }
 
 /// The parts of the `RSAPrivateKey` inside a PKCS#8 `PrivateKeyInfo`
-/// (RFC 5208 section 5), padded to the widths .NET `ExportParameters` writes:
-/// `D` as long as the modulus, `P`, `Q`, `DP`, `DQ` and `InverseQ` half as
-/// long, rounded up (`RSAKeyFormatHelper.Pkcs1.cs`, `FromPkcs1PrivateKey`).
+/// (RFC 5208 section 5), padded to the widths the runner's key export
+/// writes: the private exponent as long as the modulus, the two primes, the
+/// two CRT exponents and the CRT coefficient (RFC 8017 appendix A.1.2) half
+/// as long, rounded up.
 fn parameters_from_pkcs8(pkcs8: &[u8]) -> Result<RsaParameters, KeyError> {
     let [modulus, exponent, d, p, q, dp, dq, inverse_q] =
         rsa_private_key_parts(private_key_info(pkcs8)?)?;

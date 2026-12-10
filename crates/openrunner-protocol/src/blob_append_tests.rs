@@ -177,8 +177,8 @@ async fn the_sdk_append_sends_what_the_runner_sends() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn each_place_sends_the_requests_of_its_block() {
-    // UploadLogFile (ResultsHttpClient.cs:424-451): firstBlock creates,
-    // finalize seals, the one and only block is a block blob.
+    // The runner's log upload: the first block creates, the last block
+    // seals, the one and only block is a block blob.
     let cases = [
         (Place::Only, vec!["BlockBlob"]),
         (Place::First, vec!["AppendBlob", "appendblock"]),
@@ -275,8 +275,7 @@ async fn a_failed_append_sends_no_seal() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn each_sdk_operation_takes_only_its_own_success() {
-    // AppendBlobRestClient.cs:339-345 and :660-666: an append takes 201, a
-    // seal 200.
+    // In the SDK an append takes 201, a seal 200.
     for (append_status, seal_status, expected, sent) in [
         (200, 200, 200, vec!["appendblock"]),
         (201, 201, 201, vec!["appendblock", "seal"]),
@@ -397,7 +396,7 @@ async fn the_plain_upload_sends_what_the_runners_client_sends() {
 #[tokio::test(flavor = "current_thread")]
 async fn the_plain_create_sends_the_request_the_runner_builds() {
     // The runner's create throws before it sends (plain-upload.jsonl); the
-    // owner chose to send the request ResultsHttpClient.cs:327-341 builds,
+    // owner chose to send the request the runner builds,
     // with the log's content type in place of the default one.
     for (storage, blob_type) in [(Some(AZURE), Some("AppendBlob")), (None, None)] {
         let tls = serving(201, 201, 200).await;
@@ -422,7 +421,7 @@ async fn the_plain_create_sends_the_request_the_runner_builds() {
             assert_eq!(header(create, name), None, "{name}");
         }
     }
-    // Without a content type the default of StringContent("") stays.
+    // Without a content type the default of the empty text body stays.
     let tls = serving(201, 201, 200).await;
     append(
         &tls,
@@ -442,7 +441,7 @@ async fn the_plain_create_sends_the_request_the_runner_builds() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_variable_without_an_azure_blob_takes_the_plain_path() {
-    // ResultsHttpClient.cs:291-395 takes the SDK only for an Azure blob, on
+    // The runner takes the SDK only for an Azure blob, on
     // create and append alike; the plain requests are those of
     // plain-upload.jsonl and the owner's create.
     let tls = serving(201, 201, 200).await;

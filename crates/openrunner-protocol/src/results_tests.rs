@@ -265,7 +265,7 @@ fn numbers(status: StepStatus, conclusion: StepConclusion) -> (Value, Value) {
 
 #[test]
 fn step_states_are_written_as_the_runner_numbers_them() {
-    // Contracts.cs:192-207; the recorded update holds only some of them.
+    // The recorded update holds only some of them.
     let statuses = [
         (StepStatus::Unknown, 0),
         (StepStatus::InProgress, 3),
@@ -305,7 +305,7 @@ fn ok() -> ResponseTemplate {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_retried_update_keeps_its_change_order_and_the_next_takes_the_next() {
-    // ResultsHttpClient.cs:592: m_changeIdCounter++ before the send; the
+    // The change counter goes up before the send; the
     // retry handler sends the same request again.
     let recorded = fixture(STEPS);
     let tls = TlsMock::start().await;
@@ -361,7 +361,7 @@ async fn path_from(base: &str) -> String {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_call_paths_resolve_against_the_base_url_as_a_uri_does() {
-    // new Uri(baseUrl, path), RFC 3986 section 5.2: the last segment of a
+    // RFC 3986 section 5.2: the last segment of a
     // base without a closing slash is replaced.
     let call = "twirp/results.services.receiver.Receiver/GetJobLogsSignedBlobURL";
     assert_eq!(path_from("/").await, format!("/{call}"));
@@ -436,7 +436,7 @@ fn assert_hides_planted(error: &ResultsError) {
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_status_is_an_error_without_the_body() {
     let body = json!({ "logs_url": format!("https://blob.example.com/b?{PLANTED}") });
-    // 503 is retried: the first attempt and MaxRetryRequest 3.
+    // 503 is retried: the first attempt and 3 retries.
     let (result, sent) = job_log_url_answered(answer(503, &body)).await;
     let error = result.unwrap_err();
     assert!(matches!(error, ResultsError::Status { status, .. } if status == 503));
@@ -451,7 +451,7 @@ async fn a_failed_status_is_an_error_without_the_body() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_without_a_signed_https_upload_url_is_refused() {
     let insecure = json!({ "logs_url": format!("http://blob.example.com/b?{PLANTED}") });
-    // ParseSasToken (ResultsHttpClient.cs:181-192) fails without a query.
+    // The runner's credential read fails without a query.
     let unsigned = json!({ "logs_url": "https://blob.example.com/b" });
     let empty = json!({ "logs_url": format!("https://blob.example.com/b?#{PLANTED}") });
     for body in [
@@ -526,10 +526,9 @@ async fn limit_from(limit: &Value) -> Result<Option<i64>, ResultsError> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_soft_size_limit_is_read_as_json_net_reads_a_long() {
-    // protojson writes int64 as a string. Json.NET reads a string into a
-    // long through Convert.ChangeType, which is Int64.Parse with
-    // NumberStyles.Integer, and takes a whole number as it is
-    // (JsonSerializerInternalReader.cs:941-1010).
+    // protojson writes int64 as a string. The runner reads a string into a
+    // 64-bit integer as an integer number style allows, and takes a whole
+    // number as it is.
     assert_eq!(
         limit_from(&json!("1048576")).await.unwrap(),
         Some(1_048_576)
@@ -539,7 +538,7 @@ async fn the_soft_size_limit_is_read_as_json_net_reads_a_long() {
         Some(1_048_576)
     );
     assert_eq!(limit_from(&json!(" -5 ")).await.unwrap(), Some(-5));
-    // NumberStyles.AllowLeadingWhite and AllowTrailingWhite: U+0009 to
+    // Leading and trailing white space is allowed: U+0009 to
     // U+000D and U+0020; a leading sign may be +.
     assert_eq!(limit_from(&json!("\t\n+7\u{b}\r")).await.unwrap(), Some(7));
     assert_eq!(limit_from(&Value::Null).await.unwrap(), None);
@@ -553,8 +552,8 @@ async fn the_soft_size_limit_is_read_as_json_net_reads_a_long() {
         let error = limit_from(&refused).await.unwrap_err();
         assert!(matches!(error, ResultsError::Invalid { .. }), "{refused}");
     }
-    // Json.NET refuses a whole number beyond long (FromBigInteger) and
-    // converts a fraction or a bool through Convert.ChangeType. OpenRunner
+    // The runner refuses a whole number beyond 64 bits and converts a
+    // fraction or a bool. OpenRunner
     // refuses both, a deviation recorded in plan.md, as protojson never
     // writes them.
     for refused in [
@@ -569,7 +568,7 @@ async fn the_soft_size_limit_is_read_as_json_net_reads_a_long() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_metadata_answer_that_is_not_ok_fails() {
-    // ResultsHttpClient.cs:124-128 throws on !Ok; a missing ok is false.
+    // The runner fails when `ok` is not true; a missing ok is false.
     let recorded = fixture(JOB_METADATA);
     let job = job_ids(&recorded["request"]["body"]);
     for body in [json!({ "ok": false }), json!({})] {
@@ -598,8 +597,8 @@ fn a_signed_url_shows_no_credential_in_debug() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_call_keeps_the_timeout_of_the_client() {
-    // ResultsServer.cs:69-70 takes VssUtil.GetHttpRequestSettings, whose
-    // SendTimeout follows GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT; a timeout is
+    // The results client takes the runner's HTTP settings, whose send
+    // timeout follows GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT; a timeout is
     // not retried.
     let silent = SilentServer::start().await;
     let settings = http::Settings {

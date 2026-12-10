@@ -2,7 +2,8 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// `DateTime.UtcNow.ToString("O")`: `2026-12-08T20:44:00.1234567Z`.
+/// The current UTC time in the round-trip format, seven fraction digits:
+/// `2026-12-08T20:44:00.1234567Z`.
 #[must_use]
 pub fn round_trip_utc(time: SystemTime) -> String {
     let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -18,8 +19,8 @@ pub fn round_trip_utc(time: SystemTime) -> String {
     )
 }
 
-/// `DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffK")`, the time format
-/// of the results service (`ResultsHttpClient.cs:613`):
+/// The current UTC time in the format `yyyy-MM-dd'T'HH:mm:ss.fffK`, the time
+/// format of the results service:
 /// `2026-12-08T20:44:00.123Z`. `fff` keeps the first three fraction digits;
 /// it does not round.
 #[must_use]
@@ -37,7 +38,7 @@ pub fn millisecond_utc(time: SystemTime) -> String {
     )
 }
 
-/// An ISO 8601 time as Json.NET reads it into a `DateTime`, in the form the
+/// An ISO 8601 time as the runner reads it into a date value, in the form the
 /// run service writes (measured: `2026-12-09T15:07:00.123456789Z`): date,
 /// `T`, time with an optional fraction of any length (digits past the
 /// ninth are dropped), then `Z`, an offset `±HH:mm` or no zone, which
@@ -58,7 +59,7 @@ pub fn parse_utc(text: &str) -> Option<SystemTime> {
 }
 
 /// The time without its zone, and the zone's offset from UTC in seconds.
-/// .NET offsets reach 14 hours.
+/// The runner's offsets reach 14 hours.
 fn split_zone(time: &str) -> Option<(&str, i64)> {
     if let Some(clock) = time.strip_suffix('Z') {
         return Some((clock, 0));
@@ -104,8 +105,8 @@ fn nanoseconds(fraction: &str) -> Option<u32> {
     Some(nine.fold(0, |nanos, digit| nanos * 10 + u32::from(digit - b'0')))
 }
 
-/// Days from 1970-01-01 to a `yyyy-MM-dd` date of the years `DateTime`
-/// holds (1 to 9999).
+/// Days from 1970-01-01 to a `yyyy-MM-dd` date of the years the runner's
+/// date value holds (1 to 9999).
 fn date_days(date: &str) -> Option<i64> {
     let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = *date.as_bytes() else {
         return None;

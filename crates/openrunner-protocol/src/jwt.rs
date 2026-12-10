@@ -1,6 +1,5 @@
 //! The client assertion the runner signs to get an OAuth access token: the
-//! JWT Bearer profile of RFC 7523, built as `VssOAuthJwtBearerAssertion` and
-//! `JsonWebToken` build it.
+//! JWT Bearer profile of RFC 7523, built as the runner builds it.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,8 +9,7 @@ use serde_json::{Value, json};
 
 use crate::key::{KeyError, RunnerKey, SigningAlgorithm};
 
-/// How long an assertion is valid
-/// (`VssOAuthJwtBearerAssertion.BearerTokenLifetime`).
+/// How long an assertion is valid, as the runner sets it.
 pub const ASSERTION_LIFETIME: Duration = Duration::from_mins(5);
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -29,11 +27,9 @@ pub enum AssertionError {
 /// A signed assertion for `client_id`, addressed to `audience` (the
 /// authorization URL), valid from `now` for [`ASSERTION_LIFETIME`].
 ///
-/// The header is `{"alg", "typ": "JWT"}` (`JWTHeader`). The claims are `sub`
-/// and `iss` set to the client id, `jti` a new GUID, `aud`, and `nbf` and
-/// `exp` in Unix seconds; there is no `iat` (`VssOAuthJwtBearerAssertion.cs`,
-/// `JsonWebToken.Create`). Each part is base64url without padding
-/// (`ToBase64StringNoPadding`).
+/// The header is `{"alg", "typ": "JWT"}`. The claims are `sub` and `iss` set
+/// to the client id, `jti` a new GUID, `aud`, and `nbf` and `exp` in Unix
+/// seconds; there is no `iat`. Each part is base64url without padding.
 ///
 /// # Errors
 ///
@@ -71,7 +67,7 @@ fn encode(value: &Value) -> String {
     URL_SAFE_NO_PAD.encode(value.to_string())
 }
 
-/// A random (version 4) GUID in the lowercase form `Guid.ToString()` writes
+/// A random (version 4) GUID in the lowercase form the runner writes
 /// (RFC 9562 section 5.4).
 fn token_id() -> Result<String, AssertionError> {
     let mut bytes = [0_u8; 16];

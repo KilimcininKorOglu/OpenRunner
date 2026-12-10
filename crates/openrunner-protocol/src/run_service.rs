@@ -1,10 +1,9 @@
 //! The run service calls of a job: acquire the job message, renew the job
-//! lock and complete the job (`RunServer`, `RunServiceHttpClient`). Section 5
-//! of `docs/protocol.md`.
+//! lock and complete the job. Section 5 of `docs/protocol.md`.
 //!
 //! The job is acquired at the `run_service_url` of the broker message with
 //! the runner's access token. Renew and complete go to the URL and token of
-//! the job's `SystemVssConnection` endpoint (`JobDispatcher.GetRunServerAsync`).
+//! the job's `SystemVssConnection` endpoint.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -21,12 +20,12 @@ use crate::job_message::{self, JobBody, JobMessageError};
 use crate::json_tree::{Fields, Node};
 use crate::{retry, timestamp};
 
-/// The run service answers only errors from itself
-/// (`RunServiceHttpClient.TryParseErrorBody`).
+/// The run service answers only errors from itself, as the runner's run
+/// service client reads them.
 const RUN_SERVICE_SOURCE: &str = "actions-run-service";
 
 /// The endpoint of the job message that carries the run service URL and the
-/// job token (`WellKnownServiceEndpointNames.SystemVssConnection`).
+/// job token.
 const SYSTEM_CONNECTION: &str = "SystemVssConnection";
 
 const JSON: &str = "application/json";
@@ -43,17 +42,16 @@ pub enum RunServiceError {
     NotHttps(String),
     #[error(transparent)]
     Http(#[from] HttpError),
-    /// 401: the token is refused (`VssUnauthorizedException`).
+    /// 401: the token is refused.
     #[error("{url} refused the access token")]
     Unauthorized { url: String },
-    /// `statusCode` 404 (`TaskOrchestrationJobNotFoundException`).
+    /// `statusCode` 404: the job is not found.
     #[error("the job is not found: {message}")]
     JobNotFound { message: String },
-    /// `statusCode` 409 on acquire
-    /// (`TaskOrchestrationJobAlreadyAcquiredException`).
+    /// `statusCode` 409 on acquire: another runner holds the job.
     #[error("the job is already acquired: {message}")]
     JobAlreadyAcquired { message: String },
-    /// `statusCode` 422 on acquire (`TaskOrchestrationJobUnprocessableException`).
+    /// `statusCode` 422 on acquire: the job cannot be processed.
     #[error("the job cannot be processed: {message}")]
     JobUnprocessable { message: String },
     /// The job message is not the expected JSON. Only the place is kept:
@@ -66,7 +64,7 @@ pub enum RunServiceError {
     },
     #[error("the answer from {url} is refused: {reason}")]
     Invalid { url: String, reason: &'static str },
-    /// A renew answer Json.NET cannot read into `RenewJobResponse`; the
+    /// A renew answer the runner cannot read; the
     /// call is tried again like any other failure but 404. The reason
     /// never quotes a value.
     #[error("the renew answer from {url} cannot be read: {reason}")]
@@ -74,8 +72,8 @@ pub enum RunServiceError {
 }
 
 impl RunServiceError {
-    /// `RunServer.GetJobMessageAsync`: everything but 404, 409 and 422 is
-    /// tried again. A refused token is not: the caller renews it.
+    /// The runner's acquire: everything but 404, 409 and 422 is tried
+    /// again. A refused token is not: the caller renews it.
     fn acquire_is_retryable(&self) -> bool {
         !matches!(
             self,
@@ -86,13 +84,12 @@ impl RunServiceError {
         ) && self.is_answer_retryable()
     }
 
-    /// `RunServer.RenewJobAsync`: everything but 404 is tried again.
+    /// The runner's renew: everything but 404 is tried again.
     fn renew_is_retryable(&self) -> bool {
         !matches!(self, Self::JobNotFound { .. }) && self.is_answer_retryable()
     }
 
-    /// `RunServer.CompleteJobAsync`: everything but 401 and 404 is tried
-    /// again.
+    /// The runner's complete: everything but 401 and 404 is tried again.
     fn complete_is_retryable(&self) -> bool {
         !matches!(self, Self::Unauthorized { .. } | Self::JobNotFound { .. })
             && self.is_answer_retryable()
@@ -107,7 +104,7 @@ impl RunServiceError {
     }
 }
 
-/// `TaskResult`, as the run service names it.
+/// The result of a job, as the run service names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Conclusion {
@@ -119,7 +116,7 @@ pub enum Conclusion {
     Abandoned,
 }
 
-/// `AnnotationLevel`; Json.NET writes the enum names in camel case.
+/// The level of an annotation; the runner writes the names in camel case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotationLevel {
@@ -128,7 +125,7 @@ pub enum AnnotationLevel {
     Failure,
 }
 
-/// An `Annotation` from `Issue.ToAnnotation` for an issue with a message
+/// An annotation as the runner makes it from an issue with a message
 /// and no file, line or column: every other member has its default value
 /// and is left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -137,11 +134,11 @@ pub struct Annotation<'a> {
     pub message: &'a str,
 }
 
-/// The job a broker message points at (`RunnerJobRequestRef`).
+/// The job a broker message points at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobRequest<'a> {
     pub runner_request_id: &'a str,
-    /// `VarUtil.OS`, for example `Linux`.
+    /// The runner's OS name, for example `Linux`.
     pub runner_os: &'a str,
     pub billing_owner_id: Option<&'a str>,
 }
@@ -163,13 +160,13 @@ impl fmt::Debug for JobConnection {
 
 /// An acquired job message. The envelope (ids, name, billing owner and the
 /// job connection) is read on its own: with it the job can be renewed and
-/// completed even when the body cannot be read, as `ForceFailJob` completes
-/// a job it cannot run (`JobDispatcher.cs:1208-1226`).
+/// completed even when the body cannot be read, as the runner force-fails a
+/// job it cannot run.
 #[derive(Debug)]
 pub struct AcquiredJob {
-    /// `Plan.PlanId`, in the lower-case `D` form.
+    /// The plan id of the job message, in the lower-case `D` form.
     pub plan_id: String,
-    /// `JobId`, in the lower-case `D` form.
+    /// The job id of the job message, in the lower-case `D` form.
     pub job_id: String,
     pub display_name: String,
     pub billing_owner_id: Option<String>,
@@ -178,7 +175,7 @@ pub struct AcquiredJob {
     pub body: Result<JobBody, JobMessageError>,
 }
 
-/// A finished job (`CompleteJobRequest`).
+/// A finished job, the body of the complete job call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion<'a> {
     pub plan_id: &'a str,
@@ -205,7 +202,7 @@ struct JobIds<'a> {
     job_id: &'a str,
 }
 
-/// `CompleteJobRequest` as `ForceFailJob` fills it: outputs, step results,
+/// The complete job body as the runner fills it when it fails a job by force: outputs, step results,
 /// environment URL, telemetry and failure category are null and left out.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -278,7 +275,7 @@ impl RunService {
             .ok_or_else(|| RunServiceError::NotHttps(url.to_owned()))
     }
 
-    /// Acquires the job message of `job`, with `RetryRequest`.
+    /// Acquires the job message of `job`, with the runner's retry.
     ///
     /// # Errors
     ///
@@ -307,9 +304,9 @@ impl RunService {
         .await
     }
 
-    /// Renews the lock of the job, with `RetryRequest`, and returns
-    /// `RenewJobResponse.LockedUntil`. `None` when the answer leaves it out:
-    /// Json.NET then keeps `DateTime.MinValue`, a lock already over.
+    /// Renews the lock of the job, with the runner's retry, and returns the
+    /// `lockedUntil` of the answer. `None` when the answer leaves it out: the
+    /// runner then keeps the smallest date, a lock already over.
     ///
     /// # Errors
     ///
@@ -334,7 +331,7 @@ impl RunService {
         .await
     }
 
-    /// Completes the job, with `RetryRequest`.
+    /// Completes the job, with the runner's retry.
     ///
     /// # Errors
     ///
@@ -365,7 +362,7 @@ impl RunService {
         .await
     }
 
-    /// `new Uri(requestUri, path)`: RFC 3986 reference resolution.
+    /// The path resolved against the request URL: RFC 3986 reference resolution.
     fn endpoint(&self, path: &str) -> Result<Url, RunServiceError> {
         self.base.join(path).map_err(|_| RunServiceError::Invalid {
             url: self.base.to_string(),
@@ -374,10 +371,10 @@ impl RunService {
     }
 }
 
-/// `lockedUntil` of a renew answer, found in any case as Json.NET finds a
+/// `lockedUntil` of a renew answer, found in any case as the runner finds a
 /// member. An answer that is not an object or holds anything but a readable
-/// time fails as Json.NET does. A repeated member is refused, where Json.NET
-/// keeps the last value.
+/// time fails as the runner fails. A repeated member is refused, where the
+/// runner keeps the last value.
 fn locked_until(url: &Url, text: &str) -> Result<Option<SystemTime>, RunServiceError> {
     let refused = |reason| RunServiceError::RenewAnswer {
         url: url.to_string(),
@@ -452,8 +449,7 @@ async fn send(request: RequestBuilder, url: &Url) -> Result<Response, RunService
     })
 }
 
-/// A failed status. A 401 never reaches the body
-/// (`RawHttpMessageHandler.cs:202-214`); a body the run service wrote names
+/// A failed status. A 401 never reaches the body; a body the run service wrote names
 /// its error by `statusCode`; anything else is a plain failure.
 fn failure(url: &Url, status: StatusCode, text: String) -> RunServiceError {
     if status == StatusCode::UNAUTHORIZED {
@@ -526,7 +522,7 @@ fn valid_guid(text: &str) -> Option<String> {
 }
 
 /// The `SystemVssConnection` endpoint (name compared without case), with an
-/// https URL and an `OAuth` access token (`VssUtil.GetVssCredential`).
+/// https URL and an `OAuth` access token, as the runner reads it.
 fn system_connection(endpoints: Vec<Endpoint>) -> Option<JobConnection> {
     let endpoint = endpoints.into_iter().find(|endpoint| {
         endpoint

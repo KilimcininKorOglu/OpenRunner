@@ -1,6 +1,6 @@
-//! The retry policy of the VSS HTTP client, which the official runner uses
-//! for every pipelines call (`VssHttpRetryMessageHandler`): 429, 502, 503 and
-//! 504 answers and the transient network errors of `VssNetworkHelper` are
+//! The retry policy of the runner's pipelines HTTP client, which it uses for
+//! every pipelines call: 429, 502, 503 and 504 answers and the transient
+//! network errors the client lists are
 //! retried, up to `GITHUB_ACTIONS_RUNNER_HTTP_RETRY` retries plus the first
 //! attempt (four attempts by default), with an exponential wait or the server's
 //! `Retry-After`. Any other status, an answer marked host offline, a refused
@@ -26,8 +26,7 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// The policy of a connection with `MaxRetryRequest` retries
-    /// (`VssConnection.cs:62-64`, `ResultsServer.cs:73-78`): the first
+    /// The policy of a connection with `retries` retries: the first
     /// attempt and the retries.
     #[must_use]
     pub const fn connection(max_retries: u32) -> Self {
@@ -39,36 +38,34 @@ impl Policy {
 }
 
 /// The policy of a connection without `GITHUB_ACTIONS_RUNNER_HTTP_RETRY`:
-/// `MaxRetryRequest` is 3, so a request is sent at most four times.
+/// the runner allows 3 retries, so a request is sent at most four times.
 pub const CONNECTION: Policy = Policy::connection(3);
 
-/// The policy of the OAuth token request: `new VssHttpRetryOptions()` has
-/// `MaxRetries` 5, so six attempts, and the token client adds 500
-/// (`VssOAuthTokenHttpClient.cs:104-135`, `VssHttpRetryOptions.cs:27`).
+/// The policy of the OAuth token request: the runner's default retry options
+/// allow 5 retries, so six attempts, and the token client adds 500.
 pub const TOKEN: Policy = Policy {
     max_attempts: 6,
     server_error: true,
 };
 
-/// `VssHttpRetryOptions`: the shortest and longest wait.
+/// The runner's retry options: the shortest and longest wait.
 pub const MIN_BACKOFF: Duration = Duration::from_secs(10);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(600);
 
-/// `BackoffCoefficient` is one second; each step takes 80 to 120 percent of it
-/// (`BackoffTimerHelper.GetExponentialBackoff`).
+/// The backoff coefficient is one second; each step takes 80 to 120 percent
+/// of it.
 const DELTA_LOW_MS: u64 = 800;
 const DELTA_HIGH_MS: u64 = 1_200;
 
 /// A `Retry-After` outside the wait range is replaced by a random wait in the
-/// 30 seconds above the range edge (`VssNetworkHelper.ConvertRetryAfterToTimeSpan`).
+/// 30 seconds above the range edge.
 const SPREAD_MS: u64 = 30_000;
 
-/// `X-VSS-HostOfflineError`: an answer with this header is not retried
-/// (`VssHttpRetryOptions.s_hostShutdownFilter`).
+/// `X-VSS-HostOfflineError`: an answer with this header is not retried.
 const HOST_OFFLINE: &str = "x-vss-hostofflineerror";
 
 /// The text of the connector error for a failed name lookup. The official
-/// runner retries `HostNotFound` and `TryAgain`, so every lookup failure is
+/// runner retries a host not found and a try-again answer, so every lookup failure is
 /// transient.
 const DNS_ERROR: &str = "dns error";
 
@@ -135,8 +132,8 @@ fn is_retryable(policy: Policy, response: &Response) -> bool {
     status && !response.headers().contains_key(HOST_OFFLINE)
 }
 
-/// `VssNetworkHelper.IsTransientNetworkException`: any cause in the chain
-/// is one of the transient socket or lookup errors.
+/// The runner's transient network test: any cause in the chain is one of
+/// the transient socket or lookup errors.
 fn is_transient(error: &reqwest::Error) -> bool {
     let mut cause: Option<&(dyn StdError + 'static)> = Some(error);
     while let Some(current) = cause {
@@ -168,7 +165,7 @@ fn is_transient_cause(cause: &(dyn StdError + 'static)) -> bool {
     }
 }
 
-/// The `SocketError` list of `IsTransientNetworkExceptionHelper`.
+/// The socket errors the runner treats as transient.
 fn is_transient_io(io: &std::io::Error) -> bool {
     let mapped = matches!(
         io.kind(),
