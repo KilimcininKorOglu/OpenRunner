@@ -18,7 +18,7 @@ use crate::job::tests::{
     RESULTS_ENDPOINT as ENDPOINT_VARIABLE, handle_and_run, job_message, job_request, renew_gone,
     renewed,
 };
-use crate::job::{handle, run};
+use crate::job::{Stop, handle, run};
 use crate::listener::tests::{
     Lines, SESSION_A, TEST_LIMIT, hosting, json_answer, mount, no_files, registration, requests,
     session_answer, token_answer, with_host,
@@ -597,12 +597,12 @@ async fn run_cancelled_after(tls: &TlsMock, host: Host, route: &str, count: usiz
                 .await
                 .unwrap();
             let job = dispatcher.take_acquired().unwrap();
-            let (cancel, cancelled) = watch::channel(false);
+            let (cancel, cancelled) = watch::channel(Stop::Run);
             let cancelling = async {
                 while requests(tls, "POST", route).await.len() < count {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                cancel.send_replace(true);
+                crate::job::tell(&cancel, Stop::Cancel);
             };
             let (ran, ()) = tokio::join!(run(listener.job_inputs(), job, cancelled), cancelling);
             ran

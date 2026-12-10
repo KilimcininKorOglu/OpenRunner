@@ -13,7 +13,7 @@ use openrunner_protocol::run_service::AcquiredJob;
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 
-use crate::job::{self, JobInputs};
+use crate::job::{self, JobInputs, Stop};
 use crate::listener::{Ended, Output};
 
 /// The job of one registration.
@@ -32,7 +32,7 @@ pub struct Dispatcher {
 struct Running {
     /// The job id in the lower-case `D` form.
     job_id: String,
-    cancel: watch::Sender<bool>,
+    cancel: watch::Sender<Stop>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -74,11 +74,11 @@ impl Dispatcher {
     /// still running is cancelled, and the new one waits for it first.
     pub fn start<O: Output + 'static>(&mut self, inputs: JobInputs<O>, job: AcquiredJob) {
         let previous = self.running.take();
-        let (cancel, cancelled) = watch::channel(false);
+        let (cancel, cancelled) = watch::channel(Stop::Run);
         let job_id = job.job_id.clone();
         let task = tokio::task::spawn_local(async move {
             if let Some(previous) = previous {
-                previous.cancel.send_replace(true);
+                job::tell(&previous.cancel, Stop::Cancel);
                 finished(previous.task.await)?;
             }
             job::run(inputs, job, cancelled).await
@@ -135,21 +135,21 @@ impl Dispatcher {
             .as_ref()
             .filter(|running| running.job_id == job_id)
         {
-            running.cancel.send_replace(true);
+            job::tell(&running.cancel, Stop::Cancel);
         }
     }
 
-    /// `ShutdownAsync`: cancels the running job and waits for it, without a
-    /// time limit (`JobDispatcher.cs:205-235`).
+    /// `ShutdownAsync`: tells the running job to stop as `stop` and waits
+    /// for it, without a time limit (`JobDispatcher.cs:205-235`, `:626-640`).
     ///
     /// # Errors
     ///
     /// Fails as [`Dispatcher::ended`] does.
-    pub async fn shutdown(&mut self) -> Result<(), Ended> {
+    pub async fn shutdown(&mut self, stop: Stop) -> Result<(), Ended> {
         let Some(running) = &self.running else {
             return Ok(());
         };
-        running.cancel.send_replace(true);
+        job::tell(&running.cancel, stop);
         self.ended().await
     }
 }

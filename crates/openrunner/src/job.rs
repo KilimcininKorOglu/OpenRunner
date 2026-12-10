@@ -40,6 +40,10 @@ pub const NOT_SET_UP: &str = "The job failed while it was set up. Its steps did 
 /// The message of a job that was set up.
 pub const STEPS_CANNOT_RUN: &str = "OpenRunner cannot run the job's steps yet. The job was set up and closed without running them.";
 
+/// The issue of a job whose runner got SIGINT or SIGTERM
+/// (`JobRunner.cs:125-142`).
+pub const SHUTDOWN_SIGNAL: &str = "The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.";
+
 /// The start of the message of a job whose steps or data cannot be read; the
 /// reason follows. It names a member path, never a value.
 pub const UNREADABLE: &str = "The job was closed without running: the job message cannot be read:";
@@ -82,6 +86,34 @@ struct JobRef {
     should_acknowledge: Option<bool>,
     run_service_url: Option<String>,
     billing_owner_id: Option<String>,
+}
+
+/// What the listener tells a running job: the message `JobDispatcher` sends
+/// its worker when the job is to stop (`JobDispatcher.cs:617-640`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stop {
+    /// The job runs on.
+    #[default]
+    Run,
+    /// `CancelRequest`: a `JobCancellation`, a new job, or an end of the
+    /// listener that no signal caused.
+    Cancel,
+    /// `RunnerShutdown`: the process got SIGINT or SIGTERM
+    /// (`Runner.cs:363-389`); the job fails (`StepsRunner.cs:150-154`,
+    /// `:191-195`).
+    Shutdown,
+}
+
+/// Tells the job of `sender` to stop as `stop`. Only the first stop counts:
+/// the listener sends its worker one message (`JobDispatcher.cs:617-640`).
+pub fn tell(sender: &watch::Sender<Stop>, stop: Stop) {
+    sender.send_if_modified(|now| {
+        let first = *now == Stop::Run;
+        if first {
+            *now = stop;
+        }
+        first
+    });
 }
 
 /// How the job ended.
@@ -265,7 +297,7 @@ where
 }
 
 /// Runs the acquired job, which in stage 2 means closing it, until it ends
-/// or `cancel` turns true (`JobDispatcher.RunAsync`).
+/// or `cancel` tells it to stop (`JobDispatcher.RunAsync`).
 ///
 /// # Errors
 ///
@@ -273,7 +305,7 @@ where
 pub async fn run<O: Output>(
     mut inputs: JobInputs<O>,
     acquired: AcquiredJob,
-    mut cancel: watch::Receiver<bool>,
+    mut cancel: watch::Receiver<Stop>,
 ) -> io::Result<()> {
     let name = printable(&acquired.display_name);
     inputs.output.line(&format!("Running job: {name}"))?;
@@ -437,15 +469,15 @@ where
     Ok(None)
 }
 
-/// Renews the job lock, sends the failed "Set up job" step of a readable
-/// job while the lock is renewed, then completes the job: as canceled when
-/// `cancel` turned true or the lock was lost before, else as failed.
-/// Without a first renew the job is abandoned and not completed; a cancel
+/// Renews the job lock, sends the steps of a readable job while the lock is
+/// renewed, then completes the job: as canceled when `cancel` told it to
+/// stop with [`Stop::Cancel`] or the lock was lost before, else as failed.
+/// Without a first renew the job is abandoned and not completed; a stop
 /// during it ends the job at once (`JobDispatcher.cs:399-417`).
 async fn close<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
-    cancel: &mut watch::Receiver<bool>,
+    cancel: &mut watch::Receiver<Stop>,
 ) -> io::Result<Outcome> {
     let renewal = Renewal {
         client: inputs.client.clone(),
@@ -473,19 +505,19 @@ async fn close<O: Output>(
     })
 }
 
-/// Waits until `signal` turns true; without a sender, forever.
-pub(crate) async fn signalled(signal: &mut watch::Receiver<bool>) {
-    if signal.wait_for(|on| *on).await.is_err() {
+/// Waits until `signal` tells the job to stop; without a sender, forever.
+pub(crate) async fn signalled(signal: &mut watch::Receiver<Stop>) {
+    if signal.wait_for(|stop| *stop != Stop::Run).await.is_err() {
         std::future::pending::<()>().await;
     }
 }
 
-/// Sends the failed setup step and completes the job; returns the
-/// conclusion it was completed with.
+/// Sends the steps and completes the job; returns the conclusion it was
+/// completed with.
 async fn complete<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
-    cancel: &watch::Receiver<bool>,
+    cancel: &watch::Receiver<Stop>,
     lost: &Cell<bool>,
 ) -> io::Result<Conclusion> {
     // The job is completed even when a line of a step cannot be written.
@@ -499,25 +531,18 @@ async fn complete<O: Output>(
         }
         Err(error) => (Ok(()), format!("{UNREADABLE} {error}.")),
     };
-    let annotation = [Annotation {
-        level: AnnotationLevel::Failure,
-        message: &message,
-    }];
     // A lost lock sends the worker a cancel (`JobDispatcher.cs:617-640`).
-    let canceled = lost.get() || *cancel.borrow();
-    let conclusion = if canceled {
-        Conclusion::Canceled
+    let stop = if lost.get() {
+        Stop::Cancel
     } else {
-        Conclusion::Failed
+        *cancel.borrow()
     };
-    // A cancelled job the runner ran sends its job annotations, which hold
-    // nothing without the `SendJobLevelAnnotations` feature
-    // (`JobRunner.cs:332`, `ExecutionContext.cs:575-607`).
-    let annotations: &[Annotation<'_>] = if canceled && job.body.is_ok() {
-        &[]
-    } else {
-        &annotation
-    };
+    let (conclusion, message) = verdict(stop, job.body.is_ok(), &message);
+    let annotation = message.map(|message| Annotation {
+        level: AnnotationLevel::Failure,
+        message,
+    });
+    let annotations = annotation.as_slice();
     let completion = Completion {
         plan_id: &job.plan_id,
         job_id: &job.job_id,
@@ -539,6 +564,22 @@ async fn complete<O: Output>(
     }
     sent?;
     Ok(conclusion)
+}
+
+/// The conclusion of a job told to `stop`, and its annotation; `failed` is
+/// the annotation of a job that failed on its own. A cancelled job the
+/// runner ran sends its job annotations, which hold nothing without the
+/// `SendJobLevelAnnotations` feature (`JobRunner.cs:332`,
+/// `ExecutionContext.cs:575-607`). A shutdown fails the job with the
+/// runner's issue as its annotation, and a job whose message cannot be read
+/// keeps its reason (deviation, not runner behaviour).
+fn verdict(stop: Stop, readable: bool, failed: &str) -> (Conclusion, Option<&str>) {
+    match (stop, readable) {
+        (Stop::Cancel, true) => (Conclusion::Canceled, None),
+        (Stop::Cancel, false) => (Conclusion::Canceled, Some(failed)),
+        (Stop::Shutdown, true) => (Conclusion::Failed, Some(SHUTDOWN_SIGNAL)),
+        (Stop::Run | Stop::Shutdown, _) => (Conclusion::Failed, Some(failed)),
+    }
 }
 
 /// The annotation of a job that came as far as `reached` and failed
@@ -600,18 +641,18 @@ async fn first_renew(renewal: &Renewal<'_>) -> Option<Locked> {
 
 /// Runs `work` while the job lock is renewed, and returns what `work`
 /// returns. The renew stops with `work`. When the renew ends first and no
-/// cancel came before, `lost` turns true and `work` goes on, as the worker
+/// stop came before, `lost` turns true and `work` goes on, as the worker
 /// goes on after its cancel message (`JobDispatcher.cs:612-640`).
 async fn while_renewing<T>(
     renewal: &Renewal<'_>,
     locked: Locked,
-    cancel: &watch::Receiver<bool>,
+    cancel: &watch::Receiver<Stop>,
     lost: &Cell<bool>,
     work: impl Future<Output = T>,
 ) -> T {
     let renew = async {
         keep_renewing(renewal, locked).await;
-        if !*cancel.borrow() {
+        if *cancel.borrow() == Stop::Run {
             lost.set(true);
         }
         std::future::pending::<T>().await

@@ -144,7 +144,7 @@ where
     let mut dispatcher = Dispatcher::new(listener.busy());
     let next = handle(listener, message, throttle, &mut dispatcher).await?;
     if let Some(job) = dispatcher.take_acquired() {
-        let (_cancel, cancelled) = watch::channel(false);
+        let (_cancel, cancelled) = watch::channel(Stop::Run);
         run(listener.job_inputs(), job, cancelled)
             .await
             .map_err(Ended::Job)?;
@@ -860,4 +860,40 @@ fn a_failed_renew_is_tried_again_until_five_minutes_after_the_lock() {
     assert!(may_retry(&later, now));
     // A missing lockedUntil is DateTime.MinValue: the lock is long over.
     assert!(!may_retry(&Locked(None), now));
+}
+
+#[test]
+fn only_the_first_stop_of_a_job_counts() {
+    // JobDispatcher.cs:612-640: the listener sends its worker one message,
+    // chosen when the job is first told to stop.
+    let (sender, receiver) = watch::channel(Stop::Run);
+    tell(&sender, Stop::Cancel);
+    tell(&sender, Stop::Shutdown);
+    assert_eq!(*receiver.borrow(), Stop::Cancel);
+    let (sender, receiver) = watch::channel(Stop::Run);
+    tell(&sender, Stop::Shutdown);
+    tell(&sender, Stop::Cancel);
+    assert_eq!(*receiver.borrow(), Stop::Shutdown);
+}
+
+#[test]
+fn a_stopped_job_is_concluded_by_its_stop() {
+    // StepsRunner.cs:150-154: RunnerShutdown fails the job, CancelRequest
+    // cancels it; JobRunner.cs:332 sends no annotation for a cancelled job.
+    // The other annotations are OpenRunner's (see `verdict`).
+    let failed = "the job failed";
+    assert_eq!(
+        verdict(Stop::Run, true, failed),
+        (Conclusion::Failed, Some(failed))
+    );
+    assert_eq!(
+        verdict(Stop::Cancel, true, failed),
+        (Conclusion::Canceled, None)
+    );
+    let unreadable = verdict(Stop::Cancel, false, failed);
+    assert_eq!(unreadable, (Conclusion::Canceled, Some(failed)));
+    let shutdown = verdict(Stop::Shutdown, true, failed);
+    assert_eq!(shutdown, (Conclusion::Failed, Some(SHUTDOWN_SIGNAL)));
+    let unreadable = verdict(Stop::Shutdown, false, failed);
+    assert_eq!(unreadable, (Conclusion::Failed, Some(failed)));
 }

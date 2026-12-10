@@ -18,7 +18,7 @@ use tokio::task::LocalSet;
 use crate::command::Terminal;
 use crate::config_store::ConfigStore;
 use crate::dispatch::Dispatcher;
-use crate::job::{self, Next};
+use crate::job::{self, Next, Stop};
 use crate::listener::{Ended, Host, Listener, Output};
 use crate::registration::{Registration, RegistrationError};
 use crate::remove::delete_local_config;
@@ -37,7 +37,7 @@ pub const SESSION_CONFLICT: u8 = 5;
 pub const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 
 /// After a stop, a message in hand gets this long to finish: an acknowledge
-/// and an acquire, not the job, which the stop cancels and waits for
+/// and an acquire, not the job, which the stop ends and waits for
 /// without a limit (`JobDispatcher.ShutdownAsync`).
 pub const HANDLE_LIMIT: Duration = Duration::from_secs(30);
 
@@ -185,9 +185,10 @@ enum Listened {
 /// of the `finally` does.
 ///
 /// The job of the registration runs in a task of its own on the current
-/// `LocalSet`. Before the session is deleted, a running job is cancelled
+/// `LocalSet`. Before the session is deleted, a running job is told to stop
 /// and awaited without a time limit (`JobDispatcher.ShutdownAsync`,
-/// `Runner.cs:855-858`).
+/// `Runner.cs:855-858`): a signal sends it `RunnerShutdown`, any other end
+/// `CancelRequest`.
 pub async fn serve<O, P>(mut listener: Listener<O, P>, mut shutdown: watch::Receiver<bool>) -> u8
 where
     O: Output + 'static,
@@ -195,13 +196,15 @@ where
 {
     let mut dispatcher = Dispatcher::new(listener.busy());
     loop {
-        let ended = match listen(&mut listener, &mut shutdown, &mut dispatcher).await {
+        // A signal sends the job `RunnerShutdown`; any other end of the
+        // listener sends it `CancelRequest` (`JobDispatcher.cs:626-640`).
+        let (ended, stop) = match listen(&mut listener, &mut shutdown, &mut dispatcher).await {
             Ok(Listened::Restart) if close(&mut listener).await => continue,
             Ok(Listened::Restart) => return TERMINATED_ERROR,
-            Ok(Listened::Stopped) => None,
-            Err(ended) => Some(ended),
+            Ok(Listened::Stopped) => (None, Stop::Shutdown),
+            Err(ended) => (Some(ended), Stop::Cancel),
         };
-        let stopped_job = dispatcher.shutdown().await.err();
+        let stopped_job = dispatcher.shutdown(stop).await.err();
         let ended = match (ended, stopped_job) {
             (ended, None) => ended,
             (None, Some(error)) => Some(error),

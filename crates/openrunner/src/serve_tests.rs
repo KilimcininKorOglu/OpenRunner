@@ -7,14 +7,17 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
-use crate::job::tests::{job_message, job_request, renewed};
+use crate::job::SHUTDOWN_SIGNAL;
+use crate::job::tests::{RESULTS_ENDPOINT, job_message, job_request, renewed};
 use crate::listener::tests::{
-    Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, host, json_answer, mount,
-    no_files, query, registration, requests, session_answer, token_answer,
+    Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, host, hosting,
+    json_answer, mount, no_files, no_results, query, registration, requests, session_answer,
+    token_answer,
 };
 use crate::registration::{
     CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, Registration, RegistrationDir, invalid,
 };
+use crate::setup::JobSettings;
 
 const SHUTDOWN: &str =
     include_str!("../../../tests/fixtures/protocol/source/get-message-200-RunnerShutdown.json");
@@ -59,12 +62,23 @@ async fn serve_with<O: Output + Clone + 'static>(
     output: O,
     stop: impl AsyncFnOnce(watch::Sender<bool>),
 ) -> u8 {
+    serve_hosting(tls, (registration, store), host(), output, stop).await
+}
+
+/// [`serve_with`] whose jobs run with `jobs`.
+async fn serve_hosting<O: Output + Clone + 'static>(
+    tls: &TlsMock,
+    (registration, store): (&Registration, ConfigStore),
+    jobs: Host,
+    output: O,
+    stop: impl AsyncFnOnce(watch::Sender<bool>),
+) -> u8 {
     let listener = Listener::new(
         tls.trusting_client(),
         vss::CONNECTION,
         registration,
         store,
-        host(),
+        jobs,
         output,
         no_wait as fn(Duration) -> Duration,
     )
@@ -484,6 +498,94 @@ async fn a_stop_while_the_job_completes_waits_for_it_before_the_session_is_delet
     let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
     assert_eq!(sent["conclusion"], "failed");
     assert!(lines.has("Job basic completed with result: Failed"));
+}
+
+const STEPS_UPDATE: &str =
+    "/results/twirp/github.actions.results.api.v1.WorkflowStepUpdateService/WorkflowStepsUpdate";
+
+/// A job request and its acknowledge, and a run service whose job names a
+/// results service on `tls`; the steps update answers after `held`, so the
+/// job runs that long. The test mounts the polls after the job request.
+async fn job_with_results(tls: &TlsMock, held: Duration) {
+    session_and_token(tls).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(tls)));
+    mount(tls, "GET", "/message", job, 1).await;
+    mount(tls, "POST", "/acknowledge", ResponseTemplate::new(200), 100).await;
+    let mut body = job_message(tls, "basic");
+    body["variables"][RESULTS_ENDPOINT] = json!({ "value": tls.url("/results/") });
+    mount(tls, "POST", "/run/acquirejob", json_answer(200, &body), 100).await;
+    mount(tls, "POST", "/job/renewjob", renewed(), 100).await;
+    let completed = ResponseTemplate::new(204);
+    mount(tls, "POST", "/job/completejob", completed, 100).await;
+    let update = json_answer(200, &json!({ "ok": true })).set_delay(held);
+    mount(tls, "POST", STEPS_UPDATE, update, 100).await;
+    delete_answer(tls, 204).await;
+}
+
+/// Serves the registration of `tls` with job block files under `root`.
+async fn serve_jobs(
+    tls: &TlsMock,
+    root: &Path,
+    stop: impl AsyncFnOnce(watch::Sender<bool>),
+) -> (u8, Lines) {
+    let lines = Lines::default();
+    let jobs = hosting(JobSettings {
+        pages: root.join("pages"),
+        ..no_results()
+    });
+    let registration = registration(tls, false);
+    let code = serve_hosting(tls, (&registration, no_files()), jobs, lines.clone(), stop).await;
+    (code, lines)
+}
+
+/// The body of the one `completejob` request.
+async fn completion(tls: &TlsMock) -> Value {
+    let completes = requests(tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    serde_json::from_slice(&completes[0].body).unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_signal_while_the_job_runs_fails_it_with_the_shutdown_issue() {
+    let tls = TlsMock::start().await;
+    job_with_results(&tls, Duration::from_millis(500)).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    let root = tempfile::TempDir::new().unwrap();
+    let (code, lines) = serve_jobs(&tls, root.path(), async |sender| {
+        until_received(&tls, "POST", STEPS_UPDATE, 1).await;
+        sender.send_replace(true);
+    })
+    .await;
+    // Runner.cs:363-389 shuts the runner down; JobDispatcher.cs:626-640
+    // sends the worker RunnerShutdown, which fails the job
+    // (StepsRunner.cs:150-154) and adds the issue of JobRunner.cs:125-142.
+    assert_eq!(code, SUCCESS);
+    let sent = completion(&tls).await;
+    assert_eq!(sent["conclusion"], "failed");
+    let expected = json!([{ "level": "failure", "message": SHUTDOWN_SIGNAL }]);
+    assert_eq!(sent["annotations"], expected);
+    assert!(lines.has("Job basic completed with result: Failed"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_shutdown_message_while_the_job_runs_cancels_it() {
+    let tls = TlsMock::start().await;
+    job_with_results(&tls, Duration::from_millis(900)).await;
+    // The message comes while the steps update is held.
+    let late = json_answer(200, &fixture_body(SHUTDOWN)).set_delay(Duration::from_millis(300));
+    mount(&tls, "GET", "/message", late, 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    let root = tempfile::TempDir::new().unwrap();
+    let (code, lines) =
+        serve_jobs(&tls, root.path(), async |sender| never_stop(sender).await).await;
+    // Runner.cs:783-790 ends RunAsync without a shutdown of the runner, so
+    // ShutdownAsync sends the worker CancelRequest (JobDispatcher.cs:626-640).
+    assert_eq!(code, SUCCESS);
+    assert_eq!(requests(&tls, "POST", STEPS_UPDATE).await.len(), 1);
+    let sent = completion(&tls).await;
+    assert_eq!(sent["conclusion"], "canceled");
+    assert_eq!(sent["annotations"], json!([]));
+    assert!(lines.has("Job basic completed with result: Canceled"));
 }
 
 #[tokio::test(flavor = "current_thread")]
