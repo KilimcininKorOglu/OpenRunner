@@ -301,6 +301,14 @@ async fn an_ingress_key_in_any_case_asks_and_the_last_one_counts() {
 }
 
 #[tokio::test]
+async fn a_later_null_ingress_keeps_the_earlier_value() {
+    // Go's encoding/json leaves a bool field as it was for `null`.
+    let (asked, lines) = network_rm_with(br#"{"Ingress":true,"ingress":null}"#).await;
+    assert_eq!(asked.stdout, INGRESS_WARNING.as_bytes());
+    assert_eq!(lines.len(), 2);
+}
+
+#[tokio::test]
 async fn a_network_body_holds_only_the_checked_names() {
     // A name that could leave its JSON string is refused before a request.
     for hostile in [r#"a","Driver":"host"#, "a\\b", "a\u{0}b", "{a}"] {
