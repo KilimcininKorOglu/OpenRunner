@@ -36,7 +36,7 @@ pub enum PrepareError {
 }
 
 /// The directory name of the repository `owner/name`: the text after the
-/// last `/`, as the runner takes it (`TrackingConfig.cs:56`), when it is a
+/// last `/`, as the runner takes it (`TrackingConfig.cs:57`), when it is a
 /// name GitHub gives a repository.
 ///
 /// # Errors
@@ -55,7 +55,7 @@ pub fn workspace_name(repository: &str) -> Result<&str, PrepareError> {
     Ok(name)
 }
 
-/// The workspace of a job, `{work}/{name}/{name}` (`TrackingConfig.cs:59-60`).
+/// The workspace of a job, `{work}/{name}/{name}` (`TrackingConfig.cs:61-62`).
 #[must_use]
 pub fn workspace(work: &Path, name: &str) -> PathBuf {
     work.join(name).join(name)

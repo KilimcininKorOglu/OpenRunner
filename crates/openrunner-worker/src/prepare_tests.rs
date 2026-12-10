@@ -12,7 +12,7 @@ fn directories(root: &Path) -> Directories {
 
 #[test]
 fn the_workspace_name_is_the_text_after_the_last_slash() {
-    // `TrackingConfig.cs:56`: `Substring(LastIndexOf('/') + 1)`, so a name
+    // `TrackingConfig.cs:57`: `Substring(LastIndexOf('/') + 1)`, so a name
     // without a slash is taken whole.
     for (repository, name) in [
         ("owner/repo", "repo"),
