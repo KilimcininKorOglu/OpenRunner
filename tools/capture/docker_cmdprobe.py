@@ -18,6 +18,12 @@ the order they are given, the last one repeated), the requests the CLI sent
 (method, path, query, content type, body in base64, and the answer it got),
 and the CLI's stdout and stderr (both in base64) and exit code.
 
+A scripted answer with status 101 switches the connection as the engine does
+for `exec`: the stand-in waits up to EOF_WAIT seconds for the client to close
+its side and records what the client wrote after the switch and whether it
+closed, then writes the stream and closes. The cases in WITH_HEAD send the
+stream in the same write as the switch, before the wait.
+
     python3 docker_cmdprobe.py OUTPUT_FILE
 
 OUTPUT_FILE must not exist.
@@ -29,10 +35,13 @@ import base64
 import json
 import os
 import re
+import select
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 
 from docker_refprobe import API_VERSION, Daemon, Server, client_env, client_line
@@ -127,6 +136,24 @@ CREATE_ARGS = [
 ]  # fmt: skip
 INSPECT_ARGS = ["inspect", "--format", ENV_FORMAT, ID]
 LOGS_ARGS = ["logs", "--details", ID]
+
+EXEC_ID = "abcdef0123456789" * 4
+# A variable the CLI process has with an empty value, and one it lacks: the
+# runner passes each step variable as a bare `-e NAME` (StepHost.cs).
+CLI_EMPTY = "OPENRUNNER_PROBE_EMPTY"
+CLI_UNSET = "OPENRUNNER_PROBE_UNSET"
+EXEC_ARGS = [
+    "exec", "-i", "--workdir", "/__w/repo/repo", "-e", CLI_VARIABLE, "-e", CLI_EMPTY, "-e", CLI_UNSET,
+    "-e", "B=2", "-e", "PATH=/x/bin:/usr/bin", ID, "sh", "-e", "/__w/_temp/script.sh",
+]  # fmt: skip
+CONTAINER_JSON = "GET /containers/" + ID + "/json"
+EXEC_CREATE = "POST /containers/" + ID + "/exec"
+EXEC_START = "POST /exec/" + EXEC_ID + "/start"
+EXEC_JSON = "GET /exec/" + EXEC_ID + "/json"
+# Seconds the stand-in waits for the client to close its side of a switched
+# connection.
+EOF_WAIT = 10
+WITH_HEAD = {"exec stream with head"}
 
 
 def version_cases() -> list[tuple[str, list[str], Script]]:
@@ -578,6 +605,87 @@ def logs_inspect_cases() -> list[tuple[str, list[str], Script]]:
     ]
 
 
+def exec_status(raw: bytes) -> Answer:
+    """An exec inspect answer with `raw` as its exit code value."""
+    return 200, JSON, b'{"ID":"' + EXEC_ID.encode() + b'","Running":false,"ExitCode":' + raw + b"}"
+
+
+def exec_script(create: Answer | None = None, start: Answer | None = None, status: Answer | None = None) -> Script:
+    """An exec that runs: the given answers replace the successful ones."""
+    mixed = frame(1, b"out one\n") + frame(2, b"err one\n") + frame(1, b"out two")
+    return {
+        CONTAINER_JSON: [body(CONTAINER)],
+        EXEC_CREATE: [create or body({"Id": EXEC_ID}, 201)],
+        EXEC_START: [start or (101, STREAM, mixed)],
+        EXEC_JSON: [status or exec_status(b"0")],
+    }
+
+
+# Exit code values an exec inspect answer may hold: (case suffix, raw value).
+EXIT_CODES = [
+    ("3", b"3"),
+    ("256", b"256"),
+    ("257", b"257"),
+    ("minus one", b"-1"),
+    ("past int32", b"2147483648"),
+    ("past int64", b"9223372036854775808"),
+    ("text", b'"3"'),
+    ("fraction", b"3.5"),
+    ("null", b"null"),
+]
+# Exec create answers of each shape: (case suffix, body).
+EXEC_IDS = [
+    ("empty", b'{"Id":""}'),
+    ("blank", b'{"Id":" "}'),
+    ("padded", b'{"Id":" ' + EXEC_ID.encode() + b'"}'),
+    ("slash", b'{"Id":"a/b"}'),
+    ("number", b'{"Id":1}'),
+    ("null", b'{"Id":null}'),
+    ("missing", b"{}"),
+    ("lower key", b'{"id":"' + EXEC_ID.encode() + b'"}'),
+    ("not json", b"garbage"),
+]
+# Answers to the exec start other than a switch: (case suffix, answer).
+START_REFUSALS = [
+    ("200", body({})),
+    ("404", message(404, "No such exec instance: " + EXEC_ID)),
+    ("409", message(409, "container " + ID + " is paused, unpause the container before exec")),
+    ("500", BOOM),
+]
+
+
+def exec_cases() -> list[tuple[str, list[str], Script]]:
+    other = {
+        **exec_script(),
+        CONTAINER_JSON: [body({**CONTAINER, "Id": OTHER_ID})],
+        "POST /containers/" + OTHER_ID + "/exec": [body({"Id": EXEC_ID}, 201)],
+    }
+    running = (200, JSON, b'{"ID":"' + EXEC_ID.encode() + b'","Running":true,"ExitCode":null}')
+    return (
+        [
+            ("exec", EXEC_ARGS, exec_script()),
+            ("exec missing", EXEC_ARGS, {CONTAINER_JSON: [NO_CONTAINER]}),
+            ("exec inspect failure", EXEC_ARGS, {CONTAINER_JSON: [BOOM]}),
+            ("exec not running", EXEC_ARGS, exec_script(create=message(409, "container " + ID + " is not running"))),
+            ("exec create failure", EXEC_ARGS, exec_script(create=BOOM)),
+            ("exec other id", EXEC_ARGS, other),
+            ("exec raw stream", EXEC_ARGS, exec_script(start=(101, RAW, frame(1, b"raw\n")))),
+            ("exec stream with head", EXEC_ARGS, exec_script()),
+            ("exec status failure", EXEC_ARGS, exec_script(status=BOOM)),
+            ("exec status missing", EXEC_ARGS, exec_script(status=message(404, "No such exec instance: " + EXEC_ID))),
+            ("exec status not json", EXEC_ARGS, exec_script(status=(200, JSON, b"garbage"))),
+            ("exec status no code", EXEC_ARGS, exec_script(status=(200, JSON, b'{"Running":false}'))),
+            ("exec still running", EXEC_ARGS, exec_script(status=running)),
+            ("exec env empty name", ["exec", "-i", "-e", "B=2", "-e", "=x", ID, "sh"], exec_script()),
+            ("exec env repeated", ["exec", "-i", "-e", "A=1", "-e", "B=2", "-e", "A=3", ID, "sh"], exec_script()),
+        ]
+        + [("exec exit " + name, EXEC_ARGS, exec_script(status=exec_status(raw))) for name, raw in EXIT_CODES]
+        + [("exec id " + name, EXEC_ARGS, exec_script(create=(201, JSON, raw))) for name, raw in EXEC_IDS]
+        + [("exec start " + name, EXEC_ARGS, exec_script(start=answer)) for name, answer in START_REFUSALS]
+        + [("exec stream " + name, EXEC_ARGS, exec_script(start=(101, STREAM, raw))) for name, raw in LOG_STREAMS]
+    )
+
+
 def cases() -> list[tuple[str, list[str], Script]]:
     return (
         version_cases()
@@ -586,6 +694,7 @@ def cases() -> list[tuple[str, list[str], Script]]:
         + container_cases()
         + create_cases()
         + logs_cases()
+        + exec_cases()
         + shape_cases()
     )
 
@@ -613,6 +722,9 @@ class CmdDaemon(Daemon):
             }
         )
         status, content_type, payload = given
+        if status == 101:
+            self.switch(content_type, payload, server.requests[-1])
+            return
         self.send_response(status)
         self.send_header("Api-Version", server.ping_version)
         if content_type:
@@ -622,11 +734,48 @@ class CmdDaemon(Daemon):
         if with_body:
             self.wfile.write(payload)
 
+    def switch(self, content_type: str, stream: bytes, request: dict[str, object]) -> None:
+        """Switches the connection as the engine does for an exec, writes the stream and closes."""
+        server: CmdServer = self.server  # type: ignore[assignment]
+        head = (
+            "HTTP/1.1 101 UPGRADED\r\n"
+            f"Content-Type: {content_type}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n"
+            f"Api-Version: {server.ping_version}\r\n\r\n"
+        ).encode()
+        together = server.case in WITH_HEAD
+        self.wfile.write(head + stream if together else head)
+        sent, closed = self.client_input()
+        request["client_sent"] = base64.b64encode(sent).decode("ascii")
+        request["client_closed"] = closed
+        if not together:
+            self.wfile.write(stream)
+        self.connection.shutdown(socket.SHUT_WR)
+        self.close_connection = True
+
+    def client_input(self) -> tuple[bytes, bool]:
+        """What the client wrote after the switch, and whether it closed its side within EOF_WAIT.
+
+        The client writes nothing before the switch answer, so the request
+        reader holds no bytes of it.
+        """
+        sent = b""
+        deadline = time.monotonic() + EOF_WAIT
+        while (left := deadline - time.monotonic()) > 0:
+            ready, _, _ = select.select([self.connection], [], [], left)
+            if not ready:
+                break
+            chunk = self.connection.recv(4096)
+            if not chunk:
+                return sent, True
+            sent += chunk
+        return sent, False
+
 
 class CmdServer(Server):
     script: Script = {}
     given: dict[str, int] = {}
     ping_version: str = API_VERSION
+    case: str = ""
 
     def next_answer(self, line: str) -> Answer:
         """The next scripted answer for a request line; the last one repeats."""
@@ -653,6 +802,7 @@ def record(server: CmdServer, env: dict[str, str], case: tuple[str, list[str], S
     server.requests = []
     server.script = script
     server.given = {}
+    server.case = name
     server.ping_version = PING_VERSIONS.get(name, API_VERSION)
     done = subprocess.run(
         ["docker", *args], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=60, check=False
@@ -676,8 +826,9 @@ def main(output: str) -> None:
         os.mkdir(config, 0o700)
         server = CmdServer(socket_path, CmdDaemon)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        env = {**client_env(socket_path, config), CLI_VARIABLE: CLI_VALUE}
-        line = {**client_line(server, env), "socket": socket_path, "cli_env": {CLI_VARIABLE: CLI_VALUE}}
+        cli_env = {CLI_VARIABLE: CLI_VALUE, CLI_EMPTY: ""}
+        env = {**client_env(socket_path, config), **cli_env}
+        line = {**client_line(server, env), "socket": socket_path, "cli_env": cli_env}
         file.write(json.dumps(line) + "\n")
         for case in cases():
             file.write(json.dumps(record(server, env, case)) + "\n")
