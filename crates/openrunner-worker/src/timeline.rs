@@ -10,12 +10,19 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::containers::Log;
 use crate::log::{Block, LogError, PagingLog};
 use crate::mask::SecretMasker;
 use crate::queue::{Queues, Record, RecordState, RecordType, Sender, TaskResult, Upload};
 
+/// `WellKnownTags.Command` (`ExecutionContext.cs:1687`).
+pub const COMMAND_TAG: &str = "##[command]";
+
 /// `WellKnownTags.Error` (`ExecutionContext.cs:1688`).
 pub const ERROR_TAG: &str = "##[error]";
+
+/// `WellKnownTags.Warning` (`ExecutionContext.cs:1689`).
+pub const WARNING_TAG: &str = "##[warning]";
 
 /// `_maxIssueMessageLength` (`ExecutionContext.cs:146`), in UTF-16 units.
 pub const MAX_ISSUE_LENGTH: usize = 4096;
@@ -151,11 +158,43 @@ impl<'q, S: Sender> Timeline<'q, S> {
     ///
     /// `Io` when a block file cannot be written.
     pub fn error(&mut self, step: &mut StepRun, message: &str) -> Result<Option<u64>, LogError> {
+        self.issue(step, ERROR_TAG, message)
+    }
+
+    /// `Warning(message)`: as [`Timeline::error`] with [`WARNING_TAG`]
+    /// (`ExecutionContext.cs:1499-1503`, `:824-828`). The issue itself goes
+    /// to the step's annotations, which come with the step results.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when a block file cannot be written.
+    pub fn warning(&mut self, step: &mut StepRun, message: &str) -> Result<Option<u64>, LogError> {
+        self.issue(step, WARNING_TAG, message)
+    }
+
+    /// `Command(message)`: a line with [`COMMAND_TAG`]
+    /// (`ExecutionContext.cs:1512-1515`).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when a block file cannot be written.
+    pub fn command(&mut self, step: &mut StepRun, message: &str) -> Result<u64, LogError> {
+        self.write(step, COMMAND_TAG, message)
+    }
+
+    /// `AddIssue`: the message is masked, then cut, then written with `tag`
+    /// unless it is empty (`ExecutionContext.cs:796-860`).
+    fn issue(
+        &mut self,
+        step: &mut StepRun,
+        tag: &str,
+        message: &str,
+    ) -> Result<Option<u64>, LogError> {
         if message.is_empty() {
             return Ok(None);
         }
         let masked = self.masker.mask(message).into_owned();
-        self.write(step, ERROR_TAG, utf16_prefix(&masked, MAX_ISSUE_LENGTH))
+        self.write(step, tag, utf16_prefix(&masked, MAX_ISSUE_LENGTH))
             .map(Some)
     }
 
@@ -193,6 +232,65 @@ impl<'q, S: Sender> Timeline<'q, S> {
                 block,
             });
         }
+    }
+}
+
+/// The log of a container step: "Initialize containers" and "Stop
+/// containers" write their lines through it into the step's timeline.
+///
+/// The runner's `Write` lets a failed block write throw, and the step fails
+/// at that line (`Logging.cs:73-115`). The lines of a streaming docker
+/// command arrive in a callback that cannot stop the command, so `StepLog`
+/// keeps the first failure, writes nothing after it, and
+/// [`StepLog::finish`] returns it when the commands are done; the caller
+/// then fails the step (deviation, not runner behaviour).
+pub struct StepLog<'t, 'q, S> {
+    timeline: &'t mut Timeline<'q, S>,
+    step: &'t mut StepRun,
+    failure: Option<LogError>,
+}
+
+impl<'t, 'q, S: Sender> StepLog<'t, 'q, S> {
+    pub fn new(timeline: &'t mut Timeline<'q, S>, step: &'t mut StepRun) -> Self {
+        Self {
+            timeline,
+            step,
+            failure: None,
+        }
+    }
+
+    /// The end of the step's docker commands.
+    ///
+    /// # Errors
+    ///
+    /// The first write that failed.
+    pub fn finish(self) -> Result<(), LogError> {
+        self.failure.map_or(Ok(()), Err)
+    }
+
+    fn keep<T>(
+        &mut self,
+        write: impl FnOnce(&mut Timeline<'q, S>, &mut StepRun) -> Result<T, LogError>,
+    ) {
+        if self.failure.is_none()
+            && let Err(error) = write(self.timeline, self.step)
+        {
+            self.failure = Some(error);
+        }
+    }
+}
+
+impl<S: Sender> Log for StepLog<'_, '_, S> {
+    fn command(&mut self, text: &str) {
+        self.keep(|timeline, step| timeline.command(step, text));
+    }
+
+    fn output(&mut self, line: &str) {
+        self.keep(|timeline, step| timeline.output(step, line));
+    }
+
+    fn warning(&mut self, text: &str) {
+        self.keep(|timeline, step| timeline.warning(step, text));
     }
 }
 

@@ -298,6 +298,169 @@ async fn an_empty_error_writes_no_line() {
     assert_eq!(uploads(&sent)[0], (SETUP, block(&lines).as_str()));
 }
 
+/// Runs `work` on a started step `SETUP` inside `Queues::serve`, then
+/// completes the step and ends the job log; returns what was sent.
+async fn container_step(
+    test: &str,
+    masker: SecretMasker,
+    work: impl FnOnce(&mut Timeline<'_, Fake>, &mut StepRun) -> Result<(), LogError>,
+) -> Vec<Sent> {
+    let dir = Dir::new(test);
+    let queues = Queues::new(Fake::default());
+    queues
+        .serve(async {
+            let mut timeline = Timeline::new(&queues, masker, &dir.0, JOB, clock)?;
+            let mut step = timeline.step(SETUP, "Initialize containers")?;
+            timeline.start(&mut step);
+            work(&mut timeline, &mut step)?;
+            timeline.complete(step, TaskResult::Succeeded)?;
+            timeline.end()
+        })
+        .await
+        .expect("the step is written");
+    assert!(queues.sender().failures.borrow().is_empty());
+    dir.remove();
+    queues.sender().sent.take()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_log_writes_each_kind_of_line_with_its_tag() {
+    // Command writes `##[command]` (ExecutionContext.cs:1512-1515), Output
+    // no tag (:1506-1509), Warning `##[warning]` through AddIssue
+    // (:1499-1503, :824-828); WellKnownTags at :1684-1692.
+    let sent = container_step("kinds", masker(), |timeline, step| {
+        let mut log = StepLog::new(timeline, step);
+        log.command("/usr/bin/docker ps");
+        log.output("plain");
+        log.warning("careful");
+        log.finish()
+    })
+    .await;
+    let lines = [
+        "##[command]/usr/bin/docker ps",
+        "plain",
+        "##[warning]careful",
+    ];
+    let text = block(&lines);
+    assert_eq!(
+        uploads(&sent),
+        [(SETUP, text.as_str()), (JOB, text.as_str())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_warning_is_masked_before_it_is_cut_and_an_empty_one_is_not_written() {
+    // AddIssue masks, keeps 4096 units, and writes only a message that is
+    // not empty (ExecutionContext.cs:801-805, :846-857).
+    let message = format!("{}{SECRET}", "a".repeat(4094));
+    let sent = container_step("warning-cut", masker(), |timeline, step| {
+        let mut log = StepLog::new(timeline, step);
+        log.warning(&message);
+        log.warning("");
+        log.finish()
+    })
+    .await;
+    let line = format!("##[warning]{}**", "a".repeat(4094));
+    assert_eq!(uploads(&sent)[0], (SETUP, block(&[line.as_str()]).as_str()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_failed_write_the_step_log_writes_nothing_and_finish_returns_it() {
+    let dir = Dir::new("failed-write");
+    let queues = Queues::new(Fake::default());
+    let mut timeline = Timeline::new(&queues, masker(), &dir.0, JOB, clock).expect("job");
+    let mut step = timeline.step(SETUP, "Initialize containers").expect("step");
+    let mut log = StepLog::new(&mut timeline, &mut step);
+    // The block file of the first line cannot be made.
+    fs::remove_dir(&dir.0).expect("remove the block directory");
+    log.output("lost");
+    fs::create_dir(&dir.0).expect("make the block directory again");
+    log.command("/usr/bin/docker ps");
+    log.output("after");
+    log.warning("after");
+    assert!(matches!(log.finish(), Err(LogError::Io(_))));
+    queues.drain().await;
+    assert_eq!(feeds(&queues.sender().sent.take()), []);
+    assert_eq!(fs::read_dir(&dir.0).expect("list").count(), 0);
+    dir.remove();
+}
+
+/// A proxy password with a quote, a backslash, a space and `@`, written
+/// percent-encoded in the proxy URL as `Uri.EscapeDataString` writes it.
+const PROXY_URL: &str = "http://u:p%22a%5Cs%20s%40x@proxy.example:3128";
+const PROXY_PASSWORD: &str = "p\"a\\s s@x";
+
+fn proxy_job() -> (crate::container::JobContainer, SecretMasker) {
+    use crate::container::{Directories, JobContainer, Names, Spec};
+    use openrunner_protocol::proxy::Proxies;
+    let proxies =
+        Proxies::from_env(&|name| (name == "https_proxy").then(|| PROXY_URL.to_owned())).0;
+    // RunnerWebProxy.cs:119-123: the password is the unescaped user info
+    // after the first colon; HostContext.cs:207-210 adds it to the masker.
+    assert_eq!(proxies.passwords(), [PROXY_PASSWORD]);
+    let mut masker = SecretMasker::new();
+    for password in proxies.passwords() {
+        masker.add_value(password).expect("add the password");
+    }
+    let directories = Directories::new(
+        PathBuf::from("/srv/openrunner/work/r1"),
+        PathBuf::from("/srv/openrunner/externals"),
+        &|_| None,
+    );
+    let names = Names::from_ids("ubuntu:24.04", &"a".repeat(32), "bbbbbb", &"c".repeat(32));
+    let job = JobContainer::new(&Spec {
+        image: "ubuntu:24.04",
+        label: "714225",
+        names: &names,
+        directories: &directories,
+        workspace: &directories.work.join("repo/repo"),
+        proxies: &proxies,
+    });
+    (job, masker)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_proxy_password_in_the_create_command_and_its_error_is_masked_everywhere() {
+    // The create arguments carry the proxy URL as the environment holds it
+    // (ContainerInfo.cs:253-271); the masker's UriDataEscape encoding of the
+    // password (HostContext.cs:109) is that URL's user info.
+    let (job, masker) = proxy_job();
+    let arguments = format!(
+        "create {}",
+        crate::containers::create_arguments(&job, false)
+    );
+    assert!(arguments.contains(PROXY_URL), "{arguments}");
+    let error = crate::containers::ContainerError::Exit {
+        code: 125,
+        docker: "/usr/bin/docker".to_owned(),
+        arguments: arguments.clone(),
+    }
+    .to_string();
+    let sent = container_step("proxy", masker, |timeline, step| {
+        let mut log = StepLog::new(timeline, step);
+        log.command(&format!("/usr/bin/docker {arguments}"));
+        log.finish()?;
+        timeline.error(step, &error).map(drop)
+    })
+    .await;
+    let hidden = "http://u:***@proxy.example:3128";
+    let (step_text, job_text) = (uploads(&sent)[0].1, uploads(&sent)[1].1);
+    assert_eq!(step_text, job_text);
+    assert_eq!(step_text.matches(hidden).count(), 4, "{step_text}");
+    let all = format!("{sent:?}");
+    for leak in ["p%22a%5Cs%20s%40x", "s%20s", PROXY_PASSWORD] {
+        assert!(!all.contains(leak), "{leak}: {all}");
+    }
+    let feed = feeds(&sent);
+    assert_eq!(feed[0].1.len(), 2);
+    assert!(
+        feed[0]
+            .1
+            .iter()
+            .all(|line| line.matches(hidden).count() == 2)
+    );
+}
+
 #[test]
 fn a_cut_counts_utf16_units_and_drops_a_split_pair() {
     // `issue.Message[..4096]` counts UTF-16 units; a character of two units
