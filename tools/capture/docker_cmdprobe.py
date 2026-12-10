@@ -485,19 +485,96 @@ def logs_cases() -> list[tuple[str, list[str], Script]]:
     path = "/containers/" + ID
     tty = {**CONTAINER, "Config": {**CONTAINER["Config"], "Tty": True}}  # type: ignore[dict-item]
     mixed = frame(1, b"out one\n") + frame(2, b"err one\n") + frame(1, b"out two")
+    return (
+        [
+            (
+                "logs",
+                LOGS_ARGS,
+                {"GET " + path + "/json": [body(CONTAINER)], "GET " + path + "/logs": [(200, STREAM, mixed)]},
+            ),
+            (
+                "logs tty",
+                LOGS_ARGS,
+                {"GET " + path + "/json": [body(tty)], "GET " + path + "/logs": [(200, RAW, b"raw out\n")]},
+            ),
+            ("logs missing", LOGS_ARGS, {"GET " + path + "/json": [NO_CONTAINER]}),
+            ("logs failure", LOGS_ARGS, {"GET " + path + "/json": [body(CONTAINER)], "GET " + path + "/logs": [BOOM]}),
+            (
+                "logs other id",
+                LOGS_ARGS,
+                {
+                    "GET " + path + "/json": [body({**CONTAINER, "Id": OTHER_ID})],
+                    "GET /containers/" + OTHER_ID + "/logs": [(200, STREAM, frame(1, b"other\n"))],
+                },
+            ),
+            (
+                "logs missing at logs",
+                LOGS_ARGS,
+                {"GET " + path + "/json": [body(CONTAINER)], "GET " + path + "/logs": [NO_CONTAINER]},
+            ),
+            ("logs inspect failure", LOGS_ARGS, {"GET " + path + "/json": [BOOM]}),
+        ]
+        + logs_stream_cases()
+        + logs_inspect_cases()
+    )
+
+
+# Multiplexed log streams the engine may send: (case suffix, body).
+LOG_STREAMS = [
+    ("empty", b""),
+    ("stdin frame", frame(0, b"in\n")),
+    ("empty frame", frame(1, b"") + frame(2, b"e\n")),
+    ("system error", frame(1, b"before\n") + frame(3, b"boom") + frame(1, b"after\n")),
+    ("unknown stream", frame(1, b"a\n") + frame(4, b"x") + frame(1, b"b\n")),
+    ("cut header", frame(1, b"a\n") + b"\x01\x00\x00"),
+    ("cut frame", frame(1, b"a\n") + frame(2, b"partial")[:-3]),
+    ("padding bytes", bytes([1, 9, 9, 9, 0, 0, 0, 3]) + b"p\n\n"),
+    ("no line break", frame(1, b"a") + frame(1, b"b") + frame(2, b"c")),
+    ("binary", frame(1, b"\x00\xff\xfe\r\n")),
+]
+
+
+def logs_stream_cases() -> list[tuple[str, list[str], Script]]:
+    path = "/containers/" + ID
     return [
         (
-            "logs",
+            "logs stream " + suffix,
             LOGS_ARGS,
-            {"GET " + path + "/json": [body(CONTAINER)], "GET " + path + "/logs": [(200, STREAM, mixed)]},
-        ),
+            {"GET " + path + "/json": [body(CONTAINER)], "GET " + path + "/logs": [(200, STREAM, payload)]},
+        )
+        for suffix, payload in LOG_STREAMS
+    ]
+
+
+# Inspect answers of the wrong shape before a log request: (case suffix, body).
+LOG_INSPECTS = [
+    ("config null", b'{"Id":"' + ID.encode() + b'","Config":null}'),
+    ("no config", b'{"Id":"' + ID.encode() + b'"}'),
+    ("no id", b'{"Config":{"Tty":false}}'),
+    ("empty id", b'{"Id":"","Config":{"Tty":false}}'),
+    ("blank id", b'{"Id":" ","Config":{"Tty":false}}'),
+    ("id number", b'{"Id":1,"Config":{"Tty":false}}'),
+    ("tty text", b'{"Id":"' + ID.encode() + b'","Config":{"Tty":"yes"}}'),
+    ("tty null", b'{"Id":"' + ID.encode() + b'","Config":{"Tty":null}}'),
+    ("lower keys", b'{"id":"' + ID.encode() + b'","config":{"tty":true}}'),
+    ("slash id", b'{"Id":"a/b","Config":{"Tty":false}}'),
+    ("not json", b"garbage"),
+    ("null body", b"null"),
+]
+
+
+def logs_inspect_cases() -> list[tuple[str, list[str], Script]]:
+    path = "/containers/" + ID
+    return [
         (
-            "logs tty",
+            "logs inspect " + suffix,
             LOGS_ARGS,
-            {"GET " + path + "/json": [body(tty)], "GET " + path + "/logs": [(200, RAW, b"raw out\n")]},
-        ),
-        ("logs missing", LOGS_ARGS, {"GET " + path + "/json": [NO_CONTAINER]}),
-        ("logs failure", LOGS_ARGS, {"GET " + path + "/json": [body(CONTAINER)], "GET " + path + "/logs": [BOOM]}),
+            {
+                "GET " + path + "/json": [(200, JSON, payload)],
+                "GET " + path + "/logs": [(200, STREAM, frame(1, b"x\n"))],
+            },
+        )
+        for suffix, payload in LOG_INSPECTS
     ]
 
 
