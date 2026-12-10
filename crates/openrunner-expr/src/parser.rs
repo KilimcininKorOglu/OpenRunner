@@ -1,5 +1,5 @@
-//! The parser of `ExpressionParser.cs`: shunting-yard over the lexer's
-//! tokens, with nested `&&` and `||` flattened.
+//! The expression parser: shunting-yard over the lexer's tokens, with nested
+//! `&&` and `||` flattened.
 
 use std::fmt::{self, Display, Formatter};
 
@@ -8,13 +8,13 @@ use crate::error::{ParseError, ParseErrorKind};
 use crate::lexer::{Kind, Lexer, Op, Token};
 use crate::node::{Call, Literal, Node};
 
-/// `ExpressionConstants.MaxDepth`: the node depth limit.
+/// The node depth limit.
 pub const MAX_DEPTH: usize = 50;
-/// `ExpressionConstants.MaxLength`, in UTF-16 code units.
+/// The expression length limit, in UTF-16 code units.
 pub const MAX_LENGTH: usize = 21000;
 
 /// A function the caller allows besides the built-in ones. The runner adds
-/// these for a step condition (`StepsRunner.cs:93-97`).
+/// these for a step condition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
     Always,
@@ -31,7 +31,7 @@ struct Info {
     call: Call,
 }
 
-/// `ExpressionConstants.WellKnownFunctions`, always known.
+/// The built-in functions, always known.
 const WELL_KNOWN: &[Info] = &[
     info("case", 3, 255, Call::Unsupported),
     info("contains", 2, 2, Call::Unsupported),
@@ -69,13 +69,13 @@ pub struct Expression {
 }
 
 impl Display for Expression {
-    /// The runner's `ConvertToExpression` text.
+    /// The expression text the runner prints for the tree.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.root)
     }
 }
 
-/// Parses an expression as `ExpressionParser.CreateTree` does. `named_values`
+/// Parses an expression as the runner does. `named_values`
 /// are the context names (compared without case); `functions` the extra
 /// functions. An empty expression gives `None`.
 ///
@@ -246,7 +246,8 @@ impl<'e> Parser<'e, '_> {
         Ok(())
     }
 
-    /// `FlushTopOperator`; `at` names the token for an internal error.
+    /// Applies the top operator to its operands; `at` names the token for an
+    /// internal error.
     fn flush_top(&mut self, at: &Token<'e>) -> Result<(), ParseError> {
         let Some(top) = self.operators.pop() else {
             return Err(self.error(ParseErrorKind::UnexpectedSymbol, at));
@@ -350,8 +351,8 @@ impl<'e> Parser<'e, '_> {
         Ok(())
     }
 
-    /// `FlushTopEndParameters`: the arguments go to the function operand
-    /// below them, then the count is checked.
+    /// Closes a function call: the arguments go to the function operand below
+    /// them, then the count is checked.
     fn flush_parameters(&mut self, at: &Token<'e>) -> Result<(), ParseError> {
         let arguments = if self.last.as_ref().map(|t| t.kind) == Some(Kind::StartParameters) {
             Vec::new()

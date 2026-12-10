@@ -1,4 +1,4 @@
-//! Values, conversions and comparisons of `EvaluationResult.cs`.
+//! Expression values, their conversions and their comparisons.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -10,8 +10,7 @@ use crate::casing::{compare_ignore_case, eq_ignore_case};
 use crate::error::EvalError;
 use crate::number::{format_number, parse_number};
 
-/// What a context value is, as `ExpressionUtility.ConvertToCanonicalValue`
-/// sees it.
+/// What a context value is, as the evaluator sees it.
 #[derive(Clone, Copy)]
 pub enum DataKind<'v> {
     Null,
@@ -22,16 +21,16 @@ pub enum DataKind<'v> {
     Object,
 }
 
-/// Context data the evaluator reads: the runner's `PipelineContextData`.
+/// Context data the evaluator reads.
 pub trait Data<'v>: Copy {
     fn kind(self) -> DataKind<'v>;
 
-    /// `IReadOnlyArray[index]`; `None` past the end or on a non-array.
+    /// The array item at `index`; `None` past the end or on a non-array.
     fn item(self, index: usize) -> Option<Self>;
 
-    /// `IReadOnlyObject.TryGetValue`: `Ok(None)` when the key is absent; a
-    /// member whose value is null is `Some` of a null node. A dictionary that
-    /// holds a key twice fails as `DictionaryContextData.IndexLookup` does.
+    /// The member named `key`: `Ok(None)` when the key is absent; a member
+    /// whose value is null is `Some` of a null node. A dictionary that holds
+    /// a key twice fails as the runner's dictionary does on its first lookup.
     ///
     /// # Errors
     ///
@@ -41,7 +40,7 @@ pub trait Data<'v>: Copy {
     /// The items of an array or the values of an object, in their order.
     fn values(self) -> Vec<Self>;
 
-    /// `Object.ReferenceEquals`.
+    /// Whether both are the same node, not equal copies.
     fn same(self, other: Self) -> bool;
 }
 
@@ -53,7 +52,7 @@ pub enum Value<'v, D> {
     String(Cow<'v, str>),
     Array(D),
     Object(D),
-    /// The array a `*` builds (`Index.FilteredArray`); it equals nothing.
+    /// The array a `*` builds; it equals nothing.
     Filtered(Vec<D>),
 }
 
@@ -77,7 +76,7 @@ enum Operand<'s, D> {
 }
 
 /// The canonical value of context data and whether it is raw, that is a
-/// primitive read from the context (`ConvertToCanonicalValue`). The value may
+/// primitive read from the context. The value may
 /// live shorter than the data, for an expression that does.
 pub(crate) fn from_data<'a, 'd: 'a, D: Data<'d>>(data: D) -> (Value<'a, D>, bool) {
     match data.kind() {
@@ -103,7 +102,7 @@ impl<D: Copy> Value<'_, D> {
         }
     }
 
-    /// `ExpressionUtility.IsPrimitive`.
+    /// Null, a boolean, a number or a string.
     pub(crate) fn is_primitive(&self) -> bool {
         matches!(
             self,
@@ -111,7 +110,7 @@ impl<D: Copy> Value<'_, D> {
         )
     }
 
-    /// `EvaluationResult.IsTruthy`: everything but null, false, 0, `NaN` and
+    /// Truthiness: everything but null, false, 0, `NaN` and
     /// the empty string.
     #[must_use]
     pub fn is_truthy(&self) -> bool {
@@ -124,7 +123,7 @@ impl<D: Copy> Value<'_, D> {
         }
     }
 
-    /// `EvaluationResult.ConvertToString`.
+    /// The value as text; an object or array gives its kind name.
     #[must_use]
     pub fn to_text(&self) -> Cow<'_, str> {
         match self {
@@ -139,12 +138,12 @@ impl<D: Copy> Value<'_, D> {
         }
     }
 
-    /// `EvaluationResult.ConvertToNumber`.
+    /// The value as a number.
     pub(crate) fn to_number(&self) -> f64 {
         number_of(self.operand())
     }
 
-    /// `AbstractEqual`.
+    /// Loose equality after the type coercion.
     pub(crate) fn equals<'d>(&self, other: &Self) -> bool
     where
         D: Data<'d>,
@@ -160,7 +159,7 @@ impl<D: Copy> Value<'_, D> {
         }
     }
 
-    /// The order `AbstractGreaterThan` and `AbstractLessThan` test; `None`
+    /// The order the `<` and `>` operators test; `None`
     /// when neither holds.
     pub(crate) fn order(&self, other: &Self) -> Option<Ordering> {
         // Objects and arrays have no order, so `Data` is not needed here.
@@ -174,7 +173,7 @@ impl<D: Copy> Value<'_, D> {
 }
 
 impl<D> Value<'_, D> {
-    /// The `ValueKind` name.
+    /// The kind name the runner prints for the value.
     #[must_use]
     pub fn kind_name(&self) -> &'static str {
         match self {
@@ -188,7 +187,7 @@ impl<D> Value<'_, D> {
     }
 }
 
-/// `ConvertToNumber` of a canonical value: the JavaScript `Number` rules for
+/// A canonical value as a number: the JavaScript `Number` rules for
 /// primitives, `NaN` otherwise.
 fn number_of<D: Copy>(operand: Operand<'_, D>) -> f64 {
     match operand {
@@ -200,7 +199,7 @@ fn number_of<D: Copy>(operand: Operand<'_, D>) -> f64 {
     }
 }
 
-/// `CoerceTypes`: a string meets a number as a number; a boolean or null
+/// Type coercion: a string meets a number as a number; a boolean or null
 /// becomes a number and the rule runs again; objects are not converted.
 fn coerce<'s, D: Copy>(
     mut left: Operand<'s, D>,

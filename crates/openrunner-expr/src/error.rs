@@ -1,9 +1,9 @@
-//! Errors with the texts of `ParseException`, `ExpressionResources` and the
-//! .NET exceptions the evaluator throws.
+//! Errors with the texts the runner gives when it reads or evaluates an
+//! expression.
 
 use std::fmt::{self, Debug, Display, Formatter};
 
-/// `ParseExceptionKind`.
+/// What made an expression unreadable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParseErrorKind {
     ExceededMaxDepth,
@@ -66,17 +66,17 @@ impl std::error::Error for ParseError {}
 /// caller masks it before writing it out. `Debug` names only the kind.
 #[derive(Clone, PartialEq, Eq)]
 pub enum EvalError {
-    /// `ExpressionResources.ExceededAllowedMemory`.
+    /// The memory limit was passed; the text holds the expression.
     Memory(String),
-    /// `ExpressionResources.InvalidFormatString`.
+    /// A `format` string that cannot be read.
     FormatString(String),
-    /// `ExpressionResources.InvalidFormatArgIndex`.
+    /// A `format` string that names a missing argument.
     FormatArgIndex(String),
-    /// `ExpressionResources.InvalidFormatSpecifiers`: specifiers and the
-    /// `ValueKind` of the argument.
+    /// Format specifiers, which no argument kind accepts: specifiers and the
+    /// kind name of the argument.
     FormatSpecifiers(String, &'static str),
-    /// `Argument_AddingDuplicateWithKey`: the first lookup in a dictionary
-    /// that holds a key twice; the text holds the second spelling.
+    /// The first lookup in a dictionary that holds a key twice; the text
+    /// holds the second spelling.
     DuplicateKey(String),
     /// A function this crate reads but does not evaluate yet.
     Unsupported(String),

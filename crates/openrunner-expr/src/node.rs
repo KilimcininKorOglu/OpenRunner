@@ -1,4 +1,4 @@
-//! The expression tree and its text form (`ConvertToExpression`).
+//! The expression tree and the text form the runner prints for it.
 
 use std::fmt::{self, Display, Formatter};
 
@@ -41,13 +41,13 @@ pub(crate) enum Node {
         call: Call,
         arguments: Vec<Node>,
     },
-    /// A subtree deeper than `MaxDepth`; the parser refuses the expression
-    /// once it is read to the end, as `CheckMaxDepth` does.
+    /// A subtree deeper than `MAX_DEPTH`; the parser refuses the expression
+    /// once it is read to the end, as the runner does.
     TooDeep,
 }
 
 impl Display for Literal {
-    /// `ExpressionUtility.FormatValue` without a secret masker.
+    /// The literal as the runner prints it, without a secret masker.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Literal::Null => f.write_str("null"),
@@ -83,7 +83,7 @@ fn write_joined(f: &mut Formatter<'_>, nodes: &[Node], separator: &str) -> fmt::
 }
 
 impl Display for Node {
-    /// `ConvertToExpression` of each node type; the runner puts this text in
+    /// The text form of each node type; the runner puts this text in
     /// the "maximum allowed memory size" error.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {

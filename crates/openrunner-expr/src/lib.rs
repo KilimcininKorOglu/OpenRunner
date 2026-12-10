@@ -1,5 +1,5 @@
-//! The GitHub Actions expression language as the actions/runner
-//! `Expressions2` library reads and evaluates it: the lexer, the parser, the
+//! The GitHub Actions expression language as the runner reads and evaluates
+//! it: the lexer, the parser, the
 //! comparison and conversion rules, `format` and the step status functions.
 //! Other functions are read and refused when evaluated.
 

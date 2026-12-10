@@ -1,9 +1,9 @@
-//! The lexer of `Tokens/LexicalAnalyzer.cs`.
+//! The expression lexer.
 
 use crate::node::Literal;
 use crate::number::parse_number;
 
-/// `TokenKind`; `Operator` is `LogicalOperator`.
+/// The kind of a token; `Operator` is a logical or comparison operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     StartGroup,
@@ -57,7 +57,7 @@ impl Op {
     }
 }
 
-/// A token; `index` counts UTF-16 code units, as .NET strings do.
+/// A token; `index` counts UTF-16 code units, as the runner's strings do.
 #[derive(Clone, Debug)]
 pub(crate) struct Token<'e> {
     pub(crate) kind: Kind,
@@ -68,7 +68,7 @@ pub(crate) struct Token<'e> {
 }
 
 impl Token<'_> {
-    /// `Token.IsOperator`.
+    /// Whether the token is a bracket, separator, dot or operator.
     pub(crate) fn is_operator(&self) -> bool {
         matches!(
             self.kind,
@@ -84,7 +84,7 @@ impl Token<'_> {
         )
     }
 
-    /// `Token.Precedence`.
+    /// The binding strength of the token; higher binds first.
     pub(crate) fn precedence(&self) -> u8 {
         match (self.kind, self.op) {
             (Kind::StartGroup, _) => 20,
@@ -102,7 +102,7 @@ impl Token<'_> {
         }
     }
 
-    /// `Token.Associativity` is `LeftToRight`.
+    /// Whether the operator groups from left to right.
     pub(crate) fn is_left_to_right(&self) -> bool {
         self.kind != Kind::StartGroup && self.op != Some(Op::Not) && self.is_operator()
     }
@@ -157,7 +157,7 @@ const END_PARAMETERS: &[Option<Kind>] = &[
     Some(Kind::NamedValue),
 ];
 
-/// The tokens a token of `kind` may follow (`CreateToken`, lines 332-404).
+/// The tokens a token of `kind` may follow.
 fn allowed_after(kind: Kind, op: Option<Op>) -> &'static [Option<Kind>] {
     match kind {
         Kind::StartGroup
@@ -178,7 +178,7 @@ fn allowed_after(kind: Kind, op: Option<Op>) -> &'static [Option<Kind>] {
     }
 }
 
-/// `TestTokenBoundary`.
+/// Whether `c` ends a keyword or number.
 fn is_boundary(c: char) -> bool {
     matches!(
         c,
@@ -186,7 +186,7 @@ fn is_boundary(c: char) -> bool {
     ) || c.is_whitespace()
 }
 
-/// `ExpressionUtility.IsLegalKeyword`: `[A-Za-z_][A-Za-z0-9_-]*`.
+/// A legal keyword: `[A-Za-z_][A-Za-z0-9_-]*`.
 pub(crate) fn is_legal_keyword(text: &str) -> bool {
     let mut chars = text.chars();
     chars
@@ -238,7 +238,7 @@ impl<'e> Lexer<'e> {
         }
     }
 
-    /// `TryGetNextToken`.
+    /// Reads the next token, or `None` at the end of the text.
     pub(crate) fn next_token(&mut self) -> Option<Token<'e>> {
         self.bump_while(char::is_whitespace);
         let c = self.peek()?;
@@ -368,7 +368,7 @@ impl<'e> Lexer<'e> {
         }
     }
 
-    /// `CreateToken`: checks the token against the one before it and the
+    /// Builds a token: checks it against the one before it and the
     /// open `(`, `[` and function `(`; an illegal token is `Unexpected`.
     fn create(
         &mut self,

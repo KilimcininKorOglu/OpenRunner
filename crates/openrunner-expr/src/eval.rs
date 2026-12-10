@@ -1,5 +1,5 @@
-//! The evaluator: `ExpressionNode.Evaluate` with its `EvaluationMemory`
-//! accounting, and the `EvaluateCore` of each node.
+//! The evaluator: each node's evaluation with the runner's memory
+//! accounting.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -11,8 +11,8 @@ use crate::node::{Call, Literal, Node};
 use crate::parser::Expression;
 use crate::value::{self, Data, DataKind, Value};
 
-/// The job status the status functions read (`ActionResult`); the runner
-/// reads Success when the job has none yet.
+/// The job status the status functions read; the runner reads Success when
+/// the job has none yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobStatus {
     Success,
@@ -21,21 +21,21 @@ pub enum JobStatus {
     Skipped,
 }
 
-/// `EvaluationContext`: `MaxMemory` 0 means 1 MiB.
+/// The memory limit when the caller passes 0: 1 MiB.
 const DEFAULT_MAX_MEMORY: usize = 1_048_576;
-/// `EvaluationMemory.c_minObjectSize` and `MemoryCounter.MinObjectSize`.
+/// The size the runner counts for any value but a string.
 const MIN_OBJECT_SIZE: usize = 24;
-/// `c_stringBaseOverhead` and `MemoryCounter.StringBaseOverhead`.
+/// The size the runner counts for an empty string.
 const STRING_BASE_SIZE: usize = 26;
-/// `IntPtr.Size` on the 64-bit runner.
+/// The pointer size of the 64-bit runner.
 const POINTER_SIZE: usize = 8;
 
-/// `CalculateSize` of a .NET string: two bytes per UTF-16 code unit.
+/// The size the runner counts for a string: two bytes per UTF-16 code unit.
 fn string_size(text: &str) -> usize {
     STRING_BASE_SIZE + 2 * text.encode_utf16().count()
 }
 
-/// `EvaluationMemory.CalculateBytes` of a canonical value.
+/// The size the runner counts for a canonical value.
 fn value_size<D>(value: &Value<'_, D>) -> usize {
     match value {
         Value::String(text) => string_size(text),
@@ -44,7 +44,7 @@ fn value_size<D>(value: &Value<'_, D>) -> usize {
 }
 
 impl Expression {
-    /// Evaluates the expression as `IExpressionNode.Evaluate` does.
+    /// Evaluates the expression as the runner does.
     /// `contexts` are the named values (looked up without case);
     /// `max_memory` 0 is 1 MiB, and the runner passes 10 MiB. The result
     /// can borrow from the expression and from the data.
@@ -77,9 +77,9 @@ impl Expression {
 
 struct Evaluated<'v, D> {
     value: Value<'v, D>,
-    /// A primitive read from the context (`EvaluationResult.Raw`).
+    /// A primitive read from the context.
     raw: bool,
-    /// `ResultMemory.Bytes`.
+    /// The size the node reports for its result, when it counts one itself.
     bytes: Option<usize>,
 }
 
@@ -93,7 +93,7 @@ impl<'v, D> Evaluated<'v, D> {
     }
 }
 
-/// `MemoryCounter`: the memory one node builds up while it runs.
+/// The memory one node builds up while it runs.
 struct Counter<'v> {
     node: &'v Node,
     bytes: usize,
@@ -116,13 +116,13 @@ struct Evaluator<'v, 'c, D> {
     contexts: &'c [(&'c str, D)],
     status: JobStatus,
     max: usize,
-    /// `EvaluationMemory.m_depths` up to the deepest active level.
+    /// The memory of each depth level, up to the deepest active one.
     levels: Vec<usize>,
     total: usize,
 }
 
 impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
-    /// `EvaluationMemory.AddAmount`: a trimming result frees the levels
+    /// Counts `bytes` at `level`: a trimming result frees the levels
     /// below it; the total may not pass the limit.
     fn add_memory(&mut self, level: usize, bytes: usize, trim: bool) -> Result<(), EvalError> {
         if trim {
@@ -151,7 +151,7 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         }
     }
 
-    /// `ExpressionNode.Evaluate`.
+    /// Evaluates a node and counts its result.
     fn evaluate(&mut self, node: &'v Node, level: usize) -> Result<Evaluated<'v, D>, EvalError> {
         let core = self.core(node, level)?;
         let trim = !core.raw && core.value.is_primitive();
@@ -189,7 +189,7 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         Ok(Evaluated::plain(value))
     }
 
-    /// The runner's `ContextValueNode`.
+    /// A named value: the context of that name, compared without case.
     fn named(&self, name: &str) -> Evaluated<'v, D> {
         let found = self
             .contexts
@@ -265,7 +265,7 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         Ok(Value::Boolean(status))
     }
 
-    /// `Index.EvaluateCore`: the index is evaluated only when the left side
+    /// An index or dot access: the index is evaluated only when the left side
     /// is a collection.
     fn index(
         &mut self,
@@ -299,7 +299,7 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         }
     }
 
-    /// `Format.EvaluateCore`: the format string is read to the end first;
+    /// The `format` function: the format string is read to the end first;
     /// the arguments are evaluated when the result is built, each once.
     fn format(
         &mut self,
@@ -392,13 +392,12 @@ fn found<'v, 'd: 'v, D: Data<'d>>(data: Option<D>) -> Evaluated<'v, D> {
     data.map_or_else(|| Evaluated::plain(Value::Null), from_data)
 }
 
-/// `Index.IndexHelper`.
+/// An index value in the forms an object and an array read.
 struct Key {
     wildcard: bool,
-    /// `StringIndex`: the text of a primitive index.
+    /// The text of a primitive index, for an object.
     text: Option<String>,
-    /// `IntegerIndex`: the floor of the number, when it is 0 to
-    /// `Int32.MaxValue`.
+    /// The floor of the number, when it is 0 to `i32::MAX`, for an array.
     number: Option<usize>,
 }
 
@@ -458,7 +457,7 @@ fn filtered<'v, D>(items: Vec<D>, counter: &Counter<'v>) -> Evaluated<'v, D> {
     }
 }
 
-/// `HandleFilteredArray`: the index is applied to each collection item.
+/// An index on a `*` result: the index is applied to each collection item.
 fn filter<'v, 'd: 'v, D: Data<'d>>(
     items: &[D],
     key: &Key,
@@ -486,7 +485,7 @@ enum Segment<'f> {
     Argument(usize, String),
 }
 
-/// Reads a `format` string as `Format.EvaluateCore` does; each literal part
+/// Reads a `format` string as the runner does; each literal part
 /// is counted as it is read. Positions are byte offsets: every character
 /// the reader looks for is ASCII.
 struct FormatReader<'f, 'v> {
@@ -569,9 +568,9 @@ impl FormatReader<'_, '_> {
     }
 }
 
-/// `ReadArgIndex` and `ReadFormatSpecifiers`: the argument index (a `Byte`),
-/// the specifiers and the position of the closing `}`. Only ASCII digits
-/// parse as a `Byte`, so a run of other digits fails either way.
+/// The argument index (a byte, 0 to 255), the specifiers and the position of
+/// the closing `}`. Only ASCII digits parse as the index, so a run of other
+/// digits fails either way.
 fn read_argument(format: &str, start: usize) -> Option<(u8, String, usize)> {
     let digits = format
         .as_bytes()

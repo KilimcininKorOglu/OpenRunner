@@ -1,11 +1,11 @@
-//! Numbers as `ExpressionUtility.ParseNumber` reads them and as
-//! `Double.ToString("G15", InvariantCulture)` writes them.
+//! Numbers as the runner reads them from text and writes them as text (15
+//! significant digits, invariant culture).
 
 use std::num::FpCategory;
 
-/// `ExpressionUtility.ParseNumber`: the text is trimmed; empty is 0; then
-/// `Double.TryParse` with a leading sign, a decimal point and an exponent;
-/// then `0x` hexadecimal and `0o` octal as a 32-bit integer; else `NaN`.
+/// Text as a number: the text is trimmed; empty is 0; then a decimal number
+/// with a leading sign, a decimal point and an exponent; then `0x`
+/// hexadecimal and `0o` octal as a 32-bit integer; else `NaN`.
 pub(crate) fn parse_number(text: &str) -> f64 {
     let text = text.trim();
     if text.is_empty() {
@@ -27,18 +27,16 @@ fn is_all(digits: &str, radix: u32) -> bool {
     !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix))
 }
 
-/// `Int32.TryParse(AllowHexSpecifier)` and `Convert.ToInt32(text, 8)` take up
-/// to 32 bits and keep the bit pattern, so `FFFFFFFF` is -1; more bits is
-/// `NaN`.
+/// Hexadecimal and octal digits take up to 32 bits and keep the bit pattern,
+/// so `FFFFFFFF` is -1; more bits is `NaN`.
 fn int32(digits: &str, radix: u32) -> f64 {
     u32::from_str_radix(digits, radix).map_or(f64::NAN, |bits| {
         f64::from(i32::from_ne_bytes(bits.to_ne_bytes()))
     })
 }
 
-/// `Double.TryParse(text, AllowLeadingSign | AllowDecimalPoint |
-/// AllowExponent, InvariantCulture)` in .NET 8 (`Number.Parsing.cs`
-/// `TryParseFloat`): a decimal number, which may end in NUL characters, else
+/// A decimal number with a leading sign, a decimal point and an exponent, in
+/// the invariant culture: the number may end in NUL characters, else
 /// the symbols `Infinity`, `-Infinity` and `NaN` with an optional sign,
 /// compared without case.
 fn try_parse_double(text: &str) -> Option<f64> {
@@ -97,7 +95,7 @@ fn digits(bytes: &[u8], index: &mut usize) -> usize {
     *index - start
 }
 
-/// `Double.ToString("G15", InvariantCulture)`: 15 significant digits rounded
+/// A number as the runner writes it: 15 significant digits rounded
 /// half to even, trailing zeros removed; fixed notation when the exponent is
 /// above -5 and below 15, else `d.dddE+XX` with at least two exponent digits.
 pub(crate) fn format_number(value: f64) -> String {

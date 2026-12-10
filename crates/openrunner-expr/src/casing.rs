@@ -1,13 +1,11 @@
-//! `StringComparison.OrdinalIgnoreCase` as .NET 8 runs it on Linux.
+//! The ordinal comparison without case, as the runner runs it on Linux.
 //!
-//! `OrdinalCasing.CompareStringIgnoreCase` (`OrdinalCasing.Icu.cs`) compares
-//! one character at a time after a simple uppercase mapping: ICU `u_toupper`
-//! for a character of the Basic Multilingual Plane, with U+0131 and U+017F
-//! left unmapped (`pal_casing.c`, `InitOrdinalCasingPage`), and
-//! `CharUnicodeInfo.ToUpper` for a surrogate pair. A BMP character sorts
-//! before a surrogate pair, so the order is the code point order; equal
-//! prefixes compare by length. Both tables carry Unicode 15.0 data (.NET 8,
-//! ICU 72).
+//! It compares one character at a time after a simple uppercase mapping: the
+//! ICU mapping for a character of the Basic Multilingual Plane, with U+0131
+//! and U+017F left unmapped, and the runtime's own table for a surrogate
+//! pair. A BMP character sorts before a surrogate pair, so the order is the
+//! code point order; equal prefixes compare by length. Both tables carry
+//! Unicode 15.0 data (ICU 72).
 
 use std::cmp::Ordering;
 
@@ -50,8 +48,7 @@ const NEWER_MAPPINGS: &[(u32, u32)] = &[
 ];
 
 /// The simple uppercase mapping of `c` used by the ordinal comparison; a
-/// hash key for `StringComparer.OrdinalIgnoreCase` maps each character
-/// through it.
+/// hash key of a case-insensitive dictionary maps each character through it.
 #[must_use]
 pub fn upper(c: char) -> char {
     if let Some(mapped) = exception(c) {
@@ -67,7 +64,7 @@ pub fn upper(c: char) -> char {
 fn exception(c: char) -> Option<char> {
     let code = u32::from(c);
     match code {
-        // `pal_casing.c`: "Disable Turkish I behavior on Ordinal operations".
+        // The runner turns off the Turkish I mapping for ordinal comparisons.
         0x0131 | 0x017F => Some(c),
         // Greek letters with ypogegrammeni: Rust's full mapping gives two
         // characters, the simple mapping gives the titlecase letter.
@@ -83,13 +80,13 @@ fn exception(c: char) -> Option<char> {
     }
 }
 
-/// Compares two strings as `String.Compare(a, b, OrdinalIgnoreCase)`.
+/// Compares two strings ordinally without case, as the runner does.
 #[must_use]
 pub fn compare_ignore_case(a: &str, b: &str) -> Ordering {
     a.chars().map(upper).cmp(b.chars().map(upper))
 }
 
-/// Tests two strings for equality as `String.Equals(a, b, OrdinalIgnoreCase)`;
+/// Tests two strings for equality ordinally without case, as the runner does;
 /// dictionary keys of the runner's contexts compare this way.
 #[must_use]
 pub fn eq_ignore_case(a: &str, b: &str) -> bool {

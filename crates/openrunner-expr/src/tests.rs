@@ -1,5 +1,5 @@
-//! Every expected value comes from the actions/runner `Expressions2` library
-//! itself: `tools/expr-probe` evaluated each case and wrote the results in
+//! Every expected value comes from the runner's own expression library:
+//! `tools/expr-probe` evaluated each case and wrote the results in
 //! `tests/fixtures/expressions/`.
 
 use std::cell::Cell;
@@ -56,7 +56,7 @@ fn status_of(text: &str) -> JobStatus {
     }
 }
 
-/// Context data read from JSON as `JObject.ToPipelineContextData` builds it.
+/// Context data read from JSON as the runner builds it from a JSON object.
 #[derive(Clone, Copy)]
 struct JsonData<'v>(Option<&'v Json>);
 
@@ -135,7 +135,7 @@ fn parse_outcome(error: &ParseError) -> Map<String, Json> {
     }))
 }
 
-/// The .NET exception each evaluation error is.
+/// The exception type the probe records for each evaluation error.
 fn exception(error: &EvalError) -> &'static str {
     match error {
         EvalError::Memory(_) => "InvalidOperationException",
@@ -312,13 +312,13 @@ fn memory_cases_match_the_runner_at_100_bytes() {
 }
 
 /// Context data in the job message form (`{"t":..}`), with the lookup table
-/// of `DictionaryContextData` and `CaseSensitiveDictionaryContextData`.
+/// the runner's dictionaries build, with and without case.
 enum Typed {
     String(String),
     Dictionary {
         entries: Vec<(String, Option<Typed>)>,
         case_sensitive: bool,
-        /// `IndexLookup`: the entries indexed, set by the first lookup.
+        /// The entries indexed, set by the first lookup.
         indexed: Cell<Option<usize>>,
     },
 }
@@ -358,8 +358,8 @@ fn key_eq(case_sensitive: bool, a: &str, b: &str) -> bool {
     }
 }
 
-/// Builds the index as `Dictionary.Add` does: it stops at the first key that
-/// is there already.
+/// Builds the index as the runner's dictionary does: it stops at the first
+/// key that is there already.
 fn index(entries: &[(String, Option<Typed>)], case_sensitive: bool) -> (usize, Option<String>) {
     for (at, (key, _)) in entries.iter().enumerate() {
         if entries[..at]
