@@ -36,6 +36,25 @@
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"1e2\"}","error":"JsonReaderException","message":"Could not convert string to integer: 1e2. Path 'line', line 1, position 32."}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"\"}","type":"0","value":"a"}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"2147483648\"}","error":"JsonReaderException","message":"Could not convert string to integer: 2147483648. Path 'line', line 1, position 39."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":1.4}","type":"0","value":"a","file":null,"line":1,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":1.6}","type":"0","value":"a","file":null,"line":2,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":-2147483648.5}","type":"0","value":"a","file":null,"line":-2147483648,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":-0.0}","type":"0","value":"a","file":null,"line":0,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":1e300}","error":"JsonReaderException","message":"Could not convert to integer: 1E+300. Path 'line', line 1, position 32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":9223372036854775808}","error":"OverflowException","message":"Value was either too large or too small for an Int32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":{}}","error":"JsonReaderException","message":"Error reading integer. Unexpected token: StartObject. Path 'line', line 1, position 28."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"-7\"}","type":"0","value":"a","file":null,"line":-7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"+7\"}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"07\"}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"7.0\"}","error":"JsonReaderException","message":"Could not convert string to integer: 7.0. Path 'line', line 1, position 32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\" \"}","error":"JsonReaderException","message":"Could not convert string to integer:  . Path 'line', line 1, position 30."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"\\t7\\n\"}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\" 7\"}","error":"JsonReaderException","message":"Could not convert string to integer:  7. Path 'line', line 1, position 31."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"7 7\"}","error":"JsonReaderException","message":"Could not convert string to integer: 7 7. Path 'line', line 1, position 32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"file\":1.5}","type":"0","value":"a","file":2,"line":null,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"file\":\"2\"}","type":"0","value":"a","file":2,"line":null,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"col\":2.5}","type":"0","value":"a","file":null,"line":null,"col":2}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"col\":\" 3 \"}","type":"0","value":"a","file":null,"line":null,"col":3}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":true}","error":"JsonReaderException","message":"Error reading integer. Unexpected token: Boolean. Path 'line', line 1, position 31."}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":[]}","error":"JsonReaderException","message":"Error reading integer. Unexpected token: StartArray. Path 'line', line 1, position 28."}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"file\":0}","type":"0","value":"a","file":0,"line":null,"col":null}

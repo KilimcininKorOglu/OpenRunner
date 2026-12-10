@@ -36,6 +36,25 @@ template	{"type":0,"lit":"a","line":-0.5}
 template	{"type":0,"lit":"a","line":"1e2"}
 template	{"type":0,"lit":"a","line":""}
 template	{"type":0,"lit":"a","line":"2147483648"}
+template	{"type":0,"lit":"a","line":1.4}
+template	{"type":0,"lit":"a","line":1.6}
+template	{"type":0,"lit":"a","line":-2147483648.5}
+template	{"type":0,"lit":"a","line":-0.0}
+template	{"type":0,"lit":"a","line":1e300}
+template	{"type":0,"lit":"a","line":9223372036854775808}
+template	{"type":0,"lit":"a","line":{}}
+template	{"type":0,"lit":"a","line":"-7"}
+template	{"type":0,"lit":"a","line":"+7"}
+template	{"type":0,"lit":"a","line":"07"}
+template	{"type":0,"lit":"a","line":"7.0"}
+template	{"type":0,"lit":"a","line":" "}
+template	{"type":0,"lit":"a","line":"\t7\n"}
+template	{"type":0,"lit":"a","line":" 7"}
+template	{"type":0,"lit":"a","line":"7 7"}
+template	{"type":0,"lit":"a","file":1.5}
+template	{"type":0,"lit":"a","file":"2"}
+template	{"type":0,"lit":"a","col":2.5}
+template	{"type":0,"lit":"a","col":" 3 "}
 template	{"type":0,"lit":"a","line":true}
 template	{"type":0,"lit":"a","line":[]}
 template	{"type":0,"lit":"a","file":0}
