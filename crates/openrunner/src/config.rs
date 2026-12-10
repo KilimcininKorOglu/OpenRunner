@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use openrunner_worker::reference;
 use serde::Deserialize;
 
 use crate::files::{self, Access, FileError};
@@ -16,6 +17,8 @@ pub const DEFAULT_DATA_DIR: &str = "/var/lib/openrunner";
 pub const DEFAULT_REPORTED_VERSION: &str = "3.0.0";
 /// The system label that marks an `OpenRunner` runner.
 pub const DEFAULT_LABEL: &str = "openrunner";
+/// The image of a job that names no container.
+pub const DEFAULT_IMAGE: &str = "ubuntu:24.04";
 /// The longest label `config.sh` takes, in UTF-16 code units
 /// (`Validators.LabelsValidator`, `Validators.cs:56`).
 const MAX_LABEL_LENGTH: usize = 256;
@@ -72,6 +75,8 @@ pub struct Config {
     pub log_level: LogLevel,
     /// The system label added to every registration.
     pub label: String,
+    /// The image a job without a container runs in.
+    pub default_image: String,
 }
 
 /// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
@@ -82,6 +87,7 @@ struct FileValues {
     reported_version: Option<String>,
     log_level: Option<String>,
     label: Option<String>,
+    default_image: Option<String>,
 }
 
 /// One setting as read, with where it came from for error messages.
@@ -112,6 +118,7 @@ impl Config {
             reported_version: parse_version(setting("reported_version", file.reported_version))?,
             log_level: parse_log_level(setting("log_level", file.log_level))?,
             label: parse_label(setting("label", file.label))?,
+            default_image: parse_image(setting("default_image", file.default_image))?,
         })
     }
 }
@@ -212,6 +219,16 @@ fn parse_label((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
     Ok(value.clone())
 }
 
+/// An image `docker pull` takes, since the job container's image is pulled
+/// first; the reason is the docker CLI's own text for one it refuses.
+fn parse_image((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
+    let Some(value) = &raw.value else {
+        return Ok(DEFAULT_IMAGE.to_owned());
+    };
+    reference::pull(value).map_err(|error| invalid(key, &raw, error.to_string()))?;
+    Ok(value.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,8 +265,47 @@ mod tests {
                 reported_version: "3.0.0".to_owned(),
                 log_level: LogLevel::Info,
                 label: "openrunner".to_owned(),
+                default_image: "ubuntu:24.04".to_owned(),
             }
         );
+    }
+
+    #[test]
+    fn the_default_image_comes_from_the_file_or_the_environment() {
+        let (_dir, path) = config_file("default_image = \"debian:13\"\n");
+        let config = Config::load(&path, true, &no_env).unwrap();
+        assert_eq!(config.default_image, "debian:13");
+        let env = env_of(&[("OPENRUNNER_DEFAULT_IMAGE", "ghcr.io/example/runner:1")]);
+        let config = Config::load(&path, true, &env).unwrap();
+        assert_eq!(config.default_image, "ghcr.io/example/runner:1");
+    }
+
+    /// The texts `docker pull` printed for these references
+    /// (`tests/fixtures/docker/references.jsonl`). An image id is refused
+    /// too: `docker create` would take it, but the pull comes first.
+    #[test]
+    fn a_default_image_docker_pull_refuses_is_refused_with_the_cli_text() {
+        let id = "dbcc1c35ac38df41fd2f5e4130b32ffdb93ebae8b3dbe638c23575912276fc9c";
+        let id_text =
+            format!("invalid repository name ({id}), cannot specify 64-byte hexadecimal strings");
+        let refused = [
+            ("", "invalid reference format"),
+            (" busybox", "invalid reference format"),
+            ("busybox ", "invalid reference format"),
+            ("busy box", "invalid reference format"),
+            ("busybox\t", "invalid reference format"),
+            (id, id_text.as_str()),
+        ];
+        for (image, text) in refused {
+            let env = env_of(&[("OPENRUNNER_DEFAULT_IMAGE", image)]);
+            let dir = tempfile::tempdir().unwrap();
+            let err = Config::load(&dir.path().join("config.toml"), false, &env).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("environment variable OPENRUNNER_DEFAULT_IMAGE: default_image: {text}"),
+                "{image:?}"
+            );
+        }
     }
 
     #[test]
