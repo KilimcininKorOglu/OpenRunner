@@ -91,7 +91,15 @@ CLI_VALUE = "from-cli"
 OLDER_API = "1.41"
 # The Api-Version the engine names in its answers for a case; the rest name
 # the CLI's own version.
-PING_VERSIONS = {"version older engine": OLDER_API, "client version older engine": OLDER_API}
+PING_VERSIONS = {
+    "version older engine": OLDER_API,
+    "client version older engine": OLDER_API,
+    "create older engine": OLDER_API,
+}
+# Characters a JSON encoder may escape: HTML-special, quote, backslash,
+# control bytes (with and without a short escape), DEL, the two Unicode line
+# separators, a letter outside ASCII and one outside the BMP.
+ESCAPED = '<>&"\\\x01\x08\x0c\n\r\t\x1f\x7f  é\U0001f600'
 
 VERSION_ARGS = ["version", "--format", "'{{.Server.APIVersion}}'"]
 CLIENT_VERSION_ARGS = ["version", "--format", "'{{.Client.APIVersion}}'"]
@@ -427,6 +435,49 @@ def create_cases() -> list[tuple[str, list[str], Script]]:
             + CREATE_ARGS[-3:],
             {"POST /containers/create": [created]},
         ),
+        (
+            "create escaped values",
+            CREATE_ARGS[:-3] + ["--workdir", "/w" + ESCAPED, "-e", "ESCAPED=" + ESCAPED] + CREATE_ARGS[-3:],
+            {"POST /containers/create": [created]},
+        ),
+        (
+            "create escaped bind",
+            CREATE_ARGS[:-3] + ["-v", "/h" + ESCAPED + ":/c" + ESCAPED + ":ro"] + CREATE_ARGS[-3:],
+            {"POST /containers/create": [created]},
+        ),
+        ("create older engine", CREATE_ARGS, {"POST /containers/create": [created]}),
+        ("create bad reference", CREATE_ARGS[:-3] + ["Busybox:1", "-f", "/dev/null"], {}),
+        (
+            "create missing digest form",
+            CREATE_ARGS[:-3] + ["sha256:" + ID, "-f", "/dev/null"],
+            {"POST /containers/create": [message(404, "No such image: sha256:" + ID)]},
+        ),
+    ] + familiar_cases()
+
+
+# References the CLI names in its "Unable to find image" line, each in the
+# familiar form after the default tag is added.
+FAMILIAR = [
+    "docker.io/library/busybox:1",
+    "index.docker.io/busybox",
+    "library/busybox",
+    "user/app:2",
+    "docker.io/library/a/b",
+    "localhost:5000/app",
+    "ghcr.io/owner/app:3",
+    "busybox:1@sha256:" + ID,
+]
+
+
+def familiar_cases() -> list[tuple[str, list[str], Script]]:
+    """A missing image for each reference, with a failed pull after it."""
+    return [
+        (
+            "create missing image named " + reference,
+            CREATE_ARGS[:-3] + [reference, "-f", "/dev/null"],
+            {"POST /containers/create": [message(404, "No such image: x")], "POST /images/create": [BOOM]},
+        )
+        for reference in FAMILIAR
     ]
 
 
