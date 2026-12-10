@@ -223,10 +223,10 @@ async fn the_start_request_asks_for_the_switch() {
 }
 
 #[tokio::test]
-async fn a_start_on_an_unreachable_socket_prints_the_unreachable_text() {
+async fn a_start_on_an_unreachable_socket_is_the_unreachable_error() {
     // The CLI prints its own hijack dial text here (`hijack.go:51-54`);
-    // `OpenRunner` prints the text of every other request (deviation, not
-    // runner behaviour).
+    // `OpenRunner` reports the same unreachable error as every other request
+    // (deviation, not runner behaviour).
     let script = UnixScript::start(vec![ping()]);
     let daemon = Daemon::connect(script.path()).await.expect("a client");
     drop(script);
