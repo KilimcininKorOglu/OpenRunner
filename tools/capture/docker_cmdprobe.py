@@ -140,9 +140,12 @@ def version_cases() -> list[tuple[str, list[str], Script]]:
 # Success bodies of the wrong shape: (case suffix, body).
 WRONG_ROOTS = [
     ("array", b"[]"),
-    ("null", b"null"),
+    ("null body", b"null"),
     ("empty object", b"{}"),
     ("empty body", b""),
+    ("whitespace body", b" \n"),
+    ("cut value", b'{"Id":'),
+    ("cut after value", b"{} {"),
     ("trailing bytes", b"{} x"),
     ("number", b"1"),
 ]
@@ -153,20 +156,45 @@ def shape_cases() -> list[tuple[str, list[str], Script]]:
     path = "/containers/" + ID
     ok = 200
     lines: list[tuple[str, list[str], str, int, list[bytes]]] = [
-        ("version", VERSION_ARGS, "GET /version", ok, [b'{"ApiVersion":1}', b'{"ApiVersion":null}']),
+        (
+            "version",
+            VERSION_ARGS,
+            "GET /version",
+            ok,
+            [
+                b'{"ApiVersion":1}',
+                b'{"ApiVersion":null}',
+                b'{"ApiVersion":"1.57","Os":1}',
+                b'{"apiversion":"x","APIVERSION":"y"}',
+                b'{"ApiVersion":"a\\u00e9\\ud800b\xff"}',
+                b'{"ApiVersion":"x","ApiVersion":null}',
+            ],
+        ),
         (
             "ps label",
             PS_LABEL_ARGS,
             "GET /containers/json",
             ok,
-            [b'[{"Id":1}]', b"[null]", b"{}", b'[{"Id":null}]', b"[1]"],
+            [
+                b'[{"Id":1}]',
+                b"[null]",
+                b"{}",
+                b'[{"Id":null}]',
+                b"[1]",
+                b'[{"Id":"x","Names":1}]',
+                b'[{"ID":"x"},{"id":"y\\nz"}]',
+            ],
         ),
         (
             "ps running",
             PS_RUNNING_ARGS,
             "GET /containers/json",
             ok,
-            [b'[{"Id":"' + ID.encode() + b'","Status":1}]', b'[{"Status":"Up"}]'],
+            [
+                b'[{"Id":"' + ID.encode() + b'","Status":1}]',
+                b'[{"Status":"Up"}]',
+                b'[{"Id":"x","Status":"Up","Created":"y"}]',
+            ],
         ),
         (
             "inspect",
@@ -179,6 +207,13 @@ def shape_cases() -> list[tuple[str, list[str], Script]]:
                 b'{"Config":{"Env":null}}',
                 b'{"Config":{"Env":"A=1"}}',
                 b'{"Config":{"Env":["A=1",null]}}',
+                b'{"Config":{}}',
+                b'{"Config":"x"}',
+                b'{"Config":{"Env":["A=1"]},"Id":1}',
+                b'{"Config":{"Env":["A=1"],"Image":1}}',
+                b'{"config":{"env":["A=1"]}}',
+                b'{"Config":{"Env":["A=1"]},"Config":null}',
+                b'{"Config":{"Env":["A\\nB=1"]}}',
             ],
         ),
         (
