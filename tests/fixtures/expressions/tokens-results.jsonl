@@ -28,6 +28,14 @@
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":-1}","type":"0","value":"a","file":null,"line":-1,"col":null}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":2147483647}","type":"0","value":"a","file":null,"line":2147483647,"col":null}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":2147483648}","error":"JsonReaderException","message":"Could not convert to integer: 2147483648. Path 'line', line 1, position 37."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":2147483647.5}","error":"JsonReaderException","message":"Could not convert to integer: 2147483647.5. Path 'line', line 1, position 39."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":2147483646.5}","type":"0","value":"a","file":null,"line":2147483646,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":-2147483648}","type":"0","value":"a","file":null,"line":-2147483648,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":-2147483649}","error":"JsonReaderException","message":"Could not convert to integer: -2147483649. Path 'line', line 1, position 38."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":-0.5}","type":"0","value":"a","file":null,"line":0,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"1e2\"}","error":"JsonReaderException","message":"Could not convert string to integer: 1e2. Path 'line', line 1, position 32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"\"}","type":"0","value":"a"}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"2147483648\"}","error":"JsonReaderException","message":"Could not convert string to integer: 2147483648. Path 'line', line 1, position 39."}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":true}","error":"JsonReaderException","message":"Error reading integer. Unexpected token: Boolean. Path 'line', line 1, position 31."}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":[]}","error":"JsonReaderException","message":"Error reading integer. Unexpected token: StartArray. Path 'line', line 1, position 28."}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"file\":0}","type":"0","value":"a","file":0,"line":null,"col":null}

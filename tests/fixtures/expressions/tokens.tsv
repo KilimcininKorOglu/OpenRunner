@@ -28,6 +28,14 @@ template	{"type":0,"lit":"a","line":"1.5"}
 template	{"type":0,"lit":"a","line":-1}
 template	{"type":0,"lit":"a","line":2147483647}
 template	{"type":0,"lit":"a","line":2147483648}
+template	{"type":0,"lit":"a","line":2147483647.5}
+template	{"type":0,"lit":"a","line":2147483646.5}
+template	{"type":0,"lit":"a","line":-2147483648}
+template	{"type":0,"lit":"a","line":-2147483649}
+template	{"type":0,"lit":"a","line":-0.5}
+template	{"type":0,"lit":"a","line":"1e2"}
+template	{"type":0,"lit":"a","line":""}
+template	{"type":0,"lit":"a","line":"2147483648"}
 template	{"type":0,"lit":"a","line":true}
 template	{"type":0,"lit":"a","line":[]}
 template	{"type":0,"lit":"a","file":0}
