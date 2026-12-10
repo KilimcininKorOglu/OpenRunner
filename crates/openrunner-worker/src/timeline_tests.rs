@@ -289,6 +289,15 @@ async fn an_error_is_masked_before_it_is_cut() {
     assert_eq!(uploads(&sent)[0], (SETUP, block(&lines).as_str()));
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_empty_error_writes_no_line() {
+    // AddIssue writes the message only when it is not empty
+    // (ExecutionContext.cs:846-857).
+    let sent = failed_setup("empty", None, "").await;
+    let lines = [LINES[0], LINES[1], LINES[3]];
+    assert_eq!(uploads(&sent)[0], (SETUP, block(&lines).as_str()));
+}
+
 #[test]
 fn a_cut_counts_utf16_units_and_drops_a_split_pair() {
     // `issue.Message[..4096]` counts UTF-16 units; a character of two units

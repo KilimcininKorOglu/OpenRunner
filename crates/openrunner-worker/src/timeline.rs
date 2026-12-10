@@ -144,15 +144,19 @@ impl<'q, S: Sender> Timeline<'q, S> {
     }
 
     /// `Error(message)`: `AddIssue` masks the message and cuts it to
-    /// [`MAX_ISSUE_LENGTH`], then writes it with [`ERROR_TAG`]
-    /// (`ExecutionContext.cs:796-860`).
+    /// [`MAX_ISSUE_LENGTH`], then writes it with [`ERROR_TAG`]; an empty
+    /// message writes no line (`ExecutionContext.cs:796-860`).
     ///
     /// # Errors
     ///
     /// `Io` when a block file cannot be written.
-    pub fn error(&mut self, step: &mut StepRun, message: &str) -> Result<u64, LogError> {
+    pub fn error(&mut self, step: &mut StepRun, message: &str) -> Result<Option<u64>, LogError> {
+        if message.is_empty() {
+            return Ok(None);
+        }
         let masked = self.masker.mask(message).into_owned();
         self.write(step, ERROR_TAG, utf16_prefix(&masked, MAX_ISSUE_LENGTH))
+            .map(Some)
     }
 
     /// `Complete(result)`: the record is completed now with `result`, then
