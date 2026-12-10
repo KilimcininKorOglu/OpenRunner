@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod container;
+pub mod daemon;
 pub mod engine;
 pub mod feed;
 mod go_unicode;

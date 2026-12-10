@@ -975,6 +975,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "hyper",
  "openrunner-icu",
  "openrunner-protocol",
  "openrunner-testkit",

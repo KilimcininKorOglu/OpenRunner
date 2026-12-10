@@ -8,25 +8,25 @@ use super::*;
 /// the client and the socket path.
 const ANSWERS: &str = include_str!("../../../tests/fixtures/docker/engine-answers.jsonl");
 
-fn lines() -> Vec<serde_json::Value> {
+pub(crate) fn lines() -> Vec<serde_json::Value> {
     ANSWERS
         .lines()
         .map(|line| serde_json::from_str(line).expect("a JSON line"))
         .collect()
 }
 
-fn text(value: &serde_json::Value) -> &str {
+pub(crate) fn text(value: &serde_json::Value) -> &str {
     value.as_str().expect("a string")
 }
 
-fn decode(value: &serde_json::Value) -> Vec<u8> {
+pub(crate) fn decode(value: &serde_json::Value) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD
         .decode(text(value))
         .expect("base64")
 }
 
 /// The stderr the CLI printed, without its line break.
-fn stderr(case: &serde_json::Value) -> Vec<u8> {
+pub(crate) fn stderr(case: &serde_json::Value) -> Vec<u8> {
     let mut error = decode(&case["stderr"]);
     assert_eq!(error.pop(), Some(b'\n'), "line break of {}", case["case"]);
     error
@@ -34,8 +34,9 @@ fn stderr(case: &serde_json::Value) -> Vec<u8> {
 
 /// The status line the probe's Python server wrote: the code and the
 /// `http.HTTPStatus` phrase, empty for a code Python does not know.
-fn probe_status(code: u16) -> Vec<u8> {
+pub(crate) fn probe_status(code: u16) -> Vec<u8> {
     let phrase = match code {
+        200 => "OK",
         404 => "Not Found",
         409 => "Conflict",
         418 => "I'm a Teapot",
@@ -54,7 +55,7 @@ fn pull_target() -> Vec<u8> {
     )
 }
 
-fn socket() -> Vec<u8> {
+pub(crate) fn socket() -> Vec<u8> {
     text(&lines()[0]["socket"]).as_bytes().to_vec()
 }
 

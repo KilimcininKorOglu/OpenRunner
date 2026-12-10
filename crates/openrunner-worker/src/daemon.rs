@@ -1,0 +1,232 @@
+//! The Docker engine client: HTTP/1.1 over the engine's Unix socket, as
+//! the docker CLI's moby client talks to it (`client.go`, `ping.go`,
+//! `request.go`), with the CLI's texts for a refused request and an
+//! unreachable socket (see [`crate::api`]).
+//!
+//! One `Daemon` serves one job and pings once. The CLI pings in every
+//! command it runs; `OpenRunner` keeps the version of the first ping for
+//! the job.
+
+use std::error::Error as _;
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
+
+use reqwest::header::CONTENT_TYPE;
+use reqwest::{Client, Method, Response, Url};
+
+use crate::api::{self, ApiVersion, BODY_LIMIT, Refusal, Unreachable};
+
+/// The host name the moby client names for a socket connection
+/// (`DummyHost`).
+const HOST: &str = "api.moby.localhost";
+
+/// A failed engine request.
+#[derive(Debug, thiserror::Error)]
+pub enum DaemonError {
+    /// The text the docker CLI prints for this failure, without its line
+    /// break: a refused request or a socket it could not reach.
+    #[error("{}", String::from_utf8_lossy(.0))]
+    Cli(Vec<u8>),
+    /// The connection failed after the connect. The CLI prints Go's
+    /// `error during connect: ...` text here; `OpenRunner` prints
+    /// reqwest's (deviation, not runner behaviour).
+    #[error("docker engine request failed: {0}")]
+    Transport(#[source] reqwest::Error),
+    #[error("cannot build the docker engine client: {0}")]
+    Client(#[source] reqwest::Error),
+    /// URL parsing would send another path than the one built, as it
+    /// does for `.` and `..` segments.
+    #[error("the engine request target {0:?} does not survive URL parsing")]
+    Target(String),
+}
+
+/// A client of the engine on one socket, with the API version the ping
+/// settled.
+pub struct Daemon {
+    client: Client,
+    socket: Vec<u8>,
+    version: ApiVersion,
+}
+
+impl Daemon {
+    /// Builds the client and pings the engine. A failed ping leaves the
+    /// CLI's own API version, as the CLI ignores it; the next request
+    /// then reports the failure.
+    ///
+    /// # Errors
+    ///
+    /// [`DaemonError::Client`] when the HTTP client cannot be built.
+    pub async fn connect(socket: &Path) -> Result<Self, DaemonError> {
+        let client = Client::builder()
+            .unix_socket(socket)
+            .no_proxy()
+            .http1_only()
+            .redirect(reqwest::redirect::Policy::none())
+            // A new connection for each request, as each CLI command
+            // makes; a kept one may be stale after an engine restart.
+            .pool_max_idle_per_host(0)
+            .build()
+            .map_err(DaemonError::Client)?;
+        let header = ping(&client).await;
+        Ok(Self {
+            client,
+            socket: socket.as_os_str().as_bytes().to_vec(),
+            version: ApiVersion::negotiate(header.as_deref()),
+        })
+    }
+
+    /// The API version requests use.
+    #[must_use]
+    pub fn version(&self) -> ApiVersion {
+        self.version
+    }
+
+    /// Sends `method` to `/v{version}{path}` with `query` and, when given,
+    /// a JSON body. A status from 200 to 399 returns the response with its
+    /// body unread.
+    ///
+    /// # Errors
+    ///
+    /// [`DaemonError::Cli`] for a refused request or an unreachable
+    /// socket, [`DaemonError::Target`] for a path URL parsing would
+    /// change, [`DaemonError::Transport`] for a failure after the
+    /// connect.
+    pub async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        json: Option<Vec<u8>>,
+    ) -> Result<Response, DaemonError> {
+        let target = api::request_target(&format!("/v{}{path}", self.version), query);
+        let mut request = self.client.request(method, url(&target)?);
+        if let Some(body) = json {
+            request = request.header(CONTENT_TYPE, "application/json").body(body);
+        }
+        let response = request.send().await.map_err(|error| self.failure(error))?;
+        if (200..400).contains(&response.status().as_u16()) {
+            return Ok(response);
+        }
+        Err(self.refusal(response, &target).await)
+    }
+
+    /// A connect failure as the CLI names it; any other failure as it is.
+    fn failure(&self, error: reqwest::Error) -> DaemonError {
+        if !error.is_connect() {
+            return DaemonError::Transport(error);
+        }
+        let why = match io_kind(&error) {
+            Some(io::ErrorKind::PermissionDenied) => Unreachable::Permission,
+            Some(io::ErrorKind::NotFound) => Unreachable::Missing,
+            _ => Unreachable::Other,
+        };
+        DaemonError::Cli(api::unreachable_text(why, &self.socket))
+    }
+
+    /// The CLI's text for a status outside 200-399 (`checkResponseErr`).
+    async fn refusal(&self, mut response: Response, target: &[u8]) -> DaemonError {
+        let status = status_line(&response);
+        let code = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .map(|value| value.as_bytes().to_vec());
+        let body = match capped_body(&mut response).await {
+            Ok(body) => body,
+            Err(error) => return DaemonError::Transport(error),
+        };
+        let refusal = Refusal {
+            status: &status,
+            code,
+            content_type: content_type.as_deref(),
+            body: &body,
+        };
+        DaemonError::Cli(api::refusal_text(
+            &refusal,
+            &api::request_url(&self.socket, target),
+        ))
+    }
+}
+
+/// The URL for a request target, refused when parsing changes it.
+fn url(target: &[u8]) -> Result<Url, DaemonError> {
+    let text = String::from_utf8_lossy(target);
+    let refused = || DaemonError::Target(text.clone().into_owned());
+    let url = Url::parse(&format!("http://{HOST}{text}")).map_err(|_| refused())?;
+    let kept = match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_owned(),
+    };
+    if kept != text {
+        return Err(refused());
+    }
+    Ok(url)
+}
+
+/// `HEAD /_ping`, and `GET /_ping` when the HEAD fails or does not answer
+/// 200 (`ping.go`). The `Api-Version` of an answer the CLI accepts: a 200
+/// to the HEAD, or a GET answer from 200 to 399.
+async fn ping(client: &Client) -> Option<Vec<u8>> {
+    let target = format!("http://{HOST}/_ping");
+    if let Ok(answer) = client.head(&target).send().await
+        && answer.status() == reqwest::StatusCode::OK
+    {
+        return api_version(&answer);
+    }
+    let answer = client.get(&target).send().await.ok()?;
+    if (200..400).contains(&answer.status().as_u16()) {
+        api_version(&answer)
+    } else {
+        None
+    }
+}
+
+fn api_version(answer: &Response) -> Option<Vec<u8>> {
+    answer
+        .headers()
+        .get("api-version")
+        .map(|value| value.as_bytes().to_vec())
+}
+
+/// Go `Response.Status`: the code, a space and the reason phrase as the
+/// engine sent it. hyper keeps the phrase only when it differs from the
+/// `http` crate's own text for the code.
+fn status_line(response: &Response) -> Vec<u8> {
+    let status = response.status();
+    let mut line = format!("{} ", status.as_u16()).into_bytes();
+    match response.extensions().get::<hyper::ext::ReasonPhrase>() {
+        Some(reason) => line.extend_from_slice(reason.as_bytes()),
+        None => line.extend_from_slice(status.canonical_reason().unwrap_or_default().as_bytes()),
+    }
+    line
+}
+
+/// At most [`BODY_LIMIT`] bytes of the body; the rest is never read.
+async fn capped_body(response: &mut Response) -> Result<Vec<u8>, reqwest::Error> {
+    let mut body = Vec::new();
+    while body.len() < BODY_LIMIT {
+        match response.chunk().await? {
+            Some(chunk) => body.extend_from_slice(&chunk),
+            None => break,
+        }
+    }
+    body.truncate(BODY_LIMIT);
+    Ok(body)
+}
+
+/// The kind of the I/O error under a reqwest error.
+fn io_kind(error: &reqwest::Error) -> Option<io::ErrorKind> {
+    let mut source = error.source();
+    while let Some(error) = source {
+        if let Some(io) = error.downcast_ref::<io::Error>() {
+            return Some(io.kind());
+        }
+        source = error.source();
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "daemon_tests.rs"]
+mod tests;

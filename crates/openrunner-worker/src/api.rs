@@ -347,4 +347,4 @@ pub fn unreachable_text(why: Unreachable, socket: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 #[path = "api_tests.rs"]
-mod tests;
+pub(crate) mod tests;
