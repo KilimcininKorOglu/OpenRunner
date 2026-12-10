@@ -172,3 +172,19 @@ Docker client API version: '1.57'
 # runner's tests (src/Test/L0/Worker/JobExecutionViewL0.cs:27).
 Set up job
 Complete job
+
+# The container steps and the fixed log lines the runner writes in them
+# (src/Runner.Worker/JobExtension.cs:330, ContainerOperationProvider.cs:58,
+# :75, :95, :112, :177, :583, DockerCommandManager.cs:57, :61), with the docker
+# path and the image of the job container as the job logs show them.
+Initialize containers
+Stop containers
+##[endgroup]
+##[group]Checking docker version
+##[group]Clean up resources from previous jobs
+##[group]Create local container network
+##[group]Starting job container
+##[group]Waiting for all services to be ready
+##[command]/usr/bin/docker version --format '{{.Server.APIVersion}}'
+##[command]/usr/bin/docker version --format '{{.Client.APIVersion}}'
+##[command]/usr/bin/docker pull ubuntu:24.04

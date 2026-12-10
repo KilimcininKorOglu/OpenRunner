@@ -3,6 +3,7 @@
 pub mod api;
 pub mod command;
 pub mod container;
+pub mod containers;
 pub mod daemon;
 pub mod engine;
 pub mod feed;

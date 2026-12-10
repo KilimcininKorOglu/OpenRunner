@@ -147,7 +147,7 @@ impl Names {
         Ok(Self::from_ids(image, &alias, &suffix[..6], &network))
     }
 
-    fn from_ids(image: &str, alias: &str, suffix: &str, network: &str) -> Self {
+    pub(crate) fn from_ids(image: &str, alias: &str, suffix: &str, network: &str) -> Self {
         Self {
             container: format!("{alias}_{}_{suffix}", sanitize(image)),
             network: format!("github_network_{network}"),
@@ -275,6 +275,9 @@ pub struct JobContainer {
     /// Host paths and the container paths they map to, the first match
     /// winning (`ContainerInfo.cs:54-56`, `:248-251`).
     translations: Vec<(PathBuf, String)>,
+    /// How many entries at the start of `env` come from the container's
+    /// variables; the watermark follows them.
+    variables: usize,
 }
 
 impl std::fmt::Debug for JobContainer {
@@ -334,11 +337,22 @@ impl JobContainer {
             env: Vec::new(),
             mounts: Vec::new(),
             translations,
+            variables: 0,
         };
         container.workdir = container.translate(spec.workspace);
-        container.env = environment(spec.proxies);
+        container.env = variables(spec.proxies);
+        container.variables = container.env.len();
+        container.env.extend(WATERMARK.map(str::to_owned));
         container.mounts = container.well_known_mounts(dirs);
         container
+    }
+
+    /// The `env` entries from `ContainerEnvironmentVariables`, which
+    /// `docker create` gets quoted, and the watermark after them, which it
+    /// gets as it is (`DockerCommandManager.cs:133-153`).
+    #[must_use]
+    pub fn split_env(&self) -> (&[String], &[String]) {
+        self.env.split_at(self.variables.min(self.env.len()))
     }
 
     /// `TranslateToContainerPath` (`ContainerInfo.cs:164-196`): the path in
@@ -394,18 +408,20 @@ impl JobContainer {
     }
 }
 
-/// The proxy variables, `HOME`, then the watermark `GITHUB_ACTIONS` and `CI`
-/// (`ContainerInfo.cs:253-271`, `ContainerOperationProvider.cs:314`,
-/// `DockerCommandManager.cs:133-153`).
-fn environment(proxies: &Proxies) -> Vec<String> {
+/// The watermark `docker create` adds after the container's variables. `CI`
+/// comes only when the variables lack it, and the job container's never
+/// hold it (`DockerCommandManager.cs:142-150`).
+const WATERMARK: [&str; 2] = ["GITHUB_ACTIONS=true", "CI=true"];
+
+/// The proxy variables, then `HOME` (`ContainerInfo.cs:253-271`,
+/// `ContainerOperationProvider.cs:314`).
+fn variables(proxies: &Proxies) -> Vec<String> {
     let mut env: Vec<String> = proxies
         .container_env()
         .into_iter()
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
     env.push("HOME=/github/home".to_owned());
-    env.push("GITHUB_ACTIONS=true".to_owned());
-    env.push("CI=true".to_owned());
     env
 }
 
