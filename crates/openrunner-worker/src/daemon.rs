@@ -10,12 +10,51 @@
 use std::error::Error as _;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use reqwest::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, UPGRADE};
 use reqwest::{Client, Method, Response, StatusCode, Upgraded, Url};
 
 use crate::api::{self, ApiVersion, BODY_LIMIT, Refusal, Unreachable};
+use crate::container::DOCKER_SOCKET;
+
+/// The scheme of a socket address in `DOCKER_HOST`.
+const UNIX_SCHEME: &str = "unix://";
+
+/// A `DOCKER_HOST` that names no Unix socket. The docker CLI also reaches
+/// an engine over TCP, SSH or a file descriptor; `OpenRunner` reaches it
+/// only over a Unix socket (deviation, not runner behaviour). The value is
+/// not repeated, as an address may carry a user name or a password.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "DOCKER_HOST does not name a unix:// socket; OpenRunner reaches the Docker engine only over a unix socket"
+)]
+pub struct HostError;
+
+/// The engine socket `DOCKER_HOST` names, read as the docker CLI reads it
+/// (measured): surrounding white space is dropped; no value, an empty one
+/// and a bare `unix://` name the default socket; `unix://` followed by a
+/// path names that path, a relative one included. The scheme compares
+/// with case, and a second `://` after it is refused.
+///
+/// # Errors
+///
+/// [`HostError`] for any other value.
+pub fn socket_path(host: Option<&str>) -> Result<PathBuf, HostError> {
+    let host = host.map_or("", str::trim);
+    if host.is_empty() {
+        return Ok(PathBuf::from(DOCKER_SOCKET));
+    }
+    let path = host.strip_prefix(UNIX_SCHEME).ok_or(HostError)?;
+    if path.contains("://") {
+        return Err(HostError);
+    }
+    Ok(PathBuf::from(if path.is_empty() {
+        DOCKER_SOCKET
+    } else {
+        path
+    }))
+}
 
 /// The host name the moby client names for a socket connection
 /// (`DummyHost`).

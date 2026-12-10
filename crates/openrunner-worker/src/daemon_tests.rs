@@ -395,3 +395,52 @@ async fn a_connection_closed_without_an_answer_is_a_transport_failure() {
         "{result:?}"
     );
 }
+
+/// The socket the docker CLI reached for each `DOCKER_HOST`, measured with
+/// `docker version` on the test machine (plan.md 2.8-4, 88-2).
+#[test]
+fn docker_host_names_the_socket_the_cli_reaches() {
+    let reached = [
+        (None, "/var/run/docker.sock"),
+        (Some(""), "/var/run/docker.sock"),
+        (Some("unix://"), "/var/run/docker.sock"),
+        (Some("unix://  "), "/var/run/docker.sock"),
+        (Some("unix:///var/run/docker.sock"), "/var/run/docker.sock"),
+        (
+            Some(" unix:///var/run/docker.sock "),
+            "/var/run/docker.sock",
+        ),
+        (
+            Some("\tunix:///var/run/docker.sock"),
+            "/var/run/docker.sock",
+        ),
+        // The CLI dialed `var/run/docker.sock` and `/nonexistent.sock`.
+        (Some("unix://var/run/docker.sock"), "var/run/docker.sock"),
+        (Some("unix:///nonexistent.sock"), "/nonexistent.sock"),
+        // The CLI dialed the query as part of the path.
+        (
+            Some("unix:///var/run/docker.sock?x=1"),
+            "/var/run/docker.sock?x=1",
+        ),
+    ];
+    for (host, socket) in reached {
+        assert_eq!(socket_path(host), Ok(PathBuf::from(socket)), "{host:?}");
+    }
+}
+
+/// The values the CLI did not read as a Unix socket: TCP, SSH and file
+/// descriptor addresses, a bare path (the CLI read it as TCP), an upper
+/// case scheme and a second scheme after `unix://`.
+#[test]
+fn a_docker_host_that_names_no_unix_socket_is_refused() {
+    for host in [
+        "tcp://127.0.0.1:1",
+        "ssh://nobody@127.0.0.1:1",
+        "fd://",
+        "/var/run/docker.sock",
+        "UNIX:///var/run/docker.sock",
+        "unix://tcp://x",
+    ] {
+        assert_eq!(socket_path(Some(host)), Err(HostError), "{host:?}");
+    }
+}
