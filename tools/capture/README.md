@@ -98,6 +98,20 @@ The first line holds the client version, API version and Go version. Every other
 
 The first line holds the client version, API version and Go version. Every other line holds the case name, the answer status, the answer body in base64, and the CLI's stdout, stderr and exit code. The stderr of an engine answer with an empty body names the temporary socket path, so it differs between runs.
 
+## Engine answer recording
+
+`tests/fixtures/docker/engine-answers.jsonl` holds what the docker CLI prints for engine error answers and which API version path it uses for each version the engine names in its ping answer. `docker_errprobe.py` extends the stand-in daemon of `docker_refprobe.py`: it answers the pull of `busybox:1` with a crafted status, content type and body (JSON errors, wrong field types, key casing, content types other than `application/json`, empty bodies, a 1 MiB body, unknown status codes), and answers the ping with a crafted status and `Api-Version` header.
+
+1. On a test machine with the docker CLI and the system Python, from this directory or with this directory on the path (the file must not exist):
+
+   ```sh
+   python3 docker_errprobe.py /tmp/openrunner-errprobe.jsonl
+   ```
+
+2. Copy the file to `tests/fixtures/docker/engine-answers.jsonl` and run the leak check on it.
+
+The first line holds the client version, API version and Go version, and the temporary socket path the error texts name. An error line holds the case name, the status, the content type, the body unit in base64 and how many times it repeats, and the CLI's stdout and stderr in base64 and exit code. A version line holds the case name, the ping status, the `Api-Version` header (null when absent), the CLI's stdout, stderr and exit code, and the requests the CLI sent.
+
 ## Checks
 
 ```sh
