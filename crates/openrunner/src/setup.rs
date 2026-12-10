@@ -1,15 +1,15 @@
-//! The "Set up job" step a job gets before `OpenRunner` closes it. Its record,
-//! its log and the job log go to the results service as the runner's
+//! The steps a job runs before `OpenRunner` closes it. Their records, their
+//! logs and the job log go to the results service as the runner's
 //! `JobExtension.InitializeJob` writes them and its queues send them
-//! (`JobRunner.cs:64-84`, `:290-295`). The step fails with the reason the
-//! job cannot run, as the `catch` of `InitializeJob` fails it
+//! (`JobRunner.cs:64-84`, `:290-295`). "Set up job" fails with the reason
+//! the job cannot run, as the `catch` of `InitializeJob` fails it
 //! (`JobExtension.cs:710-737`).
 //!
 //! The runner starts a results client only for a job message with a results
 //! endpoint and an access token (`JobServerQueue.cs:121-139`); without them
 //! the job closes without logs here too.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -20,18 +20,20 @@ use std::time::{Duration, SystemTime};
 use openrunner_protocol::feed::{Feed, FeedError, Wss, feed_url};
 use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::job_message::{JobBody, VariableValue};
+use openrunner_protocol::proxy::Proxies;
 use openrunner_protocol::results::{Results, ResultsError};
 use openrunner_protocol::run_service::AcquiredJob;
 use openrunner_protocol::vss;
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
-use openrunner_worker::queue::Queues;
-use openrunner_worker::timeline::{RunnerLines, Timeline, fail_setup};
+use openrunner_worker::queue::{Queues, Sender, TaskResult};
+use openrunner_worker::timeline::{RunnerLines, Timeline, start_setup};
 use openrunner_worker::upload::ResultsSender;
 use reqwest::Client;
 
 use crate::job::{JobInputs, printable};
 use crate::listener::Output;
+use crate::set_up::{Prepared, Registered, prepare};
 
 const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
 const UPLOAD_WITH_SDK: &str = "system.github.results_upload_with_sdk";
@@ -60,6 +62,42 @@ pub struct JobSettings {
     pub clock: fn() -> SystemTime,
     /// `Environment.MachineName`.
     pub machine_name: String,
+    /// The image of every job container: `default_image`.
+    pub image: String,
+    /// The process environment: `PATH`, the variables a `%NAME%` in it
+    /// names, and the tool cache variables.
+    pub env: Vec<(String, String)>,
+    /// The current directory, which a relative `PATH` part starts from.
+    pub cwd: String,
+    /// `<data_dir>/work`: each registration works in a directory under it.
+    pub work: PathBuf,
+    /// `<data_dir>/externals`, which the job container mounts read only.
+    pub externals: PathBuf,
+    /// The proxies the job container gets as variables.
+    pub proxies: Proxies,
+}
+
+impl JobSettings {
+    /// The value of the process variable `name`; the name matches with case.
+    #[must_use]
+    pub fn variable(&self, name: &str) -> Option<String> {
+        self.env
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    }
+}
+
+/// How far a job came; its completion says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reached {
+    /// The job message names no results service, and the job is closed
+    /// without running (deviation, not runner behaviour).
+    NoResults,
+    /// "Set up job" failed or could not be sent.
+    NotSetUp,
+    /// "Set up job" succeeded.
+    SetUp,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,25 +118,25 @@ enum SetupError {
     Log(#[from] LogError),
 }
 
-/// Sends the failed "Set up job" step of `job` with `reason` as its error,
-/// when the job message names a results endpoint and gives an access token.
-/// Each failure is written as an error line; the caller completes the job
-/// either way.
+/// Runs the steps of `job` and sends them, when the job message names a
+/// results endpoint and gives an access token; returns how far the job
+/// came. Each failure is written as an error line; the caller completes the
+/// job either way.
 ///
 /// # Errors
 ///
 /// Fails when an error line cannot be written.
-pub async fn send_failed_setup<O: Output>(
+pub async fn run_steps<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
     body: &JobBody,
-    reason: &str,
-) -> io::Result<()> {
+) -> io::Result<Reached> {
     let Some(endpoint) = results_endpoint(job, body) else {
-        return Ok(());
+        return Ok(Reached::NoResults);
     };
     let failures = Rc::new(RefCell::new(Vec::new()));
-    let sent = send(inputs, job, body, endpoint, reason, &failures).await;
+    let reached = Cell::new(Reached::NotSetUp);
+    let sent = send(inputs, job, body, endpoint, &failures, &reached).await;
     let output = &mut inputs.output;
     for failure in failures.take() {
         output.error(&printable(&failure))?;
@@ -109,7 +147,7 @@ pub async fn send_failed_setup<O: Output>(
             printable(&error.to_string())
         ))?;
     }
-    Ok(())
+    Ok(reached.get())
 }
 
 /// The results endpoint, when it and the access token are not empty.
@@ -118,15 +156,16 @@ fn results_endpoint<'a>(job: &AcquiredJob, body: &'a JobBody) -> Option<&'a str>
     (!job.connection.token.expose().is_empty()).then_some(endpoint)
 }
 
-/// The queues serve the step while it is written, then drain; the job's
-/// directory is removed when no block is left in it.
+/// The queues serve the steps while they run, then drain; the job's
+/// directory is removed when no block is left in it. `reached` turns
+/// [`Reached::SetUp`] once "Set up job" succeeded.
 async fn send<O>(
     inputs: &JobInputs<O>,
     job: &AcquiredJob,
     body: &JobBody,
     endpoint: &str,
-    reason: &str,
     failures: &Rc<RefCell<Vec<String>>>,
+    reached: &Cell<Reached>,
 ) -> Result<(), SetupError> {
     let settings = &inputs.settings;
     let sender = sender(inputs, job, body, endpoint, failures)?;
@@ -142,13 +181,53 @@ async fn send<O>(
     let queues = Queues::new(sender);
     let written = queues
         .serve(async {
-            let timeline = Timeline::new(&queues, masker, &dir, &job.job_id, settings.clock)?;
-            fail_setup(timeline, &step_id, &runner, reason)
+            let mut timeline = Timeline::new(&queues, masker, &dir, &job.job_id, settings.clock)?;
+            let registered = Registered {
+                work_name: &inputs.work_name,
+                label: &inputs.label,
+            };
+            let set_up = set_up(
+                &mut timeline,
+                &step_id,
+                &runner,
+                settings,
+                &registered,
+                body,
+            )?;
+            if set_up.is_some() {
+                reached.set(Reached::SetUp);
+            }
+            timeline.end()
         })
         .await;
     let removed = remove_if_empty(&dir);
     written?;
     removed
+}
+
+/// "Set up job": the runner lines, then what [`prepare`] prepares; its
+/// failure is written as the step's error and fails the step
+/// (`JobExtension.cs:710-737`).
+fn set_up<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_id: &str,
+    runner: &RunnerLines<'_>,
+    settings: &JobSettings,
+    registered: &Registered<'_>,
+    body: &JobBody,
+) -> Result<Option<Prepared>, LogError> {
+    let mut step = start_setup(timeline, step_id, runner)?;
+    match prepare(settings, registered, body) {
+        Ok(prepared) => {
+            timeline.complete(step, TaskResult::Succeeded)?;
+            Ok(Some(prepared))
+        }
+        Err(error) => {
+            timeline.error(&mut step, &error)?;
+            timeline.complete(step, TaskResult::Failed)?;
+            Ok(None)
+        }
+    }
 }
 
 /// The sender of the job's queues; each failure it meets, and a feed that

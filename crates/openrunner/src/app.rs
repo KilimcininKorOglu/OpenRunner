@@ -35,6 +35,10 @@ const OS: &str = "Linux";
 /// The directory under the data directory where each job writes its log
 /// blocks until they are uploaded.
 const PAGES: &str = "pages";
+/// `<data_dir>/work`: the work directory of each registration is under it.
+const WORK: &str = "work";
+/// `<data_dir>/externals`, the runner's `externals` directory.
+const EXTERNALS: &str = "externals";
 
 /// `Constants.Runner.ReturnCode.TerminatedError`.
 pub const TERMINATED_ERROR: u8 = 1;
@@ -266,7 +270,7 @@ fn run_registrations<T: Terminal + 'static>(
     };
     let proxies = proxies(env, &mut terminal)?;
     let (client, policy) = client_with(env, &proxies)?;
-    let host = runner_host(&config, &proxies, policy)?;
+    let host = runner_host(&config, env, &proxies, policy)?;
     let terminal = Rc::new(RefCell::new(terminal));
     serve_until_stopped(served, &client, policy, &host, &terminal)
 }
@@ -294,8 +298,15 @@ fn checked<T: Terminal>(
 
 /// What every listener reports about this runner, and what its jobs share:
 /// the jobs' results calls retry as `policy` says, and their masker starts
-/// with the proxy passwords.
-fn runner_host(config: &Config, proxies: &Proxies, policy: vss::Policy) -> Result<Host, AppError> {
+/// with the proxy passwords. Their containers take the image, the work and
+/// externals directories of `config`, and the docker path is looked up in
+/// the `PATH` of `env`.
+fn runner_host(
+    config: &Config,
+    env: &[(String, String)],
+    proxies: &Proxies,
+    policy: vss::Policy,
+) -> Result<Host, AppError> {
     let detected = host::detect(config)?;
     let identity = Identity {
         owner_name: format!("{} (PID: {})", detected.default_name, std::process::id()),
@@ -313,11 +324,30 @@ fn runner_host(config: &Config, proxies: &Proxies, policy: vss::Policy) -> Resul
         renew_interval: job::RENEW_INTERVAL,
         clock: SystemTime::now,
         machine_name: detected.default_name,
+        image: config.default_image.clone(),
+        env: env.to_vec(),
+        cwd: current_dir()?,
+        work: config.data_dir.join(WORK),
+        externals: config.data_dir.join(EXTERNALS),
+        proxies: proxies.clone(),
     };
     Ok(Host {
         identity,
         jobs: Rc::new(jobs),
     })
+}
+
+/// The current directory, which a relative `PATH` part starts from.
+fn current_dir() -> io::Result<String> {
+    std::env::current_dir()?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the current directory is not UTF-8 text",
+            )
+        })
 }
 
 /// Serves until every registration ends, or until a stop signal comes and

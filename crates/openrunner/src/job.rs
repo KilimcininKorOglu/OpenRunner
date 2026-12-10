@@ -29,10 +29,16 @@ use crate::config_refresh;
 use crate::dispatch::Dispatcher;
 use crate::listener::{CallError, Ended, Listener, Output};
 use crate::retries::AcquireThrottle;
-use crate::setup::{self, JobSettings};
+use crate::setup::{self, JobSettings, Reached};
 
-/// The message of the failed job.
+/// The message of a failed job whose message names no results service.
 pub const CANNOT_RUN: &str = "OpenRunner cannot run jobs yet. The job was closed without running.";
+
+/// The message of a job whose "Set up job" step failed.
+pub const NOT_SET_UP: &str = "The job failed while it was set up. Its steps did not run.";
+
+/// The message of a job that was set up.
+pub const STEPS_CANNOT_RUN: &str = "OpenRunner cannot run the job's steps yet. The job was set up and closed without running them.";
 
 /// The start of the message of a job whose steps or data cannot be read; the
 /// reason follows. It names a member path, never a value.
@@ -118,6 +124,13 @@ pub struct JobInputs<O> {
     pub version: String,
     /// `AgentName` of `.runner`.
     pub agent_name: String,
+    /// The name of the registration's work directory: its directory name,
+    /// or the agent name of a JIT registration.
+    pub work_name: String,
+    /// The instance label of `.runner`, read as each job's
+    /// `DockerCommandManager.Initialize` reads it (`DockerCommandManager.cs:50-52`),
+    /// or why the file could not be read.
+    pub label: Result<String, String>,
 }
 
 /// `text` with control characters, quotes and backslashes escaped.
@@ -475,29 +488,41 @@ async fn complete<O: Output>(
     cancel: &watch::Receiver<bool>,
     lost: &Cell<bool>,
 ) -> io::Result<Conclusion> {
-    // The job is completed even when a line of the step cannot be written.
+    // The job is completed even when a line of a step cannot be written.
     let (sent, message) = match &job.body {
-        Ok(body) => (
-            setup::send_failed_setup(inputs, job, body, CANNOT_RUN).await,
-            CANNOT_RUN.to_owned(),
-        ),
+        Ok(body) => {
+            let reached = setup::run_steps(inputs, job, body).await;
+            let message = reached
+                .as_ref()
+                .map_or(NOT_SET_UP, |reached| closing(*reached));
+            (reached.map(drop), message.to_owned())
+        }
         Err(error) => (Ok(()), format!("{UNREADABLE} {error}.")),
     };
-    let annotations = [Annotation {
+    let annotation = [Annotation {
         level: AnnotationLevel::Failure,
         message: &message,
     }];
     // A lost lock sends the worker a cancel (`JobDispatcher.cs:617-640`).
-    let conclusion = if lost.get() || *cancel.borrow() {
+    let canceled = lost.get() || *cancel.borrow();
+    let conclusion = if canceled {
         Conclusion::Canceled
     } else {
         Conclusion::Failed
+    };
+    // A cancelled job the runner ran sends its job annotations, which hold
+    // nothing without the `SendJobLevelAnnotations` feature
+    // (`JobRunner.cs:332`, `ExecutionContext.cs:575-607`).
+    let annotations: &[Annotation<'_>] = if canceled && job.body.is_ok() {
+        &[]
+    } else {
+        &annotation
     };
     let completion = Completion {
         plan_id: &job.plan_id,
         job_id: &job.job_id,
         conclusion,
-        annotations: &annotations,
+        annotations,
         billing_owner_id: job.billing_owner_id.as_deref(),
     };
     let connection = &job.connection;
@@ -514,6 +539,17 @@ async fn complete<O: Output>(
     }
     sent?;
     Ok(conclusion)
+}
+
+/// The annotation of a job that came as far as `reached` and failed
+/// (deviation, not runner behaviour: the runner sends none without the
+/// `SendJobLevelAnnotations` feature).
+fn closing(reached: Reached) -> &'static str {
+    match reached {
+        Reached::NoResults => CANNOT_RUN,
+        Reached::NotSetUp => NOT_SET_UP,
+        Reached::SetUp => STEPS_CANNOT_RUN,
+    }
 }
 
 /// What renewing the lock of a job takes, apart from the job's inputs, so

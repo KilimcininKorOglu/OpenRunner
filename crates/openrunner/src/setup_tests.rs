@@ -42,20 +42,22 @@ const JOB_BLOB: &str = "/blob/job";
 /// The lines of the "Set up job" step (`JobExtension.cs:83-100`, `:719`):
 /// the version of `identity()`, the name of `registration()`, the group
 /// variable and machine name of `job_body()` and `settings()`, masked, then
-/// the error.
+/// the error of a `PATH` without docker (`WhichUtil.cs:122-124`).
 const SETUP_LINES: [&str; 5] = [
     "Current runner version: '3.0.0'",
     "Runner name: 'runner'",
     "Runner group name: '***-pool'",
     "Machine name: '***-box'",
-    "##[error]OpenRunner cannot run jobs yet. The job was closed without running.",
+    "##[error]docker: command not found",
 ];
 
-/// Job settings whose block files go to `pages`. The proxy password is
-/// part of the machine name, so the masker must hide it.
-fn settings(pages: &Path) -> JobSettings {
+/// Job settings whose block files go to `<root>/pages` and whose work and
+/// externals directories are under `root`; their `PATH` holds no docker.
+/// The proxy password is part of the machine name, so the masker must hide
+/// it.
+fn settings(root: &Path) -> JobSettings {
     JobSettings {
-        pages: pages.to_path_buf(),
+        pages: root.join("pages"),
         feed_client: Client::new(),
         host_secrets: vec!["proxy-pass".to_owned()],
         policy: vss::CONNECTION,
@@ -63,7 +65,23 @@ fn settings(pages: &Path) -> JobSettings {
         renew_interval: crate::job::RENEW_INTERVAL,
         clock: SystemTime::now,
         machine_name: "proxy-pass-box".to_owned(),
+        image: "ubuntu:24.04".to_owned(),
+        env: vec![("PATH".to_owned(), root.join("bin").display().to_string())],
+        cwd: "/".to_owned(),
+        work: root.join("work"),
+        externals: root.join("externals"),
+        proxies: openrunner_protocol::proxy::Proxies::default(),
     }
+}
+
+/// `settings(root)` with an executable `docker` file in `<root>/bin`, which
+/// is on its `PATH`.
+fn with_docker(root: &Path) -> JobSettings {
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("docker"), "").unwrap();
+    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+    settings(root)
 }
 
 /// The recorded job message with a results service on `tls`, the group
@@ -185,8 +203,8 @@ async fn a_readable_job_sends_its_failed_set_up_step_before_it_completes() {
     let tls = TlsMock::start().await;
     serving(&tls, &job_body(&tls)).await;
     blobs(&tls, 201).await;
-    let pages = TempDir::new().unwrap();
-    let lines = run_job(&tls, hosting(settings(pages.path()))).await;
+    let root = TempDir::new().unwrap();
+    let lines = run_job(&tls, hosting(settings(root.path()))).await;
     assert_eq!(lines.count("error: "), 0);
     let calls = calls(&tls).await;
     let at = |call: &str| calls.iter().position(|seen| seen == call).unwrap();
@@ -199,7 +217,46 @@ async fn a_readable_job_sends_its_failed_set_up_step_before_it_completes() {
     assert_eq!(uploaded(&tls, STEP_BLOB).await, SETUP_LINES);
     // ExecutionContext.Write: every step line goes to the job log too.
     assert_eq!(uploaded(&tls, JOB_BLOB).await, SETUP_LINES);
-    assert_eq!(entries(pages.path()), Some(Vec::new()));
+    assert_eq!(entries(&root.path().join("pages")), Some(Vec::new()));
+    let closings = requests(&tls, "POST", "/job/completejob").await;
+    let sent: Value = serde_json::from_slice(&closings[0].body).unwrap();
+    assert_eq!(sent["conclusion"], "failed");
+    let expected = json!([{ "level": "failure", "message": crate::job::NOT_SET_UP }]);
+    assert_eq!(sent["annotations"], expected);
+}
+
+/// The conclusion of each step update the results service got, in order.
+async fn conclusions(tls: &TlsMock) -> Vec<Value> {
+    let updates = requests(tls, "POST", STEPS_UPDATE).await;
+    updates
+        .iter()
+        .flat_map(|update| {
+            let sent: Value = serde_json::from_slice(&update.body).unwrap();
+            let steps = sent["steps"].as_array().unwrap().clone();
+            steps.into_iter().map(|step| step["conclusion"].clone())
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_that_is_set_up_completes_as_failed_without_running_its_steps() {
+    // JobExtension.cs:83-100: a "Set up job" that does not fail writes the
+    // runner lines alone and succeeds (CONCLUSION_SUCCESS is 2).
+    let tls = TlsMock::start().await;
+    serving(&tls, &job_body(&tls)).await;
+    blobs(&tls, 201).await;
+    let root = TempDir::new().unwrap();
+    let lines = run_job(&tls, hosting(with_docker(root.path()))).await;
+    assert_eq!(lines.count("error: "), 0);
+    assert_eq!(uploaded(&tls, STEP_BLOB).await, SETUP_LINES[..4]);
+    assert_eq!(conclusions(&tls).await.last(), Some(&json!(2)));
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
+    assert_eq!(sent["conclusion"], "failed");
+    let expected = json!([{ "level": "failure", "message": crate::job::STEPS_CANNOT_RUN }]);
+    assert_eq!(sent["annotations"], expected);
+    assert!(lines.has("Job basic completed with result: Failed"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -215,10 +272,10 @@ async fn a_lock_lost_while_the_step_is_sent_completes_the_job_as_canceled() {
     mount(&tls, "POST", STEPS_UPDATE, held, 100).await;
     serving(&tls, &job_body(&tls)).await;
     blobs(&tls, 201).await;
-    let pages = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
     let jobs = JobSettings {
         renew_interval: Duration::from_millis(50),
-        ..settings(pages.path())
+        ..settings(root.path())
     };
     let lines = run_job(&tls, hosting(jobs)).await;
     assert_eq!(requests(&tls, "POST", "/job/renewjob").await.len(), 2);
@@ -234,8 +291,8 @@ async fn the_step_id_is_a_new_version_4_guid_used_by_every_call_of_the_step() {
     let tls = TlsMock::start().await;
     serving(&tls, &job_body(&tls)).await;
     blobs(&tls, 201).await;
-    let pages = TempDir::new().unwrap();
-    run_job(&tls, hosting(settings(pages.path()))).await;
+    let root = TempDir::new().unwrap();
+    run_job(&tls, hosting(settings(root.path()))).await;
     let update = requests(&tls, "POST", STEPS_UPDATE).await;
     let update: Value = serde_json::from_slice(&update[0].body).unwrap();
     let id = update["steps"][0]["external_id"]
@@ -257,13 +314,13 @@ async fn a_failed_upload_keeps_its_block_and_a_job_that_comes_again_still_sends(
     let tls = TlsMock::start().await;
     serving(&tls, &job_body(&tls)).await;
     blobs(&tls, 403).await;
-    let pages = TempDir::new().unwrap();
-    let host = hosting(settings(pages.path()));
+    let root = TempDir::new().unwrap();
+    let host = hosting(settings(root.path()));
     let lines = run_job(&tls, host.clone()).await;
     assert!(lines.has("error: A job log queue call failed:"));
     assert_eq!(lines.count(SIGNATURE), 0);
     // JobServerQueue.cs:979-1007: a block that did not go stays.
-    let kept = entries(pages.path()).unwrap();
+    let kept = entries(&root.path().join("pages")).unwrap();
     assert_eq!(kept.len(), 1);
     assert_eq!(mode(&kept[0]), 0o700);
     let blocks = entries(&kept[0]).unwrap();
@@ -277,7 +334,7 @@ async fn a_failed_upload_keeps_its_block_and_a_job_that_comes_again_still_sends(
     let lines = run_job(&tls, host).await;
     assert_eq!(lines.count("error: "), 0);
     assert_eq!(uploaded(&tls, JOB_BLOB).await, SETUP_LINES);
-    assert_eq!(entries(pages.path()).unwrap(), kept);
+    assert_eq!(entries(&root.path().join("pages")).unwrap(), kept);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -286,8 +343,8 @@ async fn a_blob_store_that_cannot_be_reached_is_reported_without_the_signature()
     run_service(&tls, &job_body(&tls)).await;
     let unreachable = "https://127.0.0.1:1/blob";
     results(&tls, unreachable, unreachable).await;
-    let pages = TempDir::new().unwrap();
-    let lines = run_job(&tls, hosting(settings(pages.path()))).await;
+    let root = TempDir::new().unwrap();
+    let lines = run_job(&tls, hosting(settings(root.path()))).await;
     assert!(lines.has("error: A job log queue call failed:"));
     assert_eq!(lines.count(SIGNATURE), 0);
     assert_eq!(lines.count(JOB_TOKEN), 0);
@@ -304,7 +361,7 @@ async fn closed_without_logs(change: impl FnOnce(&mut Value, &TlsMock)) -> Lines
     blobs(&tls, 201).await;
     let root = TempDir::new().unwrap();
     let pages = root.path().join("pages");
-    let lines = run_job(&tls, hosting(settings(&pages))).await;
+    let lines = run_job(&tls, hosting(settings(root.path()))).await;
     let calls = calls(&tls).await;
     assert!(
         !calls.iter().any(|call| call.contains("/results/")),
@@ -349,7 +406,7 @@ async fn a_pages_directory_that_cannot_be_made_is_reported_and_the_job_completes
     let root = TempDir::new().unwrap();
     let pages = root.path().join("pages");
     fs::write(&pages, "not a directory").unwrap();
-    let lines = run_job(&tls, hosting(settings(&pages))).await;
+    let lines = run_job(&tls, hosting(settings(root.path()))).await;
     assert!(lines.has("error: The Set up job step could not be sent: the log directory"));
     assert_eq!(fs::read_to_string(&pages).unwrap(), "not a directory");
     let calls = calls(&tls).await;
@@ -371,8 +428,8 @@ async fn the_feed_url_is_found_without_regard_to_case_and_gets_the_lines() {
     endpoint["data"] = json!({ "feedstreamurl": server.url("/ingest.sock") });
     serving(&tls, &body).await;
     blobs(&tls, 201).await;
-    let pages = TempDir::new().unwrap();
-    let mut jobs = settings(pages.path());
+    let root = TempDir::new().unwrap();
+    let mut jobs = settings(root.path());
     jobs.feed_client = server.trusting(upgrade_builder()).build().unwrap();
     let lines = run_job(&tls, hosting(jobs)).await;
     assert_eq!(lines.count("error: "), 0);
@@ -394,8 +451,8 @@ async fn a_feed_url_that_is_not_wss_is_reported_and_the_logs_still_go() {
     endpoint["data"] = json!({ "FeedStreamUrl": "https://feed.example.com/ingest.sock" });
     serving(&tls, &body).await;
     blobs(&tls, 201).await;
-    let pages = TempDir::new().unwrap();
-    let lines = run_job(&tls, hosting(settings(pages.path()))).await;
+    let root = TempDir::new().unwrap();
+    let lines = run_job(&tls, hosting(settings(root.path()))).await;
     assert!(lines.has("error: The live console feed was not started: the live feed URL"));
     assert_eq!(uploaded(&tls, STEP_BLOB).await, SETUP_LINES);
 }
@@ -411,8 +468,8 @@ async fn a_feed_that_cannot_connect_is_reported_as_a_queue_failure_and_the_logs_
     endpoint["data"] = json!({ "FeedStreamUrl": server.url("/ingest.sock") });
     serving(&tls, &body).await;
     blobs(&tls, 201).await;
-    let pages = TempDir::new().unwrap();
-    let mut jobs = settings(pages.path());
+    let root = TempDir::new().unwrap();
+    let mut jobs = settings(root.path());
     jobs.feed_client = server.trusting(upgrade_builder()).build().unwrap();
     let lines = run_job(&tls, hosting(jobs)).await;
     assert!(lines.has(
@@ -442,14 +499,14 @@ async fn the_job_completes_even_when_a_failure_line_cannot_be_written() {
     let mut body = job_body(&tls);
     body["variables"][ENDPOINT_VARIABLE] = json!({ "value": "http://results.example.com/" });
     serving(&tls, &body).await;
-    let pages = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
     let registration = registration(&tls, false);
     let mut listener = Listener::new(
         tls.trusting_client(),
         vss::CONNECTION,
         &registration,
         no_files(),
-        hosting(settings(pages.path())),
+        hosting(settings(root.path())),
         NoErrors,
         |_| Duration::ZERO,
     )
@@ -474,8 +531,8 @@ async fn a_cancel_after_the_first_renew_completes_the_job_as_canceled_after_its_
     mount(&tls, "POST", STEPS_UPDATE, late, 1).await;
     serving(&tls, &job_body(&tls)).await;
     blobs(&tls, 201).await;
-    let pages = TempDir::new().unwrap();
-    let host = hosting(settings(pages.path()));
+    let root = TempDir::new().unwrap();
+    let host = hosting(settings(root.path()));
     let lines = run_cancelled_after(&tls, host, STEPS_UPDATE, 1).await;
     // The step is sent to its end and its logs go up (JobRunner.cs:290-295);
     // the job completes with TaskResult.Canceled, which Json.NET writes in
@@ -488,6 +545,9 @@ async fn a_cancel_after_the_first_renew_completes_the_job_as_canceled_after_its_
     assert_eq!(completes.len(), 1);
     let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
     assert_eq!(sent["conclusion"], "canceled");
+    // JobRunner.cs:332 sends the job annotations, which stay empty without
+    // the SendJobLevelAnnotations feature.
+    assert_eq!(sent["annotations"], json!([]));
     assert!(lines.has("Job basic completed with result: Canceled"));
 }
 
@@ -504,10 +564,10 @@ async fn a_lock_lost_after_a_cancel_leaves_the_job_canceled() {
     mount(&tls, "POST", STEPS_UPDATE, held, 100).await;
     serving(&tls, &job_body(&tls)).await;
     blobs(&tls, 201).await;
-    let pages = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
     let jobs = JobSettings {
         renew_interval: Duration::from_millis(50),
-        ..settings(pages.path())
+        ..settings(root.path())
     };
     let lines = run_cancelled_after(&tls, hosting(jobs), "/job/renewjob", 2).await;
     assert_eq!(requests(&tls, "POST", "/job/renewjob").await.len(), 2);

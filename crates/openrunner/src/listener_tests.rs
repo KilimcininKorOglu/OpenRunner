@@ -69,7 +69,8 @@ pub(crate) fn identity() -> Identity {
 }
 
 /// The settings of a test whose jobs send nothing to a results service:
-/// its pages directory does not exist.
+/// its pages, work and externals directories do not exist, and its `PATH`
+/// holds no docker.
 pub(crate) fn no_results() -> JobSettings {
     JobSettings {
         pages: std::path::PathBuf::from("/nonexistent/openrunner-pages"),
@@ -80,6 +81,12 @@ pub(crate) fn no_results() -> JobSettings {
         renew_interval: crate::job::RENEW_INTERVAL,
         clock: SystemTime::now,
         machine_name: "machine".to_owned(),
+        image: "ubuntu:24.04".to_owned(),
+        env: Vec::new(),
+        cwd: "/".to_owned(),
+        work: std::path::PathBuf::from("/nonexistent/openrunner-work"),
+        externals: std::path::PathBuf::from("/nonexistent/openrunner-externals"),
+        proxies: openrunner_protocol::proxy::Proxies::default(),
     }
 }
 
@@ -715,4 +722,46 @@ fn only_a_removed_runner_keeps_its_session() {
     assert!(!Ended::RunnerNotFound.deletes_session());
     assert!(Ended::Deprovisioned.deletes_session());
     assert!(Ended::SessionConflict.deletes_session());
+}
+
+/// The work directory name and the label a job of `store` takes.
+async fn job_inputs_of(store: ConfigStore) -> (String, Result<String, String>) {
+    let tls = TlsMock::start().await;
+    let registration = registration(&tls, false);
+    let (inputs, _) = with_listener_for(&tls, &registration, store, async |listener| {
+        listener.job_inputs()
+    })
+    .await;
+    (inputs.work_name, inputs.label)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_takes_the_label_of_the_runner_file_and_the_work_name_of_its_store() {
+    use std::os::unix::fs::OpenOptionsExt;
+    // DockerCommandManager.cs:50-52: the SHA-256 of the lower-case .runner
+    // text, its first six hex digits. SHA-256("abc") starts ba7816 (FIPS
+    // 180-2, appendix B.1).
+    let root = tempfile::TempDir::new().unwrap();
+    let dir = root.path().join("build-01");
+    std::fs::create_dir(&dir).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join(".runner"))
+        .unwrap();
+    std::io::Write::write_all(&mut file, b"ABC").unwrap();
+    let (work_name, label) = job_inputs_of(ConfigStore::Dir(dir)).await;
+    assert_eq!(work_name, "build-01");
+    assert_eq!(label, Ok("ba7816".to_owned()));
+    // A JIT registration works under its agent name, with the label of the
+    // .runner text it came with.
+    let memory = ConfigStore::memory("abc".to_owned(), String::new());
+    let (work_name, label) = job_inputs_of(memory).await;
+    assert_eq!(work_name, "runner");
+    assert_eq!(label, Ok("ba7816".to_owned()));
+    // A .runner that cannot be read names no path.
+    let missing = ConfigStore::Dir(root.path().join("gone"));
+    let (_, label) = job_inputs_of(missing).await;
+    assert_eq!(label, Err(UNREADABLE_RUNNER.to_owned()));
 }

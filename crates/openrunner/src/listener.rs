@@ -7,11 +7,13 @@
 //! `RawHttpMessageHandler` does; a second 401 is final.
 
 use std::io;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use openrunner_protocol::broker::{Agent, Broker, BrokerError, ErrorKind, Message, Report, Status};
+use openrunner_protocol::config_refresh::ConfigType;
 use openrunner_protocol::github::{RequestError, Secret, Tenant};
 use openrunner_protocol::http::HttpError;
 use openrunner_protocol::jwt::{self, AssertionError};
@@ -20,6 +22,7 @@ use openrunner_protocol::oauth::{self, TokenError};
 use openrunner_protocol::pipelines::Pipelines;
 use openrunner_protocol::run_service::{AcquiredJob, JobRequest, RunService, RunServiceError};
 use openrunner_protocol::vss;
+use openrunner_worker::container::instance_label;
 use reqwest::{Client, StatusCode, Url};
 use tokio::sync::watch;
 
@@ -65,6 +68,12 @@ pub struct Identity {
     /// `VarUtil.OSArchitecture`.
     pub architecture: String,
 }
+
+/// "Set up job" fails with this when `.runner` cannot be read for the
+/// instance label. The runner fails with the .NET exception's text
+/// (`DockerCommandManager.cs:50`); this text names no path (deviation, not
+/// runner behaviour).
+pub const UNREADABLE_RUNNER: &str = "The .runner file of the registration could not be read.";
 
 /// What every listener of the process shares about this runner.
 #[derive(Clone)]
@@ -1011,12 +1020,23 @@ where
     /// What a job of this registration takes with it.
     #[must_use]
     pub fn job_inputs(&self) -> JobInputs<O> {
+        let work_name = self.store.dir().and_then(Path::file_name).map_or_else(
+            || self.agent_name.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let label = self
+            .store
+            .original_text(ConfigType::Runner)
+            .map(|text| instance_label(&text))
+            .map_err(|_| UNREADABLE_RUNNER.to_owned());
         JobInputs {
             output: self.output.clone(),
             client: self.client.clone(),
             settings: Rc::clone(&self.jobs),
             version: self.identity.version.clone(),
             agent_name: self.agent_name.clone(),
+            work_name,
+            label,
         }
     }
 

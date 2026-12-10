@@ -1,0 +1,205 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use openrunner_protocol::job_message;
+use openrunner_protocol::proxy::Proxies;
+use openrunner_protocol::vss;
+use openrunner_worker::prepare::PrepareError;
+use reqwest::Client;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::*;
+use crate::listener::UNREADABLE_RUNNER;
+use crate::listener::tests::fixture_body;
+
+const ACQUIRE: &str =
+    include_str!("../../../tests/fixtures/protocol/official/post-acquirejob-200-basic.json");
+
+/// `WhichUtil.cs:122-124`.
+const NO_DOCKER: &str = "docker: command not found";
+
+/// Settings whose work and externals directories are under `root` and
+/// whose `PATH` is `<root>/bin`.
+fn settings(root: &Path) -> JobSettings {
+    JobSettings {
+        pages: root.join("pages"),
+        feed_client: Client::new(),
+        host_secrets: Vec::new(),
+        policy: vss::CONNECTION,
+        pause: |_| Duration::ZERO,
+        renew_interval: crate::job::RENEW_INTERVAL,
+        clock: SystemTime::now,
+        machine_name: "machine".to_owned(),
+        image: "ubuntu:24.04".to_owned(),
+        env: vec![("PATH".to_owned(), root.join("bin").display().to_string())],
+        cwd: "/".to_owned(),
+        work: root.join("work"),
+        externals: root.join("externals"),
+        proxies: Proxies::default(),
+    }
+}
+
+/// Puts an executable `docker` file in `<root>/bin`.
+fn add_docker(root: &Path) {
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("docker"), "").unwrap();
+    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The recorded job message after `change`.
+fn body(change: impl FnOnce(&mut Value)) -> JobBody {
+    let mut message = fixture_body(ACQUIRE);
+    change(&mut message);
+    job_message::parse(&message.to_string()).unwrap()
+}
+
+/// The recorded job message whose github context holds `pairs`.
+fn with_github(pairs: &Value) -> JobBody {
+    body(|message| message["contextData"]["github"] = json!({ "t": 2, "d": pairs }))
+}
+
+fn registered<'a>(work_name: &'a str, label: &'a Result<String, String>) -> Registered<'a> {
+    Registered { work_name, label }
+}
+
+/// Prepares `body` for the registration `runner` with a readable label.
+fn prepared(root: &Path, body: &JobBody) -> Result<Prepared, String> {
+    let label = Ok("abc123".to_owned());
+    prepare(&settings(root), &registered("runner", &label), body)
+}
+
+#[test]
+fn a_job_is_prepared_in_the_workspace_of_its_repository() {
+    // TrackingConfig.cs:57-62: the text after the last '/' names the
+    // directory, and the workspace is {work}/{name}/{name}. WhichUtil
+    // prints the PATH part and "/docker".
+    let root = TempDir::new().unwrap();
+    add_docker(root.path());
+    let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello-world" }]));
+    let prepared = prepared(root.path(), &body).unwrap();
+    let bin = root.path().join("bin");
+    assert_eq!(prepared.docker, format!("{}/docker", bin.display()));
+    let work = root.path().join("work").join("runner");
+    assert!(work.join("hello-world").join("hello-world").is_dir());
+    assert_eq!(prepared.directories.work, work);
+    assert_eq!(prepared.container.label, "abc123");
+    assert_eq!(prepared.container.image, "ubuntu:24.04");
+}
+
+#[test]
+fn the_last_repository_of_the_github_context_wins_without_regard_to_case() {
+    // ExecutionContext.cs:1035-1039 copies each pair through the indexer of
+    // a case-insensitive dictionary, so a later key replaces an earlier one.
+    let root = TempDir::new().unwrap();
+    add_docker(root.path());
+    let body = with_github(&json!([
+        { "k": "repository", "v": "octo-org/first" },
+        { "k": "REPOSITORY", "v": "octo-org/second" },
+    ]));
+    prepared(root.path(), &body).unwrap();
+    let work = root.path().join("work").join("runner");
+    assert!(work.join("second").join("second").is_dir());
+    assert!(!work.join("first").exists());
+}
+
+#[test]
+fn a_work_name_that_is_not_one_plain_directory_name_is_refused_before_any_directory() {
+    let root = TempDir::new().unwrap();
+    add_docker(root.path());
+    let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello" }]));
+    let label = Ok("abc123".to_owned());
+    for name in ["", ".", "..", "a/b", "../a", "a b", "a\nb", "\u{fc}"] {
+        let refused = prepare(&settings(root.path()), &registered(name, &label), &body);
+        assert_eq!(refused.err().as_deref(), Some(WORK_NAME), "{name:?}");
+    }
+    assert!(!root.path().join("work").exists());
+}
+
+#[test]
+fn a_repository_that_is_missing_or_not_one_plain_name_is_refused() {
+    let root = TempDir::new().unwrap();
+    add_docker(root.path());
+    let refused = PrepareError::Workspace.to_string();
+    let values = [
+        json!("octo-org/.."),
+        json!("octo-org/"),
+        json!("octo-org/a\nb"),
+        json!(".."),
+        json!(7),
+        json!({ "t": 2, "d": [] }),
+    ];
+    for value in values {
+        let body = with_github(&json!([{ "k": "repository", "v": value }]));
+        let answer = prepared(root.path(), &body).err();
+        assert_eq!(answer.as_deref(), Some(refused.as_str()), "{value}");
+    }
+    let without = [
+        body(|message| {
+            message["contextData"]
+                .as_object_mut()
+                .unwrap()
+                .remove("github");
+        }),
+        with_github(&json!([{ "k": "repository_owner", "v": "octo-org" }])),
+        body(|message| message["contextData"]["github"] = json!("octo-org/hello")),
+    ];
+    for body in without {
+        let answer = prepared(root.path(), &body).err();
+        assert_eq!(answer.as_deref(), Some(refused.as_str()));
+    }
+    let work = root.path().join("work").join("runner");
+    assert_eq!(fs::read_dir(work).map_or(0, Iterator::count), 0);
+}
+
+#[test]
+fn a_job_with_a_container_or_services_is_refused_after_its_directories() {
+    // JobExtension.cs:207-273: the directories are made before the job
+    // container of the message is read.
+    for member in ["jobContainer", "jobServiceContainers"] {
+        let root = TempDir::new().unwrap();
+        add_docker(root.path());
+        let body = body(|message| {
+            message[member] = json!("ubuntu:24.04");
+            let pairs = json!([{ "k": "repository", "v": "octo-org/hello" }]);
+            message["contextData"]["github"] = json!({ "t": 2, "d": pairs });
+        });
+        let answer = prepared(root.path(), &body).err();
+        assert_eq!(answer.as_deref(), Some(CONTAINERS), "{member}");
+        let work = root.path().join("work").join("runner");
+        assert!(work.join("hello").join("hello").is_dir(), "{member}");
+    }
+}
+
+#[test]
+fn docker_is_looked_up_after_the_container_check_and_before_the_label() {
+    // JobExtension.cs:252-331: the container is read, then the container
+    // operation provider runs DockerCommandManager.Initialize, which looks
+    // up docker and then reads .runner (DockerCommandManager.cs:46-52).
+    let root = TempDir::new().unwrap();
+    let repository = json!([{ "k": "repository", "v": "octo-org/hello" }]);
+    let unreadable = Err(UNREADABLE_RUNNER.to_owned());
+    let plain = with_github(&repository);
+    let refused = prepare(
+        &settings(root.path()),
+        &registered("runner", &unreadable),
+        &plain,
+    );
+    assert_eq!(refused.err().as_deref(), Some(NO_DOCKER));
+    let container = body(|message| {
+        message["jobContainer"] = json!("ubuntu:24.04");
+        message["contextData"]["github"] = json!({ "t": 2, "d": repository });
+    });
+    let refused = prepared(root.path(), &container).err();
+    assert_eq!(refused.as_deref(), Some(CONTAINERS));
+    add_docker(root.path());
+    let refused = prepare(
+        &settings(root.path()),
+        &registered("runner", &unreadable),
+        &plain,
+    );
+    assert_eq!(refused.err().as_deref(), Some(UNREADABLE_RUNNER));
+}
