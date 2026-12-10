@@ -172,6 +172,35 @@ fn the_credentials_leave_the_proxy_url() {
 }
 
 #[test]
+fn the_user_info_is_split_as_the_runner_splits_it() {
+    // RunnerWebProxy.cs:85-94: Uri.UnescapeDataString(UserInfo).Split(':',
+    // 2, RemoveEmptyEntries). Expected values measured in the SDK container
+    // of the runner's target framework: empty parts are skipped before
+    // the two parts are filled, colons at the end of the password stay.
+    for (info, expected) in [
+        (":u:p", Some(("u", "p"))),
+        ("u::p", Some(("u", "p"))),
+        (":pass", Some(("pass", ""))),
+        ("u:p:q", Some(("u", "p:q"))),
+        ("u:", Some(("u", ""))),
+        ("u:p::", Some(("u", "p::"))),
+        ("u::p:", Some(("u", "p:"))),
+        ("u:::", Some(("u", ""))),
+        ("::u", Some(("u", ""))),
+        ("u:p::q", Some(("u", "p::q"))),
+        ("u:%3Ap", Some(("u", "p"))),
+        ("u%3A:p", Some(("u", "p"))),
+        (":::", None),
+    ] {
+        let value = format!("http://{info}@proxy.example:3128");
+        let proxies = proxies(&[("https_proxy", value.as_str())]);
+        let https = proxies.https.as_ref().unwrap();
+        let wanted = expected.map(|(user, password)| (user.to_owned(), password.to_owned()));
+        assert_eq!(https.credentials, wanted, "{info}");
+    }
+}
+
+#[test]
 fn the_masked_passwords_are_the_http_one_then_the_https_one() {
     // HostContext.cs:178-212: the http proxy first, each password unescaped.
     let both = proxies(&[
@@ -199,6 +228,9 @@ fn the_written_password_is_cut_where_the_unescaped_one_is() {
         ("http://a%3ab:c@proxy.example:3128", ["b:c", "b:c"]),
         ("http://u:p@x@proxy.example:3128/a@b", ["p@x", "p@x"]),
         ("http://u:pa%41ss@proxy.example:3128", ["paAss", "pa%41ss"]),
+        ("http://u::p%2f@proxy.example:3128", ["p/", "p%2f"]),
+        ("http://u:%3Ap%2f@proxy.example:3128", ["p/", "p%2f"]),
+        ("http://:u:p%2f@proxy.example:3128", ["p/", "p%2f"]),
     ] {
         let proxies = proxies(&[("https_proxy", value)]);
         let mut wanted: Vec<&str> = expected.to_vec();

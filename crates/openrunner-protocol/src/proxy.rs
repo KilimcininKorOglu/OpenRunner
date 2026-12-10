@@ -246,43 +246,66 @@ fn parse_address(value: &str) -> Option<Address> {
 }
 
 /// The password as `text` writes it, not unescaped: the user information
-/// (before the last `@` of the authority, as the URL parser reads it) after
-/// its first `:` or `%3A`, the place where [`credentials`] splits the
-/// unescaped text. `None` when that is empty.
+/// (before the last `@` of the authority, as the URL parser reads it) cut
+/// where [`credentials`] cuts the unescaped text, `%3A` counting as a colon.
+/// `None` when that is empty.
 fn written_password(text: &str) -> Option<String> {
     let rest = text.split_once("://")?.1;
     let authority = rest.split(['/', '\\', '?', '#']).next()?;
     let (info, _) = authority.rsplit_once('@')?;
-    let password = &info[colon_end(info)?..];
+    let (_, password) = split_user_info(info, true)?;
     (!password.is_empty()).then(|| password.to_owned())
 }
 
-/// The byte after the first `:` or `%3A` (either case) of `info`.
-fn colon_end(info: &str) -> Option<usize> {
-    let bytes = info.as_bytes();
-    (0..bytes.len()).find_map(|at| {
-        if bytes[at] == b':' {
-            return Some(at + 1);
-        }
-        let escaped = bytes
-            .get(at..at + 3)
-            .is_some_and(|three| three.eq_ignore_ascii_case(b"%3a"));
-        escaped.then_some(at + 3)
-    })
-}
-
-/// The user information unescaped and split at its first colon, empty
-/// parts left out (`RunnerWebProxy.cs:85-103`).
+/// The user information unescaped and split as the runner splits it
+/// (`RunnerWebProxy.cs:85-103`).
 fn credentials(url: &Url) -> Option<(String, String)> {
     let raw = match url.password() {
         Some(password) => format!("{}:{password}", url.username()),
         None => url.username().to_owned(),
     };
-    let info = percent_decode_str(&raw).decode_utf8_lossy().into_owned();
-    let mut parts = info.splitn(2, ':').filter(|part| !part.is_empty());
-    let username = parts.next()?.to_owned();
-    let password = parts.next().unwrap_or_default().to_owned();
-    Some((username, password))
+    let info = percent_decode_str(&raw).decode_utf8_lossy();
+    let (username, password) = split_user_info(&info, false)?;
+    Some((username.to_owned(), password.to_owned()))
+}
+
+/// `Split(':', 2, StringSplitOptions.RemoveEmptyEntries)`, measured on the
+/// runner's target framework: colons at the start are skipped, the user name runs to the next
+/// colon, the colons after it are skipped, and the password is the rest,
+/// colons at its end kept (`::u` gives `u`; `u::p:` gives `u` and `p:`).
+/// With `escaped`, `%3A` in either case is a colon too. `None` when only
+/// colons are left.
+fn split_user_info(info: &str, escaped: bool) -> Option<(&str, &str)> {
+    let start = skip_colons(info, 0, escaped);
+    if start == info.len() {
+        return None;
+    }
+    let end = (start..info.len())
+        .find(|&at| colon_at(info, at, escaped).is_some())
+        .unwrap_or(info.len());
+    let password = &info[skip_colons(info, end, escaped)..];
+    Some((&info[start..end], password))
+}
+
+/// The first byte from `at` on that does not start a colon.
+fn skip_colons(info: &str, mut at: usize, escaped: bool) -> usize {
+    while let Some(length) = colon_at(info, at, escaped) {
+        at += length;
+    }
+    at
+}
+
+/// The length of the colon that starts at byte `at`: `:`, or with `escaped`
+/// `%3A` in either case.
+fn colon_at(info: &str, at: usize, escaped: bool) -> Option<usize> {
+    let rest = info.as_bytes().get(at..)?;
+    if rest.first() == Some(&b':') {
+        return Some(1);
+    }
+    let percent = rest
+        .get(..3)
+        .is_some_and(|three| three.eq_ignore_ascii_case(b"%3a"));
+    (escaped && percent).then_some(3)
 }
 
 /// The `no_proxy` entries: split at commas, trimmed, each once whatever
