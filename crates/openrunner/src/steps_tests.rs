@@ -376,6 +376,34 @@ async fn a_cancel_during_the_pull_lets_the_post_step_remove_the_network() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_cancel_during_the_create_removes_the_network_and_no_container() {
+    // ContainerOperationProvider.cs StopContainerAsync: a container without
+    // an id is not removed; the network is (StopContainersAsync). The next
+    // job's label cleanup removes a container the engine made anyway.
+    let tls = TlsMock::start().await;
+    serve(&tls).await;
+    let created = NETWORK_MADE + 1;
+    let mut script_answers = answers(&START[..created]);
+    script_answers.push(UnixAnswer::Hold(Vec::new()));
+    script_answers.extend(answers(&NETWORK_RM));
+    let script = UnixScript::start_with(script_answers);
+    let root = TempDir::new().unwrap();
+    let host = hosting(on_engine(&root, &script));
+    let creating = async || script.requests().len() > created;
+    run_stopped(&tls, host, Stop::Cancel, creating).await;
+    let made = START[..=created].iter().chain(&NETWORK_RM);
+    let expected: Vec<String> = made.map(|&at| recorded_line(at)).collect();
+    assert_eq!(engine_lines(&script), expected);
+    let steps = [
+        step("Set up job", SUCCESS),
+        step(INITIALIZE, CANCELLED),
+        step(STOP, SUCCESS),
+    ];
+    assert_eq!(records(&tls).await, steps);
+    assert_eq!(completion(&tls).await, (json!("canceled"), json!([])));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_shutdown_during_the_pull_skips_the_post_step_and_logs_its_line_once() {
     // StepsRunner.cs:190-208: a shutdown is not checked against always(),
     // so the post step is skipped. The job context's line comes before the
