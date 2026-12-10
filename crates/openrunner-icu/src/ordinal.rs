@@ -1,7 +1,6 @@
-//! The ASCII shortcut of .NET's culture-sensitive search:
-//! `CompareInfo.IndexOfOrdinalHelper` (`CompareInfo.Icu.cs`, release/8.0,
-//! lines 227-326). It compares UTF-16 units ordinally and hands the search to
-//! ICU as soon as a character that collation can treat differently is near.
+//! The ASCII shortcut of the runner's culture-sensitive search. It compares
+//! UTF-16 units ordinally and hands the search to ICU as soon as a character
+//! that collation can treat differently is near.
 
 /// The result of the shortcut.
 #[derive(Debug, PartialEq, Eq)]
@@ -19,9 +18,9 @@ enum Step {
     Native,
 }
 
-/// `s_nonSpecialAsciiChars` (`CompareInfo.Icu.cs:16-17`): tab, vertical tab,
-/// form feed and printable ASCII. For a unit below 0x80 this is also the
-/// complement of `HighCharTable` (`CompareInfo.Icu.cs:923-1052`).
+/// The units the shortcut compares itself: tab, vertical tab, form feed and
+/// printable ASCII. For a unit below 0x80 this is also the complement of the
+/// runner's table of units that collation treats specially.
 pub(crate) fn plain(unit: u16) -> bool {
     matches!(unit, 0x09 | 0x0B | 0x0C | 0x20..=0x7E)
 }
@@ -54,7 +53,7 @@ fn scan(source: &[u16], target: &[u16], starts: impl Iterator<Item = usize>) -> 
     Outcome::Found(None)
 }
 
-/// Compares the target at one start position (`CompareInfo.Icu.cs:273-305`).
+/// Compares the target at one start position.
 fn compare(source: &[u16], target: &[u16], start: usize) -> Step {
     for (offset, &wanted) in target.iter().enumerate() {
         let at = start + offset;

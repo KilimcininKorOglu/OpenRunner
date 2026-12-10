@@ -1,6 +1,6 @@
-//! Expected values come from the .NET runtime: `search-corpus.tsv` and
+//! Expected values come from the runner: `search-corpus.tsv` and
 //! `icu-version.txt` in `tests/fixtures/masking/` (written by
-//! `tools/expr-probe`), and the .NET source lines each test cites.
+//! `tools/expr-probe`), and the runner's source.
 
 use std::fs;
 
@@ -20,8 +20,8 @@ fn dotnet(result: Result<Option<usize>, Error>) -> i64 {
     }
 }
 
-/// Every line: the source in hex UTF-16 units, `IndexOf("&+")` and
-/// `LastIndexOf("&")` as .NET returned them.
+/// Every line: the source in hex UTF-16 units, the first match of "&+" and
+/// the last match of "&" as the runner returned them.
 #[test]
 fn every_corpus_line_gives_the_dotnet_results() {
     let corpus = fs::read_to_string(format!("{FIXTURES}/search-corpus.tsv")).unwrap();
@@ -54,8 +54,8 @@ fn every_corpus_line_gives_the_dotnet_results() {
     assert!(checked > 0, "the corpus is empty");
 }
 
-/// `s_nonSpecialAsciiChars` (`CompareInfo.Icu.cs:16-17`), copied from the
-/// source string.
+/// The runner's set of units the shortcut compares, copied from its source
+/// string.
 #[test]
 fn the_plain_units_are_the_dotnet_set() {
     let dotnet: Vec<u16> = utf16(
@@ -66,26 +66,26 @@ fn the_plain_units_are_the_dotnet_set() {
     }
 }
 
-/// One case per branch of `IndexOfOrdinalHelper` (`CompareInfo.Icu.cs`).
+/// One case per branch of the runner's ASCII shortcut.
 /// With the targets "&" and "&+" the corpus cannot tell some branches from
 /// ICU's own answer, so the shortcut is checked on its own here.
 #[test]
 fn the_shortcut_follows_the_dotnet_branches() {
     let cases = [
-        // Lines 245-253: a target longer than the source.
+        // A target longer than the source.
         ("a", "&+", true, Outcome::Found(None)),
         ("\u{e9}", "&+", true, Outcome::Native),
-        // Lines 283-284: a compared unit that is not plain.
+        // A compared unit that is not plain.
         ("\u{e9}&", "&", true, Outcome::Native),
         ("a\u{7f}", "&", true, Outcome::Native),
-        // Lines 292-294: a non-ASCII unit after a mismatch, and a mismatch
-        // on the last unit, which has no unit after it.
+        // A non-ASCII unit after a mismatch, and a mismatch on the last unit,
+        // which has no unit after it.
         ("ab\u{e9}", "&+", true, Outcome::Native),
         ("ab", "&+", true, Outcome::Found(None)),
-        // Lines 298-302: a non-ASCII unit after a match, and a match at the end.
+        // A non-ASCII unit after a match, and a match at the end.
         ("&\u{301}", "&", true, Outcome::Native),
         ("x&", "&", true, Outcome::Found(Some(1))),
-        // Lines 256-271: the scan direction.
+        // The scan direction.
         ("&a&", "&", true, Outcome::Found(Some(0))),
         ("&a&", "&", false, Outcome::Found(Some(2))),
     ];
@@ -109,7 +109,6 @@ fn the_linked_icu_is_the_release_the_probe_used() {
     assert_eq!(format!("{major}.{minor}"), upstream);
 }
 
-/// `CompareInfo.cs:963-966` and `1341-1344`.
 #[test]
 fn an_empty_target_matches_at_the_start_and_at_the_end() {
     let source = utf16("a\u{e9}b");
@@ -118,7 +117,7 @@ fn an_empty_target_matches_at_the_start_and_at_the_end() {
     assert_eq!(last_index_of(&[], &[]), Ok(Some(0)));
 }
 
-/// `CompareInfo.Icu.cs:245-253`: a target longer than a source without
+/// A target longer than a source without
 /// special characters has no match, without ICU.
 #[test]
 fn an_empty_source_has_no_match() {
@@ -127,7 +126,7 @@ fn an_empty_source_has_no_match() {
 }
 
 /// The masker only searches for "&+" and "&"; any other unit would reach the
-/// unported empty-source path of `pal_collation.c:957-966`.
+/// runner's empty-source path, which this crate does not port.
 #[test]
 fn a_target_outside_the_ascii_shortcut_is_refused() {
     let source = utf16("x&+y");

@@ -1,12 +1,11 @@
-//! The ICU4C calls of the search, made as the .NET runtime's
-//! `pal_collation.c` (release/8.0) makes them for the root culture and
-//! `CompareOptions.None`: the root collator from `ucol_open("")`, a break
-//! iterator from `BreakIteratorRuleNew` (lines 520-551), and one string search
-//! that later searches reuse through `usearch_setText` and
-//! `usearch_setPattern` (`GetSearchIteratorUsingCollator`, lines 750-852).
+//! The ICU4C calls of the search, made as the runner makes them for the root
+//! culture without comparison options: the root collator from
+//! `ucol_open("")`, a break iterator from the runner's own rules, and one
+//! string search that later searches reuse through `usearch_setText` and
+//! `usearch_setPattern`.
 //!
-//! The search object lives for the whole process behind a mutex, as .NET
-//! keeps it in its sort handle cache. ICU starts at the first search that
+//! The search object lives for the whole process behind a mutex, as the
+//! runner keeps it in its cache. ICU starts at the first search that
 //! leaves the ordinal shortcut.
 
 use std::ffi::{c_char, c_int, c_void};
@@ -87,9 +86,9 @@ unsafe extern "C" {
     fn u_get_version(version: *mut u8);
 }
 
-/// `BreakIteratorRuleNew` of `pal_collation.c:520-551`, character for
-/// character. .NET falls back to older rules when ICU refuses these; this
-/// crate reports the refusal instead.
+/// The runner's grapheme break rules, character for character. The runner
+/// falls back to older rules when ICU refuses these; this crate reports the
+/// refusal instead.
 const BREAK_RULES: &str = concat!(
     "!!quoted_literals_only; \n",
     "$CR          = [\\p{Grapheme_Cluster_Break = CR}]; \n",
@@ -204,7 +203,7 @@ impl IcuSearch {
         let rules_length = icu_length(rules.len())?;
         // SAFETY: the rules live through the call with their length, the
         // empty text is static because the break iterator keeps its pointer
-        // (.NET passes a static `emptyString` too), and ICU accepts a null
+        // (the runner passes a static empty string too), and ICU accepts a null
         // parse error.
         opened.breaker = unsafe {
             ubrk_open_rules(
@@ -220,7 +219,7 @@ impl IcuSearch {
         // SAFETY: the pattern and the text live through the call with their
         // lengths, and the collator and the break iterator are open. The
         // search keeps both pointers; `reuse` replaces them before each later
-        // search, as .NET does with its cached search.
+        // search, as the runner does with its cached search.
         opened.search = unsafe {
             usearch_open_from_collator(
                 target.as_ptr(),
@@ -266,8 +265,8 @@ impl IcuSearch {
         Ok(index)
     }
 
-    /// `GlobalizationNative_LastIndexOf` (`pal_collation.c:995`) also turns
-    /// a match of zero length near the end into the source length. Only a
+    /// The runner's last-match search also turns a match of zero length near
+    /// the end into the source length. Only a
     /// target that the collator ignores matches with zero length, and the
     /// root collator ignores none of the units `lib.rs` lets through
     /// (measured with `ucol_strcoll` against the empty string), so that step

@@ -1,10 +1,10 @@
-//! The culture-sensitive `String.IndexOf(string)` and
-//! `String.LastIndexOf(string)` of .NET on Linux with the root culture, as
-//! the runner's PowerShell value encoders call them. The ASCII shortcut of
-//! .NET is ported; every other search goes to a statically linked ICU4C with
-//! the collator, break rules and search object .NET uses.
+//! The culture-sensitive first and last substring search the runner runs on
+//! Linux with the root culture, as its PowerShell value encoders call it.
+//! The runner's ASCII shortcut is ported; every other search goes to a
+//! statically linked ICU4C with the collator, break rules and search object
+//! the runner uses.
 //!
-//! Texts and results are in UTF-16 units, as .NET counts them.
+//! Texts and results are in UTF-16 units, as the runner counts them.
 
 mod native;
 mod ordinal;
@@ -15,7 +15,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// The target holds a unit outside printable ASCII, tab, vertical tab and
-    /// form feed. .NET sends such a target to ICU even for an empty source,
+    /// form feed. The runner sends such a target to ICU even for an empty source,
     /// a path this crate does not port.
     UnsupportedTarget,
     /// A text is longer than the 32-bit lengths of ICU.
@@ -44,7 +44,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// `source.IndexOf(target)`: the UTF-16 index of the first match, or `None`.
+/// The UTF-16 index of the first match of `target` in `source`, or `None`.
 ///
 /// # Errors
 ///
@@ -54,8 +54,7 @@ pub fn index_of(source: &[u16], target: &[u16]) -> Result<Option<usize>, Error> 
     search(source, target, true)
 }
 
-/// `source.LastIndexOf(target)`: the UTF-16 index of the last match, or
-/// `None`. A match of zero length at the end reports `source.len()`.
+/// The UTF-16 index of the last match of `target` in `source`, or `None`. A match of zero length at the end reports `source.len()`.
 ///
 /// # Errors
 ///
@@ -72,8 +71,7 @@ pub fn icu_version() -> (u8, u8) {
 }
 
 fn search(source: &[u16], target: &[u16], first: bool) -> Result<Option<usize>, Error> {
-    // An empty target matches at the start, or at the end for the last match
-    // (`CompareInfo.cs:963-966`, `1341-1344`).
+    // An empty target matches at the start, or at the end for the last match.
     if target.is_empty() {
         return Ok(Some(if first { 0 } else { source.len() }));
     }
