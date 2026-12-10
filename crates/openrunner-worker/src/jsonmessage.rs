@@ -651,6 +651,89 @@ fn decode(value: &[u8]) -> Result<Message, PullError> {
     Ok(message)
 }
 
+/// Go `json.Unmarshal` at the end of a whole body: what it says when the
+/// body stops inside a value.
+const END_OF_INPUT: &str = "unexpected end of JSON input";
+
+/// Checks the syntax of a whole body as Go `json.Unmarshal` does before it
+/// reads any field: one value, then only whitespace.
+fn check_whole(body: &[u8]) -> Result<(), String> {
+    let mut scanner = Scanner::default();
+    let mut pos = 0;
+    let mut ended = false;
+    while let Some(rest) = body.get(pos..).filter(|rest| !rest.is_empty()) {
+        if ended {
+            if !is_space(rest[0]) {
+                return invalid(rest, true, "after top-level value")
+                    .map(|_| ())
+                    .map_err(|error| error.to_string());
+            }
+            pos += 1;
+            continue;
+        }
+        match scanner.step(rest, true) {
+            Ok(Step::Next(count)) => pos += count,
+            Ok(Step::End(count)) => {
+                pos += count;
+                ended = true;
+            }
+            Ok(Step::Wait) => return Err(END_OF_INPUT.to_owned()),
+            Err(error) if error == eof() => return Err(END_OF_INPUT.to_owned()),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    if ended || scanner.ends_at_eof() {
+        Ok(())
+    } else {
+        Err(END_OF_INPUT.to_owned())
+    }
+}
+
+/// The `message` of the engine's JSON error answer as the docker CLI reads
+/// it into `common.ErrorResponse` (moby client `checkResponseErr`): an
+/// empty text for `null` or a missing field.
+///
+/// # Errors
+///
+/// The text of Go's syntax or type error, which the CLI prints after
+/// `error reading JSON: `.
+pub(crate) fn error_message(body: &[u8]) -> Result<String, String> {
+    check_whole(body)?;
+    let mut reader = Reader {
+        bytes: body,
+        pos: 0,
+    };
+    let mut message = String::new();
+    let read = match reader.kind().map_err(|error| error.to_string())? {
+        Kind::Null => Ok(()),
+        Kind::Object => object(&mut reader, |reader, key| {
+            error_field(reader, key, &mut message)
+        }),
+        kind => Err(PullError::Cli(format!(
+            "json: cannot unmarshal {} into Go value of type common.ErrorResponse",
+            kind.name()
+        ))),
+    };
+    read.map(|()| message).map_err(|error| error.to_string())
+}
+
+fn error_field(reader: &mut Reader<'_>, key: &str, message: &mut String) -> Result<(), PullError> {
+    if field(key, &["message"]).is_none() {
+        return reader.skip();
+    }
+    match reader.kind()? {
+        Kind::String => {
+            *message = reader.string()?;
+            Ok(())
+        }
+        Kind::Null => reader.skip(),
+        kind => Err(PullError::Cli(format!(
+            "json: cannot unmarshal {} into Go struct field ErrorResponse.{key} of type string",
+            kind.name()
+        ))),
+    }
+}
+
 /// The field of `names` that `key` names: the same text, or the same text
 /// once each character is folded as Go folds it. Go folds a character to
 /// the smallest of its simple case folds; besides ASCII letters, only `ſ`
