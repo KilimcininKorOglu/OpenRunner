@@ -107,23 +107,61 @@ fn ps_query(args: &[&str]) -> Ps {
     }
 }
 
+fn name(text: &str) -> Name {
+    Name::new(text).expect("a name")
+}
+
+async fn network(daemon: &Daemon, args: &[&str]) -> Output {
+    let last = args[args.len() - 1];
+    match args[1] {
+        "prune" => {
+            network_prune(daemon, &name(last.strip_prefix("label=").expect("a label"))).await
+        }
+        "create" => network_create(daemon, &name(args[3]), &name(last)).await,
+        "rm" => network_rm(daemon, &name(last)).await,
+        other => panic!("no network command {other}"),
+    }
+}
+
 async fn command(daemon: &Daemon, args: &[&str]) -> Output {
+    let id = || ContainerId::new(args[args.len() - 1]).expect("an id");
     match args[0] {
         "version" if args[2].contains(".Server.") => version(daemon, VersionPart::Server).await,
         "version" => version(daemon, VersionPart::Client).await,
         "ps" => ps(daemon, &ps_query(args)).await,
-        _ => {
-            inspect_env(
-                daemon,
-                &ContainerId::new(args[args.len() - 1]).expect("an id"),
-            )
-            .await
-        }
+        "inspect" => inspect_env(daemon, &id()).await,
+        "start" => start(daemon, &id()).await,
+        "rm" => rm(daemon, &id()).await,
+        "network" => network(daemon, args).await,
+        other => panic!("no command {other}"),
     }
 }
 
+/// The Content-Type and the body of a raw request.
+fn content(raw: &[u8]) -> (Option<String>, Vec<u8>) {
+    let end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("a request head");
+    let head = String::from_utf8_lossy(&raw[..end]);
+    let content_type = head.split("\r\n").skip(1).find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case("content-type")
+            .then(|| value.trim().to_owned())
+    });
+    (content_type, raw[end + 4..].to_vec())
+}
+
+/// The Content-Type and the body the CLI sent.
+fn recorded_content(request: &Value) -> (Option<String>, Vec<u8>) {
+    (
+        request["content_type"].as_str().map(str::to_owned),
+        decode(&request["body"]),
+    )
+}
+
 /// What `OpenRunner` printed and sent for a recorded case.
-async fn replay(case: &Value) -> (Output, Vec<String>) {
+async fn replay(case: &Value) -> (Output, Vec<String>, Vec<Vec<u8>>) {
     let api_version = text(&case["api_version"]);
     let answers = sent(case)
         .iter()
@@ -133,7 +171,7 @@ async fn replay(case: &Value) -> (Output, Vec<String>) {
     let script = UnixScript::start(answers);
     let daemon = Daemon::connect(script.path()).await.expect("a client");
     let output = command(&daemon, &args(case)).await;
-    (output, script.request_lines())
+    (output, script.request_lines(), script.requests())
 }
 
 fn recorded(case: &Value) -> Output {
@@ -168,9 +206,12 @@ async fn replay_all(command: &str, count: usize) -> Vec<String> {
     assert_eq!(cases.len(), count, "{command}");
     let mut names = Vec::new();
     for case in &cases {
-        let (output, lines) = replay(case).await;
+        let (output, lines, raw) = replay(case).await;
         let requests: Vec<String> = sent(case).iter().map(request_line).collect();
         assert_eq!(lines, requests, "{}", case["case"]);
+        let contents: Vec<_> = raw.iter().map(|request| content(request)).collect();
+        let recorded_contents: Vec<_> = sent(case).iter().map(recorded_content).collect();
+        assert_eq!(contents, recorded_contents, "{}", case["case"]);
         assert_eq!(output, expected(case), "{}", case["case"]);
         if output != recorded(case) {
             names.push(text(&case["case"]).to_owned());
@@ -186,6 +227,85 @@ async fn read_commands_print_and_send_what_the_cli_did() {
     names.extend(replay_all("inspect", 26).await);
     let deviations: Vec<&str> = DEVIATIONS.iter().map(|deviation| deviation.0).collect();
     assert_eq!(names, deviations);
+}
+
+#[tokio::test]
+async fn lifecycle_commands_print_and_send_what_the_cli_did() {
+    let mut names = replay_all("start", 4).await;
+    names.extend(replay_all("rm", 2).await);
+    names.extend(replay_all("network", 37).await);
+    assert_eq!(names, Vec::<String>::new());
+}
+
+/// An answer with `status` and a JSON `body`.
+fn answer(status: &str, body: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+#[tokio::test]
+async fn rm_prints_the_id_and_nothing_for_a_missing_container() {
+    // `commands.jsonl` steps 12 and 14 and their answers in
+    // `exchanges.jsonl`: `rm --force` printed the id after a 204 and
+    // nothing, with exit 0, after a 404.
+    let missing = br#"{"message":"No such container: 5a6c982e612d23928fdec455f3337bb4be1818a6ad1249e384f297738e720925"}"#;
+    let script = UnixScript::start(vec![
+        ping(),
+        answer("204 No Content", b""),
+        answer("404 Not Found", missing),
+    ]);
+    let daemon = Daemon::connect(script.path()).await.expect("a client");
+    let id = ContainerId::new("5a6c982e612d23928fdec455f3337bb4be1818a6ad1249e384f297738e720925")
+        .expect("an id");
+    let removed = rm(&daemon, &id).await;
+    assert_eq!(removed, Output::printed(format!("{id}\n").into_bytes()));
+    assert_eq!(rm(&daemon, &id).await, Output::default());
+}
+
+/// `network rm` on an engine whose lookup answers `lookup`.
+async fn network_rm_with(lookup: &[u8]) -> (Output, Vec<String>) {
+    let script = UnixScript::start(vec![
+        ping(),
+        answer("200 OK", lookup),
+        answer("204 No Content", b""),
+    ]);
+    let daemon = Daemon::connect(script.path()).await.expect("a client");
+    let output = network_rm(&daemon, &name("net")).await;
+    (output, script.request_lines())
+}
+
+#[tokio::test]
+async fn a_lookup_that_fails_to_decode_does_not_stop_the_removal() {
+    // `remove.go`: the CLI asks only when the lookup returned no error
+    // and the network is ingress; a type error in `Ingress` is an error.
+    for lookup in [&br#"{"Ingress":"yes"}"#[..], br#"{"Ingress":1}"#, b"[true]"] {
+        let (output, lines) = network_rm_with(lookup).await;
+        assert_eq!(output, Output::printed(b"net\n".to_vec()), "{lookup:?}");
+        assert_eq!(lines[2], "DELETE /v1.57/networks/net", "{lookup:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_ingress_key_in_any_case_asks_and_the_last_one_counts() {
+    // Go matches keys without regard to case and keeps the last value.
+    let (asked, lines) = network_rm_with(br#"{"Ingress":false,"INGRESS":true}"#).await;
+    assert_eq!(asked.stdout, INGRESS_WARNING.as_bytes());
+    assert_eq!(lines.len(), 2);
+    let (removed, _) = network_rm_with(br#"{"ingress":true,"Ingress":false}"#).await;
+    assert_eq!(removed, Output::printed(b"net\n".to_vec()));
+}
+
+#[tokio::test]
+async fn a_network_body_holds_only_the_checked_names() {
+    // A name that could leave its JSON string is refused before a request.
+    for hostile in [r#"a","Driver":"host"#, "a\\b", "a\u{0}b", "{a}"] {
+        assert!(Name::new(hostile).is_err(), "{hostile:?}");
+    }
 }
 
 fn ok_answer(body: &[u8]) -> Vec<u8> {

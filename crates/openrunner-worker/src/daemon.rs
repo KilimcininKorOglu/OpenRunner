@@ -130,11 +130,27 @@ impl Daemon {
     ///
     /// # Errors
     ///
+    /// As [`Daemon::read`].
+    pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Vec<u8>, DaemonError> {
+        self.read(Method::GET, path, query, None).await
+    }
+
+    /// Sends the request as [`Daemon::send`] does and reads the whole answer
+    /// body.
+    ///
+    /// # Errors
+    ///
     /// As [`Daemon::send`]; [`DaemonError::TooLarge`] for a body past
     /// [`ANSWER_LIMIT`], [`DaemonError::Transport`] for a body cut by the
     /// connection.
-    pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Vec<u8>, DaemonError> {
-        let mut response = self.send(Method::GET, path, query, None).await?;
+    pub async fn read(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        json: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, DaemonError> {
+        let mut response = self.send(method, path, query, json).await?;
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(DaemonError::Transport)? {
             if body.len() + chunk.len() > ANSWER_LIMIT {

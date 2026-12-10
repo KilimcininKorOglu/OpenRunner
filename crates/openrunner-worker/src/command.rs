@@ -16,6 +16,8 @@
 
 use std::fmt;
 
+use reqwest::Method;
+
 use crate::api::ApiVersion;
 use crate::daemon::{Daemon, DaemonError};
 use crate::engine::version_output;
@@ -72,6 +74,27 @@ impl ContainerId {
 }
 
 impl fmt::Display for ContainerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A network name or a label, held to the characters of a [`ContainerId`],
+/// so it needs no escaping in a path, a filter or a JSON body (deviation,
+/// not runner behaviour).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name(String);
+
+impl Name {
+    /// # Errors
+    ///
+    /// [`BadName`] for a text outside the characters of a [`ContainerId`].
+    pub fn new(text: &str) -> Result<Self, BadName> {
+        plain_name(text).map(|()| Self(text.to_owned()))
+    }
+}
+
+impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -339,7 +362,7 @@ fn config_field(
             let env = config.get_or_insert_default();
             object(reader, |reader, key| {
                 if field(key, &["Env"]).is_some() {
-                    env_field(reader, env, &format!("{path}.Env"))
+                    text_list(reader, env, &format!("{path}.Env"))
                 } else {
                     reader.skip()
                 }
@@ -350,14 +373,14 @@ fn config_field(
 }
 
 /// `[]string`; `null` makes it nil and an element `null` an empty text.
-fn env_field(reader: &mut Reader<'_>, env: &mut Vec<String>, path: &str) -> Result<(), PullError> {
+fn text_list(reader: &mut Reader<'_>, list: &mut Vec<String>, path: &str) -> Result<(), PullError> {
     match reader.kind()? {
         Kind::Null => {
-            env.clear();
+            list.clear();
             reader.skip()
         }
         Kind::Array => {
-            env.clear();
+            list.clear();
             array(reader, |reader, index| {
                 let mut entry = String::new();
                 text(
@@ -365,11 +388,23 @@ fn env_field(reader: &mut Reader<'_>, env: &mut Vec<String>, path: &str) -> Resu
                     &mut entry,
                     &Place::Element(&format!("{path}.{index}")),
                 )?;
-                env.push(entry);
+                list.push(entry);
                 Ok(())
             })
         }
         kind => Err(mismatch(kind, &Place::Field(path), "[]string")),
+    }
+}
+
+/// A `bool` struct field; `null` leaves it as it was.
+fn boolean(reader: &mut Reader<'_>, target: &mut bool, path: &str) -> Result<(), PullError> {
+    match reader.kind()? {
+        Kind::Bool => {
+            *target = reader.peek()? == b't';
+            reader.skip()
+        }
+        Kind::Null => reader.skip(),
+        kind => Err(mismatch(kind, &Place::Field(path), "bool")),
     }
 }
 
@@ -412,6 +447,174 @@ fn raw_config(body: &[u8]) -> Result<RawConfig, PullError> {
         reader.skip()
     })?;
     Ok(found)
+}
+
+/// `docker start {id}` (`DockerCommandManager.cs:264-267`). The CLI does
+/// not read the answer body; 204 and 304 both print the id.
+pub async fn start(daemon: &Daemon, id: &ContainerId) -> Output {
+    let path = format!("/containers/{id}/start");
+    match daemon.send(Method::POST, &path, &[], None).await {
+        Ok(_) => Output::printed(format!("{id}\n").into_bytes()),
+        Err(error) => {
+            let mut text = error_text(&error);
+            text.extend_from_slice(format!("\nfailed to start containers: {id}").as_bytes());
+            Output::failed(Vec::new(), &text)
+        }
+    }
+}
+
+/// `docker rm --force {id}` (`DockerCommandManager.cs:269-272`). A missing
+/// container prints nothing and exits 0.
+pub async fn rm(daemon: &Daemon, id: &ContainerId) -> Output {
+    let path = format!("/containers/{id}");
+    match daemon
+        .send(Method::DELETE, &path, &[("force", "1")], None)
+        .await
+    {
+        Ok(_) => Output::printed(format!("{id}\n").into_bytes()),
+        Err(DaemonError::Refused { code: 404, .. }) => Output::default(),
+        Err(error) => Output::failed(Vec::new(), &error_text(&error)),
+    }
+}
+
+/// `docker network prune --force --filter "label={label}"`
+/// (`DockerCommandManager.cs:298-301`).
+pub async fn network_prune(daemon: &Daemon, label: &Name) -> Output {
+    let filters = format!(r#"{{"label":{{"{label}":true}}}}"#);
+    let answer = daemon
+        .read(
+            Method::POST,
+            "/networks/prune",
+            &[("filters", &filters)],
+            None,
+        )
+        .await;
+    let body = match answer {
+        Ok(body) => body,
+        Err(error) => return Output::failed(Vec::new(), &error_text(&error)),
+    };
+    match deleted_networks(&body) {
+        Ok(names) if names.is_empty() => Output::default(),
+        Ok(names) => {
+            let mut stdout = b"Deleted Networks:\n".to_vec();
+            for name in names {
+                stdout.extend_from_slice(name.as_bytes());
+                stdout.push(b'\n');
+            }
+            stdout.push(b'\n');
+            Output::printed(stdout)
+        }
+        Err(error) => {
+            let text = format!("Error retrieving network prune report: {error}");
+            Output::failed(Vec::new(), text.as_bytes())
+        }
+    }
+}
+
+/// `NetworksDeleted` of `network.PruneReport`.
+fn deleted_networks(body: &[u8]) -> Result<Vec<String>, PullError> {
+    let mut reader = Reader::new(first_value(body)?);
+    let mut names = Vec::new();
+    match reader.kind()? {
+        Kind::Null => {}
+        Kind::Object => object(&mut reader, |reader, key| {
+            match field(key, &["NetworksDeleted"]) {
+                Some(name) => text_list(reader, &mut names, &format!("PruneReport.{name}")),
+                None => reader.skip(),
+            }
+        })?,
+        kind => return Err(mismatch(kind, &Place::Root, "network.PruneReport")),
+    }
+    Ok(names)
+}
+
+/// `docker network create --label {label} {network}`
+/// (`DockerCommandManager.cs:284-290`). The body is the one the CLI sends,
+/// as Go marshals `network.CreateRequest`.
+pub async fn network_create(daemon: &Daemon, label: &Name, network: &Name) -> Output {
+    let body = format!(
+        r#"{{"Name":"{network}","Driver":"bridge","Scope":"","IPAM":{{"Driver":"default","Options":{{}},"Config":[]}},"Internal":false,"Attachable":false,"Ingress":false,"ConfigOnly":false,"ConfigFrom":null,"Options":{{}},"Labels":{{"{label}":""}}}}"#
+    );
+    let answer = daemon
+        .read(
+            Method::POST,
+            "/networks/create",
+            &[],
+            Some(body.into_bytes()),
+        )
+        .await;
+    let body = match answer {
+        Ok(body) => body,
+        Err(error) => return Output::failed(Vec::new(), &error_text(&error)),
+    };
+    match network_id(&body) {
+        Ok(id) => Output::printed(format!("{id}\n").into_bytes()),
+        Err(error) => Output::failed(Vec::new(), error.to_string().as_bytes()),
+    }
+}
+
+/// `Id` of `network.CreateResponse`. The CLI does not print `Warning`;
+/// `OpenRunner` does not read it.
+fn network_id(body: &[u8]) -> Result<String, PullError> {
+    let mut reader = Reader::new(first_value(body)?);
+    let mut id = String::new();
+    match reader.kind()? {
+        Kind::Null => {}
+        Kind::Object => object(&mut reader, |reader, key| match field(key, &["Id"]) {
+            Some(name) => text(
+                reader,
+                &mut id,
+                &Place::Field(&format!("CreateResponse.{name}")),
+            ),
+            None => reader.skip(),
+        })?,
+        kind => return Err(mismatch(kind, &Place::Root, "network.CreateResponse")),
+    }
+    Ok(id)
+}
+
+/// What the CLI asks before it removes an ingress network.
+const INGRESS_WARNING: &str = "WARNING! Before removing the routing-mesh network, make sure all the nodes in your swarm run the same docker engine version. Otherwise, removal may not be effective and functionality of newly create ingress networks will be impaired.\nAre you sure you want to continue? [y/N] ";
+
+/// `docker network rm {network}` (`DockerCommandManager.cs:293-296`).
+///
+/// The CLI looks the network up first and ignores a failed lookup. For an
+/// ingress network it asks for consent; the runner closes stdin
+/// (`ProcessInvoker.cs:318-328`), so the answer is no and nothing is
+/// removed. The CLI also checks the type of every other field of the
+/// lookup, and a wrong one makes it skip the question and remove the
+/// network; `OpenRunner` reads `Ingress` alone (deviation, not runner
+/// behaviour).
+pub async fn network_rm(daemon: &Daemon, network: &Name) -> Output {
+    let path = format!("/networks/{network}");
+    if let Ok(body) = daemon.get(&path, &[]).await
+        && matches!(ingress(&body), Ok(true))
+    {
+        return Output::printed(INGRESS_WARNING.as_bytes().to_vec());
+    }
+    match daemon.send(Method::DELETE, &path, &[], None).await {
+        Ok(_) => Output::printed(format!("{network}\n").into_bytes()),
+        Err(error) => {
+            let mut text = error_text(&error);
+            text.extend_from_slice(b"\nexit status 1");
+            Output::failed(Vec::new(), &text)
+        }
+    }
+}
+
+/// `Ingress` of `network.Inspect`.
+fn ingress(body: &[u8]) -> Result<bool, PullError> {
+    let mut reader = Reader::new(first_value(body)?);
+    let mut ingress = false;
+    match reader.kind()? {
+        Kind::Null => {}
+        Kind::Object => object(&mut reader, |reader, key| match field(key, &["Ingress"]) {
+            Some(name) => boolean(reader, &mut ingress, &format!("Inspect.{name}")),
+            None => reader.skip(),
+        })?,
+        kind => return Err(mismatch(kind, &Place::Root, "network.Inspect")),
+    }
+    Ok(ingress)
 }
 
 /// Where a value sits in the answer, as a Go type error names it.
