@@ -24,6 +24,7 @@ tokio = { version = "1.54", features = ["io-util", "macros", "rt", "time"] }
 [dev-dependencies]
 openrunner-testkit = { path = "../openrunner-testkit" }
 serde_json = "1.0"
+tempfile = "3.27"
 tokio = { version = "1.54", features = ["macros", "rt", "test-util"] }
 wiremock = "0.6"
 

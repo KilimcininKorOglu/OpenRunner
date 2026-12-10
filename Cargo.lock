@@ -983,6 +983,7 @@ dependencies = [
  "regex-syntax",
  "reqwest",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "wiremock",
