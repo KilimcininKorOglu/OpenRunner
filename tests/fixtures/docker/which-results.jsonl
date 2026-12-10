@@ -38,6 +38,7 @@
 {"case":"link to a directory in an unsearchable segment","found":"<root>/a/docker"}
 {"case":"link whose target ends with a slash","found":"<root>/b/docker"}
 {"case":"link through a linked directory and dot dot","found":"<root>/a/docker"}
+{"case":"link whose text target is a directory and whose real target is missing","found":"<root>/b/docker"}
 {"case":"segment through a linked directory and dot dot","found":"<root>/l/../b/docker"}
 {"case":"path unset","error":{"type":"System.IO.FileNotFoundException","message":"docker: command not found"}}
 {"case":"path empty","error":{"type":"System.IO.FileNotFoundException","message":"docker: command not found"}}

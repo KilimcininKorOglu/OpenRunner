@@ -38,6 +38,7 @@
 {"case":"link to a directory in an unsearchable segment","entries":[{"dir":"a","mode":"600"},{"dir":"d"},{"link":"a/docker","target":"<root>/d"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
 {"case":"link whose target ends with a slash","entries":[{"file":"a/real"},{"link":"a/docker","target":"real/"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
 {"case":"link through a linked directory and dot dot","entries":[{"file":"r/real"},{"dir":"deep/x"},{"link":"l","target":"deep/x"},{"link":"a/docker","target":"../l/../r/real"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"link whose text target is a directory and whose real target is missing","entries":[{"dir":"d"},{"dir":"deep/x"},{"link":"l","target":"deep/x"},{"link":"a/docker","target":"../l/../d"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
 {"case":"segment through a linked directory and dot dot","entries":[{"file":"b/docker"},{"dir":"deep/x"},{"link":"l","target":"deep/x"}],"path":"<root>/l/../b"}
 {"case":"path unset","entries":[{"file":"docker"}],"path":null}
 {"case":"path empty","entries":[{"file":"docker"}],"path":""}
