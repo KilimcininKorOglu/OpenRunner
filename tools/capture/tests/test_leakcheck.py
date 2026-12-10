@@ -109,6 +109,10 @@ class LeakCheckTest(unittest.TestCase):
         allow = self.write("allow.txt", "# comment\n\nsecret-owner/secret-repo\n")
         self.assertEqual(leakcheck.load_allow([str(allow)]), {REPO})
 
+    def test_allow_file_keeps_a_value_that_starts_with_a_hash(self) -> None:
+        allow = self.write("allow.txt", "#\n# comment\n##[endgroup]\n#x\n")
+        self.assertEqual(leakcheck.load_allow([str(allow)]), {"##[endgroup]", "#x"})
+
     def test_main_skips_an_allowed_value_and_still_finds_the_others(self) -> None:
         raw = self.dir / "raw.jsonl"
         write_jsonl(raw, [raw_exchange()])

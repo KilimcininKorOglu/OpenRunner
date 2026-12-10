@@ -130,11 +130,15 @@ def check(targets: list[Path], needles: dict[str, str]) -> list[tuple[Path, str]
 
 
 def load_allow(paths: list[str]) -> set[str]:
-    """Read reviewed public values, one per line; blank lines and # comments are skipped."""
+    """Read reviewed public values, one per line; blank lines and comments are skipped.
+
+    A comment is a lone "#" or a line that starts with "# ", so a value such as
+    the runner's "##[endgroup]" log line can be listed.
+    """
     allowed: set[str] = set()
     for name in paths:
         for line in Path(name).read_text(encoding="utf-8").splitlines():
-            if line.strip() and not line.startswith("#"):
+            if line.strip() and line != "#" and not line.startswith("# "):
                 allowed.add(line)
     return allowed
 
