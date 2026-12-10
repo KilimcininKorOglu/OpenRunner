@@ -492,12 +492,13 @@ async fn close<O: Output>(
         () = signalled(cancel) => return Ok(Outcome::Cancelled),
     };
     // The setup step is sent to its end, so its queues drain and its log
-    // directory is removed; the cancel and the lost lock are read when the
-    // job is completed. The work is boxed, so the job's future holds a
-    // pointer to it and not the work itself.
-    let (cancel, lost) = (&*cancel, Cell::new(false));
-    let work = Box::pin(complete(inputs, job, cancel, &lost));
-    let conclusion = while_renewing(&renewal, locked, cancel, &lost, work).await?;
+    // directory is removed. The work reads the job's stop from `stop`, which
+    // holds the first of `cancel` and a lost lock. The work is boxed, so the
+    // job's future holds a pointer to it and not the work itself.
+    let (stop, told) = watch::channel(Stop::Run);
+    let lost = Cell::new(false);
+    let work = Box::pin(complete(inputs, job, &told));
+    let conclusion = while_renewing(&renewal, locked, cancel, &stop, &lost, work).await?;
     Ok(if lost.get() {
         Outcome::LockLost
     } else {
@@ -512,13 +513,12 @@ pub(crate) async fn signalled(signal: &mut watch::Receiver<Stop>) {
     }
 }
 
-/// Sends the steps and completes the job; returns the conclusion it was
-/// completed with.
+/// Sends the steps and completes the job as `stop` tells it; returns the
+/// conclusion it was completed with.
 async fn complete<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
-    cancel: &watch::Receiver<Stop>,
-    lost: &Cell<bool>,
+    stop: &watch::Receiver<Stop>,
 ) -> io::Result<Conclusion> {
     // The job is completed even when a line of a step cannot be written.
     let (sent, message) = match &job.body {
@@ -531,12 +531,7 @@ async fn complete<O: Output>(
         }
         Err(error) => (Ok(()), format!("{UNREADABLE} {error}.")),
     };
-    // A lost lock sends the worker a cancel (`JobDispatcher.cs:617-640`).
-    let stop = if lost.get() {
-        Stop::Cancel
-    } else {
-        *cancel.borrow()
-    };
+    let stop = *stop.borrow();
     let (conclusion, message) = verdict(stop, job.body.is_ok(), &message);
     let annotation = message.map(|message| Annotation {
         level: AnnotationLevel::Failure,
@@ -640,26 +635,40 @@ async fn first_renew(renewal: &Renewal<'_>) -> Option<Locked> {
 }
 
 /// Runs `work` while the job lock is renewed, and returns what `work`
-/// returns. The renew stops with `work`. When the renew ends first and no
-/// stop came before, `lost` turns true and `work` goes on, as the worker
-/// goes on after its cancel message (`JobDispatcher.cs:612-640`).
+/// returns. The renew stops with `work`. The first stop of `cancel` goes to
+/// `stop`; when the renew ends first and no stop came before, `lost` turns
+/// true and `stop` gets a cancel, and `work` goes on, as the worker goes on
+/// after its cancel message (`JobDispatcher.cs:612-640`). `work` is polled
+/// last, so it never reads a `stop` behind `cancel`.
 async fn while_renewing<T>(
     renewal: &Renewal<'_>,
     locked: Locked,
     cancel: &watch::Receiver<Stop>,
+    stop: &watch::Sender<Stop>,
     lost: &Cell<bool>,
     work: impl Future<Output = T>,
 ) -> T {
+    let forward = async {
+        let mut cancel = cancel.clone();
+        signalled(&mut cancel).await;
+        tell(stop, *cancel.borrow());
+        std::future::pending::<T>().await
+    };
     let renew = async {
         keep_renewing(renewal, locked).await;
+        // A stop of `cancel` before this point went to `stop` through
+        // `forward`, which is polled first.
         if *cancel.borrow() == Stop::Run {
             lost.set(true);
+            tell(stop, Stop::Cancel);
         }
         std::future::pending::<T>().await
     };
     tokio::select! {
-        output = work => output,
+        biased;
+        never = forward => never,
         never = renew => never,
+        output = work => output,
     }
 }
 

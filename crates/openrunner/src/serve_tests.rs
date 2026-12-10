@@ -8,7 +8,7 @@ use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
 use crate::job::SHUTDOWN_SIGNAL;
-use crate::job::tests::{RESULTS_ENDPOINT, job_message, job_request, renewed};
+use crate::job::tests::{RESULTS_ENDPOINT, job_message, job_request, renew_gone, renewed};
 use crate::listener::tests::{
     Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, host, hosting,
     json_answer, mount, no_files, no_results, query, registration, requests, session_answer,
@@ -507,6 +507,12 @@ const STEPS_UPDATE: &str =
 /// results service on `tls`; the steps update answers after `held`, so the
 /// job runs that long. The test mounts the polls after the job request.
 async fn job_with_results(tls: &TlsMock, held: Duration) {
+    job_with_renews(tls, held, vec![(renewed(), 100)]).await;
+}
+
+/// [`job_with_results`] whose renews answer `renews` in order, each the
+/// number of times beside it.
+async fn job_with_renews(tls: &TlsMock, held: Duration, renews: Vec<(ResponseTemplate, u64)>) {
     session_and_token(tls).await;
     let job = json_answer(200, &fixture_body_of(&job_request(tls)));
     mount(tls, "GET", "/message", job, 1).await;
@@ -514,7 +520,9 @@ async fn job_with_results(tls: &TlsMock, held: Duration) {
     let mut body = job_message(tls, "basic");
     body["variables"][RESULTS_ENDPOINT] = json!({ "value": tls.url("/results/") });
     mount(tls, "POST", "/run/acquirejob", json_answer(200, &body), 100).await;
-    mount(tls, "POST", "/job/renewjob", renewed(), 100).await;
+    for (answer, times) in renews {
+        mount(tls, "POST", "/job/renewjob", answer, times).await;
+    }
     let completed = ResponseTemplate::new(204);
     mount(tls, "POST", "/job/completejob", completed, 100).await;
     let update = json_answer(200, &json!({ "ok": true })).set_delay(held);
@@ -522,7 +530,8 @@ async fn job_with_results(tls: &TlsMock, held: Duration) {
     delete_answer(tls, 204).await;
 }
 
-/// Serves the registration of `tls` with job block files under `root`.
+/// Serves the registration of `tls` with job block files under `root` and
+/// jobs that renew their lock every 100 ms.
 async fn serve_jobs(
     tls: &TlsMock,
     root: &Path,
@@ -531,6 +540,7 @@ async fn serve_jobs(
     let lines = Lines::default();
     let jobs = hosting(JobSettings {
         pages: root.join("pages"),
+        renew_interval: Duration::from_millis(100),
         ..no_results()
     });
     let registration = registration(tls, false);
@@ -559,6 +569,52 @@ async fn a_stop_signal_while_the_job_runs_fails_it_with_the_shutdown_issue() {
     // Runner.cs:363-389 shuts the runner down; JobDispatcher.cs:626-640
     // sends the worker RunnerShutdown, which fails the job
     // (StepsRunner.cs:150-154) and adds the issue of JobRunner.cs:125-142.
+    assert_eq!(code, SUCCESS);
+    let sent = completion(&tls).await;
+    assert_eq!(sent["conclusion"], "failed");
+    let expected = json!([{ "level": "failure", "message": SHUTDOWN_SIGNAL }]);
+    assert_eq!(sent["annotations"], expected);
+    assert!(lines.has("Job basic completed with result: Failed"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_signal_after_the_lock_is_lost_leaves_the_job_canceled() {
+    let tls = TlsMock::start().await;
+    let renews = vec![(renewed(), 1), (renew_gone(), 100)];
+    job_with_renews(&tls, Duration::from_millis(1500), renews).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    let root = tempfile::TempDir::new().unwrap();
+    let (code, lines) = serve_jobs(&tls, root.path(), async |sender| {
+        until_received(&tls, "POST", "/job/renewjob", 2).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        sender.send_replace(true);
+    })
+    .await;
+    // JobDispatcher.cs:612-640: the lost lock sends the worker
+    // CancelRequest first; the later shutdown sends nothing more.
+    assert_eq!(code, SUCCESS);
+    let sent = completion(&tls).await;
+    assert_eq!(sent["conclusion"], "canceled");
+    assert_eq!(sent["annotations"], json!([]));
+    assert!(lines.has("Job basic completed with result: Abandoned"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_lock_lost_after_a_stop_signal_leaves_the_job_failed() {
+    let tls = TlsMock::start().await;
+    let gone_later = renew_gone().set_delay(Duration::from_millis(600));
+    let renews = vec![(renewed(), 1), (gone_later, 100)];
+    job_with_renews(&tls, Duration::from_millis(1500), renews).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    let root = tempfile::TempDir::new().unwrap();
+    let (code, lines) = serve_jobs(&tls, root.path(), async |sender| {
+        // The renew that finds no job is on its way.
+        until_received(&tls, "POST", "/job/renewjob", 2).await;
+        sender.send_replace(true);
+    })
+    .await;
+    // JobDispatcher.cs:612-640: the shutdown sends the worker
+    // RunnerShutdown first; the lock lost after it sends nothing more.
     assert_eq!(code, SUCCESS);
     let sent = completion(&tls).await;
     assert_eq!(sent["conclusion"], "failed");
