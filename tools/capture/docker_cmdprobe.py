@@ -1,0 +1,366 @@
+"""Run the runner's docker commands against a stand-in daemon with scripted answers.
+
+The runner runs `docker` for its container work (DockerCommandManager.cs) and
+logs what the commands print; the commands that return lines fail on a non-zero
+exit code. OpenRunner talks to the engine itself and must print the same
+lines and end with the same exit code. The recorded engine answered every
+command with success, so this script records what the CLI makes of the
+answers it did not give: listings with entries, warnings, and error answers.
+It runs on the test machine with the system Python (3.9 or later, standard
+library only) and the docker CLI, next to docker_refprobe.py.
+
+Each command gets the arguments the runner passes (the runner's quoting is
+undone as its process start undoes it). The first output line holds the client
+version and the socket path. A case line holds the case, the CLI arguments,
+the scripted answers (per request line, in the order they are given, the last
+one repeated), the requests the CLI sent (method, path, query, content type,
+body in base64), and the CLI's stdout and stderr (both in base64) and exit
+code.
+
+    python3 docker_cmdprobe.py OUTPUT_FILE
+
+OUTPUT_FILE must not exist.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.parse
+
+from docker_refprobe import API_VERSION, Daemon, Server, client_env, client_line
+
+JSON = "application/json"
+STREAM = "application/vnd.docker.multiplexed-stream"
+RAW = "application/vnd.docker.raw-stream"
+IMAGE = "busybox:1"
+LABEL = "0f1e2d"
+ID = "0123456789abcdef" * 4
+OTHER_ID = "fedcba9876543210" * 4
+NETWORK = "github_network_00112233445566778899aabbccddeeff"
+NETWORK_ID = "89abcdef01234567" * 4
+NAME = "8f3c2a1b4d5e6f708192a3b4c5d6e7f8_busybox1_a1b2c3"
+ENV_FORMAT = "{{range .Config.Env}}{{println .}}{{end}}"
+PS_FORMAT = "{{.ID}} {{.Status}}"
+VERSION_PREFIX = re.compile(r"^/v[^/]*")
+
+Answer = tuple[int, str, bytes]
+Script = dict[str, list[Answer]]
+
+
+def body(value: object, status: int = 200) -> Answer:
+    return status, JSON, json.dumps(value).encode()
+
+
+def message(status: int, text: str) -> Answer:
+    return body({"message": text}, status)
+
+
+def empty(status: int) -> Answer:
+    return status, "", b""
+
+
+def frame(stream: int, payload: bytes) -> bytes:
+    """One frame of the engine's multiplexed log stream."""
+    return bytes([stream, 0, 0, 0]) + len(payload).to_bytes(4, "big") + payload
+
+
+BOOM = message(500, "engine failure")
+CONTAINER = {"Id": ID, "Name": "/" + NAME, "Config": {"Env": ["A=1", "PATH=/usr/bin:/bin"], "Tty": False}}
+NETWORK_BODY = {"Name": NETWORK, "Id": NETWORK_ID, "Scope": "local", "Driver": "bridge", "Labels": {LABEL: ""}}
+NO_CONTAINER = message(404, "No such container: " + ID)
+SERVER_VERSION = {
+    "Version": "29.0.0",
+    "ApiVersion": API_VERSION,
+    "MinAPIVersion": "1.24",
+    "Os": "linux",
+    "Arch": "arm64",
+}
+
+VERSION_ARGS = ["version", "--format", "'{{.Server.APIVersion}}'"]
+CLIENT_VERSION_ARGS = ["version", "--format", "'{{.Client.APIVersion}}'"]
+PS_LABEL_ARGS = ["ps", "--all", "--quiet", "--no-trunc", "--filter", "label=" + LABEL]
+PS_RUNNING_ARGS = [
+    "ps",
+    "--all",
+    "--filter",
+    "id=" + ID,
+    "--filter",
+    "status=running",
+    "--no-trunc",
+    "--format",
+    PS_FORMAT,
+]
+PS_ANY_ARGS = ["ps", "--all", "--filter", "id=" + ID, "--no-trunc", "--format", PS_FORMAT]
+PRUNE_ARGS = ["network", "prune", "--force", "--filter", "label=" + LABEL]
+NETWORK_CREATE_ARGS = ["network", "create", "--label", LABEL, NETWORK]
+NETWORK_RM_ARGS = ["network", "rm", NETWORK]
+RM_ARGS = ["rm", "--force", ID]
+START_ARGS = ["start", ID]
+CREATE_ARGS = [
+    "create", "--name", NAME, "--label", LABEL, "--workdir", "/__w/repo/repo", "--network", NETWORK,
+    "-e", "GITHUB_ACTIONS=true", "-e", "CI=true", "-v", "/tmp/w:/__w", "--entrypoint", "tail", IMAGE, "-f", "/dev/null",
+]  # fmt: skip
+INSPECT_ARGS = ["inspect", "--format", ENV_FORMAT, ID]
+LOGS_ARGS = ["logs", "--details", ID]
+
+
+def version_cases() -> list[tuple[str, list[str], Script]]:
+    return [
+        ("version", VERSION_ARGS, {"GET /version": [body(SERVER_VERSION)]}),
+        ("version failure", VERSION_ARGS, {"GET /version": [BOOM]}),
+        ("version not json", VERSION_ARGS, {"GET /version": [(200, JSON, b"garbage")]}),
+        ("client version", CLIENT_VERSION_ARGS, {"GET /version": [body(SERVER_VERSION)]}),
+        ("client version failure", CLIENT_VERSION_ARGS, {"GET /version": [BOOM]}),
+    ]
+
+
+def ps_cases() -> list[tuple[str, list[str], Script]]:
+    two = [{"Id": ID, "Status": "Exited (0) 1 second ago"}, {"Id": OTHER_ID, "Status": "Up 2 seconds"}]
+    running = [{"Id": ID, "Status": "Up 2 seconds", "State": "running"}]
+    return [
+        ("ps label two", PS_LABEL_ARGS, {"GET /containers/json": [body(two)]}),
+        ("ps label none", PS_LABEL_ARGS, {"GET /containers/json": [body([])]}),
+        ("ps label null", PS_LABEL_ARGS, {"GET /containers/json": [body(None)]}),
+        ("ps label failure", PS_LABEL_ARGS, {"GET /containers/json": [BOOM]}),
+        ("ps label not json", PS_LABEL_ARGS, {"GET /containers/json": [(200, JSON, b"garbage")]}),
+        ("ps running one", PS_RUNNING_ARGS, {"GET /containers/json": [body(running)]}),
+        ("ps running none", PS_RUNNING_ARGS, {"GET /containers/json": [body([])]}),
+        ("ps running failure", PS_RUNNING_ARGS, {"GET /containers/json": [BOOM]}),
+        ("ps any exited", PS_ANY_ARGS, {"GET /containers/json": [body(two[:1])]}),
+    ]
+
+
+def network_cases() -> list[tuple[str, list[str], Script]]:
+    found = [body(NETWORK_BODY)]
+    return [
+        ("prune two", PRUNE_ARGS, {"POST /networks/prune": [body({"NetworksDeleted": ["one", "two"]})]}),
+        ("prune none", PRUNE_ARGS, {"POST /networks/prune": [body({"NetworksDeleted": None})]}),
+        ("prune failure", PRUNE_ARGS, {"POST /networks/prune": [BOOM]}),
+        (
+            "network create",
+            NETWORK_CREATE_ARGS,
+            {"POST /networks/create": [body({"Id": NETWORK_ID, "Warning": ""}, 201)]},
+        ),
+        (
+            "network create warning",
+            NETWORK_CREATE_ARGS,
+            {"POST /networks/create": [body({"Id": NETWORK_ID, "Warning": "careful"}, 201)]},
+        ),
+        (
+            "network create conflict",
+            NETWORK_CREATE_ARGS,
+            {"POST /networks/create": [message(409, "network with name " + NETWORK + " already exists")]},
+        ),
+        ("network create failure", NETWORK_CREATE_ARGS, {"POST /networks/create": [BOOM]}),
+        (
+            "network rm",
+            NETWORK_RM_ARGS,
+            {"GET /networks/" + NETWORK: found, "DELETE /networks/" + NETWORK: [empty(204)]},
+        ),
+        (
+            "network rm in use",
+            NETWORK_RM_ARGS,
+            {
+                "GET /networks/" + NETWORK: found,
+                "DELETE /networks/" + NETWORK: [
+                    message(403, "error while removing network: network has active endpoints")
+                ],
+            },
+        ),
+        (
+            "network rm failure",
+            NETWORK_RM_ARGS,
+            {"GET /networks/" + NETWORK: found, "DELETE /networks/" + NETWORK: [BOOM]},
+        ),
+        ("network rm lookup failure", NETWORK_RM_ARGS, {"GET /networks/" + NETWORK: [BOOM]}),
+    ]
+
+
+def container_cases() -> list[tuple[str, list[str], Script]]:
+    path = "/containers/" + ID
+    return [
+        (
+            "rm conflict",
+            RM_ARGS,
+            {"DELETE " + path: [message(409, "removal of container " + ID + " is already in progress")]},
+        ),
+        ("rm failure", RM_ARGS, {"DELETE " + path: [BOOM]}),
+        ("start", START_ARGS, {"POST " + path + "/start": [empty(204)]}),
+        ("start already", START_ARGS, {"POST " + path + "/start": [empty(304)]}),
+        ("start missing", START_ARGS, {"POST " + path + "/start": [NO_CONTAINER]}),
+        ("start failure", START_ARGS, {"POST " + path + "/start": [BOOM]}),
+        ("inspect", INSPECT_ARGS, {"GET " + path + "/json": [body(CONTAINER)]}),
+        ("inspect missing", INSPECT_ARGS, {}),
+        (
+            "inspect missing as the engine answers",
+            INSPECT_ARGS,
+            {
+                "GET " + path + "/json": [NO_CONTAINER],
+                "GET /images/" + ID + "/json": [message(404, "No such image: " + ID)],
+                "GET /networks/" + ID: [message(404, "network " + ID + " not found")],
+                "GET /volumes/" + ID: [message(404, "get " + ID + ": no such volume")],
+                "GET /info": [body({"Swarm": {"LocalNodeState": "inactive", "ControlAvailable": False}})],
+                "GET /plugins/" + ID + "/json": [message(404, "plugin " + ID + " not found")],
+            },
+        ),
+        ("inspect failure", INSPECT_ARGS, {"GET " + path + "/json": [BOOM]}),
+        ("inspect not json", INSPECT_ARGS, {"GET " + path + "/json": [(200, JSON, b"garbage")]}),
+    ]
+
+
+def create_cases() -> list[tuple[str, list[str], Script]]:
+    created = body({"Id": ID, "Warnings": []}, 201)
+    missing = message(404, "No such image: " + IMAGE)
+    pulled = (200, JSON, b'{"status":"Pulling from library/busybox","id":"1"}\n')
+    return [
+        ("create", CREATE_ARGS, {"POST /containers/create": [created]}),
+        (
+            "create warnings",
+            CREATE_ARGS,
+            {"POST /containers/create": [body({"Id": ID, "Warnings": ["one", "two"]}, 201)]},
+        ),
+        ("create null warnings", CREATE_ARGS, {"POST /containers/create": [body({"Id": ID, "Warnings": None}, 201)]}),
+        (
+            "create missing image",
+            CREATE_ARGS,
+            {"POST /containers/create": [missing, created], "POST /images/create": [pulled]},
+        ),
+        (
+            "create missing image twice",
+            CREATE_ARGS,
+            {"POST /containers/create": [missing], "POST /images/create": [pulled]},
+        ),
+        (
+            "create conflict",
+            CREATE_ARGS,
+            {"POST /containers/create": [message(409, 'Conflict. The container name "/x" is already in use')]},
+        ),
+        ("create failure", CREATE_ARGS, {"POST /containers/create": [BOOM]}),
+        ("create not json", CREATE_ARGS, {"POST /containers/create": [(201, JSON, b"garbage")]}),
+    ]
+
+
+def logs_cases() -> list[tuple[str, list[str], Script]]:
+    path = "/containers/" + ID
+    tty = {**CONTAINER, "Config": {**CONTAINER["Config"], "Tty": True}}  # type: ignore[dict-item]
+    mixed = frame(1, b"out one\n") + frame(2, b"err one\n") + frame(1, b"out two")
+    return [
+        (
+            "logs",
+            LOGS_ARGS,
+            {"GET " + path + "/json": [body(CONTAINER)], "GET " + path + "/logs": [(200, STREAM, mixed)]},
+        ),
+        (
+            "logs tty",
+            LOGS_ARGS,
+            {"GET " + path + "/json": [body(tty)], "GET " + path + "/logs": [(200, RAW, b"raw out\n")]},
+        ),
+        ("logs missing", LOGS_ARGS, {"GET " + path + "/json": [NO_CONTAINER]}),
+        ("logs failure", LOGS_ARGS, {"GET " + path + "/json": [body(CONTAINER)], "GET " + path + "/logs": [BOOM]}),
+    ]
+
+
+def cases() -> list[tuple[str, list[str], Script]]:
+    return version_cases() + ps_cases() + network_cases() + container_cases() + create_cases() + logs_cases()
+
+
+class CmdDaemon(Daemon):
+    """Records each request and answers it from the server's script."""
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self.answer(with_body=True)
+
+    def answer(self, with_body: bool) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        sent = self.rfile.read(length) if length else b""
+        url = urllib.parse.urlsplit(self.path)
+        server: CmdServer = self.server  # type: ignore[assignment]
+        server.requests.append(
+            {
+                "method": self.command,
+                "path": url.path,
+                "query": urllib.parse.parse_qsl(url.query, keep_blank_values=True),
+                "content_type": self.headers.get("Content-Type"),
+                "body": base64.b64encode(sent).decode("ascii"),
+            }
+        )
+        status, content_type, payload = server.next_answer(self.command + " " + VERSION_PREFIX.sub("", url.path))
+        self.send_response(status)
+        self.send_header("Api-Version", API_VERSION)
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if with_body:
+            self.wfile.write(payload)
+
+
+class CmdServer(Server):
+    script: Script = {}
+    given: dict[str, int] = {}
+
+    def next_answer(self, line: str) -> Answer:
+        """The next scripted answer for a request line; the last one repeats."""
+        method, path = line.split(" ", 1)
+        if path == "/_ping":
+            return 200, "text/plain; charset=utf-8", b"OK"
+        if line == "GET /version" and line not in self.script:
+            return body(SERVER_VERSION)
+        answers = self.script.get(line) or self.script.get("GET " + path if method == "HEAD" else line)
+        if not answers:
+            return message(404, "page not found")
+        count = self.given.get(line, 0)
+        self.given[line] = count + 1
+        return answers[min(count, len(answers) - 1)]
+
+
+def encode(answer: Answer) -> dict[str, object]:
+    status, content_type, payload = answer
+    return {"status": status, "content_type": content_type, "body": base64.b64encode(payload).decode("ascii")}
+
+
+def record(server: CmdServer, env: dict[str, str], case: tuple[str, list[str], Script]) -> dict[str, object]:
+    name, args, script = case
+    server.requests = []
+    server.script = script
+    server.given = {}
+    done = subprocess.run(
+        ["docker", *args], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=60, check=False
+    )
+    return {
+        "case": name,
+        "args": args,
+        "answers": {line: [encode(answer) for answer in answers] for line, answers in script.items()},
+        "requests": server.requests,
+        "stdout": base64.b64encode(done.stdout).decode("ascii"),
+        "stderr": base64.b64encode(done.stderr).decode("ascii"),
+        "code": done.returncode,
+    }
+
+
+def main(output: str) -> None:
+    with tempfile.TemporaryDirectory() as work, open(output, "x", encoding="utf-8") as file:
+        socket_path = os.path.join(work, "docker.sock")
+        config = os.path.join(work, "config")
+        os.mkdir(config, 0o700)
+        server = CmdServer(socket_path, CmdDaemon)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        env = client_env(socket_path, config)
+        file.write(json.dumps({**client_line(server, env), "socket": socket_path}) + "\n")
+        for case in cases():
+            file.write(json.dumps(record(server, env, case)) + "\n")
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    main(sys.argv[1])

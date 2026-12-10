@@ -112,6 +112,20 @@ The first line holds the client version, API version and Go version. Every other
 
 The first line holds the client version, API version and Go version, and the temporary socket path the error texts name. An error line holds the case name, the status, the content type, the body unit in base64 and how many times it repeats, and the CLI's stdout and stderr in base64 and exit code. A version line holds the case name, the ping status, the `Api-Version` header (null when absent), the CLI's stdout, stderr and exit code, and the requests the CLI sent. A connection line holds the case name, the engine address, the user id the probe ran as (the permission case needs a user other than root), and the CLI's stdout and stderr in base64 and exit code.
 
+## Command answer recording
+
+`tests/fixtures/docker/command-answers.jsonl` holds what the runner's docker commands (`version`, `ps`, `network prune`, `network create`, `network rm`, `rm`, `start`, `inspect`, `create`, `logs`) print and which requests they send for engine answers the recorded engine did not give: listings with entries, empty and null listings, warnings, a container created after a missing image, a container that is already started, objects that do not exist, error answers and bodies that are not JSON. `docker_cmdprobe.py` extends the stand-in daemon of `docker_refprobe.py`: each case scripts the answers per request line (method and path without the version prefix), in the order they are given, the last one repeated; a request line without a script gets a 404 with `page not found`, and the version request gets a fixed server version when the case does not script it. The commands get the arguments the runner passes, with the runner's quoting undone as its process start undoes it.
+
+1. On a test machine with the docker CLI and the system Python, from this directory or with this directory on the path (the file must not exist):
+
+   ```sh
+   python3 docker_cmdprobe.py /tmp/openrunner-cmdprobe.jsonl
+   ```
+
+2. Copy the file to `tests/fixtures/docker/command-answers.jsonl` and run the leak check on it.
+
+The first line holds the client version, API version and Go version, and the temporary socket path. A case line holds the case name, the CLI arguments, the scripted answers (status, content type, body in base64), the requests the CLI sent (method, path, query, content type, body in base64) and the CLI's stdout and stderr in base64 and exit code. The order of `Env` in the container create body changes from run to run for the same arguments.
+
 ## Checks
 
 ```sh
