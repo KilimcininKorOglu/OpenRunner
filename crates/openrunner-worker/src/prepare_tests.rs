@@ -3,7 +3,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::{NAME_LIMIT, PrepareError, enforces, mount, set_up, workspace, workspace_name};
+use super::{NAME_LIMIT, PrepareError, cgroup, enforces, mount, set_up, workspace, workspace_name};
 use crate::container::Directories;
 
 fn directories(root: &Path) -> Directories {
@@ -196,4 +196,18 @@ fn an_enforce_file_that_cannot_be_read_or_holds_anything_else_is_refused() {
             "{result:?}"
         );
     }
+}
+
+/// `File.ReadLines("/proc/1/cgroup")` throws on every read error, a missing
+/// file included (`ContainerOperationProvider.cs:552`).
+#[test]
+fn every_cgroup_read_error_fails_the_step() {
+    for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+        let result = cgroup(Err(io::Error::from(kind)));
+        assert!(matches!(result, Err(PrepareError::Cgroup(_))), "{result:?}");
+    }
+    assert_eq!(
+        cgroup(Ok(b"0::/init.scope\n".to_vec())),
+        Ok(b"0::/init.scope\n".to_vec())
+    );
 }

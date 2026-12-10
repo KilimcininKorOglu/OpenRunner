@@ -33,6 +33,22 @@ pub enum PrepareError {
     /// could not be read (deviation, not runner behaviour).
     #[error("{0}")]
     Enforce(String),
+    /// `/proc/1/cgroup` could not be read. The runner throws the .NET
+    /// exception; `OpenRunner` writes its own text (deviation, not runner
+    /// behaviour).
+    #[error("{0}")]
+    Cgroup(String),
+}
+
+/// The contents of `/proc/1/cgroup` from its read. The runner reads it with
+/// `File.ReadLines` (`ContainerOperationProvider.cs:552`), so every read
+/// error, a missing file included, fails "Initialize containers".
+///
+/// # Errors
+///
+/// [`PrepareError::Cgroup`] when the read failed.
+pub fn cgroup(read: io::Result<Vec<u8>>) -> Result<Vec<u8>, PrepareError> {
+    read.map_err(|error| PrepareError::Cgroup(format!("Cannot read /proc/1/cgroup: {error}")))
 }
 
 /// The directory name of the repository `owner/name`: the text after the
