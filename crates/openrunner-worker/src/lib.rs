@@ -12,6 +12,7 @@ pub mod jsonmessage;
 pub mod log;
 pub mod mask;
 pub mod output;
+pub mod prepare;
 pub mod queue;
 pub mod reference;
 pub mod timeline;

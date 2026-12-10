@@ -1,0 +1,199 @@
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use super::{NAME_LIMIT, PrepareError, enforces, mount, set_up, workspace, workspace_name};
+use crate::container::Directories;
+
+fn directories(root: &Path) -> Directories {
+    Directories::new(root.join("work/r1"), root.join("externals"), &|_| None)
+}
+
+#[test]
+fn the_workspace_name_is_the_text_after_the_last_slash() {
+    // `TrackingConfig.cs:56`: `Substring(LastIndexOf('/') + 1)`, so a name
+    // without a slash is taken whole.
+    for (repository, name) in [
+        ("owner/repo", "repo"),
+        ("owner/Repo.git_2-x", "Repo.git_2-x"),
+        ("repo", "repo"),
+        ("a/b/c", "c"),
+        ("owner/.github", ".github"),
+        ("owner/...", "..."),
+    ] {
+        assert_eq!(workspace_name(repository), Ok(name), "{repository}");
+    }
+    let longest = format!("owner/{}", "a".repeat(NAME_LIMIT));
+    assert_eq!(workspace_name(&longest).map(str::len), Ok(NAME_LIMIT));
+}
+
+#[test]
+fn a_workspace_name_that_is_not_one_plain_directory_name_is_refused() {
+    let long = format!("owner/{}", "a".repeat(NAME_LIMIT + 1));
+    for repository in [
+        "",
+        "owner/",
+        "owner/.",
+        "owner/..",
+        "owner/a b",
+        "owner/a\nb",
+        "owner/a\rb",
+        "owner/a\0b",
+        "owner/a\\b",
+        "owner/a:b",
+        "owner/ş",
+        "owner/a\u{2028}b",
+        &long,
+    ] {
+        assert_eq!(
+            workspace_name(repository),
+            Err(PrepareError::Workspace),
+            "{repository:?}"
+        );
+    }
+}
+
+#[test]
+fn the_workspace_is_the_name_twice_under_work() {
+    assert_eq!(
+        workspace(Path::new("/srv/work/r1"), "repo"),
+        PathBuf::from("/srv/work/r1/repo/repo")
+    );
+}
+
+#[test]
+fn set_up_makes_the_directories_of_the_job() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = directories(root.path());
+    let made = set_up(&dirs, "repo").unwrap();
+    assert_eq!(made, root.path().join("work/r1/repo/repo"));
+    for path in [
+        dirs.work.clone(),
+        dirs.tools.clone(),
+        dirs.temp(),
+        dirs.externals.clone(),
+        dirs.actions(),
+        dirs.work.join("repo"),
+        made,
+        dirs.github_workflow(),
+    ] {
+        assert!(path.is_dir(), "{}", path.display());
+    }
+    assert!(!dirs.github_home().exists());
+}
+
+/// `PipelineDirectoryManager.CreateDirectory` makes a directory only when it
+/// is missing, and the temp manager is not part of this stage.
+#[test]
+fn set_up_keeps_what_the_directories_hold() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = directories(root.path());
+    let space = workspace(&dirs.work, "repo");
+    fs::create_dir_all(&space).unwrap();
+    fs::create_dir_all(dirs.temp()).unwrap();
+    fs::write(space.join("kept"), b"x").unwrap();
+    fs::write(dirs.temp().join("kept"), b"x").unwrap();
+    set_up(&dirs, "repo").unwrap();
+    assert!(space.join("kept").is_file());
+    assert!(dirs.temp().join("kept").is_file());
+}
+
+#[test]
+fn a_work_directory_that_cannot_be_made_fails_the_set_up() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("work"), b"a file").unwrap();
+    let dirs = directories(root.path());
+    let Err(PrepareError::Directory(text)) = set_up(&dirs, "repo") else {
+        panic!("the set up went on past a file in the way");
+    };
+    assert!(
+        text.starts_with(&format!(
+            "Cannot create the directory '{}': ",
+            dirs.work.display()
+        )),
+        "{text}"
+    );
+}
+
+/// `IOUtil.ValidateExecutePermission`: a directory above work that does not
+/// list fails with the runner's text.
+#[test]
+fn a_directory_above_work_that_cannot_be_read_fails_the_set_up() {
+    let root = tempfile::tempdir().unwrap();
+    let locked = root.path().join("work");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o300)).unwrap();
+    let dirs = directories(root.path());
+    let result = set_up(&dirs, "repo");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let Err(PrepareError::Directory(text)) = result else {
+        panic!("an unreadable parent passed: {result:?}");
+    };
+    let expected = format!(
+        "Permission to read the directory contents is required for '{}' and each directory up the hierarchy. ",
+        dirs.work.display()
+    );
+    assert!(text.starts_with(&expected), "{text}");
+    assert!(!dirs.temp().exists());
+}
+
+#[test]
+fn mount_makes_the_home_and_workflow_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = directories(root.path());
+    mount(&dirs).unwrap();
+    assert!(dirs.github_home().is_dir());
+    assert!(dirs.github_workflow().is_dir());
+}
+
+#[test]
+fn a_mount_directory_that_cannot_be_made_fails_the_mount() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = directories(root.path());
+    fs::create_dir_all(&dirs.work).unwrap();
+    fs::write(dirs.temp(), b"a file").unwrap();
+    let Err(PrepareError::Directory(text)) = mount(&dirs) else {
+        panic!("the mount went on past a file in the way");
+    };
+    assert!(
+        text.starts_with(&format!(
+            "Cannot create the directory '{}': ",
+            dirs.github_home().display()
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_enforce_file_says_whether_selinux_enforces() {
+    // The kernel writes the mode as a number; a missing file means SELinux
+    // is not there.
+    for (read, expected) in [
+        (Ok(b"1".to_vec()), true),
+        (Ok(b"1\n".to_vec()), true),
+        (Ok(b"0".to_vec()), false),
+        (Ok(b"0\n".to_vec()), false),
+        (Err(io::Error::from(io::ErrorKind::NotFound)), false),
+    ] {
+        assert_eq!(enforces(read), Ok(expected));
+    }
+}
+
+#[test]
+fn an_enforce_file_that_cannot_be_read_or_holds_anything_else_is_refused() {
+    for read in [
+        Ok(b"".to_vec()),
+        Ok(b"2".to_vec()),
+        Ok(b"1\n\n".to_vec()),
+        Ok(b" 1".to_vec()),
+        Ok(b"10".to_vec()),
+        Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+    ] {
+        let result = enforces(read);
+        assert!(
+            matches!(result, Err(PrepareError::Enforce(_))),
+            "{result:?}"
+        );
+    }
+}
