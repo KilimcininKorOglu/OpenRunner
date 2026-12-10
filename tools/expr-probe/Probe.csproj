@@ -11,4 +11,14 @@
     <!-- run.sh copies actions/runner src/Sdk here inside the container. -->
     <ProjectReference Include="/tmp/runner/Sdk/Sdk.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- WhichUtil and the helpers it calls, compiled in as they are; this
+         project defines no OS_WINDOWS, so the Linux branch is built. -->
+    <Compile Include="/tmp/runner/Runner.Sdk/Util/WhichUtil.cs" />
+    <Compile Include="/tmp/runner/Runner.Sdk/Util/ArgUtil.cs" />
+    <Compile Include="/tmp/runner/Runner.Sdk/Util/PathUtil.cs" />
+    <Compile Include="/tmp/runner/Runner.Sdk/Util/IOUtil.cs" />
+    <Compile Include="/tmp/runner/Runner.Sdk/Util/StringUtil.cs" />
+    <Compile Include="/tmp/runner/Runner.Sdk/ITraceWriter.cs" />
+  </ItemGroup>
 </Project>

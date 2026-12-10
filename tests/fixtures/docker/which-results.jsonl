@@ -1,0 +1,44 @@
+{"case":"first segment wins","found":"<root>/a/docker"}
+{"case":"empty segments are skipped","found":"<root>/b/docker"}
+{"case":"missing segment","found":"<root>/b/docker"}
+{"case":"segment that is a file","found":"<root>/b/docker"}
+{"case":"trailing slash","found":"<root>/b/docker"}
+{"case":"double slash","found":"<root>//b/docker"}
+{"case":"relative segment","found":"rel/docker"}
+{"case":"dot segment","found":"./docker"}
+{"case":"dot dot segment","found":"../b/docker"}
+{"case":"directory named docker","found":"<root>/b/docker"}
+{"case":"link to a directory","found":"<root>/b/docker"}
+{"case":"link to a directory named like a file in the current directory","found":"<root>/b/docker"}
+{"case":"file without execute bit","found":"<root>/a/docker"}
+{"case":"file without any permission","found":"<root>/a/docker"}
+{"case":"other letter case only","error":{"type":"System.IO.FileNotFoundException","message":"docker: command not found"}}
+{"case":"link with relative target","found":"<root>/a/docker"}
+{"case":"link with absolute target","found":"<root>/a/docker"}
+{"case":"broken link then a later file","found":"<root>/b/docker"}
+{"case":"broken link only","error":{"type":"System.IO.FileNotFoundException","message":"docker: command not found"}}
+{"case":"link target found from the current directory","found":"<root>/a/docker"}
+{"case":"link to a link to a file","found":"<root>/a/docker"}
+{"case":"link to a broken link","found":"<root>/a/docker"}
+{"case":"link with dot dot target","found":"<root>/a/docker"}
+{"case":"unreadable segment","found":"<root>/b/docker"}
+{"case":"unsearchable segment","found":"<root>/a/docker"}
+{"case":"variable that is set","found":"<root>/b/docker"}
+{"case":"variable that is not set","found":"%OPENRUNNER_PROBE_UNSET%/b/docker"}
+{"case":"lone percent sign","found":"<root>/p%q/docker"}
+{"case":"unset name before a set one","found":"%OPENRUNNER_PROBE_Ax/b/docker"}
+{"case":"empty variable name","found":"%%b/docker"}
+{"case":"variable with an empty value","found":"<root>/b/docker"}
+{"case":"two variables back to back","found":"<root>/b/docker"}
+{"case":"value that names another variable","found":"%OPENRUNNER_PROBE_T%/b/docker"}
+{"case":"segment that is a link to a directory","found":"<root>/s/docker"}
+{"case":"link with an absolute target joined as text","found":"<root>/a/docker"}
+{"case":"link whose target ends with a dot","found":"<root>/a/docker"}
+{"case":"link in an unsearchable segment","found":"<root>/a/docker"}
+{"case":"link to a directory in an unsearchable segment","found":"<root>/a/docker"}
+{"case":"link whose target ends with a slash","found":"<root>/b/docker"}
+{"case":"link through a linked directory and dot dot","found":"<root>/a/docker"}
+{"case":"segment through a linked directory and dot dot","found":"<root>/l/../b/docker"}
+{"case":"path unset","error":{"type":"System.IO.FileNotFoundException","message":"docker: command not found"}}
+{"case":"path empty","error":{"type":"System.IO.FileNotFoundException","message":"docker: command not found"}}
+{"case":"only in the current directory","error":{"type":"System.IO.FileNotFoundException","message":"docker: command not found"}}

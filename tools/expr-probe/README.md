@@ -7,7 +7,8 @@ The probe runs cases through the `Sdk` library of actions/runner and writes the 
 - the step log upload of `ResultsHttpClient` (`src/Sdk/WebApi/WebApi`) without the Azure SDK to `tests/fixtures/blob/`;
 - the live console feed message (`TimelineRecordFeedLinesWrapper`, `src/Sdk/DTWebApi/WebApi`) to `tests/fixtures/feed/`;
 - the `string.ToLowerInvariant` of each Unicode scalar value, which the runner applies to the `.runner` text before it hashes the container label (`IOUtil.GetSha256Hash`), to `tests/fixtures/unicode/`;
-- the lines the runner reads from a step process's output (`ProcessInvoker.StartReadStream` over a real child process) to `tests/fixtures/output/`.
+- the lines the runner reads from a step process's output (`ProcessInvoker.StartReadStream` over a real child process) to `tests/fixtures/output/`;
+- the docker path the runner finds in PATH (`WhichUtil.Which` of `src/Runner.Sdk/Util`, the Linux branch) to `tests/fixtures/docker/`.
 
 The actions/runner commit is in `.github/upstream-runner.sha`.
 
@@ -17,6 +18,7 @@ The actions/runner commit is in `.github/upstream-runner.sha`.
 - `UploadProbe.cs`: the `upload` mode. It gives `ResultsHttpClient` a local HTTP handler that records each request and answers it, so nothing leaves the process.
 - `FeedProbe.cs`: the `feed` mode. It keeps each line as `JobServerQueue.QueueWebConsoleLine` does, serializes the message as `StringUtil.ConvertToJson` does and splits its UTF-8 bytes into the 1024-byte websocket fragments of `ResultServer.AppendLiveConsoleFeedAsync`. Those two runner classes are outside the Sdk project, so the probe copies their few lines and cites them.
 - `OutputProbe.cs`: the `output` mode. For each case it starts `/bin/sh`, which writes each write of the case with `cat` and pauses between writes, once to stdout and once to stderr. It reads the stream with the process settings of `ProcessInvoker.ExecuteAsync` when the step host gives no output encoding, and with a copy of the `StartReadStream` loop.
+- `WhichProbe.cs`: the `which` mode. For each case it builds a file tree in a new temporary directory, sets PATH, the case's variables and the current directory, and calls `WhichUtil.Which("docker", require: true)` as `DockerCommandManager` does. `WhichUtil.cs` and the files it needs (`ArgUtil`, `PathUtil`, `IOUtil`, `StringUtil`, `ITraceWriter`) are compiled in unchanged, without `OS_WINDOWS`.
 - `Program.cs`: picks the mode. Without a mode name it reads a context and a case file and prints one JSON line per case. The `lower` mode prints each Unicode scalar value that `ToLowerInvariant` changes. `ContextValue` and `Status` are ports of the runner's `ContextValueNode` and status functions; each cites its source file.
 - `Probe.csproj`: the .NET project. Its assembly name is `Test`, because the Sdk project gives `InternalsVisibleTo("Test")` and `ParseException.Kind` is internal. It targets the .NET release of the runner.
 - `run.sh`: builds the probe in the .NET SDK container that the script names by digest, and writes the result files.
@@ -58,6 +60,8 @@ In `tests/fixtures/feed/` (`FeedProbe.cs`), `cases.jsonl` holds one case per lin
 
 In `tests/fixtures/output/` (`OutputProbe.cs`), `cases.jsonl` holds one case per line: a name and the writes. A write is a list of parts joined: a hex string, or `{"hex", "times"}` for repeated bytes. A write ends where a read of the runner ends, because the child pauses after it. `lines.jsonl` holds, for each case and stream, the lines `ReadLine` returned.
 
+In `tests/fixtures/docker/` (`WhichProbe.cs`), `which-cases.jsonl` holds one case per line: a name, the entries (`dir`, `file` or `link` with its `target`, each with an optional octal `mode`), PATH (`null` for unset), and optionally the current directory, variables to set (`env`) and variables the process must already have (`process_env`). `<root>` stands for the case's directory. `which-results.jsonl` holds, for each case, the path found or the exception type and message. The mode runs as the image's non-root user 1654, because root reads a directory whose mode refuses others. .NET removes a variable that it sets to an empty value, so `run.sh` gives the process `OPENRUNNER_PROBE_EMPTY` set to an empty value and the case checks it through `process_env`.
+
 ## Run
 
 Docker must run Linux containers, and both paths must be visible to Docker. On the project's OrbStack machine:
@@ -68,4 +72,4 @@ git -C ../actions-runner checkout "$(cat .github/upstream-runner.sha)"
 orb -m openrunner-arm64 sh tools/expr-probe/run.sh ../actions-runner
 ```
 
-Check the changed result lines with `git diff tests/fixtures/expressions tests/fixtures/masking tests/fixtures/blob tests/fixtures/feed tests/fixtures/unicode tests/fixtures/output`.
+Check the changed result lines with `git diff tests/fixtures/expressions tests/fixtures/masking tests/fixtures/blob tests/fixtures/feed tests/fixtures/unicode tests/fixtures/output tests/fixtures/docker`.

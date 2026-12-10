@@ -1,0 +1,44 @@
+{"case":"first segment wins","entries":[{"file":"a/docker"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"empty segments are skipped","entries":[{"file":"c/docker"},{"file":"b/docker"}],"path":"::<root>/b:","cwd":"c"}
+{"case":"missing segment","entries":[{"file":"b/docker"}],"path":"<root>/missing:<root>/b"}
+{"case":"segment that is a file","entries":[{"file":"f"},{"file":"b/docker"}],"path":"<root>/f:<root>/b"}
+{"case":"trailing slash","entries":[{"file":"b/docker"}],"path":"<root>/b/"}
+{"case":"double slash","entries":[{"file":"b/docker"}],"path":"<root>//b"}
+{"case":"relative segment","entries":[{"file":"c/rel/docker"}],"path":"rel","cwd":"c"}
+{"case":"dot segment","entries":[{"file":"c/docker"}],"path":".","cwd":"c"}
+{"case":"dot dot segment","entries":[{"file":"b/docker"},{"dir":"c"}],"path":"../b","cwd":"c"}
+{"case":"directory named docker","entries":[{"dir":"a/docker"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"link to a directory","entries":[{"dir":"d"},{"link":"a/docker","target":"../d"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"link to a directory named like a file in the current directory","entries":[{"dir":"a/real"},{"file":"c/real"},{"link":"a/docker","target":"real"},{"file":"b/docker"}],"path":"<root>/a:<root>/b","cwd":"c"}
+{"case":"file without execute bit","entries":[{"file":"a/docker","mode":"644"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"file without any permission","entries":[{"file":"a/docker","mode":"000"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"other letter case only","entries":[{"file":"a/Docker"}],"path":"<root>/a"}
+{"case":"link with relative target","entries":[{"file":"a/real"},{"link":"a/docker","target":"real"}],"path":"<root>/a"}
+{"case":"link with absolute target","entries":[{"file":"r/real"},{"link":"a/docker","target":"<root>/r/real"}],"path":"<root>/a"}
+{"case":"broken link then a later file","entries":[{"link":"a/docker","target":"nothing"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"broken link only","entries":[{"link":"a/docker","target":"nothing"}],"path":"<root>/a"}
+{"case":"link target found from the current directory","entries":[{"file":"c/t/real"},{"link":"a/docker","target":"t/real"}],"path":"<root>/a","cwd":"c"}
+{"case":"link to a link to a file","entries":[{"file":"a/real"},{"link":"a/x","target":"real"},{"link":"a/docker","target":"x"}],"path":"<root>/a"}
+{"case":"link to a broken link","entries":[{"link":"a/x","target":"nothing"},{"link":"a/docker","target":"x"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"link with dot dot target","entries":[{"file":"r/real"},{"link":"a/docker","target":"../r/real"}],"path":"<root>/a"}
+{"case":"unreadable segment","entries":[{"dir":"a","mode":"311"},{"file":"a/docker"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"unsearchable segment","entries":[{"dir":"a","mode":"600"},{"file":"a/docker"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"variable that is set","entries":[{"file":"b/docker"}],"path":"%OPENRUNNER_PROBE_W%/b","env":{"OPENRUNNER_PROBE_W":"<root>"}}
+{"case":"variable that is not set","entries":[{"file":"%OPENRUNNER_PROBE_UNSET%/b/docker"}],"path":"%OPENRUNNER_PROBE_UNSET%/b"}
+{"case":"lone percent sign","entries":[{"file":"p%q/docker"}],"path":"<root>/p%q"}
+{"case":"unset name before a set one","entries":[{"file":"%OPENRUNNER_PROBE_Ax/b/docker"}],"path":"%OPENRUNNER_PROBE_A%OPENRUNNER_PROBE_W%/b","env":{"OPENRUNNER_PROBE_W":"x"}}
+{"case":"empty variable name","entries":[{"file":"%%b/docker"}],"path":"%%b"}
+{"case":"variable with an empty value","entries":[{"file":"b/docker"}],"path":"<root>/%OPENRUNNER_PROBE_EMPTY%b","process_env":{"OPENRUNNER_PROBE_EMPTY":""}}
+{"case":"two variables back to back","entries":[{"file":"b/docker"}],"path":"%OPENRUNNER_PROBE_A%%OPENRUNNER_PROBE_B%","env":{"OPENRUNNER_PROBE_A":"<root>","OPENRUNNER_PROBE_B":"/b"}}
+{"case":"value that names another variable","entries":[{"file":"%OPENRUNNER_PROBE_T%/b/docker"},{"file":"x/b/docker"}],"path":"%OPENRUNNER_PROBE_R%/b","env":{"OPENRUNNER_PROBE_R":"%OPENRUNNER_PROBE_T%","OPENRUNNER_PROBE_T":"<root>/x"}}
+{"case":"segment that is a link to a directory","entries":[{"file":"real/docker"},{"link":"s","target":"real"}],"path":"<root>/s"}
+{"case":"link with an absolute target joined as text","entries":[{"file":"a/openrunner-probe-absent/real"},{"link":"a/docker","target":"/openrunner-probe-absent/real"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"link whose target ends with a dot","entries":[{"file":"a/real"},{"link":"a/docker","target":"real/."},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"link in an unsearchable segment","entries":[{"dir":"a","mode":"600"},{"file":"a/real"},{"link":"a/docker","target":"real"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"link to a directory in an unsearchable segment","entries":[{"dir":"a","mode":"600"},{"dir":"d"},{"link":"a/docker","target":"<root>/d"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"link whose target ends with a slash","entries":[{"file":"a/real"},{"link":"a/docker","target":"real/"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"link through a linked directory and dot dot","entries":[{"file":"r/real"},{"dir":"deep/x"},{"link":"l","target":"deep/x"},{"link":"a/docker","target":"../l/../r/real"},{"file":"b/docker"}],"path":"<root>/a:<root>/b"}
+{"case":"segment through a linked directory and dot dot","entries":[{"file":"b/docker"},{"dir":"deep/x"},{"link":"l","target":"deep/x"}],"path":"<root>/l/../b"}
+{"case":"path unset","entries":[{"file":"docker"}],"path":null}
+{"case":"path empty","entries":[{"file":"docker"}],"path":""}
+{"case":"only in the current directory","entries":[{"file":"c/docker"},{"dir":"b"}],"path":"<root>/b","cwd":"c"}

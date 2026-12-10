@@ -42,6 +42,7 @@ public static class Program
         ["tokens"] = args => PrintTokens(args[1]),
         ["lower"] = _ => LowerInvariant(),
         ["output"] = args => OutputProbe.Run(args[1]),
+        ["which"] = args => WhichProbe.Run(args[1]),
     };
 
     public static int Main(string[] args)
