@@ -24,6 +24,7 @@ using Newtonsoft.Json.Linq;
 //   Test feed <cases.jsonl>                        see FeedProbe.cs
 //   Test lower                                     what ToLowerInvariant changes
 //   Test output <cases.jsonl>                      see OutputProbe.cs
+//   Test template <context.json> <cases.jsonl>     see TemplateProbe.cs
 //
 // A case line is "<job status>\t<expression as a JSON string>".
 public static class Program
@@ -43,6 +44,7 @@ public static class Program
         ["lower"] = _ => LowerInvariant(),
         ["output"] = args => OutputProbe.Run(args[1]),
         ["which"] = args => WhichProbe.Run(args[1]),
+        ["template"] = args => TemplateProbe.Run(args[1], args[2]),
     };
 
     public static int Main(string[] args)
@@ -153,6 +155,14 @@ public static class Program
                 var token = JsonUtility.FromString<TemplateToken>(json);
                 output["type"] = token?.Type.ToString() ?? "null";
                 output["value"] = token is LiteralToken literal ? literal.ToString() : null;
+                // The position members, printed only when one is set, so the
+                // lines of tokens without them stay as recorded.
+                if (token?.FileId != null || token?.Line != null || token?.Column != null)
+                {
+                    output["file"] = token.FileId;
+                    output["line"] = token.Line;
+                    output["col"] = token.Column;
+                }
             }
             else
             {

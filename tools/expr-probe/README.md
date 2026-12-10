@@ -3,6 +3,7 @@
 The probe runs cases through the `Sdk` library of actions/runner and writes the real results as fixtures:
 
 - expressions (`src/Sdk/DTExpressions2`) to `tests/fixtures/expressions/`; the `openrunner-expr` tests compare every result with OpenRunner;
+- the step templates of a job message (`PipelineTemplateEvaluator` of `src/Sdk/DTPipelines`, with the workflow schema) to `tests/fixtures/expressions/`;
 - secret masking (`src/Sdk/DTLogging/Logging`: `SecretMasker`, `ValueEncoders`) to `tests/fixtures/masking/`;
 - the step log upload of `ResultsHttpClient` (`src/Sdk/WebApi/WebApi`) without the Azure SDK to `tests/fixtures/blob/`;
 - the live console feed message (`TimelineRecordFeedLinesWrapper`, `src/Sdk/DTWebApi/WebApi`) to `tests/fixtures/feed/`;
@@ -19,6 +20,7 @@ The actions/runner commit is in `.github/upstream-runner.sha`.
 - `FeedProbe.cs`: the `feed` mode. It keeps each line as `JobServerQueue.QueueWebConsoleLine` does, serializes the message as `StringUtil.ConvertToJson` does and splits its UTF-8 bytes into the 1024-byte websocket fragments of `ResultServer.AppendLiveConsoleFeedAsync`. Those two runner classes are outside the Sdk project, so the probe copies their few lines and cites them.
 - `OutputProbe.cs`: the `output` mode. For each case it starts `/bin/sh`, which writes each write of the case with `cat` and pauses between writes, once to stdout and once to stderr. It reads the stream with the process settings of `ProcessInvoker.ExecuteAsync` when the step host gives no output encoding, and with a copy of the `StartReadStream` loop.
 - `WhichProbe.cs`: the `which` mode. For each case it builds a file tree in a new temporary directory, sets PATH, the case's variables and the current directory, and calls `WhichUtil.Which("docker", require: true)` as `DockerCommandManager` does. `WhichUtil.cs` and the files it needs (`ArgUtil`, `PathUtil`, `IOUtil`, `StringUtil`, `ITraceWriter`) are compiled in unchanged, without `OS_WINDOWS`.
+- `TemplateProbe.cs`: the `template` mode. It evaluates each case with the runner's `PipelineTemplateEvaluator` as `ExecutionContext.ToPipelineTemplateEvaluator` builds it (workflow schema, no truncated error messages) and with the functions `StepsRunner.cs` registers. It also searches for limits: the least memory limit a case passes with, and the most items a built token passes with.
 - `Program.cs`: picks the mode. Without a mode name it reads a context and a case file and prints one JSON line per case. The `lower` mode prints each Unicode scalar value that `ToLowerInvariant` changes. `ContextValue` and `Status` are ports of the runner's `ContextValueNode` and status functions; each cites its source file.
 - `Probe.csproj`: the .NET project. Its assembly name is `Test`, because the Sdk project gives `InternalsVisibleTo("Test")` and `ParseException.Kind` is internal. It targets the .NET release of the runner.
 - `run.sh`: builds the probe in the .NET SDK container that the script names by digest, and writes the result files.
@@ -33,8 +35,11 @@ In `tests/fixtures/expressions/`:
 | `memory-cases.tsv` | `context.json` | 100 bytes | `memory-results.jsonl` |
 | `typed-cases.tsv` | `context.typed.json` (job message form) | default | `typed-results.jsonl` |
 | `tokens.tsv` | none | none | `tokens-results.jsonl` |
+| `template-cases.jsonl` | `template-context.json` | 10 MiB, or the case's `max` | `template-results.jsonl` |
 
-A case line is `<job status>\t<expression as a JSON string>`. A token line is `<template or context>\t<JSON>`; the probe reads it with the runner's `JsonUtility`. Long cases are not stored: `Generated()` in `Program.cs` builds them, and the Rust test builds the same text from the case name.
+A case line is `<job status>\t<expression as a JSON string>`. A token line is `<template or context>\t<JSON>`; the probe reads it with the runner's `JsonUtility`, and a template result shows the token's file, line and column when one is set.
+
+A template case holds a name, the evaluator method (`env`, `if`, `with`, `name`, `continue`, `defaults`), the token in job message form, and optionally the job status, the file table (`files`), the memory limit (`max`), `"functions": "none"` for a job-level evaluation that registers no function, and `"search": "max"` for the least memory limit the case passes with. A result holds the value, or the exception type, its message and the validation errors. `TemplateProbe.cs` also builds deep and large tokens (`generated` and `search` lines). Long cases are not stored: `Generated()` in `Program.cs` builds them, and the Rust test builds the same text from the case name.
 
 The typed cases run in order on one context object, so a dictionary keeps the lookup index that its first lookup built.
 

@@ -32,7 +32,7 @@ docker run --rm \
         mkdir -p /tmp/runner/Runner.Sdk /tmp/probe
         cp -R /runner/Sdk /runner/Directory.Build.props /tmp/runner/
         cp -R /runner/Runner.Sdk/Util /runner/Runner.Sdk/ITraceWriter.cs /tmp/runner/Runner.Sdk/
-        cp /probe/Program.cs /probe/MaskProbe.cs /probe/UploadProbe.cs /probe/FeedProbe.cs /probe/OutputProbe.cs /probe/WhichProbe.cs /probe/Probe.csproj /tmp/probe/
+        cp /probe/Program.cs /probe/MaskProbe.cs /probe/UploadProbe.cs /probe/FeedProbe.cs /probe/OutputProbe.cs /probe/WhichProbe.cs /probe/TemplateProbe.cs /probe/Probe.csproj /tmp/probe/
         # NuGet audit stays on, but an advisory on a package the runner pins
         # (NU1903) stays a warning: the probe runs the runner source as it
         # is. The build log is printed only when the build fails.
@@ -42,6 +42,7 @@ docker run --rm \
         dotnet /tmp/out/Test.dll context.json memory-cases.tsv 100 > memory-results.jsonl
         dotnet /tmp/out/Test.dll context.typed.json typed-cases.tsv 0 > typed-results.jsonl
         dotnet /tmp/out/Test.dll tokens tokens.tsv > tokens-results.jsonl
+        dotnet /tmp/out/Test.dll template template-context.json template-cases.jsonl > template-results.jsonl
         cd /masking
         dotnet /tmp/out/Test.dll encode encode-values.jsonl > encode-results.jsonl
         dotnet /tmp/out/Test.dll mask cases.jsonl > results.jsonl
