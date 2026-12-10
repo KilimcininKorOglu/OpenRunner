@@ -124,6 +124,10 @@ impl Daemon {
             // A new connection for each request, as each CLI command
             // makes; a kept one may be stale after an engine restart.
             .pool_max_idle_per_host(0)
+            // The socket carries no TLS: an empty trust store keeps the
+            // client from loading the system certificates for every job,
+            // and from failing where they cannot be read.
+            .tls_certs_only([])
             .build()
             .map_err(DaemonError::Client)?;
         let header = ping(&client).await;

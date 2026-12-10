@@ -444,3 +444,43 @@ fn a_docker_host_that_names_no_unix_socket_is_refused() {
         assert_eq!(socket_path(Some(host)), Err(HostError), "{host:?}");
     }
 }
+
+/// Set for the child run of [`the_engine_is_reached_without_a_trust_store`].
+#[cfg(target_os = "linux")]
+const NO_TRUST_STORE: &str = "OPENRUNNER_TEST_NO_TRUST_STORE";
+
+/// The child half: connects and pings when its parent set
+/// [`NO_TRUST_STORE`], and does nothing in a plain run.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn connects_in_a_child_without_a_trust_store() {
+    if std::env::var_os(NO_TRUST_STORE).is_none() {
+        return;
+    }
+    let script = UnixScript::start(vec![ping_ok()]);
+    Daemon::connect(script.path())
+        .await
+        .expect("a client without a trust store");
+    assert_eq!(script.request_lines(), ["HEAD /_ping"]);
+}
+
+/// The socket carries no TLS, so the system certificates, which the
+/// variables below point at missing files, play no part.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_engine_is_reached_without_a_trust_store() {
+    let out = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            "daemon::tests::connects_in_a_child_without_a_trust_store",
+        ])
+        .env(NO_TRUST_STORE, "1")
+        .env("SSL_CERT_FILE", "/nonexistent/openrunner/ca.pem")
+        .env("SSL_CERT_DIR", "/nonexistent/openrunner")
+        .output()
+        .expect("the child run");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("test result: ok. 1 passed"), "{stdout}");
+}
