@@ -29,6 +29,11 @@ mod create;
 
 pub use create::{Create, create, docker_env};
 
+#[path = "command_logs.rs"]
+mod logs;
+
+pub use logs::{Stream, logs};
+
 /// What a docker command printed and the code it exited with.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Output {
