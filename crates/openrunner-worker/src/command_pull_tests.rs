@@ -254,6 +254,34 @@ async fn a_message_past_the_limit_is_refused() {
     );
 }
 
+/// An unfinished message of exactly the answer limit is still read: the
+/// first chunk ends with the limit held, the second closes the message.
+#[tokio::test]
+async fn a_message_at_the_limit_is_read() {
+    let mut start = br#"{"status":""#.to_vec();
+    let value_length = ANSWER_LIMIT - start.len();
+    start.resize(ANSWER_LIMIT, b'a');
+    let mut answer = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+        start.len()
+    )
+    .into_bytes();
+    answer.extend_from_slice(&start);
+    answer.extend_from_slice(b"\r\n");
+    answer.extend_from_slice(chunk("\"}\n").as_bytes());
+    answer.extend_from_slice(b"0\r\n\r\n");
+    let pulled = run("busybox:1", answer).await;
+    let mut stdout = vec![b'a'; value_length];
+    stdout.extend_from_slice(b"\ndocker.io/library/busybox:1\n");
+    assert_eq!(
+        pulled.output,
+        Output {
+            stdout,
+            ..Output::default()
+        }
+    );
+}
+
 /// An answer the connection cuts keeps the lines printed before the cut and
 /// ends with the transport failure.
 #[tokio::test]
