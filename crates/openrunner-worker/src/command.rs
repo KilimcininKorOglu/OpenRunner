@@ -19,9 +19,10 @@ use std::fmt;
 use reqwest::Method;
 
 use crate::api::ApiVersion;
-use crate::daemon::{Daemon, DaemonError};
+use crate::daemon::{ANSWER_LIMIT, Daemon, DaemonError};
 use crate::engine::version_output;
-use crate::jsonmessage::{Kind, PullError, Reader, field, first_value, object};
+use crate::jsonmessage::{Kind, PullDisplay, PullError, Reader, field, first_value, object};
+use crate::reference::{self, DEFAULT_TAG_LINE};
 
 /// What a docker command printed and the code it exited with.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -477,6 +478,94 @@ pub async fn rm(daemon: &Daemon, id: &ContainerId) -> Output {
     }
 }
 
+/// The `X-Registry-Auth` value the CLI sends when its config holds no
+/// credentials for the registry: `{}` in base64url (measured).
+const NO_CREDENTIALS: &str = "e30=";
+
+/// `docker pull {image}` (`DockerCommandManager.cs:96-102`).
+///
+/// The runner logs each line of the CLI's output as it comes, so each part
+/// of the output goes to `stdout` as the CLI prints it; the returned
+/// [`Output`] holds stderr and the exit code, and its stdout stays empty.
+///
+/// The CLI sends the credentials its config holds for the registry;
+/// `OpenRunner` reads no docker config and sends the CLI's value for none
+/// (deviation, not runner behaviour).
+pub async fn pull(daemon: &Daemon, image: &str, stdout: &mut dyn FnMut(&[u8])) -> Output {
+    let wanted = match reference::pull(image) {
+        Ok(wanted) => wanted,
+        Err(error) => return Output::failed(Vec::new(), error.to_string().as_bytes()),
+    };
+    if wanted.default_tag {
+        stdout(format!("{DEFAULT_TAG_LINE}\n").as_bytes());
+    }
+    match image_create(daemon, &wanted.from_image, &wanted.tag, stdout).await {
+        Ok(()) => {
+            stdout(format!("{}\n", wanted.reference).as_bytes());
+            Output::default()
+        }
+        Err(error) => ended(&error),
+    }
+}
+
+/// `POST /images/create` for `from_image` and `tag`, the answer shown part
+/// by part as the CLI shows it. The error is the text the CLI prints; it
+/// may be empty.
+///
+/// The CLI reads a message of any size; `OpenRunner` refuses one past
+/// [`ANSWER_LIMIT`] (deviation, not runner behaviour). The whole answer
+/// has no limit, as in the CLI.
+async fn image_create(
+    daemon: &Daemon,
+    from_image: &str,
+    tag: &str,
+    stdout: &mut dyn FnMut(&[u8]),
+) -> Result<(), Vec<u8>> {
+    let query = [("fromImage", from_image), ("tag", tag)];
+    let headers = [("X-Registry-Auth", NO_CREDENTIALS)];
+    let mut response = daemon
+        .send_with(Method::POST, "/images/create", &query, &headers, None)
+        .await
+        .map_err(|error| error_text(&error))?;
+    let mut display = PullDisplay::new();
+    let mut shown = String::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| error_text(&DaemonError::Transport(error)))?
+    {
+        let read = display.push(&chunk, &mut shown);
+        flush(&mut shown, stdout);
+        read.map_err(|error| error.to_string().into_bytes())?;
+        if display.held() > ANSWER_LIMIT {
+            return Err(error_text(&DaemonError::TooLarge));
+        }
+    }
+    let read = display.finish(&mut shown);
+    flush(&mut shown, stdout);
+    read.map_err(|error| error.to_string().into_bytes())
+}
+
+/// Hands what the display printed to `stdout`.
+fn flush(shown: &mut String, stdout: &mut dyn FnMut(&[u8])) {
+    if !shown.is_empty() {
+        stdout(shown.as_bytes());
+        shown.clear();
+    }
+}
+
+/// The CLI's exit for an error text; an empty text prints nothing.
+fn ended(error: &[u8]) -> Output {
+    if error.is_empty() {
+        Output {
+            code: 1,
+            ..Output::default()
+        }
+    } else {
+        Output::failed(Vec::new(), error)
+    }
+}
+
 /// `docker network prune --force --filter "label={label}"`
 /// (`DockerCommandManager.cs:298-301`).
 pub async fn network_prune(daemon: &Daemon, label: &Name) -> Output {
@@ -685,3 +774,7 @@ fn error_text(error: &DaemonError) -> Vec<u8> {
 #[cfg(test)]
 #[path = "command_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "command_pull_tests.rs"]
+mod pull_tests;

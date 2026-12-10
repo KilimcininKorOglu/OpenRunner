@@ -114,11 +114,30 @@ impl Daemon {
         query: &[(&str, &str)],
         json: Option<Vec<u8>>,
     ) -> Result<Response, DaemonError> {
+        self.send_with(method, path, query, &[], json).await
+    }
+
+    /// Sends the request as [`Daemon::send`] does, with `headers` added.
+    ///
+    /// # Errors
+    ///
+    /// As [`Daemon::send`].
+    pub async fn send_with(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        headers: &[(&'static str, &str)],
+        json: Option<Vec<u8>>,
+    ) -> Result<Response, DaemonError> {
         let target = api::request_target(&format!("/v{}{path}", self.version), query);
         // Go's client sends a zero length for these methods without a body
         // (`net/http/transfer.go`, `shouldSendContentLength`).
         let zero_length = [Method::POST, Method::PUT, Method::PATCH].contains(&method);
         let mut request = self.client.request(method, url(&target)?);
+        for &(name, value) in headers {
+            request = request.header(name, value);
+        }
         if let Some(body) = json {
             request = request.header(CONTENT_TYPE, "application/json").body(body);
         } else if zero_length {
@@ -284,4 +303,4 @@ fn io_kind(error: &reqwest::Error) -> Option<io::ErrorKind> {
 
 #[cfg(test)]
 #[path = "daemon_tests.rs"]
-mod tests;
+pub(crate) mod tests;

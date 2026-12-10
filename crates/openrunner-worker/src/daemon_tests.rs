@@ -347,7 +347,7 @@ async fn a_json_body_goes_with_its_content_type() {
 }
 
 /// The value of the header `name` in a raw request.
-fn header(request: &[u8], name: &str) -> Option<String> {
+pub(crate) fn header(request: &[u8], name: &str) -> Option<String> {
     let text = String::from_utf8_lossy(request);
     let head = text.split("\r\n\r\n").next().unwrap_or_default();
     head.split("\r\n").skip(1).find_map(|line| {

@@ -76,6 +76,13 @@ impl PullDisplay {
         self.read(out, false)
     }
 
+    /// The bytes held after the last [`PullDisplay::push`]: the start of a
+    /// message not complete yet.
+    #[must_use]
+    pub fn held(&self) -> usize {
+        self.buffer.len()
+    }
+
     /// Reads the end of the answer body. After a whole answer the CLI
     /// prints the reference in full ([`crate::reference::Pull`]).
     ///
