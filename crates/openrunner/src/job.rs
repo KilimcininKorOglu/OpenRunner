@@ -31,6 +31,9 @@ use crate::listener::{CallError, Ended, Listener, Output};
 use crate::retries::AcquireThrottle;
 use crate::setup::{self, JobSettings, Reached};
 
+// The four job messages below are OpenRunner's own failure annotations
+// (deviation, not runner behaviour): the runner sends none of them.
+
 /// The message of a failed job whose message names no results service.
 pub const CANNOT_RUN: &str = "OpenRunner cannot run jobs yet. The job was closed without running.";
 
