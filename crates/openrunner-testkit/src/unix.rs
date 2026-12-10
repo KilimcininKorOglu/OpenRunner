@@ -32,7 +32,8 @@ pub enum UnixAnswer {
     /// is dropped, so a request whose answer is not complete never ends.
     /// The socket goes on to the next connection.
     Hold(Vec<u8>),
-    /// Written after the wait; then the socket closes.
+    /// Written after the wait; then the connection closes and the socket
+    /// goes on to the next connection.
     Late(Vec<u8>, Duration),
 }
 
