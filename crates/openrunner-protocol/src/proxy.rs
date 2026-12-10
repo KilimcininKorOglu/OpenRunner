@@ -30,12 +30,14 @@ pub struct Proxies {
 }
 
 /// A proxy URL without its user information, the Basic credentials taken
-/// from it, and the address as written, credentials included.
+/// from it, the address as written, credentials included, and the password
+/// as that text writes it.
 #[derive(Clone)]
 struct Address {
     url: Url,
     credentials: Option<(String, String)>,
     text: String,
+    written_password: Option<String>,
 }
 
 /// A `no_proxy` entry: a host, or `.suffix`, or `*`, and an optional port.
@@ -136,18 +138,32 @@ impl Proxies {
         Some(&address.url)
     }
 
-    /// The proxy passwords the runner adds to its secret masker: the http
-    /// proxy's, then the https proxy's, each only when it is not empty
-    /// (`HostContext.cs:178-212`).
+    /// The proxy passwords for the secret masker: the http proxy's, then the
+    /// https proxy's, each unescaped and only when it is not empty, as the
+    /// runner adds them (`HostContext.cs:178-212`). After each comes the
+    /// password as the address text writes it, when that differs (deviation,
+    /// not runner behaviour): the runner's encoders give only the
+    /// `Uri.EscapeDataString` form, so a password written with other escapes,
+    /// such as `%2f` or `%41` or an unescaped `!`, stayed visible in the proxy
+    /// variables of the container's command line.
     #[must_use]
     pub fn passwords(&self) -> Vec<&str> {
-        [&self.http, &self.https]
-            .into_iter()
-            .flatten()
-            .filter_map(|address| address.credentials.as_ref())
-            .map(|(_, password)| password.as_str())
-            .filter(|password| !password.is_empty())
-            .collect()
+        let mut passwords = Vec::new();
+        for address in [&self.http, &self.https].into_iter().flatten() {
+            let Some((_, password)) = &address.credentials else {
+                continue;
+            };
+            if password.is_empty() {
+                continue;
+            }
+            passwords.push(password.as_str());
+            if let Some(written) = &address.written_password
+                && written != password
+            {
+                passwords.push(written.as_str());
+            }
+        }
+        passwords
     }
 
     /// `builder` with these proxies added. A builder from
@@ -220,10 +236,38 @@ fn parse_address(value: &str) -> Option<Address> {
     let credentials = credentials(&url);
     url.set_username("").ok()?;
     url.set_password(None).ok()?;
+    let written_password = written_password(&text);
     Some(Address {
         url,
         credentials,
         text,
+        written_password,
+    })
+}
+
+/// The password as `text` writes it, not unescaped: the user information
+/// (before the last `@` of the authority, as the URL parser reads it) after
+/// its first `:` or `%3A`, the place where [`credentials`] splits the
+/// unescaped text. `None` when that is empty.
+fn written_password(text: &str) -> Option<String> {
+    let rest = text.split_once("://")?.1;
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
+    let (info, _) = authority.rsplit_once('@')?;
+    let password = &info[colon_end(info)?..];
+    (!password.is_empty()).then(|| password.to_owned())
+}
+
+/// The byte after the first `:` or `%3A` (either case) of `info`.
+fn colon_end(info: &str) -> Option<usize> {
+    let bytes = info.as_bytes();
+    (0..bytes.len()).find_map(|at| {
+        if bytes[at] == b':' {
+            return Some(at + 1);
+        }
+        let escaped = bytes
+            .get(at..at + 3)
+            .is_some_and(|three| three.eq_ignore_ascii_case(b"%3a"));
+        escaped.then_some(at + 3)
     })
 }
 

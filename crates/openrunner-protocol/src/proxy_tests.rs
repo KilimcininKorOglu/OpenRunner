@@ -178,7 +178,47 @@ fn the_masked_passwords_are_the_http_one_then_the_https_one() {
         ("https_proxy", "http://user:https%2Dpass@proxy.example:3128"),
         ("http_proxy", "http://user:http-pass@proxy.example:3128"),
     ]);
-    assert_eq!(both.passwords(), ["http-pass", "https-pass"]);
+    // The owner's decision (deviation, not runner behaviour): the password
+    // as the URL writes it follows, when it differs; `%2D` is not the
+    // `Uri.EscapeDataString` form of `-`, which stays unescaped.
+    assert_eq!(
+        both.passwords(),
+        ["http-pass", "https-pass", "https%2Dpass"]
+    );
+}
+
+#[test]
+fn the_written_password_is_cut_where_the_unescaped_one_is() {
+    // RunnerWebProxy.cs:85-94 unescapes the user info, then splits it at the
+    // first colon, so an escaped colon in the user name starts the password.
+    for (value, expected) in [
+        (
+            "http://a%3Ab%2fx:c@proxy.example:3128",
+            ["b/x:c", "b%2fx:c"],
+        ),
+        ("http://a%3ab:c@proxy.example:3128", ["b:c", "b:c"]),
+        ("http://u:p@x@proxy.example:3128/a@b", ["p@x", "p@x"]),
+        ("http://u:pa%41ss@proxy.example:3128", ["paAss", "pa%41ss"]),
+    ] {
+        let proxies = proxies(&[("https_proxy", value)]);
+        let mut wanted: Vec<&str> = expected.to_vec();
+        wanted.dedup();
+        assert_eq!(proxies.passwords(), wanted, "{value}");
+    }
+}
+
+#[test]
+fn a_user_name_alone_adds_no_written_password() {
+    // `http://:pass@` unescapes to `:pass`; the runner drops the empty part,
+    // so `pass` is the user name and no password is masked
+    // (RunnerWebProxy.cs:85-103). The written form follows that.
+    for value in [
+        "http://:pass@proxy.example:3128",
+        "http://%3Apass@proxy.example:3128",
+    ] {
+        let proxies = proxies(&[("https_proxy", value)]);
+        assert_eq!(proxies.passwords(), Vec::<&str>::new(), "{value}");
+    }
 }
 
 #[test]

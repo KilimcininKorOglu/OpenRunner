@@ -390,14 +390,12 @@ async fn after_a_failed_write_the_step_log_writes_nothing_and_finish_returns_it(
 const PROXY_URL: &str = "http://u:p%22a%5Cs%20s%40x@proxy.example:3128";
 const PROXY_PASSWORD: &str = "p\"a\\s s@x";
 
-fn proxy_job() -> (crate::container::JobContainer, SecretMasker) {
+/// The job container of a job whose https proxy is `url`, and a masker that
+/// holds the proxy passwords as the binary gives them (`app.rs`).
+fn proxy_job(url: &str) -> (crate::container::JobContainer, SecretMasker) {
     use crate::container::{Directories, JobContainer, Names, Spec};
     use openrunner_protocol::proxy::Proxies;
-    let proxies =
-        Proxies::from_env(&|name| (name == "https_proxy").then(|| PROXY_URL.to_owned())).0;
-    // RunnerWebProxy.cs:119-123: the password is the unescaped user info
-    // after the first colon; HostContext.cs:207-210 adds it to the masker.
-    assert_eq!(proxies.passwords(), [PROXY_PASSWORD]);
+    let proxies = Proxies::from_env(&|name| (name == "https_proxy").then(|| url.to_owned())).0;
     let mut masker = SecretMasker::new();
     for password in proxies.passwords() {
         masker.add_value(password).expect("add the password");
@@ -424,7 +422,7 @@ async fn a_proxy_password_in_the_create_command_and_its_error_is_masked_everywhe
     // The create arguments carry the proxy URL as the environment holds it
     // (ContainerInfo.cs:253-271); the masker's UriDataEscape encoding of the
     // password (HostContext.cs:109) is that URL's user info.
-    let (job, masker) = proxy_job();
+    let (job, masker) = proxy_job(PROXY_URL);
     let arguments = format!(
         "create {}",
         crate::containers::create_arguments(&job, false)
@@ -459,6 +457,55 @@ async fn a_proxy_password_in_the_create_command_and_its_error_is_masked_everywhe
             .iter()
             .all(|line| line.matches(hidden).count() == 2)
     );
+}
+
+#[test]
+fn a_proxy_password_written_with_other_escapes_is_masked_in_the_create_command() {
+    // The owner's decision (deviation, not runner behaviour): the runner's
+    // encoders give only the Uri.EscapeDataString form of the password
+    // (upper-case hex, unreserved characters left as they are), so these
+    // URLs kept their password visible; the written form now joins the
+    // masker. The fourth URL's quote reaches the line escaped by
+    // DockerUtil.EscapeString; the fifth URL's escaped colon belongs to the
+    // password after unescaping (RunnerWebProxy.cs:85-94).
+    for (url, written, hidden) in [
+        (
+            "http://u:pa%20ss!word@proxy.example:3128",
+            "pa%20ss!word",
+            "http://u:***@proxy",
+        ),
+        (
+            "http://u:pa%2fss-word@proxy.example:3128",
+            "pa%2fss-word",
+            "http://u:***@proxy",
+        ),
+        (
+            "http://u:pa%41ss-word@proxy.example:3128",
+            "pa%41ss-word",
+            "http://u:***@proxy",
+        ),
+        (
+            "http://u:pa%2fss\"x@proxy.example:3128",
+            "pa%2fss\\\"x",
+            "http://u:***@proxy",
+        ),
+        (
+            "http://a%3Ab%2fx:c@proxy.example:3128",
+            "b%2fx:c",
+            "http://a%3A***@proxy",
+        ),
+    ] {
+        let (job, masker) = proxy_job(url);
+        let line = format!(
+            "/usr/bin/docker create {}",
+            crate::containers::create_arguments(&job, false)
+        );
+        assert!(line.contains(written), "{url}: {line}");
+        let shown = masker.mask(&line);
+        assert!(!shown.contains(written), "{url}: {shown}");
+        // HTTPS_PROXY and https_proxy (ContainerInfo.cs:253-271).
+        assert_eq!(shown.matches(hidden).count(), 2, "{url}: {shown}");
+    }
 }
 
 #[test]
