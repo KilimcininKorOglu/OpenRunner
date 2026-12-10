@@ -87,6 +87,8 @@ ERRORS = [
     ("array", 500, JSON, b"[]", 1),
     ("null", 500, JSON, b"null", 1),
     ("string", 500, JSON, b'"text"', 1),
+    ("depth limit", 500, JSON, b"[", 10000),
+    ("past depth limit", 500, JSON, b"[", 10001),
     ("plain text", 500, TEXT, b"  plain failure \n", 1),
     ("plain invalid utf8", 500, TEXT, b"bad \xff byte", 1),
     ("plain json", 500, TEXT, b'{"message":"x"}', 1),
