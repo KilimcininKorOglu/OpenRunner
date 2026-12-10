@@ -33,7 +33,10 @@ docker run --rm \
         cp -R /runner/Sdk /runner/Directory.Build.props /tmp/runner/
         cp -R /runner/Runner.Sdk/Util /runner/Runner.Sdk/ITraceWriter.cs /tmp/runner/Runner.Sdk/
         cp /probe/Program.cs /probe/MaskProbe.cs /probe/UploadProbe.cs /probe/FeedProbe.cs /probe/OutputProbe.cs /probe/WhichProbe.cs /probe/Probe.csproj /tmp/probe/
-        dotnet build -c Release -o /tmp/out /tmp/probe/Probe.csproj > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
+        # NuGet audit stays on, but an advisory on a package the runner pins
+        # (NU1903) stays a warning: the probe runs the runner source as it
+        # is. The build log is printed only when the build fails.
+        dotnet build -c Release -p:WarningsNotAsErrors=NU1903 -o /tmp/out /tmp/probe/Probe.csproj > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
         cd /fixtures
         dotnet /tmp/out/Test.dll context.json cases.tsv > results.jsonl
         dotnet /tmp/out/Test.dll context.json memory-cases.tsv 100 > memory-results.jsonl
