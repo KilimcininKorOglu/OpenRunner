@@ -644,6 +644,8 @@ EXEC_IDS = [
     ("missing", b"{}"),
     ("lower key", b'{"id":"' + EXEC_ID.encode() + b'"}'),
     ("not json", b"garbage"),
+    ("wrong root", b"[]"),
+    ("empty body", b""),
 ]
 # Answers to the exec start other than a switch: (case suffix, answer).
 START_REFUSALS = [
@@ -678,6 +680,13 @@ def exec_cases() -> list[tuple[str, list[str], Script]]:
             ("exec still running", EXEC_ARGS, exec_script(status=running)),
             ("exec env empty name", ["exec", "-i", "-e", "B=2", "-e", "=x", ID, "sh"], exec_script()),
             ("exec env repeated", ["exec", "-i", "-e", "A=1", "-e", "B=2", "-e", "A=3", ID, "sh"], exec_script()),
+            # The runner's release check (StepHost.cs:185-189): no options.
+            ("exec plain", ["exec", ID, "sh", "-c", "cat /etc/*release | grep ^ID"], exec_script()),
+            ("exec inspect not json", EXEC_ARGS, {CONTAINER_JSON: [(200, JSON, b"garbage")]}),
+            ("exec status wrong root", EXEC_ARGS, exec_script(status=(200, JSON, b"[]"))),
+            ("exec status empty body", EXEC_ARGS, exec_script(status=(200, JSON, b""))),
+            ("exec status null later", EXEC_ARGS, exec_script(status=(200, JSON, b'{"ExitCode":3,"exitcode":null}'))),
+            ("exec status later key", EXEC_ARGS, exec_script(status=(200, JSON, b'{"exitcode":3,"ExitCode":5}'))),
         ]
         + [("exec exit " + name, EXEC_ARGS, exec_script(status=exec_status(raw))) for name, raw in EXIT_CODES]
         + [("exec id " + name, EXEC_ARGS, exec_script(create=(201, JSON, raw))) for name, raw in EXEC_IDS]
