@@ -55,6 +55,120 @@
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"file\":\"2\"}","type":"0","value":"a","file":2,"line":null,"col":null}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"col\":2.5}","type":"0","value":"a","file":null,"line":null,"col":2}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"col\":\" 3 \"}","type":"0","value":"a","file":null,"line":null,"col":3}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"\\u000b7\\u000c\"}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"\\r7\\r\"}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"7\\u0000\"}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"7\\u0000\\u0000\"}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"\\u00007\"}","error":"JsonReaderException","message":"Could not convert string to integer: \u00007. Path 'line', line 1, position 36."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"7\\u0000 \"}","error":"JsonReaderException","message":"Could not convert string to integer: 7\u0000 . Path 'line', line 1, position 37."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\" 7\\u0000\"}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"\\u001c7\"}","error":"JsonReaderException","message":"Could not convert string to integer: \u001c7. Path 'line', line 1, position 36."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\" 7\"}","error":"JsonReaderException","message":"Could not convert string to integer:  7. Path 'line', line 1, position 31."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"- 7\"}","error":"JsonReaderException","message":"Could not convert string to integer: - 7. Path 'line', line 1, position 32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"--7\"}","error":"JsonReaderException","message":"Could not convert string to integer: --7. Path 'line', line 1, position 32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"+-7\"}","error":"JsonReaderException","message":"Could not convert string to integer: +-7. Path 'line', line 1, position 32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"-\"}","error":"JsonReaderException","message":"Could not convert string to integer: -. Path 'line', line 1, position 30."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"７\"}","error":"JsonReaderException","message":"Could not convert string to integer: ７. Path 'line', line 1, position 30."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"٧\"}","error":"JsonReaderException","message":"Could not convert string to integer: ٧. Path 'line', line 1, position 30."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"-2147483648\"}","type":"0","value":"a","file":null,"line":-2147483648,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"-2147483649\"}","error":"JsonReaderException","message":"Could not convert string to integer: -2147483649. Path 'line', line 1, position 40."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"0000000000000000000007\"}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"-0\"}","type":"0","value":"a","file":null,"line":0,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"7 \"}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"0x7\"}","error":"JsonReaderException","message":"Could not convert string to integer: 0x7. Path 'line', line 1, position 32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"7,000\"}","error":"JsonReaderException","message":"Could not convert string to integer: 7,000. Path 'line', line 1, position 34."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":\"(7)\"}","error":"JsonReaderException","message":"Could not convert string to integer: (7). Path 'line', line 1, position 32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":-0}","type":"0","value":"a","file":null,"line":0,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":7e0}","type":"0","value":"a","file":null,"line":7,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":1E+2}","type":"0","value":"a","file":null,"line":100,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":5e-1}","type":"0","value":"a","file":null,"line":0,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":1.5e-324}","type":"0","value":"a","file":null,"line":0,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":0.49999999999999994}","type":"0","value":"a","file":null,"line":0,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":2147483647.4999999}","error":"JsonReaderException","message":"Could not convert to integer: 2147483647.5. Path 'line', line 1, position 45."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":-2147483648.4999999}","type":"0","value":"a","file":null,"line":-2147483648,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":18446744073709551616}","error":"OverflowException","message":"Value was either too large or too small for an Int32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":-9223372036854775809}","error":"OverflowException","message":"Value was either too large or too small for an Int32."}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":1,\"line\":2}","type":"0","value":"a","file":null,"line":2,"col":null}
+{"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"LINE\":1,\"line\":2}","type":"0","value":"a","file":null,"line":2,"col":null}
+{"kind":"template","json":"{\"type\":5,\"bool\":\"true\"}","type":"5","value":"true"}
+{"kind":"template","json":"{\"type\":5,\"bool\":\"True\"}","type":"5","value":"true"}
+{"kind":"template","json":"{\"type\":5,\"bool\":\"TRUE\"}","type":"5","value":"true"}
+{"kind":"template","json":"{\"type\":5,\"bool\":\" true \"}","type":"5","value":"true"}
+{"kind":"template","json":"{\"type\":5,\"bool\":\"\\ttrue\\u0000\"}","type":"5","value":"true"}
+{"kind":"template","json":"{\"type\":5,\"bool\":\"1\"}","error":"JsonReaderException","message":"Could not convert string to boolean: 1. Path 'bool', line 1, position 20."}
+{"kind":"template","json":"{\"type\":5,\"bool\":\"yes\"}","error":"JsonReaderException","message":"Could not convert string to boolean: yes. Path 'bool', line 1, position 22."}
+{"kind":"template","json":"{\"type\":5,\"bool\":\"\"}","error":"JsonSerializationException","message":"Error converting value {null} to type 'System.Boolean'. Path 'bool', line 1, position 19."}
+{"kind":"template","json":"{\"type\":5,\"bool\":1}","type":"5","value":"true"}
+{"kind":"template","json":"{\"type\":5,\"bool\":0}","type":"5","value":"false"}
+{"kind":"template","json":"{\"type\":5,\"bool\":2}","type":"5","value":"true"}
+{"kind":"template","json":"{\"type\":5,\"bool\":0.0}","type":"5","value":"false"}
+{"kind":"template","json":"{\"type\":5,\"bool\":1.5}","type":"5","value":"true"}
+{"kind":"template","json":"{\"type\":5,\"bool\":[]}","error":"JsonReaderException","message":"Error reading boolean. Unexpected token: StartArray. Path 'bool', line 1, position 18."}
+{"kind":"template","json":"{\"type\":5,\"bool\":{}}","error":"JsonReaderException","message":"Error reading boolean. Unexpected token: StartObject. Path 'bool', line 1, position 18."}
+{"kind":"template","json":"{\"type\":6,\"num\":\"1.5\"}","type":"6","value":"1.5"}
+{"kind":"template","json":"{\"type\":6,\"num\":\" 1 \"}","type":"6","value":"1"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"1e2\"}","type":"6","value":"100"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"1E-2\"}","type":"6","value":"0.01"}
+{"kind":"template","json":"{\"type\":6,\"num\":\".5\"}","type":"6","value":"0.5"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"5.\"}","type":"6","value":"5"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"+1\"}","type":"6","value":"1"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"-0\"}","type":"6","value":"0"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"1,000\"}","type":"6","value":"1000"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"1,0.5\"}","type":"6","value":"10.5"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"(1)\"}","error":"JsonReaderException","message":"Could not convert string to double: (1). Path 'num', line 1, position 21."}
+{"kind":"template","json":"{\"type\":6,\"num\":\"0x10\"}","error":"JsonReaderException","message":"Could not convert string to double: 0x10. Path 'num', line 1, position 22."}
+{"kind":"template","json":"{\"type\":6,\"num\":\"NaN\"}","type":"6","value":"NaN"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"nan\"}","type":"6","value":"NaN"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"Infinity\"}","type":"6","value":"Infinity"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"-Infinity\"}","type":"6","value":"-Infinity"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"∞\"}","error":"JsonReaderException","message":"Could not convert string to double: ∞. Path 'num', line 1, position 19."}
+{"kind":"template","json":"{\"type\":6,\"num\":\"1e400\"}","type":"6","value":"Infinity"}
+{"kind":"template","json":"{\"type\":6,\"num\":\"\"}","error":"JsonSerializationException","message":"Error converting value {null} to type 'System.Double'. Path 'num', line 1, position 18."}
+{"kind":"template","json":"{\"type\":6,\"num\":\" \"}","error":"JsonReaderException","message":"Could not convert string to double:  . Path 'num', line 1, position 19."}
+{"kind":"template","json":"{\"type\":6,\"num\":\"1\\u0000\"}","type":"6","value":"1"}
+{"kind":"template","json":"{\"type\":6,\"num\":\" 1\"}","error":"JsonReaderException","message":"Could not convert string to double:  1. Path 'num', line 1, position 20."}
+{"kind":"template","json":"{\"type\":6,\"num\":\"$1\"}","error":"JsonReaderException","message":"Could not convert string to double: $1. Path 'num', line 1, position 20."}
+{"kind":"template","json":"{\"type\":6,\"num\":\"1$\"}","error":"JsonReaderException","message":"Could not convert string to double: 1$. Path 'num', line 1, position 20."}
+{"kind":"template","json":"{\"type\":6,\"num\":true}","error":"JsonReaderException","message":"Error reading double. Unexpected token: Boolean. Path 'num', line 1, position 20."}
+{"kind":"template","json":"{\"type\":6,\"num\":false}","error":"JsonReaderException","message":"Error reading double. Unexpected token: Boolean. Path 'num', line 1, position 21."}
+{"kind":"template","json":"{\"type\":6,\"num\":[]}","error":"JsonReaderException","message":"Error reading double. Unexpected token: StartArray. Path 'num', line 1, position 17."}
+{"kind":"template","json":"{\"type\":6,\"num\":{}}","error":"JsonReaderException","message":"Error reading double. Unexpected token: StartObject. Path 'num', line 1, position 17."}
+{"kind":"template","json":"{\"type\":6,\"num\":1e400}","type":"6","value":"Infinity"}
+{"kind":"template","json":"{\"type\":6,\"num\":18446744073709551616}","type":"6","value":"1.84467440737096E+19"}
+{"kind":"template","json":"{\"type\":0,\"lit\":5}","type":"0","value":"5"}
+{"kind":"template","json":"{\"type\":0,\"lit\":1.5}","type":"0","value":"1.5"}
+{"kind":"template","json":"{\"type\":0,\"lit\":1.0}","type":"0","value":"1"}
+{"kind":"template","json":"{\"type\":0,\"lit\":0.1}","type":"0","value":"0.1"}
+{"kind":"template","json":"{\"type\":0,\"lit\":-0.0}","type":"0","value":"-0"}
+{"kind":"template","json":"{\"type\":0,\"lit\":1e20}","type":"0","value":"1E+20"}
+{"kind":"template","json":"{\"type\":0,\"lit\":100000000000000000000}","type":"0","value":"100000000000000000000"}
+{"kind":"template","json":"{\"type\":0,\"lit\":true}","type":"0","value":"True"}
+{"kind":"template","json":"{\"type\":0,\"lit\":false}","type":"0","value":"False"}
+{"kind":"template","json":"{\"type\":0,\"lit\":[]}","error":"JsonReaderException","message":"Error reading string. Unexpected token: StartArray. Path 'lit', line 1, position 17."}
+{"kind":"template","json":"{\"type\":0,\"lit\":{}}","error":"JsonReaderException","message":"Error reading string. Unexpected token: StartObject. Path 'lit', line 1, position 17."}
+{"kind":"template","json":"{\"type\":3,\"expr\":1}","type":"3","value":null}
+{"kind":"template","json":"{\"type\":3,\"expr\":true}","type":"3","value":null}
+{"kind":"template","json":"{\"type\":3,\"expr\":[]}","error":"JsonReaderException","message":"Error reading string. Unexpected token: StartArray. Path 'expr', line 1, position 18."}
+{"kind":"template","json":"{\"type\":1,\"seq\":\"x\"}","error":"JsonSerializationException","message":"Error converting value \"x\" to type 'System.Collections.Generic.List`1[GitHub.DistributedTask.ObjectTemplating.Tokens.TemplateToken]'. Path 'seq', line 1, position 19."}
+{"kind":"template","json":"{\"type\":1,\"seq\":{}}","error":"JsonSerializationException","message":"Cannot deserialize the current JSON object (e.g. {\"name\":\"value\"}) into type 'System.Collections.Generic.List`1[GitHub.DistributedTask.ObjectTemplating.Tokens.TemplateToken]' because the type requires a JSON array (e.g. [1,2,3]) to deserialize correctly.\nTo fix this error either change the JSON to a JSON array (e.g. [1,2,3]) or change the deserialized type so that it is a normal .NET type (e.g. not a primitive type like integer, not a collection type like an array or List<T>) that can be deserialized from a JSON object. JsonObjectAttribute can also be added to the type to force it to deserialize from a JSON object.\nPath 'seq', line 1, position 17."}
+{"kind":"template","json":"{\"type\":1,\"seq\":null}","type":"1","value":null}
+{"kind":"template","json":"{\"type\":2,\"map\":\"x\"}","error":"JsonSerializationException","message":"Error converting value \"x\" to type 'System.Collections.Generic.List`1[System.Collections.Generic.KeyValuePair`2[GitHub.DistributedTask.ObjectTemplating.Tokens.ScalarToken,GitHub.DistributedTask.ObjectTemplating.Tokens.TemplateToken]]'. Path 'map', line 1, position 19."}
+{"kind":"template","json":"{\"type\":2,\"map\":{}}","error":"JsonSerializationException","message":"Cannot deserialize the current JSON object (e.g. {\"name\":\"value\"}) into type 'System.Collections.Generic.List`1[System.Collections.Generic.KeyValuePair`2[GitHub.DistributedTask.ObjectTemplating.Tokens.ScalarToken,GitHub.DistributedTask.ObjectTemplating.Tokens.TemplateToken]]' because the type requires a JSON array (e.g. [1,2,3]) to deserialize correctly.\nTo fix this error either change the JSON to a JSON array (e.g. [1,2,3]) or change the deserialized type so that it is a normal .NET type (e.g. not a primitive type like integer, not a collection type like an array or List<T>) that can be deserialized from a JSON object. JsonObjectAttribute can also be added to the type to force it to deserialize from a JSON object.\nPath 'map', line 1, position 17."}
+{"kind":"template","json":"{\"type\":2,\"map\":null}","type":"2","value":null}
+{"kind":"template","json":"{\"type\":2,\"map\":[{\"key\":\"k\"}]}","type":"2","value":null}
+{"kind":"template","json":"{\"type\":2,\"map\":[{\"value\":\"v\"}]}","type":"2","value":null}
+{"kind":"template","json":"{\"type\":2,\"map\":[{\"key\":null,\"value\":\"v\"}]}","type":"2","value":null}
+{"kind":"template","json":"{\"type\":2,\"map\":[{\"key\":\"k\",\"value\":null}]}","type":"2","value":null}
+{"kind":"template","json":"{\"type\":2,\"map\":[{\"Key\":\"k\",\"VALUE\":\"v\"}]}","type":"2","value":null}
+{"kind":"template","json":"{\"type\":2,\"map\":[{\"key\":{\"type\":1,\"seq\":[]},\"value\":\"v\"}]}","error":"InvalidCastException","message":"Unable to cast object of type 'GitHub.DistributedTask.ObjectTemplating.Tokens.SequenceToken' to type 'GitHub.DistributedTask.ObjectTemplating.Tokens.ScalarToken'."}
+{"kind":"template","json":"{\"type\":2,\"map\":[{\"key\":{\"type\":3,\"expr\":\"a\"},\"value\":\"v\"}]}","type":"2","value":null}
+{"kind":"template","json":"{\"type\":2,\"map\":[null]}","error":"JsonSerializationException","message":"Cannot convert null value to KeyValuePair. Path 'map[0]', line 1, position 21."}
+{"kind":"template","json":"{\"type\":1,\"seq\":[null]}","type":"1","value":null}
+{"kind":"template","json":"{\"type\":\"2\"}","type":"null","value":null}
+{"kind":"template","json":"{\"type\":2.0}","type":"null","value":null}
+{"kind":"template","json":"{\"type\":null}","type":"null","value":null}
+{"kind":"template","json":"{\"type\":0,\"unknown\":1}","type":"0","value":""}
+{"kind":"template","json":"[]","type":"null","value":null}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":true}","error":"JsonReaderException","message":"Error reading integer. Unexpected token: Boolean. Path 'line', line 1, position 31."}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"line\":[]}","error":"JsonReaderException","message":"Error reading integer. Unexpected token: StartArray. Path 'line', line 1, position 28."}
 {"kind":"template","json":"{\"type\":0,\"lit\":\"a\",\"file\":0}","type":"0","value":"a","file":0,"line":null,"col":null}
@@ -73,3 +187,36 @@
 {"kind":"context","json":"3","type":"4","value":3}
 {"kind":"context","json":"true","type":"3","value":true}
 {"kind":"context","json":"null","type":"null","value":null}
+{"kind":"context","json":"{\"t\":0,\"s\":5}","type":"0","value":"5"}
+{"kind":"context","json":"{\"t\":0,\"s\":1.5}","type":"0","value":"1.5"}
+{"kind":"context","json":"{\"t\":0,\"s\":true}","type":"0","value":"True"}
+{"kind":"context","json":"{\"t\":0,\"s\":[]}","error":"JsonReaderException","message":"Error reading string. Unexpected token: StartArray. Path 's', line 1, position 12."}
+{"kind":"context","json":"{\"t\":3,\"b\":\"True\"}","type":"3","value":true}
+{"kind":"context","json":"{\"t\":3,\"b\":\" false \"}","type":"3","value":false}
+{"kind":"context","json":"{\"t\":3,\"b\":1}","type":"3","value":true}
+{"kind":"context","json":"{\"t\":3,\"b\":0}","type":"3","value":false}
+{"kind":"context","json":"{\"t\":3,\"b\":\"1\"}","error":"JsonReaderException","message":"Could not convert string to boolean: 1. Path 'b', line 1, position 14."}
+{"kind":"context","json":"{\"t\":3,\"b\":\"\"}","error":"JsonSerializationException","message":"Error converting value {null} to type 'System.Boolean'. Path 'b', line 1, position 13."}
+{"kind":"context","json":"{\"t\":4,\"n\":\"1.5\"}","type":"4","value":1.5}
+{"kind":"context","json":"{\"t\":4,\"n\":\" 1 \"}","type":"4","value":1}
+{"kind":"context","json":"{\"t\":4,\"n\":\"1e2\"}","type":"4","value":100}
+{"kind":"context","json":"{\"t\":4,\"n\":\"1,000\"}","type":"4","value":1000}
+{"kind":"context","json":"{\"t\":4,\"n\":\"NaN\"}","type":"4","value":"NaN"}
+{"kind":"context","json":"{\"t\":4,\"n\":\"Infinity\"}","type":"4","value":"Infinity"}
+{"kind":"context","json":"{\"t\":4,\"n\":\"\"}","error":"JsonSerializationException","message":"Error converting value {null} to type 'System.Double'. Path 'n', line 1, position 13."}
+{"kind":"context","json":"{\"t\":4,\"n\":true}","error":"JsonReaderException","message":"Error reading double. Unexpected token: Boolean. Path 'n', line 1, position 15."}
+{"kind":"context","json":"{\"t\":4,\"n\":1e400}","type":"4","value":"Infinity"}
+{"kind":"context","json":"{\"t\":1,\"a\":\"x\"}","error":"JsonSerializationException","message":"Error converting value \"x\" to type 'System.Collections.Generic.List`1[GitHub.DistributedTask.Pipelines.ContextData.PipelineContextData]'. Path 'a', line 1, position 14."}
+{"kind":"context","json":"{\"t\":1,\"a\":[null,1]}","type":"1","value":[null,1]}
+{"kind":"context","json":"{\"t\":2,\"d\":\"x\"}","error":"JsonSerializationException","message":"Error converting value \"x\" to type 'System.Collections.Generic.List`1[GitHub.DistributedTask.Pipelines.ContextData.DictionaryContextData+DictionaryContextDataPair]'. Path 'd', line 1, position 14."}
+{"kind":"context","json":"{\"t\":2,\"d\":[{\"k\":\"a\"}]}","type":"2","value":{"a":null}}
+{"kind":"context","json":"{\"t\":2,\"d\":[{\"v\":1}]}","type":"2","error":"ArgumentNullException","message":"Value cannot be null. (Parameter 'name')"}
+{"kind":"context","json":"{\"t\":2,\"d\":[{\"k\":null,\"v\":1}]}","type":"2","error":"ArgumentNullException","message":"Value cannot be null. (Parameter 'name')"}
+{"kind":"context","json":"{\"t\":2,\"d\":[{\"k\":5,\"v\":1}]}","type":"2","value":{"5":1}}
+{"kind":"context","json":"{\"t\":2,\"d\":[{\"K\":\"a\",\"V\":1}]}","type":"2","value":{"a":1}}
+{"kind":"context","json":"{\"t\":2,\"d\":[{\"k\":\"a\",\"v\":1},{\"k\":\"A\",\"v\":2}]}","type":"2","value":{"a":1,"A":2}}
+{"kind":"context","json":"{\"t\":5,\"d\":[{\"k\":\"a\",\"v\":1},{\"k\":\"A\",\"v\":2}]}","type":"5","value":{"a":1,"A":2}}
+{"kind":"context","json":"{\"t\":\"2\"}","type":"null","value":null}
+{"kind":"context","json":"{\"t\":6}","error":"NotSupportedException","message":"Unexpected PipelineContextDataType '6'"}
+{"kind":"context","json":"{\"t\":null}","type":"null","value":null}
+{"kind":"context","json":"[]","type":"null","value":null}
