@@ -1,6 +1,6 @@
-//! The docker commands whose output the runner reads
-//! (`DockerCommandManager.cs`): the engine requests the docker CLI sends for
-//! them and what it prints for the answers, with its exit code.
+//! The docker commands the runner runs (`DockerCommandManager.cs`): the
+//! engine requests the docker CLI sends for them and what it prints for the
+//! answers, with its exit code.
 //!
 //! Every rule is measured: a stand-in engine gave the CLI crafted answers
 //! (`tests/fixtures/docker/command-answers.jsonl`). The CLI reads a success
@@ -553,8 +553,9 @@ pub async fn network_create(daemon: &Daemon, label: &Name, network: &Name) -> Ou
     }
 }
 
-/// `Id` of `network.CreateResponse`. The CLI does not print `Warning`;
-/// `OpenRunner` does not read it.
+/// `Id` of `network.CreateResponse`. The CLI does not print `Warning` but
+/// fails on a wrong type there; `OpenRunner` does not read it (deviation,
+/// not runner behaviour).
 fn network_id(body: &[u8]) -> Result<String, PullError> {
     let mut reader = Reader::new(first_value(body)?);
     let mut id = String::new();
@@ -583,8 +584,9 @@ const INGRESS_WARNING: &str = "WARNING! Before removing the routing-mesh network
 /// (`ProcessInvoker.cs:318-328`), so the answer is no and nothing is
 /// removed. The CLI also checks the type of every other field of the
 /// lookup, and a wrong one makes it skip the question and remove the
-/// network; `OpenRunner` reads `Ingress` alone (deviation, not runner
-/// behaviour).
+/// network; `OpenRunner` reads `Ingress` alone, and a lookup past
+/// [`crate::daemon::ANSWER_LIMIT`] counts as failed, so the network is
+/// removed where the CLI would ask (deviation, not runner behaviour).
 pub async fn network_rm(daemon: &Daemon, network: &Name) -> Output {
     let path = format!("/networks/{network}");
     if let Ok(body) = daemon.get(&path, &[]).await
