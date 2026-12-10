@@ -94,6 +94,11 @@ pub enum ContainerError {
     /// (deviation, not runner behaviour).
     #[error(transparent)]
     BadName(#[from] BadName),
+    /// The host directories the container mounts could not be made. The
+    /// runner writes the .NET exception text; `OpenRunner` writes its own
+    /// (deviation, not runner behaviour).
+    #[error("{0}")]
+    Mount(String),
 }
 
 impl fmt::Debug for ContainerError {
@@ -127,6 +132,10 @@ pub struct Start<'a> {
     /// The wait before the next pull, in milliseconds from 1000 up to but
     /// not including 10000 (`GetRandomBackoff(1 s, 10 s)`).
     pub backoff: &'a mut dyn FnMut() -> u64,
+    /// Makes the host directories the job container mounts; it runs after
+    /// the pull and before the create, where `MountWellKnownDirectories`
+    /// makes `_github_home` and `_github_workflow` (`:230`, `:311`, `:317`).
+    pub mount: &'a mut dyn FnMut() -> Result<(), String>,
 }
 
 /// "Initialize containers" (`StartContainersAsync`).
@@ -455,6 +464,7 @@ async fn start_container<E: Engine>(
 ) -> Result<(), ContainerError> {
     docker.log.output("##[group]Starting job container");
     pull(docker, &start.container.image, start.backoff).await?;
+    (start.mount)().map_err(ContainerError::Mount)?;
     let id = create(docker, start).await?;
     state.id = Some(id.clone());
     docker.announce(&format!("start {id}"));

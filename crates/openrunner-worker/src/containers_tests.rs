@@ -197,10 +197,26 @@ fn no_backoff() -> u64 {
     panic!("no pull failed")
 }
 
+/// The mount step of [`run`]: it joins the engine's calls as `mount`.
+const MOUNT: &str = "mount";
+
 async fn run(
     script: &Script,
     cgroup: &[u8],
     backoff: &mut dyn FnMut() -> u64,
+) -> (Result<(), ContainerError>, State, Vec<String>) {
+    let mut mount = || {
+        script.calls.borrow_mut().push(MOUNT.to_owned());
+        Ok(())
+    };
+    run_with(script, cgroup, backoff, &mut mount).await
+}
+
+async fn run_with(
+    script: &Script,
+    cgroup: &[u8],
+    backoff: &mut dyn FnMut() -> u64,
+    mount: &mut dyn FnMut() -> Result<(), String>,
 ) -> (Result<(), ContainerError>, State, Vec<String>) {
     let container = job(&Proxies::default());
     let mut start = Start {
@@ -210,6 +226,7 @@ async fn run(
         selinux: false,
         lookup: &|_| None,
         backoff,
+        mount,
     };
     let mut state = State::default();
     let mut lines = Lines::default();
@@ -356,12 +373,52 @@ async fn a_job_container_starts_with_the_runners_commands_and_lines() {
             "network prune 714225".to_owned(),
             format!("network create 714225 {NETWORK}"),
             "pull ubuntu:24.04".to_owned(),
+            MOUNT.to_owned(),
             format!("create {NAME}"),
             format!("start {ID}"),
             format!("ps Running(ContainerId(\"{ID}\"))"),
             format!("inspect {ID}"),
         ]
     );
+}
+
+/// `MountWellKnownDirectories` throws between the pull and the create: the
+/// step fails with that text, and the network stays for "Stop containers".
+#[tokio::test]
+async fn a_failed_mount_ends_the_start_before_the_create() {
+    let mut answers = to_network();
+    answers.push(pulled());
+    let script = Script::new(answers);
+    let mut mount = || Err("the directory could not be made".to_owned());
+    let (result, state, lines) = run_with(&script, CGROUP, &mut no_backoff, &mut mount).await;
+    assert_eq!(
+        result,
+        Err(ContainerError::Mount(
+            "the directory could not be made".to_owned()
+        ))
+    );
+    assert_eq!(state.network, Some(Name::new(NETWORK).unwrap()));
+    assert!(state.id.is_none());
+    let mut expected = network_lines();
+    expected.extend(pull_lines());
+    assert_eq!(lines, expected);
+    assert_eq!(
+        script.calls().last().map(String::as_str),
+        Some("pull ubuntu:24.04")
+    );
+}
+
+/// A pull that fails three times ends the step before the directories.
+#[tokio::test(start_paused = true)]
+async fn a_failed_pull_makes_no_directories() {
+    let mut answers = to_network();
+    for _ in 0..3 {
+        answers.push(out("", "Error response from daemon: x\n", 1));
+    }
+    let script = Script::new(answers);
+    let (result, _, _) = run(&script, CGROUP, &mut || 1000).await;
+    assert_eq!(result, Err(ContainerError::Pull(1)));
+    assert!(!script.calls().iter().any(|call| call == MOUNT));
 }
 
 #[tokio::test]
