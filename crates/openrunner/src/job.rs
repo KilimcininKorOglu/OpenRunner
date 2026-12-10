@@ -539,8 +539,7 @@ async fn complete<O: Output>(
         Err(error) => (Ok(()), format!("{UNREADABLE} {error}."), None),
     };
     let acted = ran.and_then(|ran| ran.stop).unwrap_or(*stop.borrow());
-    let logged = ran.is_some_and(|ran| ran.shutdown_logged);
-    let (conclusion, message) = verdict(acted, job.body.is_ok(), &message, logged);
+    let (conclusion, message) = verdict(acted, job.body.is_ok(), &message);
     let annotation = message.map(|message| Annotation {
         level: AnnotationLevel::Failure,
         message,
@@ -573,16 +572,15 @@ async fn complete<O: Output>(
 /// the annotation of a job that failed on its own. A cancelled job the
 /// runner ran sends its job annotations, which hold nothing without the
 /// `SendJobLevelAnnotations` feature (`JobRunner.cs:332`,
-/// `ExecutionContext.cs:575-607`). A shutdown fails the job; once `logged`,
-/// the job log holds the runner's issue and the job sends no annotation.
-/// Without that line, the issue is the annotation, and a job whose message
-/// cannot be read keeps its reason (deviation, not runner behaviour).
-fn verdict(stop: Stop, readable: bool, failed: &str, logged: bool) -> (Conclusion, Option<&str>) {
+/// `ExecutionContext.cs:575-607`). A shutdown fails the job and sends no
+/// annotation either; the job log holds the runner's issue
+/// (`JobRunner.cs:125-142`). A job whose message cannot be read keeps its
+/// reason (deviation, not runner behaviour).
+fn verdict(stop: Stop, readable: bool, failed: &str) -> (Conclusion, Option<&str>) {
     match (stop, readable) {
         (Stop::Cancel, true) => (Conclusion::Canceled, None),
         (Stop::Cancel, false) => (Conclusion::Canceled, Some(failed)),
-        (Stop::Shutdown, true) if logged => (Conclusion::Failed, None),
-        (Stop::Shutdown, true) => (Conclusion::Failed, Some(SHUTDOWN_SIGNAL)),
+        (Stop::Shutdown, true) => (Conclusion::Failed, None),
         (Stop::Run | Stop::Shutdown, _) => (Conclusion::Failed, Some(failed)),
     }
 }

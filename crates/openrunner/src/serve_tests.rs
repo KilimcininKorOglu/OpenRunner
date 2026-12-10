@@ -7,7 +7,6 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
-use crate::job::SHUTDOWN_SIGNAL;
 use crate::job::tests::{RESULTS_ENDPOINT, job_message, job_request, renew_gone, renewed};
 use crate::listener::tests::{
     Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, host, hosting,
@@ -556,7 +555,7 @@ async fn completion(tls: &TlsMock) -> Value {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_stop_signal_while_the_job_runs_fails_it_with_the_shutdown_issue() {
+async fn a_stop_signal_while_the_job_runs_fails_it_without_an_annotation() {
     let tls = TlsMock::start().await;
     job_with_results(&tls, Duration::from_millis(500)).await;
     mount(&tls, "GET", "/message", held_poll(), 100).await;
@@ -568,12 +567,13 @@ async fn a_stop_signal_while_the_job_runs_fails_it_with_the_shutdown_issue() {
     .await;
     // Runner.cs:363-389 shuts the runner down; JobDispatcher.cs:626-640
     // sends the worker RunnerShutdown, which fails the job
-    // (StepsRunner.cs:150-154) and adds the issue of JobRunner.cs:125-142.
+    // (StepsRunner.cs:150-154). The issue of JobRunner.cs:125-142 goes to
+    // the job log; JobRunner.cs:332 sends job annotations only with
+    // `actions_send_job_level_annotations` (ExecutionContext.cs:598).
     assert_eq!(code, SUCCESS);
     let sent = completion(&tls).await;
     assert_eq!(sent["conclusion"], "failed");
-    let expected = json!([{ "level": "failure", "message": SHUTDOWN_SIGNAL }]);
-    assert_eq!(sent["annotations"], expected);
+    assert_eq!(sent["annotations"], json!([]));
     assert!(lines.has("Job basic completed with result: Failed"));
 }
 
@@ -618,8 +618,7 @@ async fn a_lock_lost_after_a_stop_signal_leaves_the_job_failed() {
     assert_eq!(code, SUCCESS);
     let sent = completion(&tls).await;
     assert_eq!(sent["conclusion"], "failed");
-    let expected = json!([{ "level": "failure", "message": SHUTDOWN_SIGNAL }]);
-    assert_eq!(sent["annotations"], expected);
+    assert_eq!(sent["annotations"], json!([]));
     assert!(lines.has("Job basic completed with result: Failed"));
 }
 

@@ -879,25 +879,24 @@ fn only_the_first_stop_of_a_job_counts() {
 #[test]
 fn a_stopped_job_is_concluded_by_its_stop() {
     // StepsRunner.cs:150-154: RunnerShutdown fails the job, CancelRequest
-    // cancels it; JobRunner.cs:332 sends no annotation for a cancelled job.
-    // The other annotations are OpenRunner's (see `verdict`).
+    // cancels it. JobRunner.cs:332 sends the job annotations, which stay
+    // empty without `actions_send_job_level_annotations`
+    // (ExecutionContext.cs:598); the shutdown issue goes to the job log
+    // (JobRunner.cs:125-142). The other annotations are OpenRunner's (see
+    // `verdict`).
     let failed = "the job failed";
     assert_eq!(
-        verdict(Stop::Run, true, failed, false),
+        verdict(Stop::Run, true, failed),
         (Conclusion::Failed, Some(failed))
     );
     assert_eq!(
-        verdict(Stop::Cancel, true, failed, false),
+        verdict(Stop::Cancel, true, failed),
         (Conclusion::Canceled, None)
     );
-    let unreadable = verdict(Stop::Cancel, false, failed, false);
+    let unreadable = verdict(Stop::Cancel, false, failed);
     assert_eq!(unreadable, (Conclusion::Canceled, Some(failed)));
-    let shutdown = verdict(Stop::Shutdown, true, failed, false);
-    assert_eq!(shutdown, (Conclusion::Failed, Some(SHUTDOWN_SIGNAL)));
-    let unreadable = verdict(Stop::Shutdown, false, failed, false);
+    let shutdown = verdict(Stop::Shutdown, true, failed);
+    assert_eq!(shutdown, (Conclusion::Failed, None));
+    let unreadable = verdict(Stop::Shutdown, false, failed);
     assert_eq!(unreadable, (Conclusion::Failed, Some(failed)));
-    // JobRunner.cs:125-142 wrote the issue to the job log; JobRunner.cs:332
-    // sends the job annotations, which stay empty.
-    let logged = verdict(Stop::Shutdown, true, failed, true);
-    assert_eq!(logged, (Conclusion::Failed, None));
 }

@@ -122,8 +122,6 @@ pub struct Ran {
     /// completed; `None` when no container step ran. A stop after the last
     /// step does not change the job's result (`JobRunner.cs:257-260`).
     pub stop: Option<Stop>,
-    /// Whether the job log got the line of a shutdown signal.
-    pub shutdown_logged: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -161,7 +159,6 @@ pub async fn run_steps<O: Output>(
     let ran = Cell::new(Ran {
         reached: Reached::NoResults,
         stop: None,
-        shutdown_logged: false,
     });
     let Some(endpoint) = results_endpoint(job, body) else {
         return Ok(ran.get());
@@ -276,16 +273,11 @@ async fn after_set_up<S: Sender>(
         ran.set(Ran {
             reached: steps.reached,
             stop: Some(steps.stop),
-            ..ran.get()
         });
     }
     if *stop.borrow() == Stop::Shutdown {
         steps::log_shutdown(timeline, &mut logged)?;
     }
-    ran.set(Ran {
-        shutdown_logged: logged,
-        ..ran.get()
-    });
     Ok(())
 }
 

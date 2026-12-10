@@ -520,7 +520,6 @@ async fn a_stop_before_the_container_step_skips_it_and_registers_no_post_step() 
         let expected = Ran {
             reached: Reached::NotStarted,
             stop: Some(stop),
-            shutdown_logged: shutdown,
         };
         assert_eq!(ran, expected);
         assert_eq!(script.requests(), Vec::<Vec<u8>>::new());
