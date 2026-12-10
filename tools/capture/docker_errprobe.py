@@ -15,7 +15,10 @@ the status, content type and body of the image pull answer (the body in base64,
 repeated `repeat` times) and the CLI's stdout and stderr (both in base64) and
 exit code. A version
 line holds the case, the ping answer's status and `Api-Version` header (null
-when absent) and the requests the CLI sent.
+when absent) and the requests the CLI sent. A connection line holds the
+case, the engine address, the user id the probe ran as, and the CLI's stdout
+and stderr (both in base64) and exit code for an engine that cannot be
+reached.
 
     python3 docker_errprobe.py OUTPUT_FILE
 
@@ -28,6 +31,7 @@ import base64
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -55,6 +59,22 @@ ERRORS = [
     ("control character", 500, JSON, b'{"message":"a\x01b"}', 1),
     ("bad number", 500, JSON, b'{"message":01}', 1),
     ("cut escape", 500, JSON, b'{"message":"\\u12', 1),
+    ("type then trailing", 500, JSON, b'{"message":1} y', 1),
+    ("type then comma", 500, JSON, b'{"message":1,}', 1),
+    ("type then cut", 500, JSON, b'{"message":1', 1),
+    ("type then text", 500, JSON, b'{"message":1,"message":"x"}', 1),
+    ("text then type", 500, JSON, b'{"message":"x","message":1}', 1),
+    ("two types", 500, JSON, b'{"message":1,"message":{}}', 1),
+    ("root type then trailing", 500, JSON, b"[] y", 1),
+    ("message unicode spaces", 500, JSON, b'{"message":"\\u00a0\\u3000x\\u0085\\u2028"}', 1),
+    ("message invalid next to space", 500, JSON, b'{"message":" \xff "}', 1),
+    ("message zero width", 500, JSON, b'{"message":"\\u200bx\\ufeff"}', 1),
+    ("plain unicode spaces", 500, TEXT, b"\xc2\xa0\xe3\x80\x80x\xc2\x85\xe2\x80\xa8", 1),
+    ("plain invalid next to space", 500, TEXT, b" \xff ", 1),
+    ("plain lone continuation", 500, TEXT, b"\x85x\x85", 1),
+    ("plain zero width", 500, TEXT, b"\xe2\x80\x8bx\xef\xbb\xbf", 1),
+    ("plain mongolian separator", 500, TEXT, b"\xe1\xa0\x8ex\xe1\xa0\x8e", 1),
+    ("plain cut space", 500, TEXT, b"x\xc2", 1),
     ("message number", 500, JSON, b'{"message":1}', 1),
     ("message null", 500, JSON, b'{"message":null}', 1),
     ("message object", 500, JSON, b'{"message":{}}', 1),
@@ -102,6 +122,51 @@ VERSIONS = [
 ]
 
 VERSION_PREFIX = re.compile(r"^/v[^/]*")
+
+# (case, how the engine address is made): no file, a bound socket nobody
+# listens on, a regular file, a socket without permissions, a path through a
+# regular file.
+CONNECTIONS = ["missing", "refused", "not a socket", "permission", "not a directory"]
+
+
+def connection_path(work: str, case: str) -> str:
+    """Make the engine address of `case` in `work` and return it."""
+    if case == "not a directory":
+        open(os.path.join(work, "plain"), "x").close()
+        return os.path.join(work, "plain", "docker.sock")
+    path = os.path.join(work, "docker.sock")
+    if case == "not a socket":
+        open(path, "x").close()
+    elif case in ("refused", "permission"):
+        bound = socket.socket(socket.AF_UNIX)
+        bound.bind(path)
+        bound.close()
+        if case == "permission":
+            os.chmod(path, 0)
+    return path
+
+
+def record_connections(config: str, file: object) -> None:
+    for name in CONNECTIONS:
+        with tempfile.TemporaryDirectory() as work:
+            path = connection_path(work, name)
+            done = subprocess.run(
+                ["docker", "pull", IMAGE],
+                env=client_env(path, config),
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=60,
+                check=False,
+            )
+            line = {
+                "case": name,
+                "socket": path,
+                "uid": os.getuid(),
+                "stdout": base64.b64encode(done.stdout).decode("ascii"),
+                "stderr": base64.b64encode(done.stderr).decode("ascii"),
+                "code": done.returncode,
+            }
+            file.write(json.dumps(line) + "\n")  # type: ignore[attr-defined]
 
 
 class ErrDaemon(Daemon):
@@ -190,6 +255,7 @@ def main(output: str) -> None:
         record_versions(server, env, file)
         server.shutdown()
         server.server_close()
+        record_connections(config, file)
 
 
 if __name__ == "__main__":

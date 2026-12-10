@@ -100,7 +100,7 @@ The first line holds the client version, API version and Go version. Every other
 
 ## Engine answer recording
 
-`tests/fixtures/docker/engine-answers.jsonl` holds what the docker CLI prints for engine error answers and which API version path it uses for each version the engine names in its ping answer. `docker_errprobe.py` extends the stand-in daemon of `docker_refprobe.py`: it answers the pull of `busybox:1` with a crafted status, content type and body (JSON errors, wrong field types, key casing, content types other than `application/json`, empty bodies, a 1 MiB body, unknown status codes), and answers the ping with a crafted status and `Api-Version` header.
+`tests/fixtures/docker/engine-answers.jsonl` holds what the docker CLI prints for engine error answers and which API version path it uses for each version the engine names in its ping answer. `docker_errprobe.py` extends the stand-in daemon of `docker_refprobe.py`: it answers the pull of `busybox:1` with a crafted status, content type and body (JSON errors, wrong field types, key casing, content types other than `application/json`, empty bodies, a 1 MiB body, unknown status codes), and answers the ping with a crafted status and `Api-Version` header. It then points the CLI at engine addresses that cannot be reached: a missing socket, a socket nobody listens on, a regular file, a socket without permissions and a path through a regular file.
 
 1. On a test machine with the docker CLI and the system Python, from this directory or with this directory on the path (the file must not exist):
 
@@ -110,7 +110,7 @@ The first line holds the client version, API version and Go version. Every other
 
 2. Copy the file to `tests/fixtures/docker/engine-answers.jsonl` and run the leak check on it.
 
-The first line holds the client version, API version and Go version, and the temporary socket path the error texts name. An error line holds the case name, the status, the content type, the body unit in base64 and how many times it repeats, and the CLI's stdout and stderr in base64 and exit code. A version line holds the case name, the ping status, the `Api-Version` header (null when absent), the CLI's stdout, stderr and exit code, and the requests the CLI sent.
+The first line holds the client version, API version and Go version, and the temporary socket path the error texts name. An error line holds the case name, the status, the content type, the body unit in base64 and how many times it repeats, and the CLI's stdout and stderr in base64 and exit code. A version line holds the case name, the ping status, the `Api-Version` header (null when absent), the CLI's stdout, stderr and exit code, and the requests the CLI sent. A connection line holds the case name, the engine address, the user id the probe ran as (the permission case needs a user other than root), and the CLI's stdout and stderr in base64 and exit code.
 
 ## Checks
 
