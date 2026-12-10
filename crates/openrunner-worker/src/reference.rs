@@ -111,6 +111,44 @@ pub fn pull(image: &str) -> Result<Pull, ReferenceError> {
     })
 }
 
+/// What `docker create {image}` does when the engine has no such image
+/// (`create.go` `createContainer`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// An image id or a digest: the CLI prints the engine's error and pulls
+    /// nothing.
+    Unnamed,
+    /// A name: the CLI prints `Unable to find image '{familiar}' locally`
+    /// on stderr and pulls `from_image` with `tag`.
+    Named {
+        familiar: String,
+        from_image: String,
+        tag: String,
+    },
+}
+
+/// Reads `image` as `docker create` reads it, with distribution/reference
+/// `ParseAnyReference`: 64 lowercase hex digits or a valid digest name no
+/// repository; anything else is parsed as `docker pull` parses it.
+///
+/// # Errors
+///
+/// The error the CLI prints for a reference it refuses; it then sends no
+/// create request.
+pub fn create(image: &str) -> Result<Missing, ReferenceError> {
+    let patterns = patterns()?;
+    if patterns.identifier.is_match(image) || validate_digest(image, patterns).is_ok() {
+        return Ok(Missing::Unnamed);
+    }
+    let reference = Reference::parse_normalized_named(image)?.tag_name_only();
+    let (from_image, tag) = reference.pull_query()?;
+    Ok(Missing::Named {
+        familiar: reference.familiar_string(),
+        from_image,
+        tag,
+    })
+}
+
 /// A named reference: a domain, a path, and an optional tag and digest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Reference {

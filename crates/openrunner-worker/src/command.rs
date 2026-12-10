@@ -24,6 +24,11 @@ use crate::engine::version_output;
 use crate::jsonmessage::{Kind, PullDisplay, PullError, Reader, field, first_value, object};
 use crate::reference::{self, DEFAULT_TAG_LINE};
 
+#[path = "command_create.rs"]
+mod create;
+
+pub use create::{Create, create, docker_env};
+
 /// What a docker command printed and the code it exited with.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Output {

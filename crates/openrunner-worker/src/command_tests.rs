@@ -6,7 +6,8 @@ use crate::api::request_target;
 use crate::api::tests::{decode, lines, probe_status, text};
 use crate::daemon::ANSWER_LIMIT;
 
-const ANSWERS: &str = include_str!("../../../tests/fixtures/docker/command-answers.jsonl");
+pub(super) const ANSWERS: &str =
+    include_str!("../../../tests/fixtures/docker/command-answers.jsonl");
 
 /// The container id the probe used.
 const ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -33,7 +34,7 @@ const DEVIATIONS: [(&str, &[u8], &[u8], i32); 6] = [
     ("inspect shape 8", b"A=1\n\n", b"", 0),
 ];
 
-fn cases(command: &str) -> Vec<Value> {
+pub(super) fn cases(command: &str) -> Vec<Value> {
     ANSWERS
         .lines()
         .skip(1)
@@ -42,7 +43,7 @@ fn cases(command: &str) -> Vec<Value> {
         .collect()
 }
 
-fn args(case: &Value) -> Vec<&str> {
+pub(super) fn args(case: &Value) -> Vec<&str> {
     case["args"]
         .as_array()
         .expect("args")
@@ -53,7 +54,7 @@ fn args(case: &Value) -> Vec<&str> {
 
 /// An answer as the probe's server wrote it; the ping also carries the
 /// engine's API version.
-fn raw_answer(recorded: &Value, api_version: Option<&str>) -> Vec<u8> {
+pub(super) fn raw_answer(recorded: &Value, api_version: Option<&str>) -> Vec<u8> {
     let code = u16::try_from(recorded["status"].as_u64().expect("a status")).expect("a code");
     let body = decode(&recorded["body"]);
     let mut out = b"HTTP/1.1 ".to_vec();
@@ -79,7 +80,7 @@ fn sent(case: &Value) -> &[Value] {
     }
 }
 
-fn request_line(request: &Value) -> String {
+pub(super) fn request_line(request: &Value) -> String {
     let query: Vec<(&str, &str)> = request["query"]
         .as_array()
         .expect("a query")
@@ -138,7 +139,7 @@ async fn command(daemon: &Daemon, args: &[&str]) -> Output {
 }
 
 /// The Content-Type and the body of a raw request.
-fn content(raw: &[u8]) -> (Option<String>, Vec<u8>) {
+pub(super) fn content(raw: &[u8]) -> (Option<String>, Vec<u8>) {
     let end = raw
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
@@ -153,7 +154,7 @@ fn content(raw: &[u8]) -> (Option<String>, Vec<u8>) {
 }
 
 /// The Content-Type and the body the CLI sent.
-fn recorded_content(request: &Value) -> (Option<String>, Vec<u8>) {
+pub(super) fn recorded_content(request: &Value) -> (Option<String>, Vec<u8>) {
     (
         request["content_type"].as_str().map(str::to_owned),
         decode(&request["body"]),
@@ -174,7 +175,7 @@ async fn replay(case: &Value) -> (Output, Vec<String>, Vec<Vec<u8>>) {
     (output, script.request_lines(), script.requests())
 }
 
-fn recorded(case: &Value) -> Output {
+pub(super) fn recorded(case: &Value) -> Output {
     Output {
         stdout: decode(&case["stdout"]),
         stderr: decode(&case["stderr"]),
@@ -238,7 +239,7 @@ async fn lifecycle_commands_print_and_send_what_the_cli_did() {
 }
 
 /// An answer with `status` and a JSON `body`.
-fn answer(status: &str, body: &[u8]) -> Vec<u8> {
+pub(super) fn answer(status: &str, body: &[u8]) -> Vec<u8> {
     let mut out = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         body.len()
@@ -326,7 +327,7 @@ fn ok_answer(body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn ping() -> Vec<u8> {
+pub(super) fn ping() -> Vec<u8> {
     b"HTTP/1.1 200 OK\r\nApi-Version: 1.57\r\nContent-Length: 0\r\n\r\n".to_vec()
 }
 

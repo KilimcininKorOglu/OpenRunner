@@ -521,7 +521,7 @@ fn quote_char(c: char) -> String {
 }
 
 /// Go `strconv.Quote`, with each invalid byte as `\x` and two hex digits.
-fn quote_bytes(bytes: &[u8]) -> String {
+pub(crate) fn quote_bytes(bytes: &[u8]) -> String {
     let mut out = String::from('"');
     for chunk in bytes.utf8_chunks() {
         for c in chunk.valid().chars() {
@@ -557,7 +557,7 @@ fn push_quoted(out: &mut String, c: char, quote: char) {
 }
 
 /// Appends `prefix` and the last `width` lower-case hex digits of `code`.
-fn push_hex(out: &mut String, prefix: &str, code: u32, width: u32) {
+pub(crate) fn push_hex(out: &mut String, prefix: &str, code: u32, width: u32) {
     out.push_str(prefix);
     for shift in (0..width).rev() {
         out.extend(char::from_digit((code >> (shift * 4)) & 0xf, 16));
