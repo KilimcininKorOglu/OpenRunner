@@ -39,6 +39,10 @@ fn settings(root: &Path) -> JobSettings {
         work: root.join("work"),
         externals: root.join("externals"),
         proxies: Proxies::default(),
+        docker_socket: Ok(root.join("docker.sock")),
+        cgroup: root.join("cgroup"),
+        selinux_enforce: root.join("enforce"),
+        backoff: || 0,
     }
 }
 

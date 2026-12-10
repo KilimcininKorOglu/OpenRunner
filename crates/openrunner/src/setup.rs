@@ -24,16 +24,19 @@ use openrunner_protocol::proxy::Proxies;
 use openrunner_protocol::results::{Results, ResultsError};
 use openrunner_protocol::run_service::AcquiredJob;
 use openrunner_protocol::vss;
+use openrunner_worker::daemon::HostError;
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
 use openrunner_worker::queue::{Queues, Sender, TaskResult};
-use openrunner_worker::timeline::{RunnerLines, Timeline, start_setup};
+use openrunner_worker::timeline::{RunnerLines, StepRun, Timeline, start_setup};
 use openrunner_worker::upload::ResultsSender;
 use reqwest::Client;
+use tokio::sync::watch;
 
-use crate::job::{JobInputs, printable};
+use crate::job::{JobInputs, Stop, printable};
 use crate::listener::Output;
 use crate::set_up::{Prepared, Registered, prepare};
+use crate::steps::{self, ContainerJob};
 
 const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
 const UPLOAD_WITH_SDK: &str = "system.github.results_upload_with_sdk";
@@ -75,6 +78,15 @@ pub struct JobSettings {
     pub externals: PathBuf,
     /// The proxies the job container gets as variables.
     pub proxies: Proxies,
+    /// The engine socket `DOCKER_HOST` names, or why it names none. It is
+    /// read once, so a test never reaches the engine of the machine.
+    pub docker_socket: Result<PathBuf, HostError>,
+    /// `/proc/1/cgroup` outside tests.
+    pub cgroup: PathBuf,
+    /// `/sys/fs/selinux/enforce` outside tests.
+    pub selinux_enforce: PathBuf,
+    /// The wait before a pull is tried again, in milliseconds.
+    pub backoff: fn() -> u64,
 }
 
 impl JobSettings {
@@ -96,8 +108,22 @@ pub enum Reached {
     NoResults,
     /// "Set up job" failed or could not be sent.
     NotSetUp,
-    /// "Set up job" succeeded.
-    SetUp,
+    /// "Set up job" succeeded, but "Initialize containers" did not.
+    NotStarted,
+    /// "Initialize containers" succeeded.
+    Started,
+}
+
+/// What the steps of a job leave for its completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ran {
+    pub reached: Reached,
+    /// The stop the steps acted on, read when the last step record was
+    /// completed; `None` when no container step ran. A stop after the last
+    /// step does not change the job's result (`JobRunner.cs:257-260`).
+    pub stop: Option<Stop>,
+    /// Whether the job log got the line of a shutdown signal.
+    pub shutdown_logged: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -120,8 +146,8 @@ enum SetupError {
 
 /// Runs the steps of `job` and sends them, when the job message names a
 /// results endpoint and gives an access token; returns how far the job
-/// came. Each failure is written as an error line; the caller completes the
-/// job either way.
+/// came. The steps read the job's stop from `stop`. Each failure is written
+/// as an error line; the caller completes the job either way.
 ///
 /// # Errors
 ///
@@ -130,13 +156,22 @@ pub async fn run_steps<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
     body: &JobBody,
-) -> io::Result<Reached> {
+    stop: &watch::Receiver<Stop>,
+) -> io::Result<Ran> {
+    let ran = Cell::new(Ran {
+        reached: Reached::NoResults,
+        stop: None,
+        shutdown_logged: false,
+    });
     let Some(endpoint) = results_endpoint(job, body) else {
-        return Ok(Reached::NoResults);
+        return Ok(ran.get());
     };
+    ran.set(Ran {
+        reached: Reached::NotSetUp,
+        ..ran.get()
+    });
     let failures = Rc::new(RefCell::new(Vec::new()));
-    let reached = Cell::new(Reached::NotSetUp);
-    let sent = send(inputs, job, body, endpoint, &failures, &reached).await;
+    let sent = send(inputs, job, body, endpoint, &failures, (stop, &ran)).await;
     let output = &mut inputs.output;
     for failure in failures.take() {
         output.error(&printable(&failure))?;
@@ -147,7 +182,7 @@ pub async fn run_steps<O: Output>(
             printable(&error.to_string())
         ))?;
     }
-    Ok(reached.get())
+    Ok(ran.get())
 }
 
 /// The results endpoint, when it and the access token are not empty.
@@ -156,21 +191,40 @@ fn results_endpoint<'a>(job: &AcquiredJob, body: &'a JobBody) -> Option<&'a str>
     (!job.connection.token.expose().is_empty()).then_some(endpoint)
 }
 
+/// The ids of the step records a job may make.
+struct StepIds {
+    set_up: String,
+    initialize: String,
+    stop: String,
+}
+
+impl StepIds {
+    fn new() -> Result<Self, SetupError> {
+        Ok(Self {
+            set_up: new_guid()?,
+            initialize: new_guid()?,
+            stop: new_guid()?,
+        })
+    }
+}
+
 /// The queues serve the steps while they run, then drain; the job's
-/// directory is removed when no block is left in it. `reached` turns
-/// [`Reached::SetUp`] once "Set up job" succeeded.
+/// directory is removed when no block is left in it. `ran` follows how far
+/// the steps came. A shutdown that came before the job log ends writes its
+/// line there, as the runner's job context writes it at any time
+/// (`JobRunner.cs:125-142`).
 async fn send<O>(
     inputs: &JobInputs<O>,
     job: &AcquiredJob,
     body: &JobBody,
     endpoint: &str,
     failures: &Rc<RefCell<Vec<String>>>,
-    reached: &Cell<Reached>,
+    (stop, ran): (&watch::Receiver<Stop>, &Cell<Ran>),
 ) -> Result<(), SetupError> {
     let settings = &inputs.settings;
     let sender = sender(inputs, job, body, endpoint, failures)?;
     let masker = masker(body, &settings.host_secrets).await?;
-    let step_id = new_guid()?;
+    let ids = StepIds::new()?;
     let dir = job_dir(&settings.pages, &new_guid()?)?;
     let runner = RunnerLines {
         version: &inputs.version,
@@ -186,17 +240,8 @@ async fn send<O>(
                 work_name: &inputs.work_name,
                 label: &inputs.label,
             };
-            let set_up = set_up(
-                &mut timeline,
-                &step_id,
-                &runner,
-                settings,
-                &registered,
-                body,
-            )?;
-            if set_up.is_some() {
-                reached.set(Reached::SetUp);
-            }
+            let set_up = set_up(&mut timeline, &ids, &runner, settings, &registered, body)?;
+            after_set_up(&mut timeline, set_up, (settings, &ids.stop), (stop, ran)).await?;
             timeline.end()
         })
         .await;
@@ -205,22 +250,64 @@ async fn send<O>(
     removed
 }
 
+/// The container steps of a job that "Set up job" prepared, then the line
+/// of a shutdown that came before the job log ends. `ran` follows how far
+/// the steps came.
+async fn after_set_up<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    set_up: Option<(Prepared, StepRun)>,
+    (settings, stop_id): (&JobSettings, &str),
+    (stop, ran): (&watch::Receiver<Stop>, &Cell<Ran>),
+) -> Result<(), LogError> {
+    let mut logged = false;
+    if let Some((prepared, initialize)) = set_up {
+        ran.set(Ran {
+            reached: Reached::NotStarted,
+            ..ran.get()
+        });
+        let job = ContainerJob {
+            prepared: &prepared,
+            settings,
+            stop_id,
+        };
+        // The engine calls make the steps' future large; it lives on the
+        // heap only while the job's containers are handled.
+        let steps = Box::pin(steps::run(timeline, &job, initialize, stop, &mut logged)).await?;
+        ran.set(Ran {
+            reached: steps.reached,
+            stop: Some(steps.stop),
+            ..ran.get()
+        });
+    }
+    if *stop.borrow() == Stop::Shutdown {
+        steps::log_shutdown(timeline, &mut logged)?;
+    }
+    ran.set(Ran {
+        shutdown_logged: logged,
+        ..ran.get()
+    });
+    Ok(())
+}
+
 /// "Set up job": the runner lines, then what [`prepare`] prepares; its
 /// failure is written as the step's error and fails the step
-/// (`JobExtension.cs:710-737`).
+/// (`JobExtension.cs:710-737`). Once prepared, the record of "Initialize
+/// containers" is made before "Set up job" completes, as `InitializeJob`
+/// makes the steps of the job (`JobExtension.cs:316-331`).
 fn set_up<S: Sender>(
     timeline: &mut Timeline<'_, S>,
-    step_id: &str,
+    ids: &StepIds,
     runner: &RunnerLines<'_>,
     settings: &JobSettings,
     registered: &Registered<'_>,
     body: &JobBody,
-) -> Result<Option<Prepared>, LogError> {
-    let mut step = start_setup(timeline, step_id, runner)?;
+) -> Result<Option<(Prepared, StepRun)>, LogError> {
+    let mut step = start_setup(timeline, &ids.set_up, runner)?;
     match prepare(settings, registered, body) {
         Ok(prepared) => {
+            let initialize = timeline.step(&ids.initialize, steps::INITIALIZE)?;
             timeline.complete(step, TaskResult::Succeeded)?;
-            Ok(Some(prepared))
+            Ok(Some((prepared, initialize)))
         }
         Err(error) => {
             timeline.error(&mut step, &error)?;
@@ -353,4 +440,4 @@ fn to_boolean(value: Option<&str>) -> bool {
 
 #[cfg(test)]
 #[path = "setup_tests.rs"]
-mod tests;
+pub(crate) mod tests;

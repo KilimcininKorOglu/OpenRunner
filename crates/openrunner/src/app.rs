@@ -4,14 +4,17 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
 use openrunner_protocol::github::Api;
 use openrunner_protocol::http::{self, HttpError};
 use openrunner_protocol::proxy::Proxies;
+use openrunner_protocol::retry::random_millis;
 use openrunner_protocol::vss;
+use openrunner_worker::daemon;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
@@ -42,6 +45,10 @@ const EXTERNALS: &str = "externals";
 
 /// `Constants.Runner.ReturnCode.TerminatedError`.
 pub const TERMINATED_ERROR: u8 = 1;
+
+/// The wait before a failed pull is tried again, in milliseconds
+/// (`ContainerOperationProvider.cs:213`: a random wait of 1 to 10 s).
+const PULL_BACKOFF_MS: Range<u64> = 1_000..10_000;
 
 /// The prefixes of the environment values `OpenRunner` reads.
 const READ_PREFIXES: [&str; 2] = ["ACTIONS_RUNNER_INPUT_", "OPENRUNNER_"];
@@ -330,6 +337,10 @@ fn runner_host(
         work: config.data_dir.join(WORK),
         externals: config.data_dir.join(EXTERNALS),
         proxies: proxies.clone(),
+        docker_socket: daemon::socket_path(lookup(env, "DOCKER_HOST").as_deref()),
+        cgroup: PathBuf::from("/proc/1/cgroup"),
+        selinux_enforce: PathBuf::from("/sys/fs/selinux/enforce"),
+        backoff: || random_millis(PULL_BACKOFF_MS),
     };
     Ok(Host {
         identity,

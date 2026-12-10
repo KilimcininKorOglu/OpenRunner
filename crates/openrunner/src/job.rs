@@ -37,8 +37,12 @@ pub const CANNOT_RUN: &str = "OpenRunner cannot run jobs yet. The job was closed
 /// The message of a job whose "Set up job" step failed.
 pub const NOT_SET_UP: &str = "The job failed while it was set up. Its steps did not run.";
 
-/// The message of a job that was set up.
-pub const STEPS_CANNOT_RUN: &str = "OpenRunner cannot run the job's steps yet. The job was set up and closed without running them.";
+/// The message of a job whose container steps ran.
+pub const STEPS_CANNOT_RUN: &str = "OpenRunner cannot run the job's steps yet. The job container was started and removed without running them.";
+
+/// The message of a job whose container did not start.
+pub const NOT_STARTED: &str =
+    "The job container could not be started. The job's steps did not run.";
 
 /// The issue of a job whose runner got SIGINT or SIGTERM
 /// (`JobRunner.cs:125-142`).
@@ -514,25 +518,26 @@ pub(crate) async fn signalled(signal: &mut watch::Receiver<Stop>) {
 }
 
 /// Sends the steps and completes the job as `stop` tells it; returns the
-/// conclusion it was completed with.
+/// conclusion it was completed with. The stop the container steps acted on
+/// counts; without them, the stop when the steps were sent.
 async fn complete<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
     stop: &watch::Receiver<Stop>,
 ) -> io::Result<Conclusion> {
     // The job is completed even when a line of a step cannot be written.
-    let (sent, message) = match &job.body {
+    let (sent, message, ran) = match &job.body {
         Ok(body) => {
-            let reached = setup::run_steps(inputs, job, body).await;
-            let message = reached
-                .as_ref()
-                .map_or(NOT_SET_UP, |reached| closing(*reached));
-            (reached.map(drop), message.to_owned())
+            let sent = setup::run_steps(inputs, job, body, stop).await;
+            let ran = sent.as_ref().ok().copied();
+            let message = ran.map_or(NOT_SET_UP, |ran| closing(ran.reached));
+            (sent.map(drop), message.to_owned(), ran)
         }
-        Err(error) => (Ok(()), format!("{UNREADABLE} {error}.")),
+        Err(error) => (Ok(()), format!("{UNREADABLE} {error}."), None),
     };
-    let stop = *stop.borrow();
-    let (conclusion, message) = verdict(stop, job.body.is_ok(), &message);
+    let acted = ran.and_then(|ran| ran.stop).unwrap_or(*stop.borrow());
+    let logged = ran.is_some_and(|ran| ran.shutdown_logged);
+    let (conclusion, message) = verdict(acted, job.body.is_ok(), &message, logged);
     let annotation = message.map(|message| Annotation {
         level: AnnotationLevel::Failure,
         message,
@@ -565,13 +570,15 @@ async fn complete<O: Output>(
 /// the annotation of a job that failed on its own. A cancelled job the
 /// runner ran sends its job annotations, which hold nothing without the
 /// `SendJobLevelAnnotations` feature (`JobRunner.cs:332`,
-/// `ExecutionContext.cs:575-607`). A shutdown fails the job with the
-/// runner's issue as its annotation, and a job whose message cannot be read
-/// keeps its reason (deviation, not runner behaviour).
-fn verdict(stop: Stop, readable: bool, failed: &str) -> (Conclusion, Option<&str>) {
+/// `ExecutionContext.cs:575-607`). A shutdown fails the job; once `logged`,
+/// the job log holds the runner's issue and the job sends no annotation.
+/// Without that line, the issue is the annotation, and a job whose message
+/// cannot be read keeps its reason (deviation, not runner behaviour).
+fn verdict(stop: Stop, readable: bool, failed: &str, logged: bool) -> (Conclusion, Option<&str>) {
     match (stop, readable) {
         (Stop::Cancel, true) => (Conclusion::Canceled, None),
         (Stop::Cancel, false) => (Conclusion::Canceled, Some(failed)),
+        (Stop::Shutdown, true) if logged => (Conclusion::Failed, None),
         (Stop::Shutdown, true) => (Conclusion::Failed, Some(SHUTDOWN_SIGNAL)),
         (Stop::Run | Stop::Shutdown, _) => (Conclusion::Failed, Some(failed)),
     }
@@ -584,7 +591,8 @@ fn closing(reached: Reached) -> &'static str {
     match reached {
         Reached::NoResults => CANNOT_RUN,
         Reached::NotSetUp => NOT_SET_UP,
-        Reached::SetUp => STEPS_CANNOT_RUN,
+        Reached::NotStarted => NOT_STARTED,
+        Reached::Started => STEPS_CANNOT_RUN,
     }
 }
 

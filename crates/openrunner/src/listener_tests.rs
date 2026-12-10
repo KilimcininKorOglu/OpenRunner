@@ -69,8 +69,9 @@ pub(crate) fn identity() -> Identity {
 }
 
 /// The settings of a test whose jobs send nothing to a results service:
-/// its pages, work and externals directories do not exist, and its `PATH`
-/// holds no docker.
+/// its pages, work and externals directories do not exist, its `PATH`
+/// holds no docker, and its engine socket, cgroup and enforce files do not
+/// exist.
 pub(crate) fn no_results() -> JobSettings {
     JobSettings {
         pages: std::path::PathBuf::from("/nonexistent/openrunner-pages"),
@@ -87,6 +88,10 @@ pub(crate) fn no_results() -> JobSettings {
         work: std::path::PathBuf::from("/nonexistent/openrunner-work"),
         externals: std::path::PathBuf::from("/nonexistent/openrunner-externals"),
         proxies: openrunner_protocol::proxy::Proxies::default(),
+        docker_socket: Ok(std::path::PathBuf::from("/nonexistent/openrunner.sock")),
+        cgroup: std::path::PathBuf::from("/nonexistent/openrunner-cgroup"),
+        selinux_enforce: std::path::PathBuf::from("/nonexistent/openrunner-enforce"),
+        backoff: || 0,
     }
 }
 

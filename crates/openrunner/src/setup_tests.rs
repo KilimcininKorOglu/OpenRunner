@@ -28,22 +28,22 @@ use crate::retries::AcquireThrottle;
 
 const JOB_TOKEN: &str = "setup-job-token";
 const SIGNATURE: &str = "secret-signature";
-const STEPS_UPDATE: &str =
+pub(crate) const STEPS_UPDATE: &str =
     "/results/twirp/github.actions.results.api.v1.WorkflowStepUpdateService/WorkflowStepsUpdate";
 const STEP_URL: &str = "/results/twirp/results.services.receiver.Receiver/GetStepLogsSignedBlobURL";
 const STEP_METADATA: &str =
     "/results/twirp/results.services.receiver.Receiver/CreateStepLogsMetadata";
 const JOB_URL: &str = "/results/twirp/results.services.receiver.Receiver/GetJobLogsSignedBlobURL";
-const JOB_METADATA: &str =
+pub(crate) const JOB_METADATA: &str =
     "/results/twirp/results.services.receiver.Receiver/CreateJobLogsMetadata";
-const STEP_BLOB: &str = "/blob/step";
-const JOB_BLOB: &str = "/blob/job";
+pub(crate) const STEP_BLOB: &str = "/blob/step";
+pub(crate) const JOB_BLOB: &str = "/blob/job";
 
 /// The lines of the "Set up job" step (`JobExtension.cs:83-100`, `:719`):
 /// the version of `identity()`, the name of `registration()`, the group
 /// variable and machine name of `job_body()` and `settings()`, masked, then
 /// the error of a `PATH` without docker (`WhichUtil.cs:122-124`).
-const SETUP_LINES: [&str; 5] = [
+pub(crate) const SETUP_LINES: [&str; 5] = [
     "Current runner version: '3.0.0'",
     "Runner name: 'runner'",
     "Runner group name: '***-pool'",
@@ -54,8 +54,9 @@ const SETUP_LINES: [&str; 5] = [
 /// Job settings whose block files go to `<root>/pages` and whose work and
 /// externals directories are under `root`; their `PATH` holds no docker.
 /// The proxy password is part of the machine name, so the masker must hide
-/// it.
-fn settings(root: &Path) -> JobSettings {
+/// it. The engine socket, cgroup and enforce files are paths in `root`
+/// that do not exist, so no test reaches the engine of the machine.
+pub(crate) fn settings(root: &Path) -> JobSettings {
     JobSettings {
         pages: root.join("pages"),
         feed_client: Client::new(),
@@ -71,22 +72,27 @@ fn settings(root: &Path) -> JobSettings {
         work: root.join("work"),
         externals: root.join("externals"),
         proxies: openrunner_protocol::proxy::Proxies::default(),
+        docker_socket: Ok(root.join("docker.sock")),
+        cgroup: root.join("cgroup"),
+        selinux_enforce: root.join("enforce"),
+        backoff: || 0,
     }
 }
 
 /// `settings(root)` with an executable `docker` file in `<root>/bin`, which
-/// is on its `PATH`.
-fn with_docker(root: &Path) -> JobSettings {
+/// is on its `PATH`, and a cgroup file.
+pub(crate) fn with_docker(root: &Path) -> JobSettings {
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(bin.join("docker"), "").unwrap();
     fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("cgroup"), "0::/\n").unwrap();
     settings(root)
 }
 
 /// The recorded job message with a results service on `tls`, the group
 /// `group-secret-pool` and the secret variable `group-secret`.
-fn job_body(tls: &TlsMock) -> Value {
+pub(crate) fn job_body(tls: &TlsMock) -> Value {
     let mut body = job_message(tls, "basic");
     body["resources"]["endpoints"][0]["authorization"]["parameters"]["AccessToken"] =
         json!(JOB_TOKEN);
@@ -99,7 +105,7 @@ fn job_body(tls: &TlsMock) -> Value {
 
 /// A run service that hands out `body`, and a results service whose upload
 /// URLs are on `tls`.
-async fn serving(tls: &TlsMock, body: &Value) {
+pub(crate) async fn serving(tls: &TlsMock, body: &Value) {
     run_service(tls, body).await;
     results(tls, &tls.url(STEP_BLOB), &tls.url(JOB_BLOB)).await;
 }
@@ -137,14 +143,14 @@ async fn results(tls: &TlsMock, step: &str, job: &str) {
     }
 }
 
-async fn blobs(tls: &TlsMock, status: u16) {
+pub(crate) async fn blobs(tls: &TlsMock, status: u16) {
     for at in [STEP_BLOB, JOB_BLOB] {
         mount(tls, "PUT", at, ResponseTemplate::new(status), 100).await;
     }
 }
 
 /// Opens a session and handles the job request; the lines it wrote.
-async fn run_job(tls: &TlsMock, host: Host) -> Lines {
+pub(crate) async fn run_job(tls: &TlsMock, host: Host) -> Lines {
     let message = job_request(tls);
     let (next, run) = with_host(
         tls,
@@ -180,7 +186,7 @@ fn block_lines(body: &[u8]) -> Vec<String> {
         .collect()
 }
 
-async fn uploaded(tls: &TlsMock, at: &str) -> Vec<String> {
+pub(crate) async fn uploaded(tls: &TlsMock, at: &str) -> Vec<String> {
     let puts = requests(tls, "PUT", at).await;
     assert_eq!(puts.len(), 1, "{at}");
     block_lines(&puts[0].body)
@@ -225,38 +231,29 @@ async fn a_readable_job_sends_its_failed_set_up_step_before_it_completes() {
     assert_eq!(sent["annotations"], expected);
 }
 
-/// The conclusion of each step update the results service got, in order.
-async fn conclusions(tls: &TlsMock) -> Vec<Value> {
-    let updates = requests(tls, "POST", STEPS_UPDATE).await;
-    updates
-        .iter()
-        .flat_map(|update| {
-            let sent: Value = serde_json::from_slice(&update.body).unwrap();
-            let steps = sent["steps"].as_array().unwrap().clone();
-            steps.into_iter().map(|step| step["conclusion"].clone())
-        })
+/// The name and last conclusion of each step record the results service
+/// got, in the order the records first came.
+pub(crate) async fn records(tls: &TlsMock) -> Vec<(String, Value)> {
+    let mut records: Vec<(String, String, Value)> = Vec::new();
+    for update in requests(tls, "POST", STEPS_UPDATE).await {
+        let sent: Value = serde_json::from_slice(&update.body).unwrap();
+        for step in sent["steps"].as_array().unwrap() {
+            let id = step["external_id"].as_str().unwrap().to_owned();
+            let record = (
+                id,
+                step["name"].as_str().unwrap().to_owned(),
+                step["conclusion"].clone(),
+            );
+            match records.iter_mut().find(|known| known.0 == record.0) {
+                Some(known) => *known = record,
+                None => records.push(record),
+            }
+        }
+    }
+    records
+        .into_iter()
+        .map(|(_, name, conclusion)| (name, conclusion))
         .collect()
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_job_that_is_set_up_completes_as_failed_without_running_its_steps() {
-    // JobExtension.cs:83-100: a "Set up job" that does not fail writes the
-    // runner lines alone and succeeds (CONCLUSION_SUCCESS is 2).
-    let tls = TlsMock::start().await;
-    serving(&tls, &job_body(&tls)).await;
-    blobs(&tls, 201).await;
-    let root = TempDir::new().unwrap();
-    let lines = run_job(&tls, hosting(with_docker(root.path()))).await;
-    assert_eq!(lines.count("error: "), 0);
-    assert_eq!(uploaded(&tls, STEP_BLOB).await, SETUP_LINES[..4]);
-    assert_eq!(conclusions(&tls).await.last(), Some(&json!(2)));
-    let completes = requests(&tls, "POST", "/job/completejob").await;
-    assert_eq!(completes.len(), 1);
-    let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
-    assert_eq!(sent["conclusion"], "failed");
-    let expected = json!([{ "level": "failure", "message": crate::job::STEPS_CANNOT_RUN }]);
-    assert_eq!(sent["annotations"], expected);
-    assert!(lines.has("Job basic completed with result: Failed"));
 }
 
 #[tokio::test(flavor = "current_thread")]
