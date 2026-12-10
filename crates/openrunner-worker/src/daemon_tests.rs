@@ -214,8 +214,8 @@ async fn unreachable_sockets_read_as_the_cli_printed_them() {
         .collect();
     assert_eq!(cases.len(), 5);
     for case in cases {
-        let dir = new_dir();
-        let path = crafted(&dir, text(&case["case"]));
+        let dir = Scratch(new_dir());
+        let path = crafted(&dir.0, text(&case["case"]));
         let printed = cli_text(pull(&path).await);
         let expected = replace(
             &stderr(&case),
@@ -223,7 +223,17 @@ async fn unreachable_sockets_read_as_the_cli_printed_them() {
             path_bytes(&path),
         );
         assert_text(&printed, &expected, &case["case"]);
-        std::fs::remove_dir_all(&dir).expect("remove the directory");
+    }
+}
+
+/// A case directory removed when the case ends, failed cases included.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("cannot remove {}: {error}", self.0.display());
+        }
     }
 }
 
