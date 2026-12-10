@@ -365,6 +365,58 @@ async fn a_warning_is_masked_before_it_is_cut_and_an_empty_one_is_not_written() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_job_error_goes_to_the_job_log_and_the_job_feed_alone() {
+    // The job context's Write has no parent: the line goes to its own log,
+    // the job log, and to the feed of its record, the job, numbered by the
+    // job log's TotalLines + 1 (ExecutionContext.cs:1099-1120).
+    let sent = container_step("job-error", masker(), |timeline, step| {
+        timeline.output(step, "before")?;
+        assert_eq!(timeline.job_error("The runner stopped.")?, Some(2));
+        timeline.output(step, "after")?;
+        Ok(())
+    })
+    .await;
+    let error = "##[error]The runner stopped.";
+    let step = block(&["before", "after"]);
+    let job = block(&["before", error, "after"]);
+    assert_eq!(
+        uploads(&sent),
+        [(SETUP, step.as_str()), (JOB, job.as_str())]
+    );
+    let feeds = feeds(&sent);
+    assert!(
+        feeds.contains(&(JOB, vec![error.to_owned()], 2)),
+        "{feeds:?}"
+    );
+    let step_lines: Vec<String> = feeds
+        .iter()
+        .filter(|(id, ..)| *id == SETUP)
+        .flat_map(|(_, lines, _)| lines.clone())
+        .collect();
+    assert_eq!(step_lines, ["before", "after"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_error_is_masked_before_it_is_cut_and_an_empty_one_is_not_written() {
+    // AddIssue masks, keeps 4096 units, and writes only a message that is
+    // not empty (ExecutionContext.cs:801-805, :846-857).
+    let message = format!("{}{SECRET}", "a".repeat(4094));
+    let sent = container_step("job-error-cut", masker(), |timeline, _| {
+        assert_eq!(timeline.job_error("")?, None);
+        timeline.job_error(&message)?;
+        Ok(())
+    })
+    .await;
+    let line = format!("##[error]{}**", "a".repeat(4094));
+    // The step wrote no line, so it has no block to upload.
+    let job = block(&[line.as_str()]);
+    assert!(
+        uploads(&sent) == [(JOB, job.as_str())],
+        "a different upload"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn after_a_failed_write_the_step_log_writes_nothing_and_finish_returns_it() {
     let dir = Dir::new("failed-write");
     let queues = Queues::new(Fake::default());

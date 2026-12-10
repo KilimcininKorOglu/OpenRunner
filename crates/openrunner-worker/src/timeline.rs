@@ -213,6 +213,29 @@ impl<'q, S: Sender> Timeline<'q, S> {
         self.write(step, COMMAND_TAG, message)
     }
 
+    /// `Error(message)` on the job context, as the issue of a runner
+    /// shutdown is written (`JobRunner.cs:125-142`): `AddIssue` as in
+    /// [`Timeline::error`], then the job context's `Write`, which has no
+    /// parent: the line goes to the job log alone and to the feed of the job
+    /// record, numbered by the job log (`ExecutionContext.cs:1099-1120`).
+    /// Returns its line number in the job log.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when a block file cannot be written.
+    pub fn job_error(&mut self, message: &str) -> Result<Option<u64>, LogError> {
+        let Some(cut) = self.cut(message) else {
+            return Ok(None);
+        };
+        let text = format!("{ERROR_TAG}{cut}");
+        let masked = self.masker.mask(&text);
+        let written = self.job_log.write(&masked, (self.clock)())?;
+        self.queue_block(&self.job_id, written.block);
+        let number = i64::try_from(written.line).unwrap_or(i64::MAX);
+        self.queues.queue_line(&self.job_id, &masked, number);
+        Ok(Some(written.line))
+    }
+
     /// `AddIssue`: the message is masked, then cut, then written with `tag`
     /// unless it is empty (`ExecutionContext.cs:796-860`).
     fn issue(
@@ -221,12 +244,20 @@ impl<'q, S: Sender> Timeline<'q, S> {
         tag: &str,
         message: &str,
     ) -> Result<Option<u64>, LogError> {
-        if message.is_empty() {
+        let Some(cut) = self.cut(message) else {
             return Ok(None);
+        };
+        self.write(step, tag, &cut).map(Some)
+    }
+
+    /// The message of an issue: masked, then cut to [`MAX_ISSUE_LENGTH`];
+    /// `None` for an empty one, which writes no line.
+    fn cut(&self, message: &str) -> Option<String> {
+        if message.is_empty() {
+            return None;
         }
-        let masked = self.masker.mask(message).into_owned();
-        self.write(step, tag, utf16_prefix(&masked, MAX_ISSUE_LENGTH))
-            .map(Some)
+        let masked = self.masker.mask(message);
+        Some(utf16_prefix(&masked, MAX_ISSUE_LENGTH).to_owned())
     }
 
     /// `Complete(result)`: the record is completed now with `result`, then
