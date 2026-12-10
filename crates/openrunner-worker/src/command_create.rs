@@ -128,11 +128,7 @@ const HOST_CONFIG_REST: &str = r#","PortBindings":{},"RestartPolicy":{"Name":"no
 pub fn docker_env(values: &[String], lookup: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
     let mut env: Vec<String> = Vec::new();
     for value in values {
-        let entry = if value.contains('=') {
-            value.clone()
-        } else {
-            lookup(value).map_or_else(|| value.clone(), |found| format!("{value}={found}"))
-        };
+        let entry = looked_up(value, lookup);
         match env
             .iter_mut()
             .find(|known| env_name(known) == env_name(&entry))
@@ -144,7 +140,16 @@ pub fn docker_env(values: &[String], lookup: &dyn Fn(&str) -> Option<String>) ->
     env
 }
 
-fn env_name(entry: &str) -> &str {
+/// A `-e` value as `opts.ValidateEnv` reads it: a bare name takes the
+/// value `lookup` gives and stays bare without one.
+pub(super) fn looked_up(value: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
+    if value.contains('=') {
+        return value.to_owned();
+    }
+    lookup(value).map_or_else(|| value.to_owned(), |found| format!("{value}={found}"))
+}
+
+pub(super) fn env_name(entry: &str) -> &str {
     entry.split_once('=').map_or(entry, |(name, _)| name)
 }
 
@@ -160,7 +165,7 @@ fn unique(values: &[String]) -> Vec<String> {
 }
 
 /// A Go `[]string`: `null` when empty, as the CLI's nil slices are.
-fn go_list(out: &mut String, values: &[String]) {
+pub(super) fn go_list(out: &mut String, values: &[String]) {
     if values.is_empty() {
         out.push_str("null");
         return;
@@ -179,7 +184,7 @@ fn go_list(out: &mut String, values: &[String]) {
 /// get a backslash, `\b`, `\f`, `\n`, `\r` and `\t` their short form, the
 /// other control characters, `<`, `>`, `&`, U+2028 and U+2029 a `\u`
 /// escape; everything else, DEL included, stays as it is.
-fn go_string(out: &mut String, value: &str) {
+pub(super) fn go_string(out: &mut String, value: &str) {
     out.push('"');
     for ch in value.chars() {
         if let Some(short) = short_escape(ch) {
@@ -212,14 +217,15 @@ fn short_escape(ch: char) -> Option<&'static str> {
 /// What the CLI prints after a flag error, and its exit code then
 /// (measured: `docker create -e =x busybox:1`).
 const USAGE: &str = "\n\nUsage:  docker create [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nRun 'docker create --help' for more information\n";
-const FLAG_ERROR: i32 = 125;
+pub(super) const FLAG_ERROR: i32 = 125;
 
 /// The flag error for the first `-e` value with an empty name
-/// (`opts.ValidateEnv`, pflag's `invalid argument %q for %q flag: %v`).
-fn env_error(values: &[String]) -> Option<String> {
+/// (`opts.ValidateEnv`, pflag's `invalid argument %q for %q flag: %v`),
+/// followed by the command's `usage`.
+pub(super) fn env_error(values: &[String], usage: &str) -> Option<String> {
     let value = values.iter().find(|value| env_name(value).is_empty())?;
     Some(format!(
-        "invalid argument {} for \"-e, --env\" flag: invalid environment variable: {value}{USAGE}",
+        "invalid argument {} for \"-e, --env\" flag: invalid environment variable: {value}{usage}",
         quote_bytes(value.as_bytes())
     ))
 }
@@ -237,7 +243,7 @@ pub async fn create(
     lookup: &dyn Fn(&str) -> Option<String>,
     stderr: &mut dyn FnMut(&[u8]),
 ) -> Output {
-    if let Some(error) = env_error(&spec.env) {
+    if let Some(error) = env_error(&spec.env, USAGE) {
         stderr(error.as_bytes());
         return Output {
             code: FLAG_ERROR,

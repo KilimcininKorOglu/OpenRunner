@@ -175,6 +175,22 @@ async fn replay(case: &Value) -> (Output, Vec<String>, Vec<Vec<u8>>) {
     (output, script.request_lines(), script.requests())
 }
 
+/// The output with the parts of the container's output put before the
+/// CLI's own text, as the CLI printed them.
+pub(super) fn joined(mut output: Output, parts: &[(Stream, Vec<u8>)]) -> Output {
+    assert_eq!(output.stdout, b"", "only the callback gets the output");
+    let mut stderr = Vec::new();
+    for (stream, part) in parts {
+        match stream {
+            Stream::Stdout => output.stdout.extend_from_slice(part),
+            Stream::Stderr => stderr.extend_from_slice(part),
+        }
+    }
+    stderr.extend_from_slice(&output.stderr);
+    output.stderr = stderr;
+    output
+}
+
 pub(super) fn recorded(case: &Value) -> Output {
     Output {
         stdout: decode(&case["stdout"]),

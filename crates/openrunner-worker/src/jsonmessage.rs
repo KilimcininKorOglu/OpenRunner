@@ -1116,7 +1116,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The text of the number at the reader.
-    fn number(&mut self) -> Result<&'a str, PullError> {
+    pub(crate) fn number(&mut self) -> Result<&'a str, PullError> {
         let start = self.pos;
         self.skip_scalar();
         std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| PullError::Lost(start))

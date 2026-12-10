@@ -29,10 +29,20 @@ mod create;
 
 pub use create::{Create, create, docker_env};
 
+#[path = "command_stdcopy.rs"]
+mod stdcopy;
+
+pub use stdcopy::Stream;
+
 #[path = "command_logs.rs"]
 mod logs;
 
-pub use logs::{Stream, logs};
+pub use logs::logs;
+
+#[path = "command_exec.rs"]
+mod exec;
+
+pub use exec::{Exec, exec};
 
 /// What a docker command printed and the code it exited with.
 #[derive(Debug, Default, PartialEq, Eq)]

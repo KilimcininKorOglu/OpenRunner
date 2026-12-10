@@ -12,8 +12,8 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
-use reqwest::{Client, Method, Response, Url};
+use reqwest::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, UPGRADE};
+use reqwest::{Client, Method, Response, StatusCode, Upgraded, Url};
 
 use crate::api::{self, ApiVersion, BODY_LIMIT, Refusal, Unreachable};
 
@@ -53,6 +53,11 @@ pub enum DaemonError {
     /// does for `.` and `..` segments.
     #[error("the engine request target {0:?} does not survive URL parsing")]
     Target(String),
+    /// The engine answered a switch request with another status than 101:
+    /// the moby client's text for it (`hijack.go:106-108`), which names the
+    /// status alone and reads no body.
+    #[error("unable to upgrade to tcp, received {0}")]
+    NotSwitched(u16),
 }
 
 /// A client of the engine on one socket, with the API version the ping
@@ -183,6 +188,38 @@ impl Daemon {
             body.extend_from_slice(&chunk);
         }
         Ok(body)
+    }
+
+    /// Sends `POST /v{version}{path}` with a JSON body and the moby
+    /// client's switch headers (`postHijacked`: `Connection: Upgrade`,
+    /// `Upgrade: tcp`) and returns the switched connection, with the bytes
+    /// the engine sent after the switch head still to read.
+    ///
+    /// For a socket that cannot be reached the CLI prints `cannot connect
+    /// to the Docker daemon. Is 'docker daemon' running on this host?:`
+    /// and the dial error (`hijack.go:51-54`); `OpenRunner` prints the text
+    /// of every other request (deviation, not runner behaviour).
+    ///
+    /// # Errors
+    ///
+    /// [`DaemonError::NotSwitched`] for another status than 101; else as
+    /// [`Daemon::send`].
+    pub async fn switch(&self, path: &str, json: Vec<u8>) -> Result<Upgraded, DaemonError> {
+        let target = api::request_target(&format!("/v{}{path}", self.version), &[]);
+        let response = self
+            .client
+            .post(url(&target)?)
+            .header(CONNECTION, "Upgrade")
+            .header(UPGRADE, "tcp")
+            .header(CONTENT_TYPE, "application/json")
+            .body(json)
+            .send()
+            .await
+            .map_err(|error| self.failure(error))?;
+        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+            return Err(DaemonError::NotSwitched(response.status().as_u16()));
+        }
+        response.upgrade().await.map_err(DaemonError::Transport)
     }
 
     /// A connect failure as the CLI names it; any other failure as it is.

@@ -2,10 +2,11 @@ use openrunner_testkit::UnixScript;
 use serde_json::Value;
 
 use super::super::tests::{
-    answer, args, cases, content, ping, raw_answer, recorded, recorded_content, request_line,
+    answer, args, cases, content, joined, ping, raw_answer, recorded, recorded_content,
+    request_line,
 };
 use super::*;
-use crate::api::tests::{decode, text};
+use crate::api::tests::text;
 
 /// The cases where the CLI panicked on the nil `Config` after the logs
 /// request; `OpenRunner` prints the panic's first line (deviation, not
@@ -28,22 +29,6 @@ fn sent(case: &Value) -> &[Value] {
     } else {
         requests
     }
-}
-
-/// The output with the parts of the container's log put before the CLI's
-/// own text, as the CLI printed them.
-fn joined(mut output: Output, parts: &[(Stream, Vec<u8>)]) -> Output {
-    assert_eq!(output.stdout, b"", "only the callback gets the log");
-    let mut stderr = Vec::new();
-    for (stream, part) in parts {
-        match stream {
-            Stream::Stdout => output.stdout.extend_from_slice(part),
-            Stream::Stderr => stderr.extend_from_slice(part),
-        }
-    }
-    stderr.extend_from_slice(&output.stderr);
-    output.stderr = stderr;
-    output
 }
 
 /// `docker logs --details {id}` against an engine that answers `answers`.
@@ -111,92 +96,6 @@ async fn logs_prints_and_sends_what_the_cli_did() {
         }
     }
     assert_eq!(deviations, [PANICKED[0], PANICKED[1], SLASH_ID]);
-}
-
-/// The parts written to `out`, each with its stream.
-type Parts = Vec<(Stream, Vec<u8>)>;
-
-/// The parts `Frames` writes for `chunks` given one after another, and how
-/// the reading ended.
-fn split(chunks: &[&[u8]]) -> (Parts, Result<(), Vec<u8>>) {
-    let mut frames = Frames::default();
-    let mut parts = Vec::new();
-    for chunk in chunks {
-        let pushed = frames.push(chunk, &mut |stream, part| {
-            parts.push((stream, part.to_vec()));
-        });
-        if pushed.is_err() {
-            return (parts, pushed);
-        }
-    }
-    (parts, Ok(()))
-}
-
-/// The multiplexed bodies the probe's engine answered.
-fn multiplexed_bodies() -> Vec<Vec<u8>> {
-    cases("logs")
-        .iter()
-        .flat_map(|case| case["requests"].as_array().expect("requests").clone())
-        .map(|request| request["answer"].clone())
-        .filter(|answer| answer["content_type"] == "application/vnd.docker.multiplexed-stream")
-        .map(|answer| decode(&answer["body"]))
-        .collect()
-}
-
-#[test]
-fn a_stream_read_byte_by_byte_prints_what_it_prints_read_whole() {
-    // `StdCopy` writes a frame once all of it is in, however the reads
-    // split it.
-    let bodies = multiplexed_bodies();
-    assert_eq!(bodies.len(), 16);
-    for body in &bodies {
-        let bytes: Vec<&[u8]> = body.chunks(1).collect();
-        assert_eq!(split(&bytes), split(&[body]), "{body:?}");
-    }
-}
-
-#[test]
-fn an_unknown_stream_fails_before_its_payload_comes() {
-    // `stdcopy.go:78-95`: the stream is checked once the header is in.
-    let (parts, ended) = split(&[&[4, 0, 0, 0, 0, 0, 0, 5]]);
-    assert_eq!(parts, []);
-    assert_eq!(ended, Err(b"unrecognized stream: 4".to_vec()));
-}
-
-#[test]
-fn a_cut_error_frame_ends_without_an_error() {
-    // `stdcopy.go:108-127`: the error of a `Systemerr` frame is returned
-    // only once the whole frame is in; a cut one ends the copy with nil.
-    let (parts, ended) = split(&[&[
-        1, 0, 0, 0, 0, 0, 0, 2, b'a', b'\n', 3, 0, 0, 0, 0, 0, 0, 5, b'b',
-    ]]);
-    assert_eq!(parts, [(Stream::Stdout, b"a\n".to_vec())]);
-    assert_eq!(ended, Ok(()));
-}
-
-/// A stdout header that names `size`.
-fn sized(kind: u8, size: u32) -> Vec<u8> {
-    let mut header = vec![kind, 0, 0, 0];
-    header.extend_from_slice(&size.to_be_bytes());
-    header
-}
-
-#[test]
-fn a_frame_past_the_limit_is_refused_from_its_header() {
-    let limit = u32::try_from(ANSWER_LIMIT).expect("a limit");
-    let refused = error_text(&DaemonError::TooLarge);
-    assert_eq!(
-        split(&[&sized(1, u32::MAX)]),
-        (Vec::new(), Err(refused.clone()))
-    );
-    assert_eq!(split(&[&sized(2, limit + 1)]), (Vec::new(), Err(refused)));
-    assert_eq!(split(&[&sized(1, limit)]), (Vec::new(), Ok(())));
-    // The stream is checked before the size, as `StdCopy` checks it.
-    let unknown = split(&[&sized(9, u32::MAX)]);
-    assert_eq!(
-        unknown,
-        (Vec::new(), Err(b"unrecognized stream: 9".to_vec()))
-    );
 }
 
 /// The case of the probe named `name`.
