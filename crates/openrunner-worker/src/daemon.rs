@@ -24,10 +24,15 @@ const HOST: &str = "api.moby.localhost";
 /// A failed engine request.
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
-    /// The text the docker CLI prints for this failure, without its line
-    /// break: a refused request or a socket it could not reach.
+    /// The engine answered with a status outside 200-399. `text` is what
+    /// the docker CLI prints for it, without its line break; the CLI
+    /// commands branch on `code` (a 404 is `errdefs.IsNotFound`).
+    #[error("{}", String::from_utf8_lossy(.text))]
+    Refused { code: u16, text: Vec<u8> },
+    /// The socket could not be reached: the text the docker CLI prints for
+    /// it, without its line break.
     #[error("{}", String::from_utf8_lossy(.0))]
-    Cli(Vec<u8>),
+    Unreachable(Vec<u8>),
     /// The connection failed after the connect. The CLI prints Go's
     /// `error during connect: ...` text here; `OpenRunner` prints
     /// reqwest's (deviation, not runner behaviour).
@@ -88,8 +93,9 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// [`DaemonError::Cli`] for a refused request or an unreachable
-    /// socket, [`DaemonError::Target`] for a path URL parsing would
+    /// [`DaemonError::Refused`] for a refused request,
+    /// [`DaemonError::Unreachable`] for an unreachable socket,
+    /// [`DaemonError::Target`] for a path URL parsing would
     /// change, [`DaemonError::Transport`] for a failure after the
     /// connect.
     pub async fn send(
@@ -121,7 +127,7 @@ impl Daemon {
             Some(io::ErrorKind::NotFound) => Unreachable::Missing,
             _ => Unreachable::Other,
         };
-        DaemonError::Cli(api::unreachable_text(why, &self.socket))
+        DaemonError::Unreachable(api::unreachable_text(why, &self.socket))
     }
 
     /// The CLI's text for a status outside 200-399 (`checkResponseErr`).
@@ -142,10 +148,10 @@ impl Daemon {
             content_type: content_type.as_deref(),
             body: &body,
         };
-        DaemonError::Cli(api::refusal_text(
-            &refusal,
-            &api::request_url(&self.socket, target),
-        ))
+        DaemonError::Refused {
+            code,
+            text: api::refusal_text(&refusal, &api::request_url(&self.socket, target)),
+        }
     }
 }
 

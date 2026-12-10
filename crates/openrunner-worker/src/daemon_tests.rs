@@ -61,10 +61,22 @@ async fn pull(socket: &Path) -> Result<Response, DaemonError> {
         .await
 }
 
-fn cli_text(result: Result<Response, DaemonError>) -> Vec<u8> {
+/// The status code and CLI text of a refusal.
+fn refused(result: Result<Response, DaemonError>) -> (u16, Vec<u8>) {
     match result {
-        Err(DaemonError::Cli(text)) => text,
-        other => panic!("not a CLI text: {other:?}"),
+        Err(DaemonError::Refused { code, text }) => (code, text),
+        other => panic!("not a refusal: {other:?}"),
+    }
+}
+
+fn cli_text(result: Result<Response, DaemonError>) -> Vec<u8> {
+    refused(result).1
+}
+
+fn unreachable(result: Result<Response, DaemonError>) -> Vec<u8> {
+    match result {
+        Err(DaemonError::Unreachable(text)) => text,
+        other => panic!("not an unreachable socket: {other:?}"),
     }
 }
 
@@ -105,7 +117,8 @@ async fn refusals_come_back_as_the_cli_printed_them() {
             ping_ok(),
             answer(&probe_status(code), &headers, &body),
         ]);
-        let printed = cli_text(pull(script.path()).await);
+        let (refused_code, printed) = refused(pull(script.path()).await);
+        assert_eq!(refused_code, code, "{}", case["case"]);
         // The URL in the text names the socket escaped as a Go host.
         let expected = replace(
             &stderr(&case),
@@ -216,7 +229,7 @@ async fn unreachable_sockets_read_as_the_cli_printed_them() {
     for case in cases {
         let dir = Scratch(new_dir());
         let path = crafted(&dir.0, text(&case["case"]));
-        let printed = cli_text(pull(&path).await);
+        let printed = unreachable(pull(&path).await);
         let expected = replace(
             &stderr(&case),
             text(&case["socket"]).as_bytes(),
