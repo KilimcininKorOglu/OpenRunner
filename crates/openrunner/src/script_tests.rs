@@ -78,6 +78,31 @@ impl Log for Lines {
     fn warning(&mut self, text: &str) {
         self.0.push(format!("##[warning]{text}"));
     }
+
+    fn debug(&mut self, _: &str) {}
+}
+
+#[derive(Default)]
+struct DebugLines(Vec<String>);
+
+impl Log for DebugLines {
+    fn command(&mut self, text: &str) {
+        self.0.push(format!("##[command]{text}"));
+    }
+
+    fn output(&mut self, line: &str) {
+        self.0.push(line.to_owned());
+    }
+
+    fn warning(&mut self, text: &str) {
+        self.0.push(format!("##[warning]{text}"));
+    }
+
+    fn debug(&mut self, text: &str) {
+        for line in text.replace("\r\n", "\n").split('\n') {
+            self.0.push(format!("##[debug]{line}"));
+        }
+    }
 }
 
 /// A work directory, a fake docker and the job container on them.
@@ -227,25 +252,26 @@ fn job(body: &JobBody) -> Job<'_> {
     }
 }
 
+async fn run_with_log(
+    fixture: &Fixture,
+    job: &mut Job<'_>,
+    contexts: &mut JobContexts,
+    log: &mut dyn Log,
+) -> Ran {
+    let never = pin!(std::future::pending::<()>());
+    let mut cancel = Cancel::new(never);
+    let step = &job.body.steps[0];
+    run(&fixture.host(), job, step, contexts, &mut cancel, log).await
+}
+
 /// Runs the step of `body` once with a cancel that never fires.
 async fn run_once(
     fixture: &Fixture,
     job: &mut Job<'_>,
     contexts: &mut JobContexts,
 ) -> (Ran, Vec<String>) {
-    let never = pin!(std::future::pending::<()>());
-    let mut cancel = Cancel::new(never);
     let mut lines = Lines::default();
-    let step = &job.body.steps[0];
-    let ran = run(
-        &fixture.host(),
-        job,
-        step,
-        contexts,
-        &mut cancel,
-        &mut lines,
-    )
-    .await;
+    let ran = run_with_log(fixture, job, contexts, &mut lines).await;
     (ran, lines.0)
 }
 
@@ -883,5 +909,79 @@ async fn step_inputs_translate_container_paths_only_when_feature_flag_is_true() 
     assert_eq!(
         github(&contexts, "workspace"),
         Ok(Some(ContextData::String(fixture.workspace.clone())))
+    );
+}
+
+#[tokio::test]
+async fn step_debug_lines_follow_the_step_order_and_default_overwrites() {
+    let fixture = fixture();
+    let body = with_inputs(&[("script", "true")]);
+    let defaults = [
+        ("working-directory".to_owned(), "sub".to_owned()),
+        ("shell".to_owned(), "bash".to_owned()),
+    ];
+    let mut contexts = fixture.contexts(&body);
+    let mut job = Job {
+        defaults: Some(&defaults),
+        ..job(&body)
+    };
+    let mut log = DebugLines::default();
+    let ran = run_with_log(&fixture, &mut job, &mut contexts, &mut log).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    let argv = fixture.argv(1);
+    let Some(script_path) = argv.last() else {
+        panic!("expected script path");
+    };
+    let expected = [
+        "##[debug]Loading inputs".to_owned(),
+        "##[debug]Loading env".to_owned(),
+        "##[group]Run true".to_owned(),
+        cyan("true"),
+        "shell: bash --noprofile --norc -e -o pipefail {0}".to_owned(),
+        "##[endgroup]".to_owned(),
+        "##[debug]Overwrite 'working-directory' base on job defaults.".to_owned(),
+        "##[debug]Overwrite 'shell' base on job defaults.".to_owned(),
+        format!("##[debug]bash --noprofile --norc -e -o pipefail {script_path}"),
+    ];
+    assert_eq!(log.0, expected);
+}
+
+#[tokio::test]
+async fn empty_working_directory_input_suppresses_default_debug_while_empty_shell_keeps_it() {
+    let fixture = fixture();
+    let defaults = [
+        ("working-directory".to_owned(), "sub".to_owned()),
+        ("shell".to_owned(), "bash".to_owned()),
+    ];
+    let explicit_body = with_inputs(&[("script", "true"), ("workingDirectory", ""), ("shell", "")]);
+    let mut explicit_contexts = fixture.contexts(&explicit_body);
+    let mut explicit_job = Job {
+        defaults: Some(&defaults),
+        ..job(&explicit_body)
+    };
+    let mut explicit_log = DebugLines::default();
+    let explicit_ran = run_with_log(
+        &fixture,
+        &mut explicit_job,
+        &mut explicit_contexts,
+        &mut explicit_log,
+    )
+    .await;
+    assert_eq!(explicit_ran.outcome, Outcome::Succeeded);
+    assert!(
+        !explicit_log
+            .0
+            .iter()
+            .any(|line| line.contains("Overwrite 'working-directory'")),
+        "{:?}",
+        explicit_log.0
+    );
+    assert!(
+        explicit_log
+            .0
+            .iter()
+            .any(|line| line == "##[debug]Overwrite 'shell' base on job defaults."),
+        "{:?}",
+        explicit_log.0
     );
 }

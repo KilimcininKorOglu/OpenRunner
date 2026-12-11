@@ -35,6 +35,8 @@ pub trait Log {
     fn output(&mut self, line: &str);
     /// A warning line and its annotation.
     fn warning(&mut self, text: &str);
+    /// A debug line, written when step debug output is enabled.
+    fn debug(&mut self, text: &str);
 }
 
 /// What the steps learned about the job's containers. "Stop containers"

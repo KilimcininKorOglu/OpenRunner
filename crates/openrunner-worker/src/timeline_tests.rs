@@ -752,3 +752,24 @@ async fn renaming_a_step_queues_its_updated_name() {
         "{in_progress:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn debug_lines_are_written_per_line_with_masking_only_when_enabled() {
+    let mut masker_off = SecretMasker::new();
+    assert!(masker_off.add_value(SECRET).is_ok());
+    let off = container_step("debug-off", masker_off, |timeline, step| {
+        timeline.debug(step, "ignored")
+    })
+    .await;
+    assert!(uploads(&off).is_empty(), "{off:?}");
+
+    let mut masker_on = SecretMasker::new();
+    assert!(masker_on.add_value(SECRET).is_ok());
+    let on = container_step("debug-on", masker_on, |timeline, step| {
+        timeline.set_debug(true);
+        timeline.debug(step, &format!("first {SECRET}\r\nsecond\nthird"))
+    })
+    .await;
+    let expected = ["##[debug]first ***", "##[debug]second", "##[debug]third"];
+    assert_eq!(uploads(&on)[0], (SETUP, block(&expected).as_str()));
+}

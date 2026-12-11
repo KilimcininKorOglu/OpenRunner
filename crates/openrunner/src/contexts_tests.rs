@@ -493,3 +493,21 @@ fn resolved_for_container_translates_github_and_runner_strings_recursively() {
         Some(text("/__w/repo"))
     );
 }
+
+#[test]
+fn step_debug_helper_reflects_runner_debug_context() {
+    let off = JobContexts::from_message(&github_only());
+    let Ok(off) = off else {
+        panic!("valid contexts");
+    };
+    assert!(!off.step_debug());
+
+    let message = body(
+        &[("github", Some(dict(&[])))],
+        vec![plain("ACTIONS_STEP_DEBUG", "true")],
+    );
+    let Ok(on) = JobContexts::from_message(&message) else {
+        panic!("valid debug contexts");
+    };
+    assert!(on.step_debug());
+}

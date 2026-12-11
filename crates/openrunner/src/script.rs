@@ -151,19 +151,35 @@ impl Run<'_, '_, '_, '_> {
         self.contexts.set_github("action_ref", None);
         initialize_files(self.host.directories, self.contexts)
             .map_err(|failure| error(&failure))?;
+        self.log.debug("Loading inputs");
         let inputs = self.inputs(step)?;
+        self.log.debug("Loading env");
         let env = env_context(self.contexts);
         let script = input(&inputs, "script").unwrap_or_default();
         let shell = self.shell(&inputs).await?;
         self.log_details(script, &shell, &env);
         let workdir = self.working_directory(&inputs)?;
+        self.log_shell_default(&inputs);
         if shell.command.is_empty() {
             return Err(error(&EMPTY_COMMAND));
         }
         *shell_command = Some(shell.command.clone());
         let arguments = self.script_file(&shell, script)?;
         let env = self.variables(env)?;
+        self.log.debug(&format!("{} {arguments}", shell.program));
         self.execute(&shell, &arguments, &workdir, &env).await
+    }
+
+    fn log_shell_default(&mut self, inputs: &[(String, String)]) {
+        let from_defaults = input(inputs, "shell").is_none_or(str::is_empty)
+            && self
+                .job
+                .defaults
+                .and_then(|defaults| input(defaults, "shell"))
+                .is_some();
+        if from_defaults {
+            self.log.debug("Overwrite 'shell' base on job defaults.");
+        }
     }
 
     /// Writes the step's script, shell and env detail lines to the log.
@@ -259,14 +275,18 @@ impl Run<'_, '_, '_, '_> {
 
     /// The working directory in the container: the `workingDirectory`
     /// input, else the job's default one, under the workspace.
-    fn working_directory(&self, inputs: &[(String, String)]) -> Result<String, Outcome> {
-        let given = match input(inputs, "workingDirectory") {
-            Some(directory) => Some(directory),
-            None => self
+    fn working_directory(&mut self, inputs: &[(String, String)]) -> Result<String, Outcome> {
+        let given = input(inputs, "workingDirectory").or_else(|| {
+            let default = self
                 .job
                 .defaults
-                .and_then(|defaults| input(defaults, "working-directory")),
-        };
+                .and_then(|defaults| input(defaults, "working-directory"));
+            if default.is_some() {
+                self.log
+                    .debug("Overwrite 'working-directory' base on job defaults.");
+            }
+            default
+        });
         let workspace = github_text(self.contexts, "workspace")?;
         let directory = combine(&workspace, given.unwrap_or_default());
         Ok(self.host.container.resolve(&directory))

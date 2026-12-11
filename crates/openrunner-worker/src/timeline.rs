@@ -23,6 +23,9 @@ pub const ERROR_TAG: &str = "##[error]";
 /// The tag before a warning line.
 pub const WARNING_TAG: &str = "##[warning]";
 
+/// The tag before a debug line.
+pub const DEBUG_TAG: &str = "##[debug]";
+
 /// The longest issue message kept, in UTF-16 units.
 pub const MAX_ISSUE_LENGTH: usize = 4096;
 
@@ -43,6 +46,8 @@ pub struct Timeline<'q, S> {
     expanded: bool,
     /// The number of post job steps registered.
     posts: i32,
+    /// Whether `##[debug]` lines are written.
+    write_debug: bool,
 }
 
 /// One step: its record and its log.
@@ -90,7 +95,13 @@ impl<'q, S: Sender> Timeline<'q, S> {
             order: 0,
             expanded: false,
             posts: 0,
+            write_debug: false,
         })
+    }
+
+    /// Enables or disables `##[debug]` lines for this timeline.
+    pub fn set_debug(&mut self, enabled: bool) {
+        self.write_debug = enabled;
     }
 
     /// A new child: a `Pending` record `id` under the job, ordered after the
@@ -217,6 +228,23 @@ impl<'q, S: Sender> Timeline<'q, S> {
     /// `Io` when a block file cannot be written.
     pub fn command(&mut self, step: &mut StepRun, message: &str) -> Result<u64, LogError> {
         self.write(step, COMMAND_TAG, message)
+    }
+
+    /// Writes each line of `message` with [`DEBUG_TAG`] when step debug output
+    /// is enabled.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when a block file cannot be written.
+    pub fn debug(&mut self, step: &mut StepRun, message: &str) -> Result<(), LogError> {
+        if !self.write_debug {
+            return Ok(());
+        }
+        let joined = message.replace("\r\n", "\n");
+        for line in joined.split('\n') {
+            self.write(step, DEBUG_TAG, line)?;
+        }
+        Ok(())
     }
 
     /// An error issue on the job context, such as the issue of a shutdown:
@@ -355,6 +383,10 @@ impl<S: Sender> Log for StepLog<'_, '_, S> {
 
     fn warning(&mut self, text: &str) {
         self.keep(|timeline, step| timeline.warning(step, text));
+    }
+
+    fn debug(&mut self, text: &str) {
+        self.keep(|timeline, step| timeline.debug(step, text));
     }
 }
 

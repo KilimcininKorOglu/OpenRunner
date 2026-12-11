@@ -8,6 +8,7 @@ use openrunner_expr::format_number;
 use openrunner_protocol::job_message::{Step, StepReference, Token, TokenValue};
 use openrunner_template::{Templates, scalar_display_string_with, trim_display};
 use openrunner_worker::format::composite;
+use openrunner_worker::log::LogError;
 use openrunner_worker::mask::SecretMasker;
 use openrunner_worker::queue::Sender;
 use openrunner_worker::timeline::{StepRun, Timeline};
@@ -52,6 +53,7 @@ pub struct StepDisplayName {
     explicit: Option<String>,
     evaluated: bool,
     value: String,
+    debug: Option<String>,
 }
 
 impl StepDisplayName {
@@ -67,7 +69,13 @@ impl StepDisplayName {
             explicit,
             evaluated: false,
             value: String::new(),
+            debug: None,
         }
+    }
+
+    /// Takes the debug line produced by the last [`Self::evaluate`] call, if any.
+    pub fn take_debug(&mut self) -> Option<String> {
+        self.debug.take()
     }
 
     /// Current display name of the step.
@@ -97,48 +105,71 @@ impl StepDisplayName {
         templates: &Templates<'_>,
         masker: &SecretMasker,
     ) -> Result<bool, DisplayError> {
+        self.debug = None;
         if self.evaluated || self.explicit.is_some() {
             return Ok(false);
         }
         let Some((prefix, token)) = token_to_parse(step)? else {
             self.value.clear();
+            self.debug = Some(step_debug_line(step, &self.value));
             return Ok(false);
         };
         let ready = templates
             .has_required_context(&token)
             .map_err(|error| DisplayError::Syntax(error.to_string()))?;
         if ready {
-            let text = templates.step_display_name(Some(&token)).map_err(|error| {
-                DisplayError::Template {
-                    token: scalar_text(&token),
-                    message: error.to_string(),
+            let text = match templates.step_display_name(Some(&token)) {
+                Ok(text) => text,
+                Err(error) => {
+                    self.value.clear();
+                    self.debug = Some(step_debug_line(step, &self.value));
+                    return Err(DisplayError::Template {
+                        token: scalar_text(&token),
+                        message: error.to_string(),
+                    });
                 }
-            })?;
+            };
             let formatted = text.map_or_default(|value| format_step_name(prefix, &value));
             self.value = masker.mask(&formatted).into_owned();
             self.evaluated = true;
+            self.debug = Some(step_debug_line(step, &self.value));
             return Ok(true);
         }
         let raw = scalar_display_string_with(&token, &|format, args| composite(format, args).ok());
         self.value = format_step_name(prefix, &raw);
+        self.debug = Some(step_debug_line(step, &self.value));
         Ok(false)
     }
 
     /// Best-effort display name evaluation before a step condition is read;
     /// renames the timeline record when evaluation succeeds with an update,
-    /// and returns whether the step has a non-empty display name.
+    /// writes any debug line to `timeline`, and returns whether the step has a
+    /// non-empty display name.
+    ///
+    /// # Errors
+    ///
+    /// [`LogError`] when the timeline debug line cannot be written.
     pub fn try_update<S: Sender>(
         &mut self,
         step: &Step,
         templates: &Templates<'_>,
-        timeline: &Timeline<'_, S>,
+        timeline: &mut Timeline<'_, S>,
         run: &mut StepRun,
-    ) -> bool {
-        if let Ok(true) = self.evaluate(step, templates, timeline.masker()) {
+    ) -> Result<bool, LogError> {
+        let updated = self.evaluate(step, templates, timeline.masker());
+        if let Some(line) = self.take_debug() {
+            timeline.debug(run, &line)?;
+        }
+        if let Ok(true) = updated {
             timeline.rename(run, self.name());
         }
-        !self.name().is_empty()
+        Ok(!self.name().is_empty())
     }
+}
+
+fn step_debug_line(step: &Step, display_name: &str) -> String {
+    let name = step.name.as_deref().unwrap_or_default();
+    format!("Set step '{name}' display name to: '{display_name}'")
 }
 
 fn token_to_parse(step: &Step) -> Result<Option<(&'static str, Cow<'_, Token>)>, DisplayError> {
@@ -294,10 +325,17 @@ mod tests {
     #[derive(Default)]
     struct FakeSender {
         updates: RefCell<Vec<String>>,
+        uploads: RefCell<Vec<String>>,
     }
 
     impl Sender for FakeSender {
-        fn upload(&self, _: &Upload) -> impl std::future::Future<Output = Result<(), QueueError>> {
+        fn upload(
+            &self,
+            upload: &Upload,
+        ) -> impl std::future::Future<Output = Result<(), QueueError>> {
+            if let Ok(text) = std::fs::read_to_string(&upload.block.path) {
+                self.uploads.borrow_mut().push(text);
+            }
             std::future::ready(Ok(()))
         }
 
@@ -350,6 +388,7 @@ mod tests {
             Ok(false)
         );
         assert_eq!(state.name(), "Explicit Name");
+        assert_eq!(state.take_debug(), None);
     }
 
     #[test]
@@ -368,7 +407,12 @@ mod tests {
 
         assert_eq!(state.evaluate(&step, &templates, &masker), Ok(true));
         assert_eq!(state.name(), "Deploy ***");
+        assert_eq!(
+            state.take_debug().as_deref(),
+            Some("Set step 'action' display name to: 'Deploy ***'")
+        );
         assert_eq!(state.evaluate(&step, &templates, &masker), Ok(false));
+        assert_eq!(state.take_debug(), None);
     }
 
     #[test]
@@ -525,15 +569,16 @@ mod tests {
             .serve(async {
                 let mut timeline =
                     Timeline::new(&queues, SecretMasker::new(), dir.path(), JOB, clock)?;
+                timeline.set_debug(true);
                 let mut run = timeline.step(STEP_ID, "Node ${{ matrix.node }}")?;
                 timeline.start(&mut run);
-                assert!(state.try_update(&step, &templates, &timeline, &mut run));
+                assert!(state.try_update(&step, &templates, &mut timeline, &mut run)?);
                 assert!(
                     broken_state
                         .evaluate(&broken, &templates, timeline.masker())
                         .is_err()
                 );
-                assert!(broken_state.try_update(&broken, &templates, &timeline, &mut run));
+                assert!(broken_state.try_update(&broken, &templates, &mut timeline, &mut run)?);
                 let record = timeline.complete(run, TaskResult::Succeeded)?;
                 assert_eq!(record.name, "Node 20");
                 timeline.end()
@@ -543,6 +588,16 @@ mod tests {
         assert_eq!(
             queues.sender().updates.borrow().last().map(String::as_str),
             Some("Node 20")
+        );
+        assert!(
+            queues
+                .sender()
+                .uploads
+                .borrow()
+                .iter()
+                .any(|text| text.contains("##[debug]Set step 'action' display name to: 'Node 20'")),
+            "{:?}",
+            queues.sender().uploads.borrow()
         );
     }
 }

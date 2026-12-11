@@ -211,6 +211,17 @@ impl JobContexts {
         lookup(&self.values, name)
     }
 
+    /// Whether step debug output (`runner.debug == "1"`) is enabled.
+    #[must_use]
+    pub fn step_debug(&self) -> bool {
+        let Some(ContextData::Dictionary(pairs) | ContextData::CaseSensitiveDictionary(pairs)) =
+            self.get("runner")
+        else {
+            return false;
+        };
+        matches!(lookup(pairs, "debug"), Some(ContextData::String(text)) if text == "1")
+    }
+
     /// The `GITHUB_` and `RUNNER_` variables of a step, in their order; a
     /// later one of the same name replaces the earlier one.
     #[must_use]

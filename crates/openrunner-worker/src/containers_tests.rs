@@ -116,6 +116,7 @@ impl Log for Lines {
     fn warning(&mut self, text: &str) {
         self.0.push(format!("##[warning]{text}"));
     }
+    fn debug(&mut self, _: &str) {}
 }
 
 fn job(proxies: &Proxies) -> JobContainer {
