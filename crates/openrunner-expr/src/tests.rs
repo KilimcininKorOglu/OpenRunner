@@ -97,6 +97,16 @@ impl<'v> Data<'v> for JsonData<'v> {
         }
     }
 
+    fn pairs(self) -> Vec<(&'v str, Self)> {
+        match self.0 {
+            Some(Json::Object(map)) => map
+                .iter()
+                .map(|(key, value)| (key.as_str(), JsonData(Some(value))))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn same(self, other: Self) -> bool {
         match (self.0, other.0) {
             (Some(a), Some(b)) => std::ptr::eq(a, b),
@@ -416,6 +426,16 @@ impl<'v> Data<'v> for TypedData<'v> {
             Some(Typed::Dictionary { entries, .. }) => entries
                 .iter()
                 .map(|(_, value)| TypedData(value.as_ref()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn pairs(self) -> Vec<(&'v str, Self)> {
+        match self.0 {
+            Some(Typed::Dictionary { entries, .. }) => entries
+                .iter()
+                .map(|(key, value)| (key.as_str(), TypedData(value.as_ref())))
                 .collect(),
             _ => Vec::new(),
         }

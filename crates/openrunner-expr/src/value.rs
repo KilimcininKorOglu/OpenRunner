@@ -40,6 +40,10 @@ pub trait Data<'v>: Copy {
     /// The items of an array or the values of an object, in their order.
     fn values(self) -> Vec<Self>;
 
+    /// The stored pairs of an object in their order, a key held twice
+    /// included; empty for anything else. No lookup index is built.
+    fn pairs(self) -> Vec<(&'v str, Self)>;
+
     /// Whether both are the same node, not equal copies.
     fn same(self, other: Self) -> bool;
 }
