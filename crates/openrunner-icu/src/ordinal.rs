@@ -1,4 +1,4 @@
-//! The ASCII shortcut of the runner's culture-sensitive search. It compares
+//! The ASCII shortcut of the collation-based search. It compares
 //! UTF-16 units ordinally and hands the search to ICU as soon as a character
 //! that collation can treat differently is near.
 
@@ -20,7 +20,7 @@ enum Step {
 
 /// The units the shortcut compares itself: tab, vertical tab, form feed and
 /// printable ASCII. For a unit below 0x80 this is also the complement of the
-/// runner's table of units that collation treats specially.
+/// set of units that collation treats specially.
 pub(crate) fn plain(unit: u16) -> bool {
     matches!(unit, 0x09 | 0x0B | 0x0C | 0x20..=0x7E)
 }

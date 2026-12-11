@@ -1,11 +1,11 @@
-//! The ICU4C calls of the search, made as the runner makes them for the root
-//! culture without comparison options: the root collator from
-//! `ucol_open("")`, a break iterator from the runner's own rules, and one
+//! The ICU4C calls of the search for the root locale without comparison
+//! options: the root collator from
+//! `ucol_open("")`, a break iterator from `BREAK_RULES`, and one
 //! string search that later searches reuse through `usearch_setText` and
 //! `usearch_setPattern`.
 //!
-//! The search object lives for the whole process behind a mutex, as the
-//! runner keeps it in its cache. ICU starts at the first search that
+//! The search object lives for the whole process behind a mutex and is
+//! never closed. ICU starts at the first search that
 //! leaves the ordinal shortcut.
 
 use std::ffi::{c_char, c_int, c_void};
@@ -86,9 +86,8 @@ unsafe extern "C" {
     fn u_get_version(version: *mut u8);
 }
 
-/// The runner's grapheme break rules, character for character. The runner
-/// falls back to older rules when ICU refuses these; this crate reports the
-/// refusal instead.
+/// The grapheme break rules of the search. When ICU refuses them, the search
+/// reports the refusal.
 const BREAK_RULES: &str = concat!(
     "!!quoted_literals_only; \n",
     "$CR          = [\\p{Grapheme_Cluster_Break = CR}]; \n",
@@ -203,7 +202,7 @@ impl IcuSearch {
         let rules_length = icu_length(rules.len())?;
         // SAFETY: the rules live through the call with their length, the
         // empty text is static because the break iterator keeps its pointer
-        // (the runner passes a static empty string too), and ICU accepts a null
+        // after the call, and ICU accepts a null
         // parse error.
         opened.breaker = unsafe {
             ubrk_open_rules(
@@ -219,7 +218,7 @@ impl IcuSearch {
         // SAFETY: the pattern and the text live through the call with their
         // lengths, and the collator and the break iterator are open. The
         // search keeps both pointers; `reuse` replaces them before each later
-        // search, as the runner does with its cached search.
+        // search.
         opened.search = unsafe {
             usearch_open_from_collator(
                 target.as_ptr(),
@@ -265,12 +264,10 @@ impl IcuSearch {
         Ok(index)
     }
 
-    /// The runner's last-match search also turns a match of zero length near
-    /// the end into the source length. Only a
-    /// target that the collator ignores matches with zero length, and the
-    /// root collator ignores none of the units `lib.rs` lets through
-    /// (measured with `ucol_strcoll` against the empty string), so that step
-    /// is not ported.
+    /// Only a target that the collator ignores can match with zero length;
+    /// the root collator ignores none of the units `lib.rs` lets through
+    /// (checked with `ucol_strcoll` against the empty string), so every match
+    /// here has a length.
     fn last(&mut self) -> Result<i32, Error> {
         let mut status = 0;
         // SAFETY: the search is open with a live text and pattern.

@@ -1,10 +1,10 @@
-//! The culture-sensitive first and last substring search the runner runs on
-//! Linux with the root culture, as its PowerShell value encoders call it.
-//! The runner's ASCII shortcut is ported; every other search goes to a
-//! statically linked ICU4C with the collator, break rules and search object
-//! the runner uses.
+//! A collation-based first and last substring search with the root locale,
+//! as the secret masker's value encoders use it.
+//! An ASCII shortcut answers plain searches; every other search goes to a
+//! statically linked ICU4C with the root collator, a grapheme break rule set
+//! and one cached search object.
 //!
-//! Texts and results are in UTF-16 units, as the runner counts them.
+//! Texts and results are in UTF-16 units.
 
 mod native;
 mod ordinal;
@@ -15,8 +15,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// The target holds a unit outside printable ASCII, tab, vertical tab and
-    /// form feed. The runner sends such a target to ICU even for an empty source,
-    /// a path this crate does not port.
+    /// form feed. This crate refuses such a target.
     UnsupportedTarget,
     /// A text is longer than the 32-bit lengths of ICU.
     TooLong,

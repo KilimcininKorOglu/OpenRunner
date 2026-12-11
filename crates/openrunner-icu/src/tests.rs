@@ -1,6 +1,6 @@
-//! Expected values come from the runner: `search-corpus.tsv` and
+//! Expected values are recorded: `search-corpus.tsv` and
 //! `icu-version.txt` in `tests/fixtures/masking/` (written by
-//! `tools/expr-probe`), and the runner's source.
+//! `tools/expr-probe`).
 
 use std::fs;
 
@@ -21,7 +21,7 @@ fn dotnet(result: Result<Option<usize>, Error>) -> i64 {
 }
 
 /// Every line: the source in hex UTF-16 units, the first match of "&+" and
-/// the last match of "&" as the runner returned them.
+/// the last match of "&" as recorded.
 #[test]
 fn every_corpus_line_gives_the_dotnet_results() {
     let corpus = fs::read_to_string(format!("{FIXTURES}/search-corpus.tsv")).unwrap();
@@ -54,8 +54,7 @@ fn every_corpus_line_gives_the_dotnet_results() {
     assert!(checked > 0, "the corpus is empty");
 }
 
-/// The runner's set of units the shortcut compares, copied from its source
-/// string.
+/// The set of units the shortcut compares, written out as one string.
 #[test]
 fn the_plain_units_are_the_dotnet_set() {
     let dotnet: Vec<u16> = utf16(
@@ -66,7 +65,7 @@ fn the_plain_units_are_the_dotnet_set() {
     }
 }
 
-/// One case per branch of the runner's ASCII shortcut.
+/// One case per branch of the ASCII shortcut.
 /// With the targets "&" and "&+" the corpus cannot tell some branches from
 /// ICU's own answer, so the shortcut is checked on its own here.
 #[test]
@@ -125,8 +124,8 @@ fn an_empty_source_has_no_match() {
     assert_eq!(last_index_of(&[], &utf16("&")), Ok(None));
 }
 
-/// The masker only searches for "&+" and "&"; any other unit would reach the
-/// runner's empty-source path, which this crate does not port.
+/// The masker only searches for "&+" and "&"; a target with any other unit
+/// is refused.
 #[test]
 fn a_target_outside_the_ascii_shortcut_is_refused() {
     let source = utf16("x&+y");
