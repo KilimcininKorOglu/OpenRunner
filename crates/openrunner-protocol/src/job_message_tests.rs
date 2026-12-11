@@ -57,7 +57,7 @@ fn read(message: &Value) -> Result<JobBody, JobMessageError> {
     parse(&message.to_string())
 }
 
-/// A `run:` step as `ActionStep` carries it.
+/// A `run:` step as the job message carries it.
 fn script_step() -> Value {
     json!({
         "type": "action",
@@ -99,8 +99,8 @@ fn every_recorded_job_message_is_read() {
 
 #[test]
 fn the_basic_steps_carry_the_recorded_conditions_and_context_names() {
-    // The server writes the `if` of each step and the context name
-    // (official/post-acquirejob-200-basic.json, from basic.yml).
+    // The server writes the `if` of each step and the context name, as in
+    // the recorded basic job.
     let body = read(&recorded("basic")).unwrap();
     let conditions: Vec<&str> = body
         .steps
@@ -187,7 +187,7 @@ fn a_variable_is_found_without_case_and_a_secret_is_never_printed() {
         }] },
     });
     let body = read(&message).unwrap();
-    // Variables is an OrdinalIgnoreCase dictionary (AgentJobRequestMessage.cs:62).
+    // Variable names compare without case.
     let Some(VariableValue::Secret(secret)) = body.variable("PLANTED") else {
         panic!("the planted variable is not a secret");
     };
@@ -210,8 +210,7 @@ fn a_variable_is_found_without_case_and_a_secret_is_never_printed() {
 
 #[test]
 fn a_token_written_as_a_bare_json_value_is_a_literal() {
-    // TemplateTokenJsonConverter.ReadJson: string, boolean, number and null
-    // tokens are read as literals.
+    // String, boolean, number and null tokens are read as literals.
     let cases = [
         (json!("text"), Token::String("text".to_owned())),
         (json!(true), Token::Boolean(true)),
@@ -227,8 +226,8 @@ fn a_token_written_as_a_bare_json_value_is_a_literal() {
 
 #[test]
 fn every_token_type_is_read() {
-    // TokenType: String 0, Sequence 1, Mapping 2, BasicExpression 3,
-    // InsertExpression 4, Boolean 5, Number 6, Null 7; members `lit`, `seq`,
+    // Token types: string 0, sequence 1, mapping 2, basic expression 3,
+    // insert expression 4, boolean 5, number 6, null 7; members `lit`, `seq`,
     // `map`, `expr`, `bool`, `num`; no `type` is a string.
     let cases = [
         (json!({ "lit": "a" }), Token::String("a".to_owned())),
@@ -264,9 +263,9 @@ fn every_token_type_is_read() {
 
 #[test]
 fn a_value_member_left_out_is_its_default() {
-    // `lit`, `expr`, `bool`, `num`, `s`, `b` and `n` carry
-    // `EmitDefaultValue = false`: an empty text, false and 0 are not written.
-    // ReadJson builds the value with its default before Populate.
+    // `lit`, `expr`, `bool`, `num`, `s`, `b` and `n` are left out when they
+    // hold their default: an empty text, false or 0. A value starts from its
+    // default before its members are read.
     let tokens = [
         (json!({ "type": 0 }), Token::String(String::new())),
         (json!({ "type": 3 }), Token::Expression(String::new())),
@@ -275,8 +274,7 @@ fn a_value_member_left_out_is_its_default() {
             Token::Boolean(false),
         ),
         (json!({ "type": 6 }), Token::Number(0.0)),
-        // A null string is kept by Json.NET; its text is empty (measured
-        // with the runner's JsonUtility and LiteralToken.ToString).
+        // A null string is kept; its text is empty.
         (
             json!({ "type": 0, "lit": null }),
             Token::String(String::new()),
@@ -305,9 +303,7 @@ fn a_value_member_left_out_is_its_default() {
 
 #[test]
 fn a_null_boolean_or_number_value_is_refused() {
-    // Measured with the runner's JsonUtility: Json.NET throws
-    // "Error converting value {null} to type 'System.Boolean'" (or
-    // 'System.Double') for each of these members.
+    // A null value of each of these boolean and number members is refused.
     let tokens = [
         (json!({ "type": 5, "bool": null }), ".bool"),
         (json!({ "type": 6, "num": null }), ".num"),
@@ -323,8 +319,7 @@ fn a_null_boolean_or_number_value_is_refused() {
 
 #[test]
 fn a_token_of_an_unknown_or_unreadable_type_is_refused() {
-    // Json.NET reads only an integer `type`; anything else leaves the value
-    // unread, which this reader refuses.
+    // Only an integer `type` is read; anything else is refused.
     let cases = [
         json!({ "type": 8 }),
         json!({ "type": -1 }),
@@ -345,7 +340,7 @@ fn a_token_of_an_unknown_or_unreadable_type_is_refused() {
 
 #[test]
 fn a_mapping_key_must_be_a_scalar() {
-    // MappingToken holds KeyValuePair<ScalarToken, TemplateToken>.
+    // A mapping key is a scalar token.
     let key = json!({ "type": 1, "seq": [] });
     let value = json!({ "type": 2, "map": [{ "Key": key, "Value": "v" }] });
     let error = refusal(&with_inputs(&value));
@@ -359,9 +354,8 @@ fn a_mapping_key_must_be_a_scalar() {
 
 #[test]
 fn every_context_data_type_is_read() {
-    // PipelineContextDataJsonConverter: bare values are literals; `t` is
-    // String 0, Array 1, Dictionary 2, Boolean 3, Number 4,
-    // CaseSensitiveDictionary 5, with the members `s`, `a`, `d` (`k`, `v`),
+    // Bare values are literals; `t` is string 0, array 1, dictionary 2,
+    // boolean 3, number 4, case-sensitive dictionary 5, with the members `s`, `a`, `d` (`k`, `v`),
     // `b` and `n`; no `t` is a string.
     let text = |s: &str| Some(ContextData::String(s.to_owned()));
     let cases = [
@@ -382,8 +376,8 @@ fn every_context_data_type_is_read() {
                 ("b".to_owned(), None),
             ])),
         ),
-        // Json.NET fills the pair list as sent; DictionaryContextData builds
-        // its case-blind lookup only at the first lookup (:71-83).
+        // The pair list is kept as sent; the lookup without case is built
+        // only at the first lookup.
         (
             json!({ "t": 2, "d": [{ "k": "a", "v": 1 }, { "k": "A", "v": 2 }] }),
             Some(ContextData::Dictionary(vec![
@@ -438,8 +432,8 @@ fn a_message_without_steps_is_refused() {
 
 #[test]
 fn a_step_that_is_not_an_action_step_is_refused() {
-    // StepConverter: Action 4 and BackgroundStepControl 5, as an integer or a
-    // name in any case; a null step is no step.
+    // Step types: action 4 and background step control 5, as an integer or
+    // a name in any case; a null step is no step.
     let mut background = script_step();
     background["type"] = json!("BackgroundStepControl");
     let mut unknown = script_step();
@@ -478,8 +472,8 @@ fn a_step_without_its_id_condition_or_reference_is_refused() {
 
 #[test]
 fn every_reference_type_is_read_and_an_unknown_one_is_refused() {
-    // ActionStepDefinitionReferenceConverter: Repository 1,
-    // ContainerRegistry 2, Script 3, as an integer or a name in any case.
+    // Reference types: repository 1, container registry 2, script 3, as an
+    // integer or a name in any case.
     let cases = [
         (json!({ "type": 3 }), StepReference::Script),
         (json!({ "Type": "SCRIPT" }), StepReference::Script),

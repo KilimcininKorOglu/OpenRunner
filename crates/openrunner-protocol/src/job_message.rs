@@ -1,14 +1,12 @@
-//! The body of an acquired job message (`AgentJobRequestMessage`): steps,
-//! variables, context data, mask hints, endpoints, job env, defaults and
-//! containers. Section 5 of `docs/protocol.md`.
+//! The body of an acquired job message: steps, variables, context data, mask
+//! hints, endpoints, job env, defaults and containers. Section 5 of
+//! `docs/protocol.md`.
 //!
-//! The reader follows the Json.NET converters of the runner: member names
-//! match without case, and a token or context value written as a bare JSON
-//! value is a literal (`TemplateTokenJsonConverter`,
-//! `PipelineContextDataJsonConverter`). Where the runner would carry a broken
-//! part on (a `null` step, a token of an unknown type, a dictionary whose
-//! lookup throws on a repeated key), this reader refuses the message, so a
-//! job never runs from a part it could not read. Errors name the member path
+//! Member names match without case, and a token or context value written as
+//! a bare JSON value is a literal. A broken part (a `null` step, a token of
+//! an unknown type, a dictionary whose lookup fails on a repeated key) makes
+//! this reader refuse the message, so a job never runs from a part it could
+//! not read. Errors name the member path
 //! and never quote a value: the message carries secrets.
 
 use serde_json::Number;
@@ -25,9 +23,8 @@ pub struct JobMessageError {
     pub reason: String,
 }
 
-/// A `TemplateToken` (`TokenType`: `String` 0, `Sequence` 1, `Mapping` 2,
-/// `BasicExpression` 3, `InsertExpression` 4, `Boolean` 5, `Number` 6,
-/// `Null` 7).
+/// A template token. Its `type` is string 0, sequence 1, mapping 2, basic
+/// expression 3, insert expression 4, boolean 5, number 6 or null 7.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
     Null,
@@ -42,9 +39,8 @@ pub enum Token {
     Mapping(Vec<(Token, Token)>),
 }
 
-/// A `PipelineContextData` value (`PipelineContextDataType`: `String` 0,
-/// `Array` 1, `Dictionary` 2, `Boolean` 3, `Number` 4,
-/// `CaseSensitiveDictionary` 5).
+/// A context value. Its `t` is string 0, array 1, dictionary 2, boolean 3,
+/// number 4 or case-sensitive dictionary 5.
 /// A JSON `null` member or item is `None`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContextData {
@@ -52,15 +48,14 @@ pub enum ContextData {
     Boolean(bool),
     Number(f64),
     Array(Vec<Option<ContextData>>),
-    /// Keys compare without case (`DictionaryContextData.IndexLookup`). The
+    /// Keys compare without case. The
     /// pairs are kept as sent, a repeated key included.
     Dictionary(Vec<(String, Option<ContextData>)>),
     /// Keys compare exactly. The pairs are kept as sent.
     CaseSensitiveDictionary(Vec<(String, Option<ContextData>)>),
 }
 
-/// What a step runs (`ActionSourceType`: `Repository` 1,
-/// `ContainerRegistry` 2, `Script` 3).
+/// What a step runs: repository 1, container registry 2 or script 3.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepReference {
     Repository {
@@ -76,7 +71,7 @@ pub enum StepReference {
     Script,
 }
 
-/// An `ActionStep`.
+/// A step of the job.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     /// `Id`, in the lower-case `D` form.
@@ -95,14 +90,14 @@ pub struct Step {
     pub background: bool,
 }
 
-/// The value of a job variable (`VariableValue`).
+/// The value of a job variable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VariableValue {
     Plain(String),
     Secret(Secret),
 }
 
-/// A `MaskHint` (`MaskType`: Variable 1, Regex 2).
+/// A mask hint. Its type is variable 1 or regex 2.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MaskHint {
     /// The name of a variable whose value is masked.
@@ -111,8 +106,8 @@ pub enum MaskHint {
     Regex(Secret),
 }
 
-/// A `ServiceEndpoint` of `Resources.Endpoints`. Every authorization
-/// parameter is a secret (`Worker.cs` masks all of them).
+/// A service endpoint of the job resources. Every authorization parameter is
+/// a secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     pub name: Option<String>,
@@ -130,7 +125,7 @@ pub struct JobBody {
     pub mask: Vec<MaskHint>,
     pub endpoints: Vec<Endpoint>,
     pub context_data: Vec<(String, Option<ContextData>)>,
-    /// `EnvironmentVariables`: mappings applied in order, the last one wins.
+    /// The job env mappings, applied in order; the last one wins.
     pub environment_variables: Vec<Token>,
     pub defaults: Vec<Token>,
     pub job_container: Option<Token>,
@@ -140,8 +135,7 @@ pub struct JobBody {
 }
 
 impl JobBody {
-    /// The variable called `name`, without regard to case, as the runner's
-    /// `OrdinalIgnoreCase` dictionary finds it.
+    /// The variable called `name`, compared without case.
     #[must_use]
     pub fn variable(&self, name: &str) -> Option<&VariableValue> {
         self.variables
@@ -292,14 +286,10 @@ fn optional_at<T>(
     }
 }
 
-/// The value member `name` of a token or context value at `path`. Those
-/// members carry `EmitDefaultValue = false` (`StringToken`, `BooleanToken`,
-/// `NumberToken`, `BasicExpressionToken`, `StringContextData`,
-/// `BooleanContextData`, `NumberContextData`): a missing member is the
-/// default value, as `ReadJson` builds the value with it before `Populate`.
-/// `null` goes to `read`: Json.NET cannot convert it to a `Boolean` or a
-/// `Double` and throws `JsonSerializationException` (measured with the
-/// runner's `JsonUtility`). A member of the wrong kind is refused.
+/// The value member `name` of a token or context value at `path`. These
+/// members are left out when they hold their default, so a missing member is
+/// the default value. `null` goes to `read`, which refuses it for a boolean
+/// or a number. A member of the wrong kind is refused.
 fn defaulted<T: Default>(
     fields: &mut Fields,
     path: &str,
@@ -312,9 +302,8 @@ fn defaulted<T: Default>(
     }
 }
 
-/// A string value member that may be `null`: `StringToken` and
-/// `BasicExpressionToken` keep a null string, whose text is empty
-/// (`LiteralToken.ToString`, measured).
+/// A string value member that may be `null`: a string or basic expression
+/// token keeps a null string, whose text is empty.
 fn nullable_string(node: Node, path: &str) -> Result<String, JobMessageError> {
     match node {
         Node::Null => Ok(String::new()),
@@ -371,8 +360,8 @@ fn each<T>(
         .collect()
 }
 
-/// A `type`/`t` member: missing is 0 (String). Json.NET takes only an
-/// integer token; anything else leaves the value unread, which is refused.
+/// A `type`/`t` member: missing is 0 (string). Only an integer is read;
+/// anything else is refused.
 fn kind_number(node: Option<Node>, path: &str) -> Result<i64, JobMessageError> {
     match node {
         None => Ok(0),
@@ -410,7 +399,7 @@ fn token_object(members: Vec<(String, Node)>, path: &str) -> Result<Token, JobMe
     }
 }
 
-/// A `KeyValuePair<ScalarToken, TemplateToken>` of a mapping.
+/// A pair of a mapping: a scalar key and a token value.
 fn mapping_pair(node: Node, path: &str) -> Result<(Token, Token), JobMessageError> {
     let mut fields = object(node, path)?;
     let key = required(&mut fields, path, "key", token)?;
@@ -452,10 +441,8 @@ fn context_object(
     }
 }
 
-/// The `d` pairs `{k, v}` of a dictionary, in order. A repeated key is kept:
-/// Json.NET fills the pair list, and the runner builds its lookup table only
-/// at the first lookup, which then throws (`DictionaryContextData.cs:71-83`).
-/// A lookup in such a dictionary must fail the same way.
+/// The `d` pairs `{k, v}` of a dictionary, in order. A repeated key is kept;
+/// a lookup in such a dictionary fails.
 fn dictionary(
     fields: &mut Fields,
     path: &str,
@@ -476,7 +463,7 @@ fn dictionary_pair(
     Ok((key, value))
 }
 
-/// `ContextData`: names compare without case (`OrdinalIgnoreCase`).
+/// The context data: names compare without case.
 fn context_members(
     node: Node,
     path: &str,
@@ -498,7 +485,7 @@ fn steps_from(node: Node) -> Result<Vec<Step>, JobMessageError> {
     Ok(steps)
 }
 
-/// `StepConverter`: `type` is an integer or a name in any case; Action is 4.
+/// A step: `type` is an integer or a name in any case; action is 4.
 fn step(node: Node, path: &str) -> Result<Step, JobMessageError> {
     let mut fields = object(node, path)?;
     let at = child(path, "type");
@@ -573,8 +560,7 @@ fn guid(node: Node, path: &str) -> Result<String, JobMessageError> {
         .ok_or_else(|| refused(path, "not a non-empty GUID"))
 }
 
-/// `ActionStepDefinitionReferenceConverter`: `type` is an integer or a name
-/// in any case.
+/// A step reference: `type` is an integer or a name in any case.
 fn reference(node: Node, path: &str) -> Result<StepReference, JobMessageError> {
     let mut fields = object(node, path)?;
     let at = child(path, "type");
@@ -629,7 +615,7 @@ fn variable(node: Node, path: &str) -> Result<VariableValue, JobMessageError> {
     Ok(VariableValue::Plain(text))
 }
 
-/// `MaskType` is written as a name (`regex`) or an integer.
+/// The mask type is written as a name (`regex`) or an integer.
 fn mask_hint(node: Node, path: &str) -> Result<MaskHint, JobMessageError> {
     let mut fields = object(node, path)?;
     let at = child(path, "type");
@@ -647,7 +633,7 @@ fn mask_hint(node: Node, path: &str) -> Result<MaskHint, JobMessageError> {
     }
 }
 
-/// `Resources.Endpoints`.
+/// The endpoints of the job resources.
 fn endpoints(node: Node, path: &str) -> Result<Vec<Endpoint>, JobMessageError> {
     let mut fields = object(node, path)?;
     items_of(&mut fields, path, "endpoints", endpoint)
