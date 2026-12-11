@@ -1,0 +1,400 @@
+use openrunner_protocol::github::Secret;
+use openrunner_protocol::job_message::{ContextData, JobBody, VariableValue};
+
+use super::{JobContexts, RunnerFacts, StepResult, upper_invariant};
+
+const UPPER_INVARIANT: &str = include_str!("../../../tests/fixtures/unicode/upper-invariant.txt");
+
+type Pairs = Vec<(String, Option<ContextData>)>;
+type Entry<'a> = (&'a str, Option<ContextData>);
+
+fn text(value: &str) -> ContextData {
+    ContextData::String(value.to_owned())
+}
+
+fn dict(pairs: &[Entry<'_>]) -> ContextData {
+    ContextData::Dictionary(owned(pairs))
+}
+
+fn owned(pairs: &[Entry<'_>]) -> Pairs {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), value.clone()))
+        .collect()
+}
+
+fn plain(name: &str, value: &str) -> (String, VariableValue) {
+    (name.to_owned(), VariableValue::Plain(value.to_owned()))
+}
+
+fn secret(name: &str, value: &str) -> (String, VariableValue) {
+    let value = VariableValue::Secret(Secret::new(value.to_owned()));
+    (name.to_owned(), value)
+}
+
+fn body(contexts: &[Entry<'_>], variables: Vec<(String, VariableValue)>) -> JobBody {
+    JobBody {
+        context_data: owned(contexts),
+        variables,
+        ..JobBody::default()
+    }
+}
+
+fn github_only() -> JobBody {
+    body(&[("github", Some(dict(&[])))], Vec::new())
+}
+
+fn names(contexts: &JobContexts) -> Vec<String> {
+    contexts
+        .values
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+fn pairs_of(contexts: &JobContexts, name: &str) -> Pairs {
+    match contexts.get(name) {
+        Some(ContextData::Dictionary(pairs) | ContextData::CaseSensitiveDictionary(pairs)) => {
+            pairs.clone()
+        }
+        other => panic!("{name} is not a dictionary: {other:?}"),
+    }
+}
+
+fn keys(pairs: &Pairs) -> Vec<&str> {
+    pairs.iter().map(|(key, _)| key.as_str()).collect()
+}
+
+const FACTS: RunnerFacts<'static> = RunnerFacts {
+    name: "runner-1",
+    arch: "ARM64",
+    tool_cache: "/srv/runner/_work/_tool",
+    temp: "/srv/runner/_work/_temp",
+    workspace: "/srv/runner/_work/repo",
+};
+
+#[test]
+fn contexts_keep_the_message_order_then_secrets_runner_job_github_and_env() {
+    let message = body(
+        &[
+            ("vars", Some(dict(&[]))),
+            ("GitHub", Some(dict(&[]))),
+            ("needs", Some(dict(&[]))),
+        ],
+        Vec::new(),
+    );
+    let contexts = JobContexts::from_message(&message).unwrap();
+    let expected = ["vars", "GitHub", "needs", "secrets", "runner", "job", "env"];
+    assert_eq!(names(&contexts), expected);
+}
+
+#[test]
+fn a_repeated_message_context_keeps_its_first_place_and_the_last_value() {
+    let message = body(
+        &[
+            ("matrix", Some(text("first"))),
+            ("github", Some(dict(&[]))),
+            ("MATRIX", Some(text("last"))),
+        ],
+        Vec::new(),
+    );
+    let contexts = JobContexts::from_message(&message).unwrap();
+    assert_eq!(names(&contexts)[..2], ["matrix", "github"]);
+    assert_eq!(contexts.get("matrix"), Some(&text("last")));
+}
+
+#[test]
+fn secrets_hold_the_secret_variables_without_the_job_tokens() {
+    let message = body(
+        &[("github", Some(dict(&[])))],
+        vec![
+            plain("PLAIN", "seen"),
+            secret("MY_SECRET", "hidden"),
+            secret("System.GitHub.Token", "token"),
+            secret("SYSTEM.ACCESSTOKEN", "access"),
+            secret("  ", "blank"),
+        ],
+    );
+    let contexts = JobContexts::from_message(&message).unwrap();
+    assert_eq!(
+        pairs_of(&contexts, "secrets"),
+        owned(&[("MY_SECRET", Some(text("hidden")))])
+    );
+}
+
+#[test]
+fn github_starts_with_the_token_and_job_and_the_message_pairs_win() {
+    let message = body(
+        &[(
+            "github",
+            Some(dict(&[
+                ("repository", Some(text("octo/demo"))),
+                ("Job", Some(text("from-message"))),
+            ])),
+        )],
+        vec![
+            secret("system.github.token", "job-token"),
+            plain("system.github.job", "build"),
+        ],
+    );
+    let contexts = JobContexts::from_message(&message).unwrap();
+    let expected = owned(&[
+        ("token", Some(text("job-token"))),
+        ("job", Some(text("from-message"))),
+        ("repository", Some(text("octo/demo"))),
+    ]);
+    assert_eq!(pairs_of(&contexts, "github"), expected);
+}
+
+#[test]
+fn github_has_an_empty_token_and_no_job_without_those_variables() {
+    let message = body(
+        &[("github", Some(dict(&[])))],
+        vec![plain("system.github.job", "")],
+    );
+    let contexts = JobContexts::from_message(&message).unwrap();
+    let expected = owned(&[("token", Some(text("")))]);
+    assert_eq!(pairs_of(&contexts, "github"), expected);
+}
+
+#[test]
+fn job_copies_the_message_job_and_a_null_job_gives_an_empty_one() {
+    let job = dict(&[("check_run_id", Some(text("7")))]);
+    let message = body(
+        &[("github", Some(dict(&[]))), ("job", Some(job))],
+        Vec::new(),
+    );
+    let contexts = JobContexts::from_message(&message).unwrap();
+    let expected = owned(&[("check_run_id", Some(text("7")))]);
+    assert_eq!(pairs_of(&contexts, "job"), expected);
+    let message = body(&[("github", Some(dict(&[]))), ("job", None)], Vec::new());
+    let contexts = JobContexts::from_message(&message).unwrap();
+    assert_eq!(pairs_of(&contexts, "job"), Pairs::new());
+}
+
+#[test]
+fn a_message_without_a_github_dictionary_is_refused() {
+    let case_sensitive = ContextData::CaseSensitiveDictionary(Vec::new());
+    let cases: [(&[Entry<'_>], &str); 5] = [
+        (&[], "contextData.github"),
+        (&[("github", None)], "contextData.github"),
+        (&[("github", Some(text("x")))], "contextData.github"),
+        (&[("github", Some(case_sensitive))], "contextData.github"),
+        (
+            &[("github", Some(dict(&[]))), ("job", Some(text("x")))],
+            "contextData.job",
+        ),
+    ];
+    for (contexts, path) in cases {
+        let error = JobContexts::from_message(&body(contexts, Vec::new()))
+            .err()
+            .unwrap_or_else(|| panic!("{contexts:?} was accepted"));
+        assert_eq!(error.path, path, "{contexts:?}");
+    }
+}
+
+fn debug_of(variables: Vec<(String, VariableValue)>, vars: Option<ContextData>) -> Option<bool> {
+    let message = body(&[("github", Some(dict(&[]))), ("vars", vars)], variables);
+    let debug = ("debug".to_owned(), Some(text("1")));
+    JobContexts::from_message(&message)
+        .ok()
+        .map(|contexts| pairs_of(&contexts, "runner").contains(&debug))
+}
+
+#[test]
+fn step_debug_reads_the_variable_as_a_boolean() {
+    let cases = [
+        ("true", true),
+        ("True", true),
+        (" \tTRUE\0 ", true),
+        ("1", false),
+        ("yes", false),
+        ("false", false),
+        ("tru e", false),
+    ];
+    for (value, debug) in cases {
+        let variables = vec![plain("actions_step_debug", value)];
+        assert_eq!(debug_of(variables, None), Some(debug), "{value:?}");
+    }
+}
+
+#[test]
+fn step_debug_falls_back_to_a_vars_string_only_without_the_variable() {
+    let on = dict(&[("ACTIONS_STEP_DEBUG", Some(text("true")))]);
+    assert_eq!(debug_of(Vec::new(), Some(on.clone())), Some(true));
+    let variables = vec![plain("ACTIONS_STEP_DEBUG", "false")];
+    assert_eq!(debug_of(variables, Some(on)), Some(false));
+    let boolean = dict(&[("ACTIONS_STEP_DEBUG", Some(ContextData::Boolean(true)))]);
+    assert_eq!(debug_of(Vec::new(), Some(boolean)), Some(false));
+}
+
+#[test]
+fn a_vars_key_held_twice_is_refused_only_when_vars_is_looked_up() {
+    let twice = dict(&[("name", Some(text("a"))), ("NAME", Some(text("b")))]);
+    assert_eq!(debug_of(Vec::new(), Some(twice.clone())), None);
+    let only_step = vec![plain("ACTIONS_STEP_DEBUG", "true")];
+    assert_eq!(debug_of(only_step, Some(twice.clone())), None);
+    let both = vec![
+        plain("ACTIONS_STEP_DEBUG", "true"),
+        plain("ACTIONS_RUNNER_DEBUG", "true"),
+    ];
+    assert_eq!(debug_of(both, Some(twice)), Some(true));
+}
+
+#[test]
+fn runner_gets_the_host_facts_in_order() {
+    let message = body(
+        &[("github", Some(dict(&[])))],
+        vec![
+            plain("ACTIONS_STEP_DEBUG", "true"),
+            plain("system.runnerEnvironment", ""),
+        ],
+    );
+    let mut contexts = JobContexts::from_message(&message).unwrap();
+    contexts.add_host(&message, &FACTS, "/srv/runner/_work/repo/repo");
+    let runner = pairs_of(&contexts, "runner");
+    let expected = [
+        "debug",
+        "os",
+        "arch",
+        "name",
+        "environment",
+        "tool_cache",
+        "temp",
+        "workspace",
+    ];
+    assert_eq!(keys(&runner), expected);
+    assert_eq!(runner[1].1, Some(text("Linux")));
+    assert_eq!(runner[4].1, Some(text("")));
+    let github = pairs_of(&contexts, "github");
+    let workspace = (
+        "workspace".to_owned(),
+        Some(text("/srv/runner/_work/repo/repo")),
+    );
+    assert_eq!(github.last(), Some(&workspace));
+}
+
+#[test]
+fn runner_has_no_environment_without_the_variable() {
+    let message = github_only();
+    let mut contexts = JobContexts::from_message(&message).unwrap();
+    contexts.add_host(&message, &FACTS, "/w");
+    let runner = pairs_of(&contexts, "runner");
+    assert_eq!(
+        keys(&runner),
+        ["os", "arch", "name", "tool_cache", "temp", "workspace"]
+    );
+}
+
+#[test]
+fn step_variables_export_allowed_github_strings_and_booleans_then_runner() {
+    let github = dict(&[
+        ("Ref", Some(text("refs/heads/example"))),
+        ("event", Some(dict(&[]))),
+        ("run_id", Some(ContextData::Number(5.0))),
+        ("ref_protected", Some(ContextData::Boolean(false))),
+        ("secret_source", Some(text("Actions"))),
+        ("\u{17F}ha", Some(text("not allowed"))),
+    ]);
+    let message = body(
+        &[("github", Some(github))],
+        vec![secret("system.github.token", "job-token")],
+    );
+    let mut contexts = JobContexts::from_message(&message).unwrap();
+    contexts.set_runner("os", "Linux");
+    let expected = vec![
+        ("GITHUB_REF".to_owned(), "refs/heads/example".to_owned()),
+        ("GITHUB_REF_PROTECTED".to_owned(), "false".to_owned()),
+        ("RUNNER_OS".to_owned(), "Linux".to_owned()),
+    ];
+    assert_eq!(contexts.step_variables(), expected);
+}
+
+#[test]
+fn step_variables_follow_the_context_order() {
+    let message = body(
+        &[
+            ("runner", Some(dict(&[]))),
+            ("github", Some(dict(&[("sha", Some(text("abc")))]))),
+        ],
+        Vec::new(),
+    );
+    let mut contexts = JobContexts::from_message(&message).unwrap();
+    contexts.set_runner("temp", "/t");
+    let expected = vec![
+        ("RUNNER_TEMP".to_owned(), "/t".to_owned()),
+        ("GITHUB_SHA".to_owned(), "abc".to_owned()),
+    ];
+    assert_eq!(contexts.step_variables(), expected);
+}
+
+#[test]
+fn upper_invariant_matches_the_recorded_table_for_every_scalar_value() {
+    let mut changed = std::collections::HashMap::new();
+    for line in UPPER_INVARIANT
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let (from, to) = line.split_once(';').unwrap();
+        let from = char::from_u32(u32::from_str_radix(from, 16).unwrap()).unwrap();
+        let to: String = to
+            .split(' ')
+            .map(|hex| char::from_u32(u32::from_str_radix(hex, 16).unwrap()).unwrap())
+            .collect();
+        changed.insert(from, to);
+    }
+    for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+        let expected = changed.get(&c).cloned().unwrap_or_else(|| c.to_string());
+        assert_eq!(
+            upper_invariant(&c.to_string()),
+            expected,
+            "U+{:04X}",
+            u32::from(c)
+        );
+    }
+}
+
+#[test]
+fn env_keys_compare_exactly_and_each_step_starts_with_an_empty_env() {
+    let mut contexts = JobContexts::from_message(&github_only()).unwrap();
+    contexts.set_env("NAME", "upper");
+    contexts.set_env("name", "lower");
+    contexts.set_env("NAME", "again");
+    let expected = owned(&[("NAME", Some(text("again"))), ("name", Some(text("lower")))]);
+    assert_eq!(pairs_of(&contexts, "env"), expected);
+    assert!(matches!(
+        contexts.get("env"),
+        Some(ContextData::CaseSensitiveDictionary(_))
+    ));
+    contexts.clear_env();
+    assert_eq!(pairs_of(&contexts, "env"), Pairs::new());
+}
+
+fn step_record(outcome: &str, conclusion: &str) -> ContextData {
+    dict(&[
+        ("outputs", Some(dict(&[]))),
+        ("outcome", Some(text(outcome))),
+        ("conclusion", Some(text(conclusion))),
+    ])
+}
+
+#[test]
+fn steps_record_outputs_outcome_and_conclusion_after_env() {
+    let mut contexts = JobContexts::from_message(&github_only()).unwrap();
+    contexts.open_steps();
+    contexts.set_step_result("build", StepResult::Failure, StepResult::Success);
+    contexts.set_step_result("BUILD", StepResult::Success, StepResult::Success);
+    contexts.set_step_result("", StepResult::Success, StepResult::Success);
+    contexts.set_step_result("__run", StepResult::Success, StepResult::Success);
+    assert_eq!(names(&contexts).last().map(String::as_str), Some("steps"));
+    let expected = owned(&[("build", Some(step_record("success", "success")))]);
+    assert_eq!(pairs_of(&contexts, "steps"), expected);
+}
+
+#[test]
+fn step_results_are_written_in_lower_case() {
+    let mut contexts = JobContexts::from_message(&github_only()).unwrap();
+    contexts.set_step_result("a", StepResult::Cancelled, StepResult::Skipped);
+    let expected = owned(&[("a", Some(step_record("cancelled", "skipped")))]);
+    assert_eq!(pairs_of(&contexts, "steps"), expected);
+}

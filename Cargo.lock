@@ -907,6 +907,7 @@ dependencies = [
  "base64 0.23.1",
  "openrunner-expr",
  "openrunner-protocol",
+ "openrunner-template",
  "openrunner-testkit",
  "openrunner-worker",
  "reqwest",

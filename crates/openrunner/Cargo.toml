@@ -12,6 +12,7 @@ publish.workspace = true
 base64 = "0.23"
 openrunner-expr = { path = "../openrunner-expr" }
 openrunner-protocol = { path = "../openrunner-protocol" }
+openrunner-template = { path = "../openrunner-template" }
 openrunner-worker = { path = "../openrunner-worker" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 rpassword = "7.5"
