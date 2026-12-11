@@ -1,10 +1,10 @@
 //! A `run:` step in the job container.
 //!
-//! The step sets up its file command files, evaluates its inputs, writes
-//! its details, writes its script to a new file in `_temp` and runs that
-//! file through `docker exec` in the job container. The step's variables go
-//! to the docker process by value and to `docker exec` by name, so no value
-//! appears in an argument.
+//! The step writes the event payload file, sets up its file command files,
+//! evaluates its inputs, writes its details, writes its script to a new file
+//! in `_temp` and runs that file through `docker exec` in the job container.
+//! The step's variables go to the docker process by value and to
+//! `docker exec` by name, so no value appears in an argument.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -16,6 +16,7 @@ use openrunner_protocol::job_message::{ContextData, Endpoint, JobBody, Step};
 use openrunner_template::{Functions, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
 use openrunner_worker::containers::Log;
+use openrunner_worker::event;
 use openrunner_worker::process::{self, Cancel, Command, Ended, Stream, Waits};
 use openrunner_worker::script::{self as text, Exec, Shell};
 
@@ -23,6 +24,10 @@ use crate::contexts::{self, JobContexts};
 
 /// The directory of the file command files, under `_temp`.
 const FILE_COMMANDS: &str = "_runner_file_commands";
+
+/// The directory of the event payload file, under `_temp`, and the file.
+const WORKFLOW: &str = "_github_workflow";
+const EVENT_FILE: &str = "event.json";
 
 /// The file command files of a step, in order: the prefix of the file name
 /// and the `github` context name that holds the file's path.
@@ -140,6 +145,7 @@ impl Run<'_, '_, '_, '_> {
         step: &Step,
         shell_command: &mut Option<String>,
     ) -> Result<Outcome, Outcome> {
+        write_event(self.host.directories, self.contexts)?;
         self.contexts.set_github("action_repository", None);
         self.contexts.set_github("action_ref", None);
         initialize_files(self.host.directories, self.contexts)
@@ -147,15 +153,8 @@ impl Run<'_, '_, '_, '_> {
         let inputs = self.inputs(step)?;
         let env = env_context(self.contexts);
         let script = input(&inputs, "script").unwrap_or_default();
-        for line in text::script_lines(script) {
-            self.log.output(&line);
-        }
         let shell = self.shell(&inputs).await?;
-        self.log.output(&shell.line());
-        for line in text::env_lines(&env) {
-            self.log.output(&line);
-        }
-        self.log.output("##[endgroup]");
+        self.log_details(script, &shell, &env);
         let workdir = self.working_directory(&inputs)?;
         if shell.command.is_empty() {
             return Err(error(&EMPTY_COMMAND));
@@ -164,6 +163,18 @@ impl Run<'_, '_, '_, '_> {
         let arguments = self.script_file(&shell, script)?;
         let env = self.variables(env)?;
         self.execute(&shell, &arguments, &workdir, &env).await
+    }
+
+    /// Writes the step's script, shell and env detail lines to the log.
+    fn log_details(&mut self, script: &str, shell: &Shell, env: &[(String, String)]) {
+        for line in text::script_lines(script) {
+            self.log.output(&line);
+        }
+        self.log.output(&shell.line());
+        for line in text::env_lines(env) {
+            self.log.output(&line);
+        }
+        self.log.output("##[endgroup]");
     }
 
     /// The step inputs, evaluated against the contexts.
@@ -308,6 +319,42 @@ fn error(failure: &dyn fmt::Display) -> Outcome {
     Outcome::Error(failure.to_string())
 }
 
+/// Makes the event payload directory under `_temp`. When the `github`
+/// context has an `event` value, writes its text to the event payload file
+/// and points `github.event_path` at that file.
+fn write_event(directories: &Directories, contexts: &mut JobContexts) -> Result<(), Outcome> {
+    let directory = directories.temp().join(WORKFLOW);
+    fs::create_dir_all(&directory).map_err(|failure| error(&failure))?;
+    let Some((_, value)) = github_pairs(contexts)
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("event"))
+    else {
+        return Ok(());
+    };
+    let text =
+        event::payload(value.as_ref(), event::TWO_63_INTEGER).map_err(|failure| error(&failure))?;
+    let path = directory.join(EVENT_FILE);
+    write_replacing(&path, &text).map_err(|failure| error(&failure))?;
+    let path = ContextData::String(path.to_string_lossy().into_owned());
+    contexts.set_github("event_path", Some(path));
+    Ok(())
+}
+
+/// Writes `contents` to a new file beside `path`, flushes it to disk and
+/// moves it over `path`. A failed write can leave the new file beside
+/// `path`.
+fn write_replacing(path: &Path, contents: &str) -> Result<(), std::io::Error> {
+    let name = format!(".{}.tmp", new_guid().map_err(std::io::Error::other)?);
+    let temporary = path.with_file_name(name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&temporary, path)
+}
+
 /// Makes the empty file command files of a step under one new name and
 /// points the `github` context at them.
 fn initialize_files(
@@ -363,15 +410,19 @@ fn env_context(contexts: &JobContexts) -> Vec<(String, String)> {
     env
 }
 
-/// The text value `name` of the `github` context.
-fn github_text(contexts: &JobContexts, name: &str) -> Result<String, Outcome> {
-    let pairs = match contexts.get("github") {
+/// The pairs of the `github` context.
+fn github_pairs(contexts: &JobContexts) -> &[(String, Option<ContextData>)] {
+    match contexts.get("github") {
         Some(ContextData::Dictionary(pairs) | ContextData::CaseSensitiveDictionary(pairs)) => {
             pairs.as_slice()
         }
         _ => &[],
-    };
-    pairs
+    }
+}
+
+/// The text value `name` of the `github` context.
+fn github_text(contexts: &JobContexts, name: &str) -> Result<String, Outcome> {
+    github_pairs(contexts)
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(name))
         .and_then(|(_, value)| match value {

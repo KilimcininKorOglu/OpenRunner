@@ -477,11 +477,12 @@ async fn a_shell_format_without_0_ends_the_step_after_its_details_without_a_scri
     );
     assert_eq!(lines[lines.len() - 2..], ["shell: perl ", "##[endgroup]"]);
     assert_eq!(fixture.calls(), 0);
-    let entries: Vec<String> = fs::read_dir(fixture.directories.temp())
+    let mut entries: Vec<String> = fs::read_dir(fixture.directories.temp())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(entries, ["_runner_file_commands"]);
+    entries.sort();
+    assert_eq!(entries, ["_github_workflow", "_runner_file_commands"]);
 }
 
 #[tokio::test]
@@ -502,11 +503,12 @@ async fn a_shell_option_with_an_empty_command_ends_the_step_after_its_details() 
         ["shell:  bash {0}", "##[endgroup]"]
     );
     assert_eq!(fixture.calls(), 0);
-    let entries: Vec<String> = fs::read_dir(fixture.directories.temp())
+    let mut entries: Vec<String> = fs::read_dir(fixture.directories.temp())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(entries, ["_runner_file_commands"]);
+    entries.sort();
+    assert_eq!(entries, ["_github_workflow", "_runner_file_commands"]);
 }
 
 #[tokio::test]
@@ -715,4 +717,94 @@ async fn inputs_that_cannot_be_evaluated_end_the_step_before_any_detail() {
         "{ran:?}"
     );
     assert_eq!((ran.shell, lines.len(), fixture.calls()), (None, 0, 0));
+}
+
+#[tokio::test]
+async fn the_event_payload_file_is_written_before_inputs_and_replaced_between_steps() {
+    let fixture = fixture();
+    let body = with_script_expression("github.event_path");
+    let mut contexts = fixture.contexts(&body);
+    let (ran, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    let event_file = fixture.directories.github_workflow().join("event.json");
+    assert_eq!(lines[0], format!("##[group]Run {}", event_file.display()));
+    assert_eq!(
+        github(&contexts, "event_path"),
+        Ok(Some(ContextData::String(
+            event_file.to_string_lossy().into_owned()
+        )))
+    );
+    assert_eq!(
+        value(&fixture.env(1), "GITHUB_EVENT_PATH"),
+        Some("/github/workflow/event.json")
+    );
+    let Ok(first) = fs::read_to_string(&event_file) else {
+        panic!("expected event.json");
+    };
+    assert!(first.contains('\n'), "expected indented JSON: {first}");
+
+    let second = ContextData::Dictionary(vec![(
+        "note".to_owned(),
+        Some(ContextData::String("updated".to_owned())),
+    )]);
+    contexts.set_github("event", Some(second));
+    let (ran, _) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    assert_eq!(
+        fs::read_to_string(&event_file).ok().as_deref(),
+        Some("{\n  \"note\": \"updated\"\n}")
+    );
+}
+
+#[tokio::test]
+async fn without_github_event_the_workflow_directory_is_made_without_an_event_file() {
+    let fixture = fixture();
+    let body = body(|body| {
+        step_inputs(body);
+        body["contextData"]["github"] = json!({ "t": 2, "d": [{ "k": "workspace", "v": "/w" }] });
+    });
+    let mut contexts = fixture.contexts(&body);
+    let (ran, _) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    assert!(fixture.directories.github_workflow().is_dir());
+    assert!(
+        !fixture
+            .directories
+            .github_workflow()
+            .join("event.json")
+            .exists()
+    );
+    assert_eq!(github(&contexts, "event_path"), Err(()));
+    assert_eq!(value(&fixture.env(1), "GITHUB_EVENT_PATH"), None);
+}
+
+#[tokio::test]
+async fn null_or_repeated_key_github_event_fails_before_details_and_docker() {
+    let fixture = fixture();
+    let body = with_inputs(&[("script", "true"), ("shell", "bash")]);
+    let mut contexts = fixture.contexts(&body);
+    contexts.set_github("event", None);
+    let (ran, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert_eq!(
+        ran,
+        Ran {
+            outcome: Outcome::Error(
+                "Object reference not set to an instance of an object.".to_owned()
+            ),
+            shell: None
+        }
+    );
+    assert_eq!((lines.len(), fixture.calls()), (0, 0));
+
+    let repeated = ContextData::Dictionary(vec![
+        ("a".to_owned(), Some(ContextData::String("1".to_owned()))),
+        ("a".to_owned(), Some(ContextData::String("2".to_owned()))),
+    ]);
+    contexts.set_github("event", Some(repeated));
+    let (ran, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert!(
+        matches!(&ran.outcome, Outcome::Error(text) if text.contains("Property with the same name already exists on object.")),
+        "{ran:?}"
+    );
+    assert_eq!((lines.len(), fixture.calls()), (0, 0));
 }
