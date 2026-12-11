@@ -22,6 +22,9 @@ pub enum Function {
     Failure,
     Success,
     HashFiles,
+    /// A function of this name that takes any number of arguments,
+    /// evaluates none of them and gives null.
+    Ignored(&'static str),
 }
 
 struct Info {
@@ -59,6 +62,7 @@ const fn extension(function: Function) -> Info {
         Function::Failure => info("failure", 0, 0, Call::Failure),
         Function::Success => info("success", 0, 0, Call::Success),
         Function::HashFiles => info("hashFiles", 1, 255, Call::Unsupported),
+        Function::Ignored(name) => info(name, 0, usize::MAX, Call::Ignored),
     }
 }
 

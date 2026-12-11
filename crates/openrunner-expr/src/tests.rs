@@ -144,6 +144,7 @@ fn exception(error: &EvalError) -> &'static str {
         | EvalError::FormatSpecifiers(..) => "FormatException",
         EvalError::DuplicateKey(_) => "ArgumentException",
         EvalError::Unsupported(_) => "Unsupported",
+        EvalError::NoStatus => "KeyNotFoundException",
     }
 }
 
@@ -153,7 +154,7 @@ fn evaluated<'d, D: Data<'d>>(
     contexts: &[(&str, D)],
     max_memory: usize,
 ) -> Map<String, Json> {
-    match tree.evaluate(contexts, status, max_memory) {
+    match tree.evaluate(contexts, Some(status), max_memory) {
         Err(error) => json_map(json!({
             "error": exception(&error),
             "message": error.to_string(),
@@ -461,11 +462,59 @@ fn debug_output_holds_no_value() {
     // A lone `}` makes the format string invalid; the error text holds it.
     let expression = format!("format('{planted}}}', 1)");
     let tree = parse(&expression, &["secrets"], &[]).unwrap().unwrap();
-    let error = tree.evaluate(&contexts, JobStatus::Success, 0).unwrap_err();
+    let error = tree
+        .evaluate(&contexts, Some(JobStatus::Success), 0)
+        .unwrap_err();
     assert!(error.to_string().contains(planted));
     assert!(!format!("{error:?}").contains(planted), "{error:?}");
     let tree = parse("secrets.a", &["secrets"], &[]).unwrap().unwrap();
-    let value = tree.evaluate(&contexts, JobStatus::Success, 0).unwrap();
+    let value = tree
+        .evaluate(&contexts, Some(JobStatus::Success), 0)
+        .unwrap();
     assert_eq!(value.to_text(), planted);
     assert!(!format!("{value:?}").contains(planted), "{value:?}");
+}
+
+// Recorded by the template probe: in a step env no job status is given, so
+// `success()` fails with this text and `always()` still gives true.
+#[test]
+fn status_functions_without_a_status() {
+    let root = json!({});
+    let contexts = contexts(&root);
+    let functions = [
+        Function::Always,
+        Function::Success,
+        Function::Failure,
+        Function::Cancelled,
+    ];
+    for name in ["success()", "failure()", "cancelled()"] {
+        let tree = parse(name, &[], &functions).unwrap().unwrap();
+        let error = tree.evaluate(&contexts, None, 0).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The given key 'IExecutionContext' was not present in the dictionary.",
+            "{name}"
+        );
+    }
+    let tree = parse("always()", &[], &functions).unwrap().unwrap();
+    assert!(tree.evaluate(&contexts, None, 0).unwrap().is_truthy());
+}
+
+// Recorded by the template probe at the job level: a function of these
+// names takes any arguments, evaluates none of them (an invalid format
+// string does not fail) and gives null.
+#[test]
+fn an_ignored_function_takes_any_arguments_and_gives_null() {
+    let root = json!({ "github": {} });
+    let contexts = contexts(&root);
+    let functions = [Function::Ignored("success"), Function::Ignored("always")];
+    for expression in [
+        "success(1, 'x', github)",
+        "always(format('{0', 1))",
+        "SUCCESS()",
+    ] {
+        let tree = parse(expression, &["github"], &functions).unwrap().unwrap();
+        let value = tree.evaluate(&contexts, None, 0).unwrap();
+        assert_eq!(value.kind_name(), "Null", "{expression}");
+    }
 }

@@ -44,9 +44,10 @@ fn value_size<D>(value: &Value<'_, D>) -> usize {
 
 impl Expression {
     /// Evaluates the expression.
-    /// `contexts` are the named values (looked up without case);
-    /// `max_memory` 0 is 1 MiB. The result
-    /// can borrow from the expression and from the data.
+    /// `contexts` are the named values (looked up without case); `status`
+    /// is `None` where no job status is given, and then `success()`,
+    /// `failure()` and `cancelled()` fail; `max_memory` 0 is 1 MiB. The
+    /// result can borrow from the expression and from the data.
     ///
     /// # Errors
     ///
@@ -54,7 +55,7 @@ impl Expression {
     pub fn evaluate<'v, 'd: 'v, D: Data<'d>>(
         &'v self,
         contexts: &[(&str, D)],
-        status: JobStatus,
+        status: Option<JobStatus>,
         max_memory: usize,
     ) -> Result<Value<'v, D>, EvalError> {
         let max = if max_memory == 0 {
@@ -113,7 +114,7 @@ impl Counter<'_> {
 struct Evaluator<'v, 'c, D> {
     root: &'v Node,
     contexts: &'c [(&'c str, D)],
-    status: JobStatus,
+    status: Option<JobStatus>,
     max: usize,
     /// The memory of each depth level, up to the deepest active one.
     levels: Vec<usize>,
@@ -250,10 +251,11 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
     ) -> Result<Value<'v, D>, EvalError> {
         let status = match call {
             Call::Format => return self.format(node, arguments, level),
+            Call::Ignored => return Ok(Value::Null),
             Call::Always => true,
-            Call::Success => self.status == JobStatus::Success,
-            Call::Failure => self.status == JobStatus::Failure,
-            Call::Cancelled => self.status == JobStatus::Cancelled,
+            Call::Success => self.status()? == JobStatus::Success,
+            Call::Failure => self.status()? == JobStatus::Failure,
+            Call::Cancelled => self.status()? == JobStatus::Cancelled,
             Call::Unsupported => {
                 for argument in arguments {
                     self.evaluate(argument, level)?;
@@ -262,6 +264,10 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
             }
         };
         Ok(Value::Boolean(status))
+    }
+
+    fn status(&self) -> Result<JobStatus, EvalError> {
+        self.status.ok_or(EvalError::NoStatus)
     }
 
     /// An index or dot access: the index is evaluated only when the left side

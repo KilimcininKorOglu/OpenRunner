@@ -80,6 +80,8 @@ pub enum EvalError {
     DuplicateKey(String),
     /// A function this crate reads but does not evaluate yet.
     Unsupported(String),
+    /// A status function evaluated where no job status is given.
+    NoStatus,
 }
 
 impl Display for EvalError {
@@ -108,6 +110,9 @@ impl Display for EvalError {
                 f,
                 "The function '{name}' is not supported by OpenRunner yet"
             ),
+            EvalError::NoStatus => {
+                f.write_str("The given key 'IExecutionContext' was not present in the dictionary.")
+            }
         }
     }
 }
@@ -121,6 +126,7 @@ impl Debug for EvalError {
             EvalError::FormatSpecifiers(..) => "FormatSpecifiers",
             EvalError::DuplicateKey(_) => "DuplicateKey",
             EvalError::Unsupported(_) => "Unsupported",
+            EvalError::NoStatus => "NoStatus",
         };
         write!(f, "EvalError::{kind}")
     }

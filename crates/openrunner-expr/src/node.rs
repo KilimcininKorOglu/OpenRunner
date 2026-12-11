@@ -24,6 +24,8 @@ pub(crate) enum Call {
     Cancelled,
     /// A function this crate reads but does not evaluate yet.
     Unsupported,
+    /// A function that evaluates none of its arguments and gives null.
+    Ignored,
 }
 
 #[derive(Debug)]
