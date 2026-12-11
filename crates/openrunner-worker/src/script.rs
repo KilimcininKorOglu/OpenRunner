@@ -43,9 +43,8 @@ pub enum ScriptError {
         "Invalid shell option. Shell must be a valid built-in (bash, sh, cmd, powershell, pwsh) or a format string containing '{{0}}'"
     )]
     Shell,
-    /// The argument format holds a format item other than `{0}`, `{{` and
-    /// `}}`.
-    #[error("The shell format '{0}' holds a format item other than {{0}}, {{{{ and }}}}.")]
+    /// The argument format failed composite formatting.
+    #[error("{0}")]
     Format(String),
 }
 
@@ -102,12 +101,13 @@ impl Shell {
     /// # Errors
     ///
     /// [`ScriptError::Shell`] when the format has no `{0}`, and
-    /// [`ScriptError::Format`] when it holds another format item.
+    /// [`ScriptError::Format`] when composite formatting fails.
     pub fn arguments(&self, script: &str) -> Result<String, ScriptError> {
         if !self.format.contains("{0}") {
             return Err(ScriptError::Shell);
         }
-        format_with(&self.format, script).ok_or_else(|| ScriptError::Format(self.format.clone()))
+        crate::format::composite(&self.format, &[script])
+            .map_err(|error| ScriptError::Format(error.to_string()))
     }
 
     /// The extension of the script file.
@@ -140,30 +140,6 @@ fn known(table: &[(&str, &'static str)], name: &str) -> &'static str {
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(name))
         .map_or("", |(_, value)| value)
-}
-
-/// `format` with `value` for each `{0}`, `{` for `{{` and `}` for `}}`;
-/// none when it holds anything else in braces.
-fn format_with(format: &str, value: &str) -> Option<String> {
-    let mut out = String::with_capacity(format.len() + value.len());
-    let mut rest = format;
-    while let Some(at) = rest.find(['{', '}']) {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        let (text, length) = if tail.starts_with("{{") {
-            ("{", 2)
-        } else if tail.starts_with("}}") {
-            ("}", 2)
-        } else if tail.starts_with("{0}") {
-            (value, 3)
-        } else {
-            return None;
-        };
-        out.push_str(text);
-        rest = &tail[length..];
-    }
-    out.push_str(rest);
-    Some(out)
 }
 
 /// The first lines of the step's details: the group line with the first

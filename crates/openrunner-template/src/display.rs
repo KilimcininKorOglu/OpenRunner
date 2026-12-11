@@ -66,13 +66,23 @@ impl Templates<'_> {
 /// The fallback display text of `token` when it cannot be evaluated.
 #[must_use]
 pub fn scalar_display_string(token: &Token) -> String {
+    scalar_display_string_with(token, &simple_format)
+}
+
+/// The fallback display text of `token`, formatting `format(...)` calls
+/// with `format_fn`.
+#[must_use]
+pub fn scalar_display_string_with(
+    token: &Token,
+    format_fn: &dyn Fn(&str, &[&str]) -> Option<String>,
+) -> String {
     match &token.value {
         TokenValue::Null | TokenValue::Sequence(_) | TokenValue::Mapping(_) => String::new(),
         TokenValue::Boolean(value) => if *value { "true" } else { "false" }.to_owned(),
         TokenValue::Number(value) => format_number(*value),
         TokenValue::String(text) => trim_display(text),
         TokenValue::Insert => "${{ insert }}".to_owned(),
-        TokenValue::Expression(expr) => expression_display(expr),
+        TokenValue::Expression(expr) => expression_display(expr, format_fn),
     }
 }
 
@@ -87,18 +97,24 @@ pub fn trim_display(text: &str) -> String {
         .to_owned()
 }
 
-fn expression_display(expression: &str) -> String {
+fn expression_display(
+    expression: &str,
+    format_fn: &dyn Fn(&str, &[&str]) -> Option<String>,
+) -> String {
     if let Ok(Some(tree)) = parse_syntax(expression)
         && let Some((format, args)) = tree.format_display()
-        && let Some(formatted) = simple_format(format, &args)
-        && !formatted.is_empty()
     {
-        return trim_display(&formatted);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        if let Some(formatted) = format_fn(format, &refs)
+            && !formatted.is_empty()
+        {
+            return trim_display(&formatted);
+        }
     }
     trim_display(&format!("${{{{ {expression} }}}}"))
 }
 
-fn simple_format(format: &str, args: &[String]) -> Option<String> {
+fn simple_format(format: &str, args: &[&str]) -> Option<String> {
     let mut out = String::with_capacity(format.len());
     let mut rest = format;
     while let Some(at) = rest.find(['{', '}']) {
@@ -112,7 +128,7 @@ fn simple_format(format: &str, args: &[String]) -> Option<String> {
     Some(out)
 }
 
-fn format_piece<'a>(tail: &str, args: &'a [String]) -> Option<(&'a str, usize)> {
+fn format_piece<'a>(tail: &str, args: &'a [&str]) -> Option<(&'a str, usize)> {
     if tail.starts_with("{{") {
         return Some(("{", 2));
     }
@@ -127,7 +143,7 @@ fn format_piece<'a>(tail: &str, args: &'a [String]) -> Option<(&'a str, usize)> 
     }
     let index: usize = index_text.parse().ok()?;
     let value = args.get(index)?;
-    Some((value.as_str(), close + 2))
+    Some((*value, close + 2))
 }
 
 #[cfg(test)]

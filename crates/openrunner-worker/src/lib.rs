@@ -5,6 +5,7 @@ pub mod containers;
 pub mod engine;
 pub mod event;
 pub mod feed;
+pub mod format;
 pub mod log;
 pub mod mask;
 pub mod output;

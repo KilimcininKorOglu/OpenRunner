@@ -89,6 +89,8 @@ fn the_format_puts_the_path_for_each_0_and_one_brace_for_two() {
         ("bash -c \"{0}\" {0}", "-c \"/w/a.sh\" /w/a.sh"),
         ("bash -c '{{ {0}; }}'", "-c '{ /w/a.sh; }'"),
         ("bash {{0}}", "{0}"),
+        ("bash {0,10} {0}", "   /w/a.sh /w/a.sh"),
+        ("bash {0:x} {0}", "/w/a.sh /w/a.sh"),
         ("cmd", "/D /E:ON /V:OFF /S /C \"CALL \"/w/a.sh\"\""),
     ];
     for (option, arguments) in cases {
@@ -102,19 +104,30 @@ fn the_format_puts_the_path_for_each_0_and_one_brace_for_two() {
 }
 
 #[test]
-fn a_format_with_another_item_or_a_lone_brace_is_refused() {
-    for format in [
-        "{1} {0}",
-        "{0,5} {0}",
-        "{0:x} {0}",
-        "{0} }",
-        "{0} {",
-        "{0}{",
-    ] {
+fn a_format_with_missing_index_or_invalid_braces_gives_the_format_error() {
+    let cases = [
+        (
+            "{1} {0}",
+            "Index (zero based) must be greater than or equal to zero and less than the size of the argument list.",
+        ),
+        (
+            "{0} }",
+            "Input string was not in a correct format. Failure to parse near offset 5. Format item ends prematurely.",
+        ),
+        (
+            "{0} {",
+            "Input string was not in a correct format. Failure to parse near offset 5. Format item ends prematurely.",
+        ),
+        (
+            "{0}{",
+            "Input string was not in a correct format. Failure to parse near offset 4. Format item ends prematurely.",
+        ),
+    ];
+    for (format, message) in cases {
         let shell = Shell::from_option(&format!("bash {format}"));
         assert_eq!(
             shell.arguments("/w/a.sh"),
-            Err(ScriptError::Format(format.to_owned())),
+            Err(ScriptError::Format(message.to_owned())),
             "{format}"
         );
     }

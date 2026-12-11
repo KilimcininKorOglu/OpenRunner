@@ -6,7 +6,8 @@ use std::fmt;
 
 use openrunner_expr::format_number;
 use openrunner_protocol::job_message::{Step, StepReference, Token, TokenValue};
-use openrunner_template::{Templates, scalar_display_string, trim_display};
+use openrunner_template::{Templates, scalar_display_string_with, trim_display};
+use openrunner_worker::format::composite;
 use openrunner_worker::mask::SecretMasker;
 use openrunner_worker::queue::Sender;
 use openrunner_worker::timeline::{StepRun, Timeline};
@@ -118,7 +119,8 @@ impl StepDisplayName {
             self.evaluated = true;
             return Ok(true);
         }
-        self.value = format_step_name(prefix, &scalar_display_string(&token));
+        let raw = scalar_display_string_with(&token, &|format, args| composite(format, args).ok());
+        self.value = format_step_name(prefix, &raw);
         Ok(false)
     }
 
@@ -391,6 +393,15 @@ mod tests {
             Ok(false)
         );
         assert_eq!(simple_state.name(), "${{ matrix.node }}");
+
+        let mut aligned = base_step();
+        aligned.display_name_token = Some(expr("format('Build {0,20:x}', matrix.node)"));
+        let mut aligned_state = StepDisplayName::new(&aligned);
+        assert_eq!(
+            aligned_state.evaluate(&aligned, &empty_templates, &SecretMasker::new()),
+            Ok(false)
+        );
+        assert_eq!(aligned_state.name(), "Build   ${{ matrix.node }}");
     }
 
     #[test]

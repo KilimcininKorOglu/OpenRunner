@@ -19,7 +19,7 @@ use openrunner_expr::JobStatus;
 use openrunner_protocol::job_message::{Token, TokenValue};
 
 pub use data::Contexts;
-pub use display::{scalar_display_string, trim_display};
+pub use display::{scalar_display_string, scalar_display_string_with, trim_display};
 pub use expand::Functions;
 
 use convert::{DEFAULTS_RUN, ENVIRONMENT, INPUTS, Names};
