@@ -128,11 +128,11 @@ async fn until_stopped(stop: &watch::Receiver<Stop>) {
     signalled(&mut stop.clone()).await;
 }
 
-/// Waits until the job is told to shut down; a cancel does not end it.
+/// Waits until the job is told to shut down or exceeds its cancel deadline.
 async fn until_shutdown(stop: &watch::Receiver<Stop>) {
     if stop
         .clone()
-        .wait_for(|stop| *stop == Stop::Shutdown)
+        .wait_for(|stop| matches!(*stop, Stop::Shutdown | Stop::CancelTimeout))
         .await
         .is_err()
     {
@@ -224,8 +224,11 @@ async fn remove<S: Sender>(
     logged: &mut bool,
 ) -> Result<(), LogError> {
     timeline.start(&mut post);
-    if *stop.borrow() == Stop::Shutdown {
-        log_shutdown(timeline, logged)?;
+    let current = *stop.borrow();
+    if matches!(current, Stop::Shutdown | Stop::CancelTimeout) {
+        if current == Stop::Shutdown {
+            log_shutdown(timeline, logged)?;
+        }
         timeline.complete(post, TaskResult::Skipped)?;
         return Ok(());
     }
@@ -241,7 +244,7 @@ async fn remove<S: Sender>(
     let result = match removed {
         Ok(()) => TaskResult::Succeeded,
         Err(ContainerError::Canceled) => {
-            cut(timeline, &mut post, Stop::Shutdown, logged)?;
+            cut(timeline, &mut post, *stop.borrow(), logged)?;
             TaskResult::Canceled
         }
         Err(error) => {
@@ -254,4 +257,4 @@ async fn remove<S: Sender>(
 
 #[cfg(test)]
 #[path = "steps_tests.rs"]
-mod tests;
+pub(crate) mod tests;

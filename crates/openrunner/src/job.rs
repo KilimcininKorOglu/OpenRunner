@@ -99,6 +99,8 @@ pub enum Stop {
     /// A `JobCancellation`, a new job, or an end of the listener that no
     /// signal caused.
     Cancel,
+    /// The cancellation grace deadline elapsed while a step was still running.
+    CancelTimeout,
     /// The process got SIGINT or SIGTERM; the job fails.
     Shutdown,
 }
@@ -106,12 +108,28 @@ pub enum Stop {
 /// Tells the job of `sender` to stop as `stop`. Only the first stop counts:
 /// the listener sends its worker one message.
 pub fn tell(sender: &watch::Sender<Stop>, stop: Stop) {
+    let _ = try_tell(sender, stop);
+}
+
+pub(crate) fn try_tell(sender: &watch::Sender<Stop>, stop: Stop) -> bool {
     sender.send_if_modified(|now| {
         let first = *now == Stop::Run;
         if first {
             *now = stop;
         }
         first
+    })
+}
+
+/// Escalates a cancelled job to [`Stop::CancelTimeout`] when the deadline
+/// expires.
+pub fn escalate_cancel(sender: &watch::Sender<Stop>) {
+    sender.send_if_modified(|now| {
+        let escalate = *now == Stop::Cancel;
+        if escalate {
+            *now = Stop::CancelTimeout;
+        }
+        escalate
     });
 }
 
@@ -252,9 +270,9 @@ where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    match job_cancel::cancelled_job(body) {
-        Ok(job_id) => {
-            dispatcher.cancel(&job_id);
+    match job_cancel::parse(body) {
+        Ok(cancellation) => {
+            dispatcher.cancel(&cancellation.job_id, cancellation.timeout);
             Ok(())
         }
         Err(reason) => listener.output().error(&format!(
@@ -563,8 +581,8 @@ async fn complete<O: Output>(
 /// reason.
 fn verdict(stop: Stop, readable: bool, failed: &str) -> (Conclusion, Option<&str>) {
     match (stop, readable) {
-        (Stop::Cancel, true) => (Conclusion::Canceled, None),
-        (Stop::Cancel, false) => (Conclusion::Canceled, Some(failed)),
+        (Stop::Cancel | Stop::CancelTimeout, true) => (Conclusion::Canceled, None),
+        (Stop::Cancel | Stop::CancelTimeout, false) => (Conclusion::Canceled, Some(failed)),
         (Stop::Shutdown, true) => (Conclusion::Failed, None),
         (Stop::Run | Stop::Shutdown, _) => (Conclusion::Failed, Some(failed)),
     }
@@ -641,9 +659,7 @@ async fn while_renewing<T>(
     work: impl Future<Output = T>,
 ) -> T {
     let forward = async {
-        let mut cancel = cancel.clone();
-        signalled(&mut cancel).await;
-        tell(stop, *cancel.borrow());
+        forward_stop(cancel, stop).await;
         std::future::pending::<T>().await
     };
     let renew = async {
@@ -661,6 +677,31 @@ async fn while_renewing<T>(
         never = forward => never,
         never = renew => never,
         output = work => output,
+    }
+}
+
+async fn forward_stop(cancel: &watch::Receiver<Stop>, stop: &watch::Sender<Stop>) {
+    let mut cancel = cancel.clone();
+    loop {
+        match *cancel.borrow_and_update() {
+            Stop::Run => {}
+            Stop::Cancel => {
+                tell(stop, Stop::Cancel);
+            }
+            Stop::CancelTimeout => {
+                if !try_tell(stop, Stop::CancelTimeout) {
+                    escalate_cancel(stop);
+                }
+                return;
+            }
+            Stop::Shutdown => {
+                tell(stop, Stop::Shutdown);
+                return;
+            }
+        }
+        if cancel.changed().await.is_err() {
+            return;
+        }
     }
 }
 

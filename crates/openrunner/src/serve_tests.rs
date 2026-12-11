@@ -1009,6 +1009,14 @@ fn recorded_cancellation() -> Value {
     serde_json::from_str(fixture_body(CANCELLATION)["body"].as_str().unwrap()).unwrap()
 }
 
+/// The recorded cancellation body with a valid `timeout` value for tests
+/// whose fixture replaced the timeout with a placeholder.
+fn valid_cancellation() -> Value {
+    let mut body = recorded_cancellation();
+    body["timeout"] = json!("00:05:00");
+    body
+}
+
 /// The recorded cancellation message with `body` as its body.
 fn cancellation(body: &str) -> ResponseTemplate {
     let mut message = fixture_body(CANCELLATION);
@@ -1084,7 +1092,7 @@ async fn a_cancellation_of_the_running_job_ends_it_without_completing_it() {
     let tls = TlsMock::start().await;
     // Ids are compared as values, so another form of the id
     // names the same job.
-    let mut body = recorded_cancellation();
+    let mut body = valid_cancellation();
     body["jobId"] = json!(format!("{{{}}}", basic_job_id(&tls).to_uppercase()));
     let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
     // The cancellation came on a Busy poll and ended the wait for the
@@ -1103,7 +1111,7 @@ async fn a_cancellation_of_the_running_job_ends_it_without_completing_it() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancellation_of_another_job_leaves_the_running_one() {
     let tls = TlsMock::start().await;
-    let body = recorded_cancellation();
+    let body = valid_cancellation();
     assert_ne!(body["jobId"].as_str(), Some(basic_job_id(&tls).as_str()));
     let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
     // An unknown job id is ignored.
@@ -1114,7 +1122,7 @@ async fn a_cancellation_of_another_job_leaves_the_running_one() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancellation_without_a_job_id_leaves_the_running_job() {
     let tls = TlsMock::start().await;
-    let mut body = recorded_cancellation();
+    let mut body = valid_cancellation();
     body.as_object_mut().unwrap().remove("jobId").unwrap();
     let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
     // The id reads as the empty id, which names no running job.
@@ -1125,12 +1133,135 @@ async fn a_cancellation_without_a_job_id_leaves_the_running_job() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_unreadable_cancellation_is_reported_and_leaves_the_running_job() {
     let tls = TlsMock::start().await;
-    let mut body = recorded_cancellation();
+    let mut body = valid_cancellation();
     body["jobId"] = json!(7);
     let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
     // The message is reported once and the job goes on.
     assert_completed_as_failed(&sent, &lines);
     assert_eq!(lines.count(NOT_APPLIED), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_scrubbed_recorded_cancellation_is_reported_and_leaves_the_running_job() {
+    let tls = TlsMock::start().await;
+    let body = recorded_cancellation();
+    let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
+    assert_completed_as_failed(&sent, &lines);
+    assert_eq!(lines.count(NOT_APPLIED), 1);
+}
+
+async fn mount_container_job_with_cancel(tls: &TlsMock, cancel_delay: Duration) {
+    use crate::setup::tests::{JOB_BLOB, blobs, job_body};
+
+    let mut body = job_body(tls);
+    body["resources"]["endpoints"][0]["url"] = json!(tls.url("/job/"));
+    session_and_token(tls).await;
+    mount(
+        tls,
+        "GET",
+        "/message",
+        json_answer(200, &fixture_body_of(&job_request(tls))),
+        1,
+    )
+    .await;
+    let mut cancel = valid_cancellation();
+    cancel["jobId"] = json!(basic_job_id(tls));
+    mount(
+        tls,
+        "GET",
+        "/message",
+        cancellation(&cancel.to_string()).set_delay(cancel_delay),
+        1,
+    )
+    .await;
+    mount(tls, "GET", "/message", held_poll(), 100).await;
+    mount(tls, "POST", "/acknowledge", ResponseTemplate::new(200), 100).await;
+    mount(tls, "POST", "/run/acquirejob", json_answer(200, &body), 100).await;
+    mount(tls, "POST", "/job/renewjob", renewed(), 100).await;
+    mount(
+        tls,
+        "POST",
+        "/job/completejob",
+        ResponseTemplate::new(204),
+        100,
+    )
+    .await;
+    for (at, blob) in [
+        (
+            "/results/twirp/results.services.receiver.Receiver/GetStepLogsSignedBlobURL",
+            "/blob/step",
+        ),
+        (
+            "/results/twirp/results.services.receiver.Receiver/GetJobLogsSignedBlobURL",
+            JOB_BLOB,
+        ),
+    ] {
+        let answer = json!({
+            "logs_url": format!("{}?sp=cw&sig=secret-signature", tls.url(blob)),
+            "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE",
+        });
+        mount(tls, "POST", at, json_answer(200, &answer), 100).await;
+    }
+    for at in [
+        STEPS_UPDATE,
+        "/results/twirp/results.services.receiver.Receiver/CreateStepLogsMetadata",
+        "/results/twirp/results.services.receiver.Receiver/CreateJobLogsMetadata",
+    ] {
+        mount(
+            tls,
+            "POST",
+            at,
+            json_answer(200, &json!({ "ok": true })),
+            100,
+        )
+        .await;
+    }
+    blobs(tls, 201).await;
+    delete_answer(tls, 204).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_timeout_cuts_a_held_stop_containers_step_and_completes_as_canceled() {
+    use crate::setup::tests::{JOB_BLOB, records, uploaded};
+    use crate::steps::tests::{Answer, CANCELLED, START, calls, on_fake, recorded};
+
+    let tls = TlsMock::start().await;
+    mount_container_job_with_cancel(&tls, Duration::from_millis(300)).await;
+
+    let Ok(root) = tempfile::TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let mut answers = recorded(&START);
+    answers.push(Answer::Hold);
+    let (mut settings, dir) = on_fake(&root, &answers);
+    settings.cancel_timeout = |_| Duration::from_millis(80);
+
+    let registration = registration(&tls, false);
+    let lines = Lines::default();
+    let code = serve_hosting(
+        &tls,
+        (&registration, no_files()),
+        hosting(settings),
+        lines.clone(),
+        async |sender| {
+            stop_once_online_again(&tls, sender).await;
+        },
+    )
+    .await;
+    assert_eq!(code, SUCCESS);
+    assert_eq!(calls(&dir).len(), START.len() + 1);
+    let seen = records(&tls).await;
+    assert_eq!(
+        seen.last().map(|(n, c)| (n.as_str(), c)),
+        Some(("Stop containers", &json!(CANCELLED)))
+    );
+    let sent = completion(&tls).await;
+    assert_eq!(sent["conclusion"], "canceled");
+    assert_eq!(sent["annotations"], json!([]));
+    assert!(lines.has("Job basic completed with result: Canceled"));
+    let log = uploaded(&tls, JOB_BLOB).await;
+    let shutdown_line = format!("##[error]{}", crate::job::SHUTDOWN_SIGNAL);
+    assert!(!log.contains(&shutdown_line), "{log:?}");
 }
 
 /// The registration of `tls` saved in a new temporary directory.

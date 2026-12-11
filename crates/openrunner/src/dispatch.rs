@@ -7,6 +7,7 @@
 
 use std::io;
 use std::rc::Rc;
+use std::time::Duration;
 
 use openrunner_protocol::run_service::AcquiredJob;
 use tokio::sync::watch;
@@ -31,6 +32,7 @@ struct Running {
     /// The job id in the lower-case `D` form.
     job_id: String,
     cancel: watch::Sender<Stop>,
+    cancel_timeout: fn(Duration) -> Duration,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -73,6 +75,7 @@ impl Dispatcher {
     pub fn start<O: Output + 'static>(&mut self, inputs: JobInputs<O>, job: AcquiredJob) {
         let previous = self.running.take();
         let (cancel, cancelled) = watch::channel(Stop::Run);
+        let cancel_timeout = inputs.settings.cancel_timeout;
         let job_id = job.job_id.clone();
         let task = tokio::task::spawn_local(async move {
             if let Some(previous) = previous {
@@ -84,6 +87,7 @@ impl Dispatcher {
         self.running = Some(Running {
             job_id,
             cancel,
+            cancel_timeout,
             task,
         });
         self.started = true;
@@ -124,15 +128,25 @@ impl Dispatcher {
     }
 
     /// Cancels the running job when it is `job_id`, in the lower-case
-    /// hyphenated form, and ignores any other id. The job registers when it starts, so a
-    /// job still waiting for the one before it can be cancelled too.
-    pub fn cancel(&self, job_id: &str) {
+    /// hyphenated form, and ignores any other id. Schedules escalation to
+    /// `Stop::CancelTimeout` after the kill deadline derived from `timeout`.
+    pub fn cancel(&self, job_id: &str, timeout: Duration) {
         if let Some(running) = self
             .running
             .as_ref()
             .filter(|running| running.job_id == job_id)
+            && job::try_tell(&running.cancel, Stop::Cancel)
         {
-            job::tell(&running.cancel, Stop::Cancel);
+            let sender = running.cancel.clone();
+            let delay = (running.cancel_timeout)(timeout);
+            tokio::task::spawn_local(async move {
+                tokio::select! {
+                    () = sender.closed() => {}
+                    () = tokio::time::sleep(delay) => {
+                        job::escalate_cancel(&sender);
+                    }
+                }
+            });
         }
     }
 
@@ -154,4 +168,49 @@ impl Dispatcher {
 /// The end of a job task as an I/O result; a task that panicked fails.
 fn finished(result: Result<io::Result<()>, JoinError>) -> io::Result<()> {
     result.map_err(|error| io::Error::other(format!("the job task failed: {error}")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openrunner_protocol::job_cancel::kill_after;
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_escalates_to_cancel_timeout_only_after_kill_deadline() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (busy, _) = watch::channel(false);
+                let mut dispatcher = Dispatcher::new(Rc::new(busy));
+                let (cancel_tx, mut cancel_rx) = watch::channel(Stop::Run);
+                let job_id = "daa65814-b50f-49c4-8761-88e4b459003f";
+                let handle = tokio::task::spawn_local(async move {
+                    assert!(cancel_rx.changed().await.is_ok());
+                    let first = *cancel_rx.borrow_and_update();
+                    assert!(cancel_rx.changed().await.is_ok());
+                    let second = *cancel_rx.borrow_and_update();
+                    (first, second)
+                });
+                dispatcher.running = Some(Running {
+                    job_id: job_id.to_owned(),
+                    cancel: cancel_tx,
+                    cancel_timeout: kill_after,
+                    task: tokio::task::spawn_local(async { Ok(()) }),
+                });
+                dispatcher.cancel(job_id, Duration::from_secs(300));
+                tokio::task::yield_now().await;
+                tokio::time::advance(Duration::from_secs(284)).await;
+                tokio::task::yield_now().await;
+                assert!(!handle.is_finished());
+                tokio::time::advance(Duration::from_secs(1)).await;
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                assert!(handle.is_finished());
+                let Ok((first, second)) = handle.await else {
+                    panic!("observer task should finish");
+                };
+                assert_eq!((first, second), (Stop::Cancel, Stop::CancelTimeout));
+            })
+            .await;
+    }
 }

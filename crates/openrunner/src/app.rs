@@ -339,6 +339,7 @@ fn runner_host(
         cgroup: PathBuf::from("/proc/1/cgroup"),
         selinux_enforce: PathBuf::from("/sys/fs/selinux/enforce"),
         backoff: || random_millis(PULL_BACKOFF_MS),
+        cancel_timeout: openrunner_protocol::job_cancel::kill_after,
     };
     Ok(Host {
         identity,

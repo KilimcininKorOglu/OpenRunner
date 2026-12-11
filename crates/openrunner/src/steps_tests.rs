@@ -30,7 +30,7 @@ const COMMANDS: &str = include_str!("../../../tests/fixtures/docker/commands.jso
 /// The recorded commands of "Initialize containers": version twice, the
 /// cleanup, the network, the pull, create, start, the running check and the
 /// read of the container's environment.
-const START: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+pub(crate) const START: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 /// How many commands of `START` come before the pull; the last of them is
 /// `network create`.
 const NETWORK_MADE: usize = 5;
@@ -38,7 +38,7 @@ const NETWORK_MADE: usize = 5;
 const CREATE: usize = 6;
 /// The recorded commands of "Stop containers": `rm --force`, then
 /// `network rm`.
-const REMOVE: [usize; 2] = [11, 12];
+pub(crate) const REMOVE: [usize; 2] = [11, 12];
 /// `network rm` alone, for a start that made no container.
 const NETWORK_RM: usize = 12;
 /// A pull the registry refused (`pull access denied`).
@@ -47,12 +47,12 @@ const PULL_REFUSED: usize = 15;
 /// `StepConclusion` of the results API.
 const SUCCESS: u8 = 2;
 const FAILURE: u8 = 3;
-const CANCELLED: u8 = 4;
+pub(crate) const CANCELLED: u8 = 4;
 const SKIPPED: u8 = 7;
 
 /// How the fake docker answers one call.
 #[derive(Clone, Copy)]
-enum Answer {
+pub(crate) enum Answer {
     /// The recorded command at this line: its streams and its exit code.
     Recorded(usize),
     /// The recorded command, after a wait of 300 ms.
@@ -113,13 +113,13 @@ fn write_answer(dir: &Path, n: usize, answer: Answer) {
 }
 
 /// The answers of the recorded commands `lines`, in order.
-fn recorded(lines: &[usize]) -> Vec<Answer> {
+pub(crate) fn recorded(lines: &[usize]) -> Vec<Answer> {
     lines.iter().map(|&line| Answer::Recorded(line)).collect()
 }
 
 /// The job settings of `root` with the fake docker on `PATH`, which gives
 /// `answers` in order. The directory of its files.
-fn on_fake(root: &TempDir, answers: &[Answer]) -> (JobSettings, PathBuf) {
+pub(crate) fn on_fake(root: &TempDir, answers: &[Answer]) -> (JobSettings, PathBuf) {
     let settings = with_docker(root.path());
     let dir = root.path().join("fake");
     fs::create_dir(&dir).unwrap();
@@ -140,7 +140,7 @@ fn logged(dir: &Path, file: &str) -> Vec<String> {
 }
 
 /// The argument lines of the calls the fake docker got.
-fn calls(dir: &Path) -> Vec<String> {
+pub(crate) fn calls(dir: &Path) -> Vec<String> {
     logged(dir, "calls")
 }
 

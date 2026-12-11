@@ -83,6 +83,8 @@ pub struct JobSettings {
     pub selinux_enforce: PathBuf,
     /// The wait before a pull is tried again, in milliseconds.
     pub backoff: fn() -> u64,
+    /// Computes the cancel-kill grace deadline from a `JobCancellation` timeout.
+    pub cancel_timeout: fn(Duration) -> Duration,
 }
 
 impl JobSettings {

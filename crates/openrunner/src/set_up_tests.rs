@@ -43,6 +43,7 @@ fn settings(root: &Path) -> JobSettings {
         cgroup: root.join("cgroup"),
         selinux_enforce: root.join("enforce"),
         backoff: || 0,
+        cancel_timeout: openrunner_protocol::job_cancel::kill_after,
     }
 }
 
