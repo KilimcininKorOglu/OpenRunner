@@ -228,7 +228,7 @@ fn contexts(root: &Json) -> Vec<(&str, JsonData<'_>)> {
 }
 
 #[test]
-fn every_case_matches_the_runner() {
+fn every_case_matches_the_recorded_result() {
     let root: Json = serde_json::from_str(&read("context.json")).unwrap();
     let cases = cases("cases.tsv");
     let mut results = results("results.jsonl");
@@ -296,7 +296,7 @@ fn generate_nested(name: &str) -> String {
 }
 
 #[test]
-fn memory_cases_match_the_runner_at_100_bytes() {
+fn memory_cases_match_the_recorded_results_at_100_bytes() {
     let root: Json = serde_json::from_str(&read("context.json")).unwrap();
     let cases = cases("memory-cases.tsv");
     let results = results("memory-results.jsonl");
