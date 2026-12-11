@@ -1,10 +1,11 @@
 #!/bin/sh
-# Records the expression, masking, blob upload, live feed, process output
-# and docker path fixtures with the actions/runner Sdk library (Expressions2,
-# SecretMasker, ValueEncoders, ResultsHttpClient,
-# TimelineRecordFeedLinesWrapper) and Runner.Sdk (WhichUtil).
+# Records the expression, masking, blob upload, live feed, process output,
+# event payload and docker path fixtures with the actions/runner Sdk library
+# (Expressions2, SecretMasker, ValueEncoders, ResultsHttpClient,
+# TimelineRecordFeedLinesWrapper, context data) and Runner.Sdk (WhichUtil).
 # Usage: tools/expr-probe/run.sh RUNNER_CHECKOUT
 # Run it where docker runs Linux containers; the paths must be visible to docker.
+# The event results file is named after the machine (uname -m).
 set -eu
 
 runner=$(cd "$1" && pwd)
@@ -16,6 +17,7 @@ feed=$(cd "$here/../../tests/fixtures/feed" && pwd)
 unicode=$(cd "$here/../../tests/fixtures/unicode" && pwd)
 output=$(cd "$here/../../tests/fixtures/output" && pwd)
 docker_fixtures=$(cd "$here/../../tests/fixtures/docker" && pwd)
+event=$(cd "$here/../../tests/fixtures/event" && pwd)
 image=mcr.microsoft.com/dotnet/sdk:8.0@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5
 
 docker run --rm \
@@ -28,11 +30,12 @@ docker run --rm \
     -v "$unicode:/unicode" \
     -v "$output:/output" \
     -v "$docker_fixtures:/docker" \
+    -v "$event:/event" \
     "$image" sh -ec '
         mkdir -p /tmp/runner/Runner.Sdk /tmp/probe
         cp -R /runner/Sdk /runner/Directory.Build.props /tmp/runner/
         cp -R /runner/Runner.Sdk/Util /runner/Runner.Sdk/ITraceWriter.cs /tmp/runner/Runner.Sdk/
-        cp /probe/Program.cs /probe/MaskProbe.cs /probe/UploadProbe.cs /probe/FeedProbe.cs /probe/OutputProbe.cs /probe/WhichProbe.cs /probe/TemplateProbe.cs /probe/Probe.csproj /tmp/probe/
+        cp /probe/Program.cs /probe/MaskProbe.cs /probe/UploadProbe.cs /probe/FeedProbe.cs /probe/OutputProbe.cs /probe/WhichProbe.cs /probe/TemplateProbe.cs /probe/EventProbe.cs /probe/Probe.csproj /tmp/probe/
         # NuGet audit stays on, but an advisory on a package the runner pins
         # (NU1903) stays a warning: the probe runs the runner source as it
         # is. The build log is printed only when the build fails.
@@ -61,6 +64,8 @@ docker run --rm \
         dotnet /tmp/out/Test.dll upper > upper-invariant.txt
         cd /output
         dotnet /tmp/out/Test.dll output cases.jsonl > lines.jsonl
+        cd /event
+        dotnet /tmp/out/Test.dll event cases.tsv > results-$(uname -m).jsonl
         cd /docker
         # Not root: root reads every directory, so a closed PATH entry
         # would not refuse it. 1654 is the image'"'"'s app user.

@@ -26,6 +26,7 @@ using Newtonsoft.Json.Linq;
 //   Test upper                                     what ToUpperInvariant changes
 //   Test output <cases.jsonl>                      see OutputProbe.cs
 //   Test template <context.json> <cases.jsonl>     see TemplateProbe.cs
+//   Test event <cases.tsv>                         see EventProbe.cs
 //
 // A case line is "<job status>\t<expression as a JSON string>".
 public static class Program
@@ -47,6 +48,7 @@ public static class Program
         ["output"] = args => OutputProbe.Run(args[1]),
         ["which"] = args => WhichProbe.Run(args[1]),
         ["template"] = args => TemplateProbe.Run(args[1], args[2]),
+        ["event"] = args => EventProbe.Run(args[1]),
     };
 
     public static int Main(string[] args)
