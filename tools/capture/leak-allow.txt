@@ -189,3 +189,7 @@ Stop containers
 ##[command]/usr/bin/docker version --format '{{.Server.APIVersion}}'
 ##[command]/usr/bin/docker version --format '{{.Client.APIVersion}}'
 ##[command]/usr/bin/docker pull ubuntu:24.04
+
+# Default shell detail lines written by a script step.
+shell: sh -e {0}
+shell: /usr/bin/bash -e {0}
