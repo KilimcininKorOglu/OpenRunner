@@ -148,10 +148,10 @@ async fn an_empty_or_null_value_and_no_content_mean_no_change() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_that_is_not_a_wrapped_string_is_refused() {
     let answers = [
-        // A good wrapper under another media type: the SDK reads only
-        // application/json.
+        // A good wrapper under another media type: only application/json is
+        // read.
         ResponseTemplate::new(200).set_body_raw(r#"{"count":4,"value":"e30="}"#, "text/plain"),
-        // A bare string is not the wrapper the SDK reads.
+        // A bare string is not the wrapper that is read.
         json_answer(&json!("e30=")),
         json_answer(&json!({ "count": 1, "value": 7 })),
         json_answer(&json!({ "count": 1, "value": ["e30="] })),

@@ -94,7 +94,7 @@ fn the_public_key_is_the_modulus_and_exponent_of_the_rfc_key() {
 }
 
 #[test]
-fn the_xml_public_key_has_the_shape_of_to_xml_string() {
+fn the_xml_public_key_is_an_rsa_key_value_element() {
     let modulus = BASE64.encode(test_key::decode(test_key::N));
     let expected =
         format!("<RSAKeyValue><Modulus>{modulus}</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>");

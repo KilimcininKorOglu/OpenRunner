@@ -115,7 +115,7 @@ fn assert_hides_planted(error: &ResultsError) {
     assert!(text.contains("/container/blob"), "{text}");
 }
 
-// The SDK path (the SDK job variable on and an Azure blob).
+// The SDK path (the job variable on and an Azure blob).
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_upload_sends_the_recorded_requests() {
@@ -163,8 +163,8 @@ async fn a_block_without_a_content_type_names_none() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_retries_keep_the_request_id_and_the_body() {
-    // The SDK makes the id once per request,
-    // and the retry policy sends the same message again.
+    // The id is made once per request,
+    // and every retry sends the same message again.
     let tls = TlsMock::start().await;
     Mock::given(method("PUT"))
         .respond_with(ResponseTemplate::new(503))
@@ -202,7 +202,7 @@ fn each_request_id_is_a_new_version_4_guid() {
     assert_eq!(distinct.len(), ids.len());
 }
 
-/// The result of an SDK upload answered with `template` every time, and the
+/// The result of an SDK path upload answered with `template` every time, and the
 /// number of requests sent.
 async fn sdk_attempts(template: ResponseTemplate) -> (Result<(), ResultsError>, usize) {
     let tls = answered(template).await;
@@ -216,7 +216,7 @@ fn failed_with(result: &Result<(), ResultsError>, expected: u16) -> bool {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_retries_the_statuses_its_classifier_retries() {
-    // The SDK's retried statuses; the first attempt and 3 retries.
+    // The retried statuses; the first attempt and 3 retries.
     for status in [408, 429, 500, 502, 503, 504] {
         let (result, sent) = sdk_attempts(ResponseTemplate::new(status)).await;
         assert!(failed_with(&result, status), "{status}");
@@ -237,7 +237,7 @@ async fn the_sdk_takes_only_201_and_does_not_retry_other_statuses() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_retries_the_storage_error_codes_it_names() {
-    // The Storage error codes the SDK retries at any error status.
+    // The Storage error codes retried at any error status.
     for name in ["x-ms-error-code", "x-ms-copy-source-error-code"] {
         for code in ["InternalError", "OperationTimedOut", "ServerBusy"] {
             let template = ResponseTemplate::new(400).insert_header(name, code);
@@ -279,7 +279,7 @@ async fn a_repeated_error_code_is_not_retried() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_created_answer_with_an_error_code_is_not_retried() {
-    // The SDK classifies only an error answer.
+    // Only an error answer is classified.
     let template = ResponseTemplate::new(201).insert_header("x-ms-error-code", "ServerBusy");
     let (result, sent) = sdk_attempts(template).await;
     assert!(result.is_ok());
@@ -288,7 +288,7 @@ async fn a_created_answer_with_an_error_code_is_not_retried() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_waits_grow_from_eight_tenths_of_a_second_with_jitter() {
-    // The SDK's exponential wait: retry n waits 0.8 s * 2^(n-1), 80 to 120 percent of it.
+    // The exponential wait: retry n waits 0.8 s * 2^(n-1), 80 to 120 percent of it.
     WAITS.with(|waits| waits.borrow_mut().clear());
     let tls = answered(ResponseTemplate::new(503)).await;
     let target = planted_at(&tls, Some(AZURE));
@@ -340,7 +340,7 @@ fn the_computed_wait_doubles_scales_with_the_jitter_and_stops_at_a_minute() {
     assert_eq!(sdk_delay(3, 1_000, None), Duration::from_millis(3_200));
     assert_eq!(sdk_delay(1, 800, None), Duration::from_millis(640));
     assert_eq!(sdk_delay(3, 1_199, None), Duration::from_micros(3_836_800));
-    // 0.8 s * 2^7 is 102.4 s; the SDK's longest wait is one minute.
+    // 0.8 s * 2^7 is 102.4 s; the longest wait is one minute.
     assert_eq!(sdk_delay(8, 1_000, None), Duration::from_secs(60));
     assert_eq!(sdk_delay(u32::MAX, 1_199, None), Duration::from_secs(60));
 }
@@ -372,12 +372,12 @@ fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
     map
 }
 
-/// Response headers and the wait the SDK reads from them.
+/// Response headers and the wait read from them.
 type WaitCase<'a> = (&'a [(&'static str, &'a str)], Option<Duration>);
 
 #[test]
-fn the_server_wait_is_read_as_the_sdk_reads_it() {
-    // The SDK reads the numbers as signed 32-bit integers with optional
+fn the_server_wait_is_read_from_the_retry_headers() {
+    // The numbers are read as signed 32-bit integers with optional
     // surrounding whitespace.
     let now = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     let later = httpdate::fmt_http_date(now + Duration::from_secs(90));
@@ -445,7 +445,7 @@ fn the_server_wait_is_read_as_the_sdk_reads_it() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn each_sdk_attempt_gives_up_after_thirty_seconds() {
-    // The SDK's network timeout of 30 s per attempt, four attempts, no wait between them
+    // The network timeout of 30 s per attempt, four attempts, no wait between them
     // in this test: 120 s, under the client's own 100 s timeout per request.
     let silent = SilentServer::start().await;
     let client = http::client(&Proxies::default(), &http::Settings::default()).unwrap();

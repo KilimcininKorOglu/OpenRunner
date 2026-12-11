@@ -396,7 +396,7 @@ async fn the_runner_registration_exchange_matches_the_recording() {
         answer.token.expose(),
         recorded["response"]["body"]["token"].as_str().unwrap()
     );
-    // The recorded answer has no use_v2_flow; the C# bool defaults to false.
+    // The recorded answer has no use_v2_flow; a missing flag reads as false.
     assert!(!answer.use_runner_admin_flow);
 }
 

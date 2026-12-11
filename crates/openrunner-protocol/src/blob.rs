@@ -9,7 +9,7 @@
 //! handler. Neither carries the results token: the query of the URL is the
 //! credential, so no error shows it.
 //!
-//! The SDK releases these rules come from are named in `docs/protocol.md`.
+//! The sources of these rules are named in `docs/protocol.md`.
 
 use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
@@ -34,15 +34,16 @@ const SDK_ATTEMPTS: u32 = 4;
 /// The network timeout of the SDK path; each attempt has its own.
 pub const SDK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The SDK's retry options: the first wait and the longest computed wait.
+/// The retry options of the SDK path: the first wait and the longest computed
+/// wait.
 const SDK_DELAY_MS: u64 = 800;
 const SDK_MAX_DELAY: Duration = Duration::from_secs(60);
 
-/// The SDK's jitter factor 0.2: each wait is 80 to 120 percent of the
+/// The jitter factor 0.2 of the SDK path: each wait is 80 to 120 percent of the
 /// computed one, in thousandths.
 const JITTER_PER_MILLE: Range<u64> = 800..1_200;
 
-/// The service version the SDK sends.
+/// The service version the SDK path sends.
 const SERVICE_VERSION: &str = "2026-10-06";
 
 /// The Storage error codes that are retried at any error status; compared
@@ -88,7 +89,7 @@ pub struct Block<'a> {
 /// # Errors
 ///
 /// Fails on a transport error and on an answer that is not a success: only
-/// 201 for the SDK upload, any 2xx for the plain one. The error shows the URL
+/// 201 for the SDK path upload, any 2xx for the plain one. The error shows the URL
 /// without its query and never the body of the answer.
 pub async fn upload_block(
     client: &Client,
@@ -202,8 +203,8 @@ pub async fn upload_log_block(
     }
 }
 
-/// The SDK's append blob create with `If-None-Match: *`, its append and its
-/// seal. Each is its own SDK request with its own request id and retries.
+/// The append blob create of the SDK path with `If-None-Match: *`, its append
+/// and its seal. Each is its own request with its own request id and retries.
 async fn sdk_append(
     client: &Client,
     url: &SignedUrl,
@@ -232,7 +233,7 @@ async fn sdk_append(
     Ok(())
 }
 
-/// The SDK's append blob create: no body and no `Content-Type`.
+/// The append blob create of the SDK path: no body and no `Content-Type`.
 fn sdk_create(
     client: &Client,
     url: &SignedUrl,
@@ -250,8 +251,8 @@ fn sdk_create(
         .body(Vec::new())
 }
 
-/// The URL of an SDK operation with `comp`. The SDK keeps the signed query
-/// apart and appends it after its own query, so `comp` comes first.
+/// The URL of an SDK path operation with `comp`: the signed query is kept
+/// apart and appended after `comp`, so `comp` comes first.
 fn with_comp_first(url: &SignedUrl, comp: &str) -> Url {
     let mut target = url.expose().clone();
     let signed = url.expose().query().unwrap_or_default();
@@ -259,7 +260,7 @@ fn with_comp_first(url: &SignedUrl, comp: &str) -> Url {
     target
 }
 
-/// The upload without the SDK.
+/// The upload of the plain path.
 async fn plain_append(
     client: &Client,
     url: &SignedUrl,
@@ -328,7 +329,7 @@ async fn sdk_upload(
     sdk_send(url, upload, StatusCode::CREATED, pause).await
 }
 
-/// One SDK operation: one client request id serves every attempt, and only
+/// One SDK path operation: one client request id serves every attempt, and only
 /// `expected` is a success.
 async fn sdk_send<B>(
     url: &SignedUrl,
@@ -353,7 +354,7 @@ where
     }
 }
 
-/// The headers every SDK request carries.
+/// The headers every SDK path request carries.
 fn sdk_base(client: &Client, target: Url, request_id: &str) -> RequestBuilder {
     client
         .put(target)
@@ -364,7 +365,7 @@ fn sdk_base(client: &Client, target: Url, request_id: &str) -> RequestBuilder {
         .header("x-ms-return-client-request-id", "true")
 }
 
-/// The block blob upload the SDK sends, header for header as recorded.
+/// The block blob upload of the SDK path, header for header as recorded.
 fn sdk_request(
     client: &Client,
     url: &SignedUrl,
@@ -382,7 +383,7 @@ fn sdk_request(
         .body(block.content.to_vec())
 }
 
-/// Each SDK operation takes one status as success: 201 for a block blob
+/// Each SDK path operation takes one status as success: 201 for a block blob
 /// upload, an append blob create and an append, 200 for a seal. The answer
 /// is dropped unread.
 fn sdk_result(
@@ -405,7 +406,7 @@ fn sdk_result(
 }
 
 /// The wait before the next attempt after `retries` retries, or `None` when
-/// `outcome` is final, as the SDK's retry decides. Every transport error is
+/// `outcome` is final. Every transport error is
 /// retried, the attempt timeout included.
 fn sdk_wait(
     retries: u32,
@@ -429,8 +430,8 @@ fn sdk_wait(
     ))
 }
 
-/// An error answer (4xx or 5xx) the SDK sends again: 408, 429, 500, 502, 503, 504, or a retried Storage error
-/// code.
+/// An error answer (4xx or 5xx) the SDK path sends again: 408, 429, 500, 502,
+/// 503, 504, or a retried Storage error code.
 fn sdk_retries(status: StatusCode, headers: &HeaderMap) -> bool {
     let code = status.as_u16();
     if !(400..600).contains(&code) {
@@ -447,9 +448,9 @@ fn retried_code(headers: &HeaderMap, name: &str) -> bool {
         .is_some_and(|value| RETRIED_CODES.iter().any(|code| value == *code))
 }
 
-/// A response header as the SDK reads it. Repeated values are joined with a
-/// comma, and no integer or error code
-/// the SDK compares holds one, so a repeated header is present but unreadable.
+/// A response header as the SDK path reads it. Repeated values are joined with
+/// a comma, and no integer or error code it compares holds one, so a repeated
+/// header is present but unreadable.
 enum Sent<'a> {
     Absent,
     Once(&'a HeaderValue),
@@ -474,10 +475,10 @@ impl<'a> Sent<'a> {
     }
 }
 
-/// The SDK's wait before retry `retry` (1 for the first):
+/// The wait of the SDK path before retry `retry` (1 for the first):
 /// `0.8 s * 2^(retry - 1)` scaled by `jitter_per_mille` thousandths, at most
 /// 60 s, and never shorter than the wait the server `asked` for. The server's
-/// wait has no upper bound, as in the SDK.
+/// wait has no upper bound.
 fn sdk_delay(retry: u32, jitter_per_mille: u64, asked: Option<Duration>) -> Duration {
     let base = SDK_DELAY_MS.saturating_mul(2_u64.saturating_pow(retry.saturating_sub(1)));
     // Milliseconds times thousandths are microseconds.
@@ -486,7 +487,7 @@ fn sdk_delay(retry: u32, jitter_per_mille: u64, asked: Option<Duration>) -> Dura
     asked.map_or(capped, |asked| asked.max(capped))
 }
 
-/// The wait the server asks for, as the SDK reads it: milliseconds
+/// The wait the server asks for: milliseconds
 /// from `retry-after-ms`, else from `x-ms-retry-after-ms`, then seconds or an
 /// HTTP date from `Retry-After`. A negative value asks for no wait; a date in
 /// the past and an unreadable value ask for nothing.
@@ -513,8 +514,8 @@ fn int32(value: &HeaderValue) -> Option<i32> {
     value.to_str().ok().and_then(http::int32)
 }
 
-/// A new GUID in the lower-case hyphenated form, as the SDK makes it for each
-/// request: random, version 4. The bits come
+/// A new GUID in the lower-case hyphenated form for each SDK path request:
+/// random, version 4. The bits come
 /// from the standard library's per-process random hash keys.
 fn request_id() -> String {
     let high = RandomState::new().hash_one(0_u8);

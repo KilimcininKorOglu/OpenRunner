@@ -245,7 +245,7 @@ async fn each_sdk_operation_has_its_own_request_id_kept_over_retries() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_create_sends_no_append() {
     // 409 is what a create under If-None-Match * gets for a blob that
-    // exists; the SDK does not retry it.
+    // exists; the SDK path does not retry it.
     let tls = serving(409, 201, 200).await;
     let error = append(
         &tls,
@@ -275,7 +275,7 @@ async fn a_failed_append_sends_no_seal() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn each_sdk_operation_takes_only_its_own_success() {
-    // In the SDK an append takes 201, a seal 200.
+    // On the SDK path an append takes 201, a seal 200.
     for (append_status, seal_status, expected, sent) in [
         (200, 200, 200, vec!["appendblock"]),
         (201, 201, 201, vec!["appendblock", "seal"]),
