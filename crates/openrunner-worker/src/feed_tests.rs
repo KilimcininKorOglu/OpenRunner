@@ -1,5 +1,4 @@
-//! Expected bytes come from the probe recordings (`tests/fixtures/feed/`,
-//! `tools/expr-probe/FeedProbe.cs`).
+//! Expected bytes come from the probe recordings in `tests/fixtures/feed/`.
 
 use std::path::PathBuf;
 

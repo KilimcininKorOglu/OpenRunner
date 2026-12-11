@@ -64,7 +64,7 @@ fn the_log_lines_are_the_recorded_lines() {
 
 #[test]
 fn a_missing_client_line_prints_as_empty_text() {
-    // C# string interpolation writes null as nothing.
+    // A missing version is written as nothing after the label.
     assert_eq!(client_line(None), "Docker client API version: ");
 }
 

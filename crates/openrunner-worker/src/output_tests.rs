@@ -1,5 +1,5 @@
-//! Expected lines come from the probe recordings of a real process
-//! (`tests/fixtures/output/`, `tools/expr-probe/OutputProbe.cs`).
+//! Expected lines come from the probe recordings of a real process in
+//! `tests/fixtures/output/`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
