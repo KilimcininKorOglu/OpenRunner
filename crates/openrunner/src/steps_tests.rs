@@ -5,6 +5,7 @@ use std::time::Duration;
 use openrunner_protocol::vss;
 use openrunner_testkit::TlsMock;
 use openrunner_worker::containers::ContainerError;
+use openrunner_worker::timeline::COMPLETE_JOB;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::watch;
@@ -12,7 +13,7 @@ use tokio::sync::watch;
 use super::*;
 use crate::dispatch::Dispatcher;
 use crate::job::tests::job_request;
-use crate::job::{NOT_STARTED, handle, run, tell};
+use crate::job::{handle, run, tell};
 use crate::listener::Host;
 use crate::listener::tests::{
     Lines, hosting, json_answer, mount, no_files, registration, requests, with_host,
@@ -211,10 +212,6 @@ async fn completion(tls: &TlsMock) -> (Value, Value) {
     (sent["conclusion"].clone(), sent["annotations"].clone())
 }
 
-fn failure(message: &str) -> Value {
-    json!([{ "level": "failure", "message": message }])
-}
-
 /// The lines of the job log, which holds every step line too.
 async fn job_log(tls: &TlsMock) -> Vec<String> {
     crate::setup::tests::uploaded(tls, JOB_BLOB).await
@@ -321,6 +318,7 @@ async fn a_job_whose_container_starts_runs_both_container_steps_and_fails() {
         step(INITIALIZE, SUCCESS),
         step("Skipped step", SKIPPED),
         step(STOP, SUCCESS),
+        step(COMPLETE_JOB, SUCCESS),
     ];
     assert_eq!(records(&tls).await, steps);
     let (conclusion, annotations) = completion(&tls).await;
@@ -381,6 +379,7 @@ async fn a_docker_that_cannot_reach_its_engine_fails_both_container_steps() {
         step(INITIALIZE, FAILURE),
         step("Skipped step", SKIPPED),
         step(STOP, FAILURE),
+        step(COMPLETE_JOB, SUCCESS),
     ];
     assert_eq!(records(&tls).await, steps);
     let log = job_log(&tls).await;
@@ -393,7 +392,7 @@ async fn a_docker_that_cannot_reach_its_engine_fails_both_container_steps() {
     assert!(log.contains(&no_network), "{log:?}");
     let (conclusion, annotations) = completion(&tls).await;
     assert_eq!(conclusion, "failed");
-    assert_eq!(annotations, failure(NOT_STARTED));
+    assert_eq!(annotations, json!([]));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -414,9 +413,10 @@ async fn a_failed_pull_still_removes_the_network_the_step_made() {
         step(INITIALIZE, FAILURE),
         step("Skipped step", SKIPPED),
         step(STOP, SUCCESS),
+        step(COMPLETE_JOB, SUCCESS),
     ];
     assert_eq!(records(&tls).await, steps);
-    assert_eq!(completion(&tls).await.1, failure(NOT_STARTED));
+    assert_eq!(completion(&tls).await.1, json!([]));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -437,6 +437,7 @@ async fn a_cancel_during_a_listing_lets_it_end_and_cuts_the_next_command() {
         step(INITIALIZE, CANCELLED),
         step("Skipped step", SKIPPED),
         step(STOP, FAILURE),
+        step(COMPLETE_JOB, SUCCESS),
     ];
     assert_eq!(records(&tls).await, steps);
     let log = job_log(&tls).await;
@@ -463,6 +464,7 @@ async fn a_cancel_during_the_pull_lets_the_post_step_remove_the_network() {
         step(INITIALIZE, CANCELLED),
         step("Skipped step", SKIPPED),
         step(STOP, SUCCESS),
+        step(COMPLETE_JOB, SUCCESS),
     ];
     assert_eq!(records(&tls).await, steps);
     assert_eq!(completion(&tls).await, (json!("canceled"), json!([])));
@@ -488,6 +490,7 @@ async fn a_cancel_during_the_create_keeps_the_container_for_the_post_step() {
         step(INITIALIZE, CANCELLED),
         step("Skipped step", SKIPPED),
         step(STOP, SUCCESS),
+        step(COMPLETE_JOB, SUCCESS),
     ];
     assert_eq!(records(&tls).await, steps);
     let removed = format!(
@@ -514,6 +517,7 @@ async fn a_shutdown_during_the_pull_skips_the_post_step_and_logs_its_line_once()
         step(INITIALIZE, CANCELLED),
         step("Skipped step", SKIPPED),
         step(STOP, SKIPPED),
+        step(COMPLETE_JOB, SUCCESS),
     ];
     assert_eq!(records(&tls).await, steps);
     let log = job_log(&tls).await;
@@ -548,6 +552,7 @@ async fn a_cancel_during_the_post_step_lets_it_end_and_cancels_the_job() {
         step(INITIALIZE, SUCCESS),
         step("Skipped step", SKIPPED),
         step(STOP, SUCCESS),
+        step(COMPLETE_JOB, SUCCESS),
     ];
     assert_eq!(records(&tls).await, steps);
     assert_eq!(completion(&tls).await, (json!("canceled"), json!([])));
@@ -567,6 +572,7 @@ async fn a_shutdown_during_the_post_step_cuts_it() {
         step(INITIALIZE, SUCCESS),
         step("Skipped step", SKIPPED),
         step(STOP, CANCELLED),
+        step(COMPLETE_JOB, SUCCESS),
     ];
     assert_eq!(records(&tls).await, steps);
     assert_eq!(completion(&tls).await, (json!("failed"), json!([])));
@@ -604,16 +610,15 @@ async fn a_stop_before_the_container_step_skips_it_and_registers_no_post_step() 
         let (settings, dir) = on_fake(&root, &[]);
         let ran = steps_after(&tls, hosting(settings), stop).await;
         let shutdown = stop == Stop::Shutdown;
-        let expected = Ran {
-            reached: Reached::NotStarted,
-            stop: Some(stop),
-        };
-        assert_eq!(ran, expected);
+        assert_eq!(ran.reached, Reached::NotStarted);
+        assert_eq!(ran.stop, Some(stop));
+        assert_eq!(ran.step_results.as_ref().map(Vec::len), Some(4));
         assert_eq!(calls(&dir), Vec::<String>::new());
         let steps = [
             step("Set up job", SUCCESS),
             step(INITIALIZE, SKIPPED),
             step("Skipped step", SKIPPED),
+            step(COMPLETE_JOB, SUCCESS),
         ];
         assert_eq!(records(&tls).await, steps, "{stop:?}");
         let line = format!("##[error]{}", crate::job::SHUTDOWN_SIGNAL);
@@ -814,6 +819,7 @@ async fn recorded_basic_job_runs_all_script_steps_and_completes_as_succeeded() {
             step("Failing step that is allowed", SUCCESS),
             step("Skipped step", SKIPPED),
             step(STOP, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
         ]
     );
     assert_eq!(
@@ -830,6 +836,7 @@ async fn recorded_basic_job_runs_all_script_steps_and_completes_as_succeeded() {
             ("Failing step that is allowed".to_owned(), 9),
             ("Skipped step".to_owned(), 10),
             (STOP.to_owned(), 20),
+            (COMPLETE_JOB.to_owned(), 21),
         ]
     );
     assert_eq!(completion(&tls).await, (json!("succeeded"), json!([])));
@@ -888,6 +895,7 @@ async fn step_env_overrides_job_env_and_failure_marks_step_failed_and_skips_late
             step("s2", FAILURE),
             step("s3", SKIPPED),
             step(STOP, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
         ]
     );
     assert_eq!(completion(&tls).await, (json!("failed"), json!([])));
@@ -935,6 +943,7 @@ async fn step_conditions_handle_false_failure_always_cancelled_and_expression_er
             step("s5", SUCCESS),
             step("s6", SKIPPED),
             step(STOP, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
         ]
     );
     assert_eq!(completion(&tls).await, (json!("failed"), json!([])));
@@ -983,6 +992,7 @@ async fn continue_on_error_records_failure_outcome_and_success_conclusion() {
             step("s1", SUCCESS),
             step("s2", SUCCESS),
             step(STOP, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
         ]
     );
     assert_eq!(completion(&tls).await, (json!("succeeded"), json!([])));
@@ -1055,6 +1065,7 @@ async fn cancel_during_running_step_re_evaluates_conditions_and_runs_always_and_
             step("s3", SUCCESS),
             step("s4", SUCCESS),
             step(STOP, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
         ]
     );
     let log = job_log(&tls).await;
@@ -1094,6 +1105,7 @@ async fn shutdown_cuts_running_step_skips_always_and_stop_and_logs_signal_once()
             step("s1", CANCELLED),
             step("s2", SKIPPED),
             step(STOP, SKIPPED),
+            step(COMPLETE_JOB, SUCCESS),
         ]
     );
     let log = job_log(&tls).await;
@@ -1173,6 +1185,7 @@ async fn always_step_after_failed_initialize_fails_cleanly_without_container_id(
             step(INITIALIZE, FAILURE),
             step("s1", FAILURE),
             step(STOP, FAILURE),
+            step(COMPLETE_JOB, SUCCESS),
         ]
     );
     let log = job_log(&tls).await;
@@ -1180,10 +1193,7 @@ async fn always_step_after_failed_initialize_fails_cleanly_without_container_id(
         log.contains(&format!("##[error]{}", ContainerError::NoContainerId)),
         "{log:?}"
     );
-    assert_eq!(
-        completion(&tls).await,
-        (json!("failed"), failure(NOT_STARTED))
-    );
+    assert_eq!(completion(&tls).await, (json!("failed"), json!([])));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1218,6 +1228,7 @@ async fn cancel_during_running_always_step_lets_it_finish_and_completes_as_cance
             step("s1", SUCCESS),
             step("s2", SKIPPED),
             step(STOP, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
         ]
     );
     let log = job_log(&tls).await;
@@ -1229,4 +1240,198 @@ async fn cancel_during_running_always_step_lets_it_finish_and_completes_as_cance
     );
     assert!(!log.contains(&format!("##[error]{CANCELED}")), "{log:?}");
     assert_eq!(completion(&tls).await, (json!("canceled"), json!([])));
+}
+
+fn complete_body(raw: &[u8]) -> Value {
+    let Ok(sent) = serde_json::from_slice::<Value>(raw) else {
+        panic!("valid completejob json");
+    };
+    sent
+}
+
+fn assert_iso_utc(stamp: &Value) {
+    let Some(text) = stamp.as_str() else {
+        panic!("expected timestamp string: {stamp:?}");
+    };
+    assert!(text.ends_with('Z') && text.contains('T'), "{text}");
+}
+
+fn assert_step_entry(
+    entry: &Value,
+    name: &str,
+    conclusion: &str,
+    kind: Option<&str>,
+    action: Option<&str>,
+) {
+    assert_eq!(entry["name"], name);
+    assert_eq!(entry["status"], "completed");
+    assert_eq!(entry["conclusion"], conclusion);
+    assert_eq!(entry.get("type").and_then(Value::as_str), kind);
+    assert_eq!(entry.get("action_name").and_then(Value::as_str), action);
+    assert_iso_utc(&entry["started_at"]);
+    assert_iso_utc(&entry["completed_at"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn completejob_payload_carries_empty_outputs_step_results_and_telemetry_omitted() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["variables"][crate::contexts::STEP_DEBUG] = json!({ "value": "true" });
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let execs = [
+        ok_exec(),
+        ok_exec(),
+        ok_exec(),
+        ok_exec(),
+        ok_exec(),
+        ok_exec(),
+        ExecSpec {
+            out: "",
+            code: 3,
+            hold: false,
+            late: false,
+        },
+    ];
+    let (settings, _) = on_workflow_fake(&root, &execs);
+    run_job(&tls, hosting(settings)).await;
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    let sent = complete_body(&completes[0].body);
+    assert_eq!(sent["conclusion"], "succeeded");
+    assert_eq!(sent["outputs"], json!({}));
+    assert_eq!(sent["annotations"], json!([]));
+    assert!(sent.get("telemetry").is_none());
+    let Some(results) = sent["stepResults"].as_array() else {
+        panic!("stepResults array");
+    };
+    assert_eq!(results.len(), 12);
+    assert_step_entry(
+        &results[0],
+        "Set up job",
+        "succeeded",
+        Some("runner"),
+        Some("setup_job"),
+    );
+    assert_step_entry(
+        &results[1],
+        INITIALIZE,
+        "succeeded",
+        Some("runner"),
+        Some("initialize_containers"),
+    );
+    assert_step_entry(
+        &results[2],
+        "Plain run step",
+        "succeeded",
+        Some("run"),
+        Some("sh"),
+    );
+    assert_step_entry(
+        &results[8],
+        "Failing step that is allowed",
+        "succeeded",
+        Some("run"),
+        Some("sh"),
+    );
+    let Some(step_anns) = results[8]["annotations"].as_array() else {
+        panic!("failing allowed step annotations");
+    };
+    assert_eq!(step_anns.len(), 1);
+    assert_eq!(step_anns[0]["level"], "failure");
+    assert_eq!(step_anns[0]["stepNumber"], 9);
+    assert_step_entry(&results[9], "Skipped step", "skipped", None, None);
+    assert_step_entry(
+        &results[10],
+        STOP,
+        "succeeded",
+        Some("runner"),
+        Some("stop_containers"),
+    );
+    assert_step_entry(
+        &results[11],
+        COMPLETE_JOB,
+        "succeeded",
+        Some("runner"),
+        Some("complete_job"),
+    );
+    let log = job_log(&tls).await;
+    for expected in [
+        "Complete job name: basic",
+        "##[debug]Starting: Complete job",
+        "##[debug]Finishing: Complete job",
+    ] {
+        assert!(log.contains(&expected.to_owned()), "{expected}: {log:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn temp_directory_is_cleaned_before_and_after_job() {
+    let tls = TlsMock::start().await;
+    serving(&tls, &job_body(&tls)).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let reg = registration(&tls, false);
+    let temp = root
+        .path()
+        .join("work")
+        .join(&reg.settings.agent_name)
+        .join("_temp");
+    assert!(fs::create_dir_all(&temp).is_ok());
+    let stale = temp.join("stale.txt");
+    assert!(fs::write(&stale, "old").is_ok());
+    let execs = core::array::from_fn::<_, 7, _>(|_| ok_exec());
+    let (settings, _) = on_workflow_fake(&root, &execs);
+    run_job(&tls, hosting(settings)).await;
+    assert!(temp.is_dir());
+    let Ok(entries) = fs::read_dir(&temp) else {
+        panic!("read _temp dir");
+    };
+    assert_eq!(entries.count(), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn actions_send_job_level_annotations_gates_shutdown_annotation() {
+    for enabled in [false, true] {
+        let tls = TlsMock::start().await;
+        let mut body = job_body(&tls);
+        if enabled {
+            body["variables"]["actions_send_job_level_annotations"] = json!({ "value": "true" });
+        }
+        body["steps"] = json!([script_step("01", "s1", "success()", "sleep 30")]);
+        serving(&tls, &body).await;
+        blobs(&tls, 201).await;
+        let Ok(root) = TempDir::new() else {
+            panic!("create temp dir");
+        };
+        let execs = [ExecSpec {
+            out: "",
+            code: 0,
+            hold: true,
+            late: false,
+        }];
+        let (settings, dir) = on_workflow_fake(&root, &execs);
+        let ready = async || logged(&dir, "exec_calls").len() == 1;
+        run_stopped(&tls, hosting(settings), Stop::Shutdown, ready).await;
+        let (conclusion, annotations) = completion(&tls).await;
+        assert_eq!(conclusion, "failed");
+        if enabled {
+            let Some(items) = annotations.as_array() else {
+                panic!("annotations array");
+            };
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["level"], "failure");
+            assert_eq!(items[0]["message"], crate::job::SHUTDOWN_SIGNAL);
+            assert_eq!(items[0]["startLine"], items[0]["endLine"]);
+            assert!(items[0]["startLine"].as_u64() > Some(0));
+            assert!(items[0].get("stepNumber").is_none());
+        } else {
+            assert_eq!(annotations, json!([]));
+        }
+    }
 }

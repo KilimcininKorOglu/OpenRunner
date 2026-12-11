@@ -513,6 +513,7 @@ pub fn start_setup<S: Sender>(
     let mut step = timeline.step(step_id, SET_UP_JOB)?;
     step.set_telemetry("runner", Some("setup_job".to_owned()));
     timeline.start(&mut step);
+    timeline.debug(&mut step, "Starting: Set up job")?;
     let version = format!("Current runner version: '{}'", runner.version);
     timeline.output(&mut step, &version)?;
     timeline.output(&mut step, &format!("Runner name: '{}'", runner.name))?;

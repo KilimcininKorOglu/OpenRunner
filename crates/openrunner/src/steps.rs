@@ -14,13 +14,15 @@ use openrunner_worker::log::LogError;
 use openrunner_worker::prepare;
 use openrunner_worker::process::Cancel;
 use openrunner_worker::queue::{Sender, TaskResult};
-use openrunner_worker::timeline::{StepLog, StepRun, Timeline};
+use openrunner_worker::timeline::{COMPLETE_JOB, StepLog, StepRun, Timeline};
 use tokio::sync::watch;
 
 use crate::contexts::{JobContexts, StepResult};
 use crate::display_name::StepDisplayName;
 use crate::job::{SHUTDOWN_SIGNAL, Stop, signalled};
-use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome as ScriptOutcome};
+use crate::script::{
+    self, Host as ScriptHost, Job as ScriptJob, Outcome as ScriptOutcome, Ran as ScriptRan,
+};
 use crate::set_up::Prepared;
 use crate::setup::{JobSettings, PreparedJob, Reached};
 
@@ -45,6 +47,7 @@ pub struct ContainerJob<'a> {
 pub(crate) struct RunPlan<'a> {
     pub settings: &'a JobSettings,
     pub stop_id: &'a str,
+    pub complete_id: &'a str,
     pub body: &'a JobBody,
     pub prepared: PreparedJob,
 }
@@ -159,6 +162,7 @@ pub(crate) async fn run<S: Sender>(
     let RunPlan {
         settings,
         stop_id,
+        complete_id,
         body,
         prepared,
     } = plan;
@@ -192,6 +196,7 @@ pub(crate) async fn run<S: Sender>(
     if let Some(post) = post {
         remove_step(timeline, post, &container_job, &mut state).await?;
     }
+    complete_job_step(timeline, complete_id)?;
     let reached = if started {
         Reached::Completed(state.job_result.unwrap_or(TaskResult::Succeeded))
     } else {
@@ -203,12 +208,26 @@ pub(crate) async fn run<S: Sender>(
     })
 }
 
+fn complete_job_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    complete_id: &str,
+) -> Result<(), LogError> {
+    let mut complete = timeline.step(complete_id, COMPLETE_JOB)?;
+    complete.set_telemetry("runner", Some("complete_job".to_owned()));
+    timeline.start(&mut complete);
+    timeline.debug(&mut complete, "Starting: Complete job")?;
+    timeline.debug(&mut complete, "Finishing: Complete job")?;
+    timeline.complete(complete, TaskResult::Succeeded)?;
+    Ok(())
+}
+
 async fn initialize_step<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     job: &ContainerJob<'_>,
     mut initialize: StepRun,
     state: &mut LoopState<'_>,
 ) -> Result<(bool, Option<StepRun>), LogError> {
+    initialize.set_telemetry("runner", Some("initialize_containers".to_owned()));
     timeline.start(&mut initialize);
     let before = *state.stop.borrow();
     if before != Stop::Run {
@@ -222,7 +241,8 @@ async fn initialize_step<S: Sender>(
         timeline.complete(initialize, TaskResult::Skipped)?;
         return Ok((false, None));
     }
-    let post = timeline.post_step(job.stop_id, STOP)?;
+    let mut post = timeline.post_step(job.stop_id, STOP)?;
+    post.set_telemetry("runner", Some("stop_containers".to_owned()));
     let initialized = {
         let mut log = StepLog::new(timeline, &mut initialize);
         let stopped = pin!(until_stopped(state.stop));
@@ -392,7 +412,7 @@ async fn execute_and_complete_step<S: Sender>(
     state: &mut LoopState<'_>,
 ) -> Result<(), LogError> {
     timeline.debug(&mut record, &format!("Starting: {}", display.name()))?;
-    let outcome = run_script_step(
+    let ran = run_script_step(
         timeline,
         &mut record,
         env,
@@ -402,7 +422,10 @@ async fn execute_and_complete_step<S: Sender>(
         state,
     )
     .await?;
-    let raw_result = record_script_outcome(timeline, &mut record, &outcome)?;
+    if ran.entered_handler {
+        record.set_telemetry("run", ran.shell);
+    }
+    let raw_result = record_script_outcome(timeline, &mut record, &ran.outcome)?;
     let (outcome_result, conclusion) = apply_continue_on_error(
         timeline,
         &mut record,
@@ -431,11 +454,13 @@ async fn run_script_step<S: Sender>(
     display_name: &str,
     started_stop: Stop,
     state: &mut LoopState<'_>,
-) -> Result<ScriptOutcome, LogError> {
+) -> Result<ScriptRan, LogError> {
     let Some(container_id) = state.container_state.id.as_deref() else {
-        return Ok(ScriptOutcome::Error(
-            ContainerError::NoContainerId.to_string(),
-        ));
+        return Ok(ScriptRan {
+            outcome: ScriptOutcome::Error(ContainerError::NoContainerId.to_string()),
+            shell: None,
+            entered_handler: false,
+        });
     };
     let host = ScriptHost {
         docker: &env.prepared.docker,
@@ -478,7 +503,7 @@ async fn run_script_step<S: Sender>(
             &mut log,
         )
         .await;
-        log.finish().map(|()| ran.outcome)
+        log.finish().map(|()| ran)
     }?;
     state.default_shell = script_job.default_shell;
     flush_cancel_notes(timeline, record, notes.into_inner(), state)?;

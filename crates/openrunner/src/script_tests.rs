@@ -328,7 +328,8 @@ async fn a_run_step_writes_its_details_then_runs_its_script_file_in_the_containe
         ran,
         Ran {
             outcome: Outcome::Succeeded,
-            shell: Some("sh".to_owned())
+            shell: Some("sh".to_owned()),
+            entered_handler: true,
         }
     );
     let details = [
@@ -498,7 +499,8 @@ async fn a_shell_format_without_0_ends_the_step_after_its_details_without_a_scri
         ran,
         Ran {
             outcome: Outcome::Error(refused.to_owned()),
-            shell: Some("perl".to_owned())
+            shell: Some("perl".to_owned()),
+            entered_handler: true,
         }
     );
     assert_eq!(lines[lines.len() - 2..], ["shell: perl ", "##[endgroup]"]);
@@ -521,7 +523,8 @@ async fn a_shell_option_with_an_empty_command_ends_the_step_after_its_details() 
         ran,
         Ran {
             outcome: Outcome::Error("Value cannot be null. (Parameter 'command')".to_owned()),
-            shell: None
+            shell: None,
+            entered_handler: true,
         }
     );
     assert_eq!(
@@ -742,7 +745,10 @@ async fn inputs_that_cannot_be_evaluated_end_the_step_before_any_detail() {
         matches!(&ran.outcome, Outcome::Error(text) if text.starts_with("The template is not valid.")),
         "{ran:?}"
     );
-    assert_eq!((ran.shell, lines.len(), fixture.calls()), (None, 0, 0));
+    assert_eq!(
+        (ran.shell, ran.entered_handler, lines.len(), fixture.calls()),
+        (None, false, 0, 0)
+    );
 }
 
 #[tokio::test]
@@ -817,7 +823,8 @@ async fn null_or_repeated_key_github_event_fails_before_details_and_docker() {
             outcome: Outcome::Error(
                 "Object reference not set to an instance of an object.".to_owned()
             ),
-            shell: None
+            shell: None,
+            entered_handler: false,
         }
     );
     assert_eq!((lines.len(), fixture.calls()), (0, 0));

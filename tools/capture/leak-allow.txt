@@ -11,6 +11,11 @@ comments
 commits
 complete_job
 setup_job
+initialize_containers
+stop_containers
+##[group]GITHUB_TOKEN Permissions
+Prepare workflow directory
+Complete job name: basic
 events
 container
 labels

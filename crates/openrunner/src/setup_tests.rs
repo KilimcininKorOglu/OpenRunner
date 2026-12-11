@@ -41,13 +41,22 @@ pub(crate) const JOB_BLOB: &str = "/blob/job";
 
 /// The lines of the "Set up job" step:
 /// the version of `identity()`, the name of `registration()`, the group
-/// variable and machine name of `job_body()` and `settings()`, masked, then
+/// variable and machine name of `job_body()` and `settings()`, masked,
+/// permissions, secret source, cache mode, workflow folder setup, and then
 /// the error of a `PATH` without docker.
-pub(crate) const SETUP_LINES: [&str; 5] = [
+pub(crate) const SETUP_LINES: [&str; 13] = [
     "Current runner version: '3.0.0'",
     "Runner name: 'runner'",
     "Runner group name: '***-pool'",
     "Machine name: '***-box'",
+    "##[group]GITHUB_TOKEN Permissions",
+    "Contents: example-8cd36d1b1516",
+    "Metadata: example-8cd36d1b1516",
+    "Packages: example-8cd36d1b1516",
+    "##[endgroup]",
+    "Secret source: example-f6886e4727fd",
+    "Cache mode: example-b912c75d82dd",
+    "Prepare workflow directory",
     "##[error]docker: command not found",
 ];
 
@@ -232,8 +241,19 @@ async fn a_readable_job_sends_its_failed_set_up_step_before_it_completes() {
     let closings = requests(&tls, "POST", "/job/completejob").await;
     let sent: Value = serde_json::from_slice(&closings[0].body).unwrap();
     assert_eq!(sent["conclusion"], "failed");
-    let expected = json!([{ "level": "failure", "message": crate::job::NOT_SET_UP }]);
-    assert_eq!(sent["annotations"], expected);
+    assert_eq!(sent["annotations"], json!([]));
+    assert_eq!(sent["outputs"], json!({}));
+    assert_eq!(sent["stepResults"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        sent["stepResults"][0]["annotations"],
+        json!([{
+            "level": "failure",
+            "message": "docker: command not found",
+            "startLine": 13,
+            "endLine": 13,
+            "stepNumber": 1,
+        }])
+    );
 }
 
 /// The name and last conclusion of each step record the results service
@@ -765,4 +785,50 @@ async fn setup_job_logs_env_defaults_and_display_name_debug_lines() {
         ),
         "{log:?}"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn setup_job_logs_proxies_debug_boundaries_and_bad_permissions() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["variables"][crate::contexts::STEP_DEBUG] = json!({ "value": "true" });
+    body["variables"]["system.github.token.permissions"] = json!({ "value": "not-json" });
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let (proxies, unusable) = openrunner_protocol::proxy::Proxies::from_env(&|name| match name {
+        "http_proxy" => Some("http://user:pw@127.0.0.1:8080".to_owned()),
+        "https_proxy" => Some("https://127.0.0.1:8443".to_owned()),
+        _ => None,
+    });
+    assert_eq!(unusable, Vec::new());
+    let mut job_settings = settings(root.path());
+    job_settings.proxies = proxies;
+    run_job(&tls, hosting(job_settings)).await;
+    let log = uploaded(&tls, JOB_BLOB).await;
+    let reg = registration(&tls, false);
+    let temp = root
+        .path()
+        .join("work")
+        .join(&reg.settings.agent_name)
+        .join("_temp");
+    let expected_temp = format!("##[debug]Cleaning runner temp folder: {}", temp.display());
+    for needle in [
+        "##[debug]Starting: basic",
+        expected_temp.as_str(),
+        "##[debug]Starting: Set up job",
+        "Fail to parse and display GITHUB_TOKEN permissions list:",
+        "Runner is running behind proxy server 'http://127.0.0.1:8080/' for all HTTP requests.",
+        "Runner is running behind proxy server 'https://127.0.0.1:8443/' for all HTTPS requests.",
+        "##[debug]Finishing: Set up job",
+        "##[debug]Finishing: basic",
+    ] {
+        assert!(
+            log.iter().any(|seen| seen.contains(needle)),
+            "{needle}: {log:?}"
+        );
+    }
+    assert!(!log.iter().any(|seen| seen.contains("pw")), "{log:?}");
 }

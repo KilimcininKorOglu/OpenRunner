@@ -5,7 +5,8 @@
 //! A results client starts only for a job message with a results endpoint
 //! and an access token; without them the job closes without logs.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::fmt;
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -16,31 +17,38 @@ use std::time::{Duration, SystemTime};
 use openrunner_expr::eq_ignore_case;
 use openrunner_protocol::feed::{Feed, FeedError, Wss, feed_url};
 use openrunner_protocol::guid::{RandomError, new_guid};
-use openrunner_protocol::job_message::{JobBody, Token, TokenValue, VariableValue};
+use openrunner_protocol::job_message::{ContextData, JobBody, Token, TokenValue, VariableValue};
 use openrunner_protocol::proxy::Proxies;
 use openrunner_protocol::results::{Results, ResultsError};
-use openrunner_protocol::run_service::AcquiredJob;
+use openrunner_protocol::run_service::{AcquiredJob, Annotation, StepResult};
 use openrunner_protocol::vss;
 use openrunner_template::{Contexts, Functions, Templates};
+use openrunner_worker::container::Directories;
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
+use openrunner_worker::prepare::{clean_temp, init_temp};
 use openrunner_worker::process::Waits;
 use openrunner_worker::queue::{Queues, Sender, TaskResult};
 use openrunner_worker::timeline::{RunnerLines, StepRun, Timeline, start_setup};
 use openrunner_worker::upload::ResultsSender;
 use reqwest::Client;
+use serde::de::{Deserializer, MapAccess, Visitor};
 use tokio::sync::watch;
 
-use crate::contexts::{JobContexts, RunnerFacts};
+use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
 use crate::job::{JobInputs, Stop, printable};
 use crate::listener::Output;
+use crate::registrations;
 use crate::set_up::{Prepared, Registered, prepare};
 use crate::steps::{self, RunPlan};
 
 const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
 const UPLOAD_WITH_SDK: &str = "system.github.results_upload_with_sdk";
 const RUNNER_GROUP_NAME: &str = "system.runnerGroupName";
+const TOKEN_PERMISSIONS: &str = "system.github.token.permissions";
+const CACHE_MODE: &str = "actions_cache_mode";
+const SEND_JOB_LEVEL_ANNOTATIONS: &str = "actions_send_job_level_annotations";
 /// The name of the `SystemVssConnection` endpoint.
 const SYSTEM_CONNECTION: &str = "SystemVssConnection";
 const FEED_STREAM_URL: &str = "FeedStreamUrl";
@@ -118,13 +126,15 @@ pub enum Reached {
 }
 
 /// What the steps of a job leave for its completion.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ran {
     pub reached: Reached,
     /// The stop the steps acted on, read when the last step record was
     /// completed; `None` when no container step ran. A stop after the last
     /// step does not change the job's result.
     pub stop: Option<Stop>,
+    pub step_results: Option<Vec<StepResult>>,
+    pub job_annotations: Vec<Annotation>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -159,17 +169,16 @@ pub async fn run_steps<O: Output>(
     body: &JobBody,
     stop: &watch::Receiver<Stop>,
 ) -> io::Result<Ran> {
-    let ran = Cell::new(Ran {
+    let ran = RefCell::new(Ran {
         reached: Reached::NoResults,
         stop: None,
+        step_results: None,
+        job_annotations: Vec::new(),
     });
     let Some(endpoint) = results_endpoint(job, body) else {
-        return Ok(ran.get());
+        return Ok(ran.into_inner());
     };
-    ran.set(Ran {
-        reached: Reached::NotSetUp,
-        ..ran.get()
-    });
+    ran.borrow_mut().reached = Reached::NotSetUp;
     let failures = Rc::new(RefCell::new(Vec::new()));
     let sent = send(inputs, job, body, endpoint, &failures, (stop, &ran)).await;
     let output = &mut inputs.output;
@@ -182,7 +191,7 @@ pub async fn run_steps<O: Output>(
             printable(&error.to_string())
         ))?;
     }
-    Ok(ran.get())
+    Ok(ran.into_inner())
 }
 
 /// The results endpoint, when it and the access token are not empty.
@@ -196,6 +205,7 @@ struct StepIds {
     set_up: String,
     initialize: String,
     stop: String,
+    complete: String,
 }
 
 impl StepIds {
@@ -204,6 +214,7 @@ impl StepIds {
             set_up: new_guid()?,
             initialize: new_guid()?,
             stop: new_guid()?,
+            complete: new_guid()?,
         })
     }
 }
@@ -218,38 +229,110 @@ async fn send<O>(
     body: &JobBody,
     endpoint: &str,
     failures: &Rc<RefCell<Vec<String>>>,
-    (stop, ran): (&watch::Receiver<Stop>, &Cell<Ran>),
+    (stop, ran): (&watch::Receiver<Stop>, &RefCell<Ran>),
 ) -> Result<(), SetupError> {
     let settings = &inputs.settings;
     let sender = sender(inputs, job, body, endpoint, failures)?;
     let masker = masker(body, &settings.host_secrets).await?;
     let ids = StepIds::new()?;
     let dir = job_dir(&settings.pages, &new_guid()?)?;
+    let temp_dir = temp_directory(settings, &inputs.work_name);
+    let queues = Queues::new(sender);
+    let written = queues
+        .serve(run_timeline(
+            &queues,
+            masker,
+            &dir,
+            temp_dir.as_deref(),
+            &ids,
+            inputs,
+            job,
+            body,
+            stop,
+            ran,
+        ))
+        .await;
+    if let Some(temp_dir) = &temp_dir {
+        clean_temp(temp_dir);
+    }
+    let removed = remove_if_empty(&dir);
+    written?;
+    removed
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal job timeline runner")]
+async fn run_timeline<O, S: Sender>(
+    queues: &Queues<S>,
+    masker: SecretMasker,
+    dir: &Path,
+    temp_dir: Option<&Path>,
+    ids: &StepIds,
+    inputs: &JobInputs<O>,
+    job: &AcquiredJob,
+    body: &JobBody,
+    stop: &watch::Receiver<Stop>,
+    ran: &RefCell<Ran>,
+) -> Result<(), LogError> {
+    let settings = &inputs.settings;
     let runner = RunnerLines {
         version: &inputs.version,
         name: &inputs.agent_name,
         group: variable(body, RUNNER_GROUP_NAME),
         machine: &settings.machine_name,
     };
-    let queues = Queues::new(sender);
-    let written = queues
-        .serve(async {
-            let mut timeline = Timeline::new(&queues, masker, &dir, &job.job_id, settings.clock)?;
-            let set_up = set_up(&mut timeline, &ids, &runner, inputs, body)?;
-            after_set_up(
-                &mut timeline,
-                set_up,
-                body,
-                (settings, &ids.stop),
-                (stop, ran),
-            )
-            .await?;
-            timeline.end().map(drop)
-        })
-        .await;
-    let removed = remove_if_empty(&dir);
-    written?;
-    removed
+    let send_job_annotations = to_boolean(variable(body, SEND_JOB_LEVEL_ANNOTATIONS));
+    let mut timeline = Timeline::new(queues, masker, dir, &job.job_id, settings.clock)?;
+    timeline.set_debug(is_step_debug(body));
+    timeline.job_debug(&format!("Starting: {}", job.display_name))?;
+    prepare_temp_directory(&mut timeline, temp_dir)?;
+    let set_up = set_up(&mut timeline, ids, &runner, inputs, job, body)?;
+    after_set_up(
+        &mut timeline,
+        set_up,
+        body,
+        (settings, &ids.stop, &ids.complete),
+        (stop, ran),
+    )
+    .await?;
+    timeline.job_debug(&format!("Finishing: {}", job.display_name))?;
+    let completed = timeline.end()?;
+    let mut guard = ran.borrow_mut();
+    guard.step_results = Some(completed.step_results);
+    if send_job_annotations {
+        guard.job_annotations = completed.job_annotations;
+    }
+    Ok(())
+}
+
+fn is_step_debug(body: &JobBody) -> bool {
+    to_boolean(variable(body, contexts::STEP_DEBUG))
+}
+
+fn temp_directory(settings: &JobSettings, work_name: &str) -> Option<PathBuf> {
+    if registrations::check_name(work_name).is_err() {
+        return None;
+    }
+    Some(
+        Directories::new(
+            settings.work.join(work_name),
+            settings.externals.clone(),
+            &|name| settings.variable(name),
+        )
+        .temp(),
+    )
+}
+
+fn prepare_temp_directory<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    temp_dir: Option<&Path>,
+) -> Result<(), LogError> {
+    if let Some(temp) = temp_dir {
+        timeline.job_debug(&format!("Cleaning runner temp folder: {}", temp.display()))?;
+        if let Err(error) = init_temp(temp) {
+            timeline.job_debug(&format!("Failed to initialize runner temp folder: {error}"))?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct PreparedJob {
@@ -268,28 +351,25 @@ async fn after_set_up<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     set_up: Option<PreparedJob>,
     body: &JobBody,
-    (settings, stop_id): (&JobSettings, &str),
-    (stop, ran): (&watch::Receiver<Stop>, &Cell<Ran>),
+    (settings, stop_id, complete_id): (&JobSettings, &str, &str),
+    (stop, ran): (&watch::Receiver<Stop>, &RefCell<Ran>),
 ) -> Result<(), LogError> {
     let mut logged = false;
     if let Some(prepared) = set_up {
-        ran.set(Ran {
-            reached: Reached::NotStarted,
-            ..ran.get()
-        });
+        ran.borrow_mut().reached = Reached::NotStarted;
         let plan = RunPlan {
             settings,
             stop_id,
+            complete_id,
             body,
             prepared,
         };
         // The container commands and script execution make the steps' future
         // large; it lives on the heap only while the job's steps run.
         let steps = Box::pin(steps::run(timeline, plan, stop, &mut logged)).await?;
-        ran.set(Ran {
-            reached: steps.reached,
-            stop: Some(steps.stop),
-        });
+        let mut guard = ran.borrow_mut();
+        guard.reached = steps.reached;
+        guard.stop = Some(steps.stop);
     }
     if *stop.borrow() == Stop::Shutdown {
         steps::log_shutdown(timeline, &mut logged)?;
@@ -326,29 +406,16 @@ fn set_up<S: Sender, O>(
     ids: &StepIds,
     runner: &RunnerLines<'_>,
     inputs: &JobInputs<O>,
+    job: &AcquiredJob,
     body: &JobBody,
 ) -> Result<Option<PreparedJob>, LogError> {
     let mut step = start_setup(timeline, &ids.set_up, runner)?;
-    match prepare_job_state(timeline, &mut step, inputs, body) {
-        Ok(state) => {
-            let initialize = timeline.step(&ids.initialize, steps::INITIALIZE)?;
-            let mut step_runs = Vec::with_capacity(body.steps.len());
-            for (job_step, display) in body.steps.iter().zip(state.display_names) {
-                let record = timeline.step(&job_step.id, display.name())?;
-                step_runs.push((record, display));
-            }
-            timeline.complete(step, TaskResult::Succeeded)?;
-            Ok(Some(PreparedJob {
-                prepared: state.prepared,
-                contexts: state.contexts,
-                job_env: state.job_env,
-                defaults_run: state.defaults_run,
-                initialize,
-                steps: step_runs,
-            }))
-        }
+    write_setup_preamble(timeline, &mut step, inputs, body)?;
+    match prepare_job_state(timeline, &mut step, inputs, job, body) {
+        Ok(state) => finish_setup(timeline, step, ids, body, state).map(Some),
         Err(PrepareStepError::Step(error)) => {
             timeline.error(&mut step, &error)?;
+            timeline.debug(&mut step, "Finishing: Set up job")?;
             timeline.complete(step, TaskResult::Failed)?;
             Ok(None)
         }
@@ -356,10 +423,153 @@ fn set_up<S: Sender, O>(
     }
 }
 
+fn finish_setup<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    mut step: StepRun,
+    ids: &StepIds,
+    body: &JobBody,
+    state: PreparedState,
+) -> Result<PreparedJob, LogError> {
+    let initialize = timeline.step(&ids.initialize, steps::INITIALIZE)?;
+    let mut step_runs = Vec::with_capacity(body.steps.len());
+    for (job_step, display) in body.steps.iter().zip(state.display_names) {
+        let record = timeline.step(&job_step.id, display.name())?;
+        step_runs.push((record, display));
+    }
+    timeline.debug(&mut step, "Finishing: Set up job")?;
+    timeline.complete(step, TaskResult::Succeeded)?;
+    Ok(PreparedJob {
+        prepared: state.prepared,
+        contexts: state.contexts,
+        job_env: state.job_env,
+        defaults_run: state.defaults_run,
+        initialize,
+        steps: step_runs,
+    })
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.filter(|text| !text.is_empty())
+}
+
+fn write_setup_preamble<S: Sender, O>(
+    timeline: &mut Timeline<'_, S>,
+    step: &mut StepRun,
+    inputs: &JobInputs<O>,
+    body: &JobBody,
+) -> Result<(), LogError> {
+    if let Some(raw) = non_empty(variable(body, TOKEN_PERMISSIONS)) {
+        write_token_permissions(timeline, step, raw)?;
+    }
+    for (label, value) in [
+        ("Secret source", github_field(body, "secret_source")),
+        ("Cache mode", variable(body, CACHE_MODE)),
+    ] {
+        if let Some(value) = non_empty(value) {
+            timeline.output(step, &format!("{label}: {value}"))?;
+        }
+    }
+    if let Some(repo) = non_empty(github_field(body, "repository")) {
+        timeline.debug(step, &format!("Primary repository: {repo}"))?;
+    }
+    write_proxy_lines(timeline, step, &inputs.settings.proxies)?;
+    timeline.output(step, "Prepare workflow directory")?;
+    Ok(())
+}
+
+fn write_token_permissions<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step: &mut StepRun,
+    raw: &str,
+) -> Result<(), LogError> {
+    timeline.output(step, "##[group]GITHUB_TOKEN Permissions")?;
+    match parse_permissions(raw) {
+        Ok(entries) => {
+            for (key, value) in entries {
+                timeline.output(step, &format!("{key}: {value}"))?;
+            }
+            timeline.output(step, "##[endgroup]")?;
+        }
+        Err(error) => {
+            timeline.output(
+                step,
+                &format!("Fail to parse and display GITHUB_TOKEN permissions list: {error}"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn write_proxy_lines<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step: &mut StepRun,
+    proxies: &Proxies,
+) -> Result<(), LogError> {
+    if let Some(http) = proxies.http_address() {
+        timeline.output(
+            step,
+            &format!("Runner is running behind proxy server '{http}' for all HTTP requests."),
+        )?;
+    }
+    if let Some(https) = proxies.https_address() {
+        timeline.output(
+            step,
+            &format!("Runner is running behind proxy server '{https}' for all HTTPS requests."),
+        )?;
+    }
+    Ok(())
+}
+
+fn github_field<'a>(body: &'a JobBody, field: &str) -> Option<&'a str> {
+    let github = body
+        .context_data
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("github"))
+        .and_then(|(_, value)| value.as_ref())?;
+    let (ContextData::Dictionary(pairs) | ContextData::CaseSensitiveDictionary(pairs)) = github
+    else {
+        return None;
+    };
+    match pairs
+        .iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case(field))?
+    {
+        (_, Some(ContextData::String(value))) => Some(value),
+        _ => None,
+    }
+}
+
+struct PermissionsVisitor;
+
+impl<'de> Visitor<'de> for PermissionsVisitor {
+    type Value = Vec<(String, String)>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object of permission entries")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut entries = Vec::new();
+        while let Some((key, value)) = map.next_entry::<String, Option<String>>()? {
+            entries.push((key, value.unwrap_or_default()));
+        }
+        Ok(entries)
+    }
+}
+
+fn parse_permissions(raw: &str) -> Result<Vec<(String, String)>, serde_json::Error> {
+    let mut de = serde_json::Deserializer::from_str(raw);
+    let result = de.deserialize_map(PermissionsVisitor)?;
+    de.end()?;
+    Ok(result)
+}
+
 fn prepare_job_state<S: Sender, O>(
     timeline: &mut Timeline<'_, S>,
     step_log: &mut StepRun,
     inputs: &JobInputs<O>,
+    job: &AcquiredJob,
     body: &JobBody,
 ) -> Result<PreparedState, PrepareStepError> {
     let registered = Registered {
@@ -367,9 +577,32 @@ fn prepare_job_state<S: Sender, O>(
         label: &inputs.label,
     };
     let prepared = prepare(&inputs.settings, &registered, body).map_err(PrepareStepError::Step)?;
+    let mut contexts = build_job_contexts(timeline, step_log, inputs, body, &prepared)?;
+    timeline.debug(step_log, "Evaluating job-level environment variables")?;
+    let job_env = evaluate_job_env(body, &mut contexts).map_err(PrepareStepError::Step)?;
+    log_container_evaluations(timeline, step_log)?;
+    let defaults_run = evaluate_job_defaults(body, &contexts).map_err(PrepareStepError::Step)?;
+    let display_names = evaluate_display_names(timeline, step_log, body)?;
+    log_complete_job_name(timeline, step_log, &job.display_name)?;
+    Ok(PreparedState {
+        prepared,
+        contexts,
+        job_env,
+        defaults_run,
+        display_names,
+    })
+}
+
+fn build_job_contexts<S: Sender, O>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    inputs: &JobInputs<O>,
+    body: &JobBody,
+    prepared: &Prepared,
+) -> Result<JobContexts, PrepareStepError> {
     let mut contexts = JobContexts::from_message(body)
         .map_err(|error| PrepareStepError::Step(error.to_string()))?;
-    timeline.set_debug(contexts.step_debug());
+    timeline.debug(step_log, "Update context data")?;
     let tool_cache = prepared.directories.tools.to_string_lossy();
     let temp_dir = prepared.directories.temp();
     let temp = temp_dir.to_string_lossy();
@@ -383,18 +616,28 @@ fn prepare_job_state<S: Sender, O>(
         workspace: &pipeline_dir,
     };
     contexts.add_host(body, &facts, &workspace);
-    timeline.debug(step_log, "Evaluating job-level environment variables")?;
-    let job_env = evaluate_job_env(body, &mut contexts).map_err(PrepareStepError::Step)?;
-    timeline.debug(step_log, "Evaluating job defaults")?;
-    let defaults_run = evaluate_job_defaults(body, &contexts).map_err(PrepareStepError::Step)?;
-    let display_names = evaluate_display_names(timeline, step_log, body)?;
-    Ok(PreparedState {
-        prepared,
-        contexts,
-        job_env,
-        defaults_run,
-        display_names,
-    })
+    Ok(contexts)
+}
+
+fn log_container_evaluations<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+) -> Result<(), LogError> {
+    timeline.debug(step_log, "Evaluating job container")?;
+    timeline.debug(step_log, "Evaluating job service containers")?;
+    timeline.debug(step_log, "Evaluating job defaults")
+}
+
+fn log_complete_job_name<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    display_name: &str,
+) -> Result<(), LogError> {
+    if display_name.trim().is_empty() {
+        return Ok(());
+    }
+    timeline.output(step_log, &format!("Complete job name: {display_name}"))?;
+    Ok(())
 }
 
 pub(crate) fn evaluate_job_env(

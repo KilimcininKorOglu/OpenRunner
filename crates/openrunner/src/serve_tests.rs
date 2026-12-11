@@ -1258,9 +1258,10 @@ async fn a_cancel_timeout_cuts_a_held_stop_containers_step_and_completes_as_canc
     assert_eq!(code, SUCCESS);
     assert_eq!(calls(&dir).len(), START.len() + 1);
     let seen = records(&tls).await;
+    assert!(seen.contains(&("Stop containers".to_owned(), json!(CANCELLED))));
     assert_eq!(
         seen.last().map(|(n, c)| (n.as_str(), c)),
-        Some(("Stop containers", &json!(CANCELLED)))
+        Some((openrunner_worker::timeline::COMPLETE_JOB, &json!(2)))
     );
     let sent = completion(&tls).await;
     assert_eq!(sent["conclusion"], "canceled");

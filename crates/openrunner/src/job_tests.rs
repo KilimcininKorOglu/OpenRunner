@@ -199,7 +199,7 @@ async fn a_job_request_is_acknowledged_acquired_renewed_and_completed_as_failed(
         "planId": message["plan"]["planId"],
         "jobId": message["jobId"],
         "conclusion": "failed",
-        "annotations": [{ "level": "failure", "message": CANNOT_RUN }],
+        "annotations": [{ "level": "failure", "message": NO_RESULTS }],
         "billingOwnerId": message["billingOwnerId"],
     });
     assert_eq!(sent(&completes[0]), expected);

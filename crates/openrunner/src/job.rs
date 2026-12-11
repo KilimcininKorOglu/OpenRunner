@@ -7,6 +7,7 @@
 //! so a job name cannot forge another line.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::ops::Range;
@@ -30,17 +31,11 @@ use crate::listener::{CallError, Ended, Listener, Output};
 use crate::retries::AcquireThrottle;
 use crate::setup::{self, JobSettings, Reached};
 
-// The four job messages below are OpenRunner's own failure annotations.
+// Job failure annotations produced by OpenRunner outside timeline issues.
 
 /// The message of a failed job whose message names no results service.
-pub const CANNOT_RUN: &str = "OpenRunner cannot run jobs yet. The job was closed without running.";
-
-/// The message of a job whose "Set up job" step failed.
-pub const NOT_SET_UP: &str = "The job failed while it was set up. Its steps did not run.";
-
-/// The message of a job whose container did not start.
-pub const NOT_STARTED: &str =
-    "The job container could not be started. The job's steps did not run.";
+pub const NO_RESULTS: &str =
+    "The job message has no results endpoint or access token. Its steps did not run.";
 
 /// The issue of a job whose process got SIGINT or SIGTERM.
 pub const SHUTDOWN_SIGNAL: &str = "The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.";
@@ -536,25 +531,33 @@ async fn complete<O: Output>(
 ) -> io::Result<Conclusion> {
     // The job is completed even when a line of a step cannot be written.
     let (sent, ran) = match &job.body {
-        Ok(body) => {
-            let sent = setup::run_steps(inputs, job, body, stop).await;
-            let ran = sent.as_ref().ok().copied();
-            (sent.map(drop), ran)
-        }
+        Ok(body) => match setup::run_steps(inputs, job, body, stop).await {
+            Ok(ran) => (Ok(()), Some(ran)),
+            Err(error) => (Err(error), None),
+        },
         Err(_) => (Ok(()), None),
     };
-    let acted = ran.and_then(|ran| ran.stop).unwrap_or(*stop.borrow());
-    let (conclusion, message) = complete_verdict(acted, &job.body, ran);
-    let annotation = message
-        .as_deref()
-        .map(|message| Annotation::plain(AnnotationLevel::Failure, message));
-    let annotations = annotation.as_slice();
+    let ran_ref = ran.as_ref();
+    let acted = ran_ref.and_then(|ran| ran.stop).unwrap_or(*stop.borrow());
+    let (conclusion, fallback_message) = complete_verdict(acted, &job.body, ran_ref);
+    let empty_outputs = BTreeMap::new();
+    let fallback_annotation =
+        fallback_message.map(|msg| Annotation::plain(AnnotationLevel::Failure, msg));
+    let has_timeline =
+        job.body.is_ok() && ran_ref.is_some_and(|ran| ran.reached != Reached::NoResults);
+    let (outputs, step_results, annotations) = if has_timeline {
+        let step_results = ran_ref.and_then(|ran| ran.step_results.as_deref());
+        let annotations = ran_ref.map_or(&[][..], |ran| ran.job_annotations.as_slice());
+        (Some(&empty_outputs), step_results, annotations)
+    } else {
+        (None, None, fallback_annotation.as_slice())
+    };
     let completion = Completion {
         plan_id: &job.plan_id,
         job_id: &job.job_id,
         conclusion,
-        outputs: None,
-        step_results: None,
+        outputs,
+        step_results,
         annotations,
         telemetry: None,
         billing_owner_id: job.billing_owner_id.as_deref(),
@@ -578,14 +581,21 @@ async fn complete<O: Output>(
 fn complete_verdict<E: fmt::Display>(
     acted: Stop,
     body: &Result<openrunner_protocol::job_message::JobBody, E>,
-    ran: Option<setup::Ran>,
+    ran: Option<&setup::Ran>,
 ) -> (Conclusion, Option<String>) {
     let Err(error) = body else {
         return match ran.map(|ran| ran.reached) {
             Some(Reached::Completed(result)) => completed_verdict(acted, result),
-            reached => {
-                let (conclusion, message) =
-                    verdict(acted, true, closing(reached.unwrap_or(Reached::NotSetUp)));
+            Some(Reached::NotSetUp | Reached::NotStarted) => {
+                let conclusion = if matches!(acted, Stop::Cancel | Stop::CancelTimeout) {
+                    Conclusion::Canceled
+                } else {
+                    Conclusion::Failed
+                };
+                (conclusion, None)
+            }
+            None | Some(Reached::NoResults) => {
+                let (conclusion, message) = verdict(acted, true, NO_RESULTS);
                 (conclusion, message.map(str::to_owned))
             }
         };
@@ -632,15 +642,6 @@ fn verdict(stop: Stop, readable: bool, failed: &str) -> (Conclusion, Option<&str
         (Stop::Cancel | Stop::CancelTimeout, false) => (Conclusion::Canceled, Some(failed)),
         (Stop::Shutdown, true) => (Conclusion::Failed, None),
         (Stop::Run | Stop::Shutdown, _) => (Conclusion::Failed, Some(failed)),
-    }
-}
-
-/// The annotation of a job that came as far as `reached` and failed.
-fn closing(reached: Reached) -> &'static str {
-    match reached {
-        Reached::NoResults => CANNOT_RUN,
-        Reached::NotSetUp => NOT_SET_UP,
-        Reached::NotStarted | Reached::Completed(_) => NOT_STARTED,
     }
 }
 

@@ -104,6 +104,8 @@ pub struct Ran {
     pub outcome: Outcome,
     /// The command of the step's shell, once the step read its shell.
     pub shell: Option<String>,
+    /// True once step inputs succeeded and execution entered the script handler.
+    pub entered_handler: bool,
 }
 
 /// What a script step works with.
@@ -126,6 +128,7 @@ pub async fn run(
     log: &mut dyn Log,
 ) -> Ran {
     let mut shell = None;
+    let mut entered_handler = false;
     let mut run = Run {
         host,
         job,
@@ -133,10 +136,14 @@ pub async fn run(
         cancel,
         log,
     };
-    let outcome = match run.step(step, &mut shell).await {
+    let outcome = match run.step(step, &mut shell, &mut entered_handler).await {
         Ok(outcome) | Err(outcome) => outcome,
     };
-    Ran { outcome, shell }
+    Ran {
+        outcome,
+        shell,
+        entered_handler,
+    }
 }
 
 impl Run<'_, '_, '_, '_> {
@@ -144,6 +151,7 @@ impl Run<'_, '_, '_, '_> {
         &mut self,
         step: &Step,
         shell_command: &mut Option<String>,
+        entered_handler: &mut bool,
     ) -> Result<Outcome, Outcome> {
         write_event(self.host.directories, self.contexts)?;
         self.contexts.set_github("action_repository", None);
@@ -152,6 +160,7 @@ impl Run<'_, '_, '_, '_> {
             .map_err(|failure| error(&failure))?;
         self.log.debug("Loading inputs");
         let inputs = self.inputs(step)?;
+        *entered_handler = true;
         self.log.debug("Loading env");
         let env = env_context(self.contexts);
         let script = input(&inputs, "script").unwrap_or_default();
