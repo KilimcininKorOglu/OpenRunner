@@ -179,7 +179,7 @@ impl CommandLine {
         unknown
     }
 
-    /// The command name: the first known command in the order of [`COMMANDS`].
+    /// The command name: the first known command in the order of `COMMANDS`.
     #[must_use]
     pub fn command_name(&self) -> Option<&'static str> {
         COMMANDS
