@@ -5,6 +5,8 @@
 //! Each failure is the text "Set up job" writes as its error. A text never
 //! quotes a value from the job message or the registration.
 
+use std::path::PathBuf;
+
 use openrunner_protocol::job_message::{ContextData, JobBody};
 use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
 use openrunner_worker::prepare;
@@ -24,6 +26,8 @@ pub const CONTAINERS: &str = "OpenRunner does not run jobs with a container or s
 pub struct Prepared {
     /// The docker path that is printed.
     pub docker: String,
+    /// The workspace on the host, where the docker commands run.
+    pub workspace: PathBuf,
     pub container: JobContainer,
     pub directories: Directories,
 }
@@ -77,6 +81,7 @@ pub fn prepare(
     });
     Ok(Prepared {
         docker,
+        workspace,
         container,
         directories,
     })

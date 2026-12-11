@@ -72,7 +72,11 @@ pub(crate) fn settings(root: &Path) -> JobSettings {
         work: root.join("work"),
         externals: root.join("externals"),
         proxies: openrunner_protocol::proxy::Proxies::default(),
-        docker_socket: Ok(root.join("docker.sock")),
+        docker_waits: Waits {
+            interrupt: Duration::from_millis(300),
+            terminate: Duration::from_millis(300),
+            streams: Duration::from_millis(300),
+        },
         cgroup: root.join("cgroup"),
         selinux_enforce: root.join("enforce"),
         backoff: || 0,

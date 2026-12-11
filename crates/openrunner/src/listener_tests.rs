@@ -88,7 +88,7 @@ pub(crate) fn no_results() -> JobSettings {
         work: std::path::PathBuf::from("/nonexistent/openrunner-work"),
         externals: std::path::PathBuf::from("/nonexistent/openrunner-externals"),
         proxies: openrunner_protocol::proxy::Proxies::default(),
-        docker_socket: Ok(std::path::PathBuf::from("/nonexistent/openrunner.sock")),
+        docker_waits: openrunner_worker::process::Waits::default(),
         cgroup: std::path::PathBuf::from("/nonexistent/openrunner-cgroup"),
         selinux_enforce: std::path::PathBuf::from("/nonexistent/openrunner-enforce"),
         backoff: || 0,

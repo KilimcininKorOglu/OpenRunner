@@ -20,9 +20,9 @@ use openrunner_protocol::proxy::Proxies;
 use openrunner_protocol::results::{Results, ResultsError};
 use openrunner_protocol::run_service::AcquiredJob;
 use openrunner_protocol::vss;
-use openrunner_worker::daemon::HostError;
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
+use openrunner_worker::process::Waits;
 use openrunner_worker::queue::{Queues, Sender, TaskResult};
 use openrunner_worker::timeline::{RunnerLines, StepRun, Timeline, start_setup};
 use openrunner_worker::upload::ResultsSender;
@@ -74,9 +74,9 @@ pub struct JobSettings {
     pub externals: PathBuf,
     /// The proxies the job container gets as variables.
     pub proxies: Proxies,
-    /// The engine socket `DOCKER_HOST` names, or why it names none. It is
-    /// read once, so a test never reaches the engine of the machine.
-    pub docker_socket: Result<PathBuf, HostError>,
+    /// The waits of a docker command the job's stop ends:
+    /// [`Waits::default`] outside tests.
+    pub docker_waits: Waits,
     /// `/proc/1/cgroup` outside tests.
     pub cgroup: PathBuf,
     /// `/sys/fs/selinux/enforce` outside tests.

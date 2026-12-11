@@ -1,10 +1,10 @@
-use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use openrunner_protocol::vss;
-use openrunner_testkit::{TlsMock, UnixAnswer, UnixScript};
+use openrunner_testkit::TlsMock;
 use openrunner_worker::containers::ContainerError;
-use openrunner_worker::daemon::HostError;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::watch;
@@ -23,20 +23,26 @@ use crate::setup::tests::{
 };
 use crate::setup::{JobSettings, Ran, run_steps};
 
-const EXCHANGES: &str = include_str!("../../../tests/fixtures/docker/exchanges.jsonl");
+/// The docker commands of the recorded run, one JSON object per line: the
+/// arguments, the exit code and both streams.
+const COMMANDS: &str = include_str!("../../../tests/fixtures/docker/commands.jsonl");
 
-/// The recorded exchanges of `exchanges.jsonl` for "Initialize
-/// containers", without the pings after the first: `OpenRunner` pings once.
-const START: [usize; 11] = [0, 1, 3, 5, 7, 9, 11, 14, 16, 18, 20];
-/// How many exchanges of `START` come before the pull; the last of them is
-/// `docker network create`.
-const NETWORK_MADE: usize = 6;
-/// The exchanges of "Stop containers": `rm --force`, then `network rm`.
-const REMOVE: [usize; 3] = [27, 29, 30];
+/// The recorded commands of "Initialize containers": version twice, the
+/// cleanup, the network, the pull, create, start, the running check and the
+/// read of the container's environment.
+const START: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+/// How many commands of `START` come before the pull; the last of them is
+/// `network create`.
+const NETWORK_MADE: usize = 5;
+/// Where the create is in `START`.
+const CREATE: usize = 6;
+/// The recorded commands of "Stop containers": `rm --force`, then
+/// `network rm`.
+const REMOVE: [usize; 2] = [11, 12];
 /// `network rm` alone, for a start that made no container.
-const NETWORK_RM: [usize; 2] = [29, 30];
-/// A pull the engine refused (`pull access denied`).
-const PULL_REFUSED: usize = 37;
+const NETWORK_RM: usize = 12;
+/// A pull the registry refused (`pull access denied`).
+const PULL_REFUSED: usize = 15;
 
 /// `StepConclusion` of the results API.
 const SUCCESS: u8 = 2;
@@ -44,95 +50,134 @@ const FAILURE: u8 = 3;
 const CANCELLED: u8 = 4;
 const SKIPPED: u8 = 7;
 
-fn exchange(at: usize) -> Value {
-    serde_json::from_str(EXCHANGES.lines().nth(at).unwrap()).unwrap()
+/// How the fake docker answers one call.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// The recorded command at this line: its streams and its exit code.
+    Recorded(usize),
+    /// The recorded command, after a wait of 300 ms.
+    Late(usize),
+    /// No answer: the call waits until it is stopped.
+    Hold,
+    /// The exit code and the standard error line of a docker that cannot
+    /// reach its engine.
+    Unreachable,
 }
 
-/// The answer of exchange `at` as the engine wrote it: its status, its
-/// headers and its body, a pull stream as one JSON message per line.
-fn recorded(at: usize) -> Vec<u8> {
-    let response = &exchange(at)["response"];
-    let body = match &response["body"] {
-        Value::Null => String::new(),
-        Value::Object(body) if body.contains_key("stream") => body["stream"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .fold(String::new(), |mut lines, message| {
-                write!(lines, "{message}\r\n").unwrap();
-                lines
-            }),
-        body => body.to_string(),
+const UNREACHABLE: &str = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
+
+/// The fake docker: it counts its calls, writes each call's arguments,
+/// working directory and `PATH` as one line each to `calls`, `directories`
+/// and `paths`, then gives the answer files of that call. Its `PATH` holds
+/// no other program, so it names each one by its path.
+const FAKE: &str = r#"#!/bin/sh
+dir='DIR'
+read n < "$dir/count"
+n=$((n + 1))
+printf '%s\n' "$n" > "$dir/count"
+printf '%s\n' "$*" >> "$dir/calls"
+printf '%s\n' "$(pwd -P)" >> "$dir/directories"
+printf '%s\n' "$PATH" >> "$dir/paths"
+if [ -f "$dir/$n.hold" ]; then exec /bin/sleep 30; fi
+if [ -f "$dir/$n.late" ]; then /bin/sleep 0.3; fi
+if [ -f "$dir/$n.out" ]; then /bin/cat "$dir/$n.out"; fi
+if [ -f "$dir/$n.err" ]; then /bin/cat "$dir/$n.err" >&2; fi
+if [ ! -f "$dir/$n.code" ]; then printf 'no answer %s\n' "$n" >&2; exit 99; fi
+read code < "$dir/$n.code"
+exit "$code"
+"#;
+
+/// The recorded command at `line` of `commands.jsonl`.
+fn command(line: usize) -> Value {
+    serde_json::from_str(COMMANDS.lines().nth(line).unwrap()).unwrap()
+}
+
+/// The files of call `n` for `answer` in `dir`.
+fn write_answer(dir: &Path, n: usize, answer: Answer) {
+    let file = |kind: &str| dir.join(format!("{n}.{kind}"));
+    let recorded = match answer {
+        Answer::Hold => return fs::write(file("hold"), "").unwrap(),
+        Answer::Unreachable => {
+            fs::write(file("err"), format!("{UNREACHABLE}\n")).unwrap();
+            return fs::write(file("code"), "1\n").unwrap();
+        }
+        Answer::Late(line) => {
+            fs::write(file("late"), "").unwrap();
+            command(line)
+        }
+        Answer::Recorded(line) => command(line),
     };
-    let status = response["status"].as_u64().unwrap();
-    let mut head = format!("HTTP/1.1 {status} {}\r\n", reason(status));
-    for (name, value) in response["headers"].as_object().unwrap() {
-        write!(head, "{name}: {}\r\n", value.as_str().unwrap()).unwrap();
+    fs::write(file("out"), recorded["stdout"].as_str().unwrap()).unwrap();
+    fs::write(file("err"), recorded["stderr"].as_str().unwrap()).unwrap();
+    fs::write(file("code"), format!("{}\n", recorded["code"])).unwrap();
+}
+
+/// The answers of the recorded commands `lines`, in order.
+fn recorded(lines: &[usize]) -> Vec<Answer> {
+    lines.iter().map(|&line| Answer::Recorded(line)).collect()
+}
+
+/// The job settings of `root` with the fake docker on `PATH`, which gives
+/// `answers` in order. The directory of its files.
+fn on_fake(root: &TempDir, answers: &[Answer]) -> (JobSettings, PathBuf) {
+    let settings = with_docker(root.path());
+    let dir = root.path().join("fake");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("count"), "0\n").unwrap();
+    fs::write(dir.join("calls"), "").unwrap();
+    for (at, answer) in answers.iter().enumerate() {
+        write_answer(&dir, at + 1, *answer);
     }
-    write!(head, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-    head.into_bytes()
+    let script = FAKE.replace("DIR", &dir.display().to_string());
+    fs::write(root.path().join("bin/docker"), script).unwrap();
+    (settings, dir)
 }
 
-fn reason(status: u64) -> &'static str {
-    match status {
-        200 => "OK",
-        201 => "Created",
-        204 => "No Content",
-        _ => "Not Found",
+/// The lines the fake docker wrote to `file` of `dir`, one per call.
+fn logged(dir: &Path, file: &str) -> Vec<String> {
+    let text = fs::read_to_string(dir.join(file)).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+/// The argument lines of the calls the fake docker got.
+fn calls(dir: &Path) -> Vec<String> {
+    logged(dir, "calls")
+}
+
+/// The first `count` items of `items`, however many there are.
+fn first(items: &[String], count: usize) -> Vec<String> {
+    items.iter().take(count).cloned().collect()
+}
+
+/// What a call does: its first argument, and the second one for a network
+/// command.
+fn verb(arguments: &str) -> String {
+    let mut words = arguments.split(' ');
+    let first = words.next().unwrap_or_default();
+    match (first, words.next()) {
+        ("network", Some(second)) => format!("network {second}"),
+        _ => first.to_owned(),
     }
 }
 
-/// The request line of exchange `at` without its query; a network name is
-/// new for each job, so it is written as `github_network_*`.
-fn recorded_line(at: usize) -> String {
-    let request = &exchange(at)["request"];
-    let line = format!(
-        "{} {}",
-        request["method"].as_str().unwrap(),
-        request["path"].as_str().unwrap()
-    );
-    same_network(&line)
+/// The verbs of the recorded commands `lines`.
+fn recorded_verbs(lines: &[usize]) -> Vec<String> {
+    let verbs = lines.iter().map(|&line| {
+        let arguments = command(line)["args"].as_array().unwrap()[1..]
+            .iter()
+            .map(|argument| argument.as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        verb(&arguments.join(" "))
+    });
+    verbs.collect()
 }
 
-fn same_network(line: &str) -> String {
-    match line.split_once("/networks/github_network_") {
-        Some((start, _)) => format!("{start}/networks/github_network_*"),
-        None => line.to_owned(),
-    }
-}
-
-/// The request lines the engine got, as [`recorded_line`] writes them.
-fn engine_lines(script: &UnixScript) -> Vec<String> {
-    let lines = script.request_lines();
-    let without_query = lines
-        .iter()
-        .map(|line| line.split('?').next().unwrap_or(line));
-    without_query.map(same_network).collect()
-}
-
-fn answers(exchanges: &[usize]) -> Vec<UnixAnswer> {
-    let answers = exchanges.iter().map(|&at| UnixAnswer::Raw(recorded(at)));
-    answers.collect()
-}
-
-/// The answer to the pull: its head, then nothing, so it never ends.
-fn held_pull() -> UnixAnswer {
-    let head = "HTTP/1.1 200 OK\r\nApi-Version: 1.57\r\n\
-        Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
-    UnixAnswer::Hold(head.as_bytes().to_vec())
+fn verbs(dir: &Path) -> Vec<String> {
+    calls(dir).iter().map(|call| verb(call)).collect()
 }
 
 fn step(name: &str, conclusion: u8) -> (String, Value) {
     (name.to_owned(), json!(conclusion))
-}
-
-/// The job settings of `root` with a docker on `PATH` and the engine
-/// `script`.
-fn on_engine(root: &TempDir, script: &UnixScript) -> JobSettings {
-    JobSettings {
-        docker_socket: Ok(script.path().to_path_buf()),
-        ..with_docker(root.path())
-    }
 }
 
 /// A results service and run service for one job on `tls`.
@@ -198,6 +243,22 @@ async fn run_stopped(
     run_lines.lines
 }
 
+/// Runs the job with the fake docker giving `answers`; `stop` is told once
+/// the fake docker got more than `after` calls. The listener's lines and
+/// the directory of the fake's files.
+async fn run_stopped_after(
+    tls: &TlsMock,
+    answers: &[Answer],
+    stop: Stop,
+    after: usize,
+) -> (Lines, PathBuf, TempDir) {
+    let root = TempDir::new().unwrap();
+    let (settings, dir) = on_fake(&root, answers);
+    let called = async || calls(&dir).len() > after;
+    let lines = run_stopped(tls, hosting(settings), stop, called).await;
+    (lines, dir, root)
+}
+
 /// Sends the steps of the job request with `stop` told before they start;
 /// what they left for the job's completion.
 async fn steps_after(tls: &TlsMock, host: Host, stop: Stop) -> Ran {
@@ -229,19 +290,15 @@ async fn steps_after(tls: &TlsMock, host: Host, stop: Stop) -> Ran {
 #[tokio::test(flavor = "current_thread")]
 async fn a_job_whose_container_starts_runs_both_container_steps_and_fails() {
     // "Set up job" adds "Initialize containers", which registers "Stop
-    // containers". The engine gets the recorded requests for them, in the
-    // same order.
+    // containers". Docker gets the recorded commands for them, in the same
+    // order, and runs in the job's workspace.
     let tls = TlsMock::start().await;
     serve(&tls).await;
-    let script = UnixScript::start_with(answers(&[&START[..], &REMOVE[..]].concat()));
     let root = TempDir::new().unwrap();
-    let lines = run_job(&tls, hosting(on_engine(&root, &script))).await;
-    let expected: Vec<String> = START
-        .iter()
-        .chain(&REMOVE)
-        .map(|&at| recorded_line(at))
-        .collect();
-    assert_eq!(engine_lines(&script), expected);
+    let (settings, dir) = on_fake(&root, &recorded(&[&START[..], &REMOVE[..]].concat()));
+    let lines = run_job(&tls, hosting(settings)).await;
+    let expected = recorded_verbs(&[&START[..], &REMOVE[..]].concat());
+    assert_eq!(verbs(&dir), expected);
     let steps = [
         step("Set up job", SUCCESS),
         step(INITIALIZE, SUCCESS),
@@ -255,13 +312,52 @@ async fn a_job_whose_container_starts_runs_both_container_steps_and_fails() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_engine_that_cannot_be_reached_fails_both_container_steps() {
-    // The step's docker command fails (`:552` onward); "Stop containers" is
-    // registered before it and fails without a network.
+async fn the_docker_commands_get_the_arguments_and_the_lines_of_the_step() {
     let tls = TlsMock::start().await;
     serve(&tls).await;
     let root = TempDir::new().unwrap();
-    run_job(&tls, hosting(with_docker(root.path()))).await;
+    let (settings, dir) = on_fake(&root, &recorded(&[&START[..], &REMOVE[..]].concat()));
+    let docker = root.path().join("bin/docker").display().to_string();
+    run_job(&tls, hosting(settings)).await;
+    let calls = calls(&dir);
+    assert_eq!(calls[0], "version --format '{{.Server.APIVersion}}'");
+    assert_eq!(
+        calls[9],
+        format!(
+            "inspect --format {{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}} {}",
+            command(9)["args"][4].as_str().unwrap()
+        )
+    );
+    // Each command runs in the job's workspace,
+    // `{work}/{registration}/{repository}/{repository}`, with the process
+    // environment.
+    let directories = logged(&dir, "directories");
+    assert_eq!(directories, vec![directories[0].clone(); calls.len()]);
+    let work = fs::canonicalize(root.path().join("work")).unwrap();
+    let workspace = Path::new(&directories[0]).strip_prefix(&work).unwrap();
+    let parts: Vec<_> = workspace.iter().collect();
+    assert_eq!(parts.len(), 3, "{workspace:?}");
+    assert_eq!(parts[1], parts[2], "{workspace:?}");
+    let path = root.path().join("bin").display().to_string();
+    assert_eq!(logged(&dir, "paths"), vec![path; calls.len()]);
+    let log = job_log(&tls).await;
+    let version = format!("##[command]{docker} version --format '{{{{.Server.APIVersion}}}}'");
+    assert!(log.contains(&version), "{log:?}");
+    assert!(log.contains(&"Docker daemon API version: '1.57'".to_owned()));
+    assert!(log.contains(&"Status: Image is up to date for ubuntu:24.04".to_owned()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_docker_that_cannot_reach_its_engine_fails_both_container_steps() {
+    // "Stop containers" is registered before the failure and fails without
+    // a network.
+    let tls = TlsMock::start().await;
+    serve(&tls).await;
+    let root = TempDir::new().unwrap();
+    let (settings, dir) = on_fake(&root, &[Answer::Unreachable]);
+    let docker = root.path().join("bin/docker").display().to_string();
+    run_job(&tls, hosting(settings)).await;
+    assert_eq!(calls(&dir).len(), 1);
     let steps = [
         step("Set up job", SUCCESS),
         step(INITIALIZE, FAILURE),
@@ -269,6 +365,11 @@ async fn an_engine_that_cannot_be_reached_fails_both_container_steps() {
     ];
     assert_eq!(records(&tls).await, steps);
     let log = job_log(&tls).await;
+    let exit = format!(
+        "##[error]Exit code 1 returned from process: file name '{docker}', arguments 'version --format '{{{{.Server.APIVersion}}}}''."
+    );
+    assert!(log.contains(&UNREACHABLE.to_owned()), "{log:?}");
+    assert!(log.contains(&exit), "{log:?}");
     let no_network = format!("##[error]{}", ContainerError::NoNetwork);
     assert!(log.contains(&no_network), "{log:?}");
     let (conclusion, annotations) = completion(&tls).await;
@@ -277,41 +378,18 @@ async fn an_engine_that_cannot_be_reached_fails_both_container_steps() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_docker_host_that_cannot_be_used_fails_the_step_without_an_engine_call() {
-    let tls = TlsMock::start().await;
-    serve(&tls).await;
-    let script = UnixScript::start(Vec::new());
-    let root = TempDir::new().unwrap();
-    let jobs = JobSettings {
-        docker_socket: Err(HostError),
-        ..on_engine(&root, &script)
-    };
-    run_job(&tls, hosting(jobs)).await;
-    assert_eq!(script.requests(), Vec::<Vec<u8>>::new());
-    let log = job_log(&tls).await;
-    assert!(log.contains(&format!("##[error]{HostError}")), "{log:?}");
-    let steps = [
-        step("Set up job", SUCCESS),
-        step(INITIALIZE, FAILURE),
-        step(STOP, FAILURE),
-    ];
-    assert_eq!(records(&tls).await, steps);
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn a_failed_pull_still_removes_the_network_the_step_made() {
-    // The pull is tried three times; the
-    // post step removes what the failed step made.
+    // The pull is tried three times; the post step removes what the failed
+    // step made.
     let tls = TlsMock::start().await;
     serve(&tls).await;
-    let mut exchanges = START[..NETWORK_MADE].to_vec();
-    exchanges.extend([PULL_REFUSED; 3]);
-    exchanges.extend(NETWORK_RM);
-    let script = UnixScript::start_with(answers(&exchanges));
+    let mut lines = START[..NETWORK_MADE].to_vec();
+    lines.extend([PULL_REFUSED; 3]);
+    lines.push(NETWORK_RM);
     let root = TempDir::new().unwrap();
-    run_job(&tls, hosting(on_engine(&root, &script))).await;
-    let expected: Vec<String> = exchanges.iter().map(|&at| recorded_line(at)).collect();
-    assert_eq!(engine_lines(&script), expected);
+    let (settings, dir) = on_fake(&root, &recorded(&lines));
+    run_job(&tls, hosting(settings)).await;
+    assert_eq!(verbs(&dir), recorded_verbs(&lines));
     let steps = [
         step("Set up job", SUCCESS),
         step(INITIALIZE, FAILURE),
@@ -322,30 +400,27 @@ async fn a_failed_pull_still_removes_the_network_the_step_made() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_cancel_while_the_engine_is_reached_cancels_the_step_and_fails_the_post_step() {
-    // The cut step writes the exception's message
-    // and is canceled; nothing was made, so "Stop containers" has no network.
+async fn a_cancel_during_a_listing_lets_it_end_and_cuts_the_next_command() {
+    // A command that returns lines runs to its end; the first command that
+    // returns an exit code is cut. Nothing was made, so "Stop containers"
+    // has no network.
     let tls = TlsMock::start().await;
     serve(&tls).await;
-    let script = UnixScript::start_with(vec![UnixAnswer::Hold(Vec::new())]);
-    let root = TempDir::new().unwrap();
-    let host = hosting(on_engine(&root, &script));
-    let lines = run_stopped(&tls, host, Stop::Cancel, async || {
-        !script.requests().is_empty()
-    })
-    .await;
-    assert_eq!(engine_lines(&script), [recorded_line(0)]);
+    let mut answers = vec![Answer::Late(0)];
+    answers.extend(recorded(&START[1..]));
+    let (lines, dir, _root) = run_stopped_after(&tls, &answers, Stop::Cancel, 0).await;
+    let seen = verbs(&dir);
+    assert_eq!(first(&seen, 3), recorded_verbs(&START[..3]));
+    assert!(!seen.contains(&"network create".to_owned()), "{seen:?}");
     let steps = [
         step("Set up job", SUCCESS),
         step(INITIALIZE, CANCELLED),
         step(STOP, FAILURE),
     ];
     assert_eq!(records(&tls).await, steps);
-    assert!(
-        job_log(&tls)
-            .await
-            .contains(&format!("##[error]{CANCELED}"))
-    );
+    let log = job_log(&tls).await;
+    assert!(log.contains(&"Docker daemon API version: '1.57'".to_owned()));
+    assert!(log.contains(&format!("##[error]{CANCELED}")));
     assert_eq!(completion(&tls).await, (json!("canceled"), json!([])));
     assert!(lines.has("Job basic completed with result: Canceled"));
 }
@@ -355,17 +430,13 @@ async fn a_cancel_during_the_pull_lets_the_post_step_remove_the_network() {
     // "Stop containers" has the condition always(): a cancel lets it run.
     let tls = TlsMock::start().await;
     serve(&tls).await;
-    let mut script_answers = answers(&START[..NETWORK_MADE]);
-    script_answers.push(held_pull());
-    script_answers.extend(answers(&NETWORK_RM));
-    let script = UnixScript::start_with(script_answers);
-    let root = TempDir::new().unwrap();
-    let host = hosting(on_engine(&root, &script));
-    let pulled = async || script.requests().len() > NETWORK_MADE;
-    run_stopped(&tls, host, Stop::Cancel, pulled).await;
-    let made = START[..=NETWORK_MADE].iter().chain(&NETWORK_RM);
-    let expected: Vec<String> = made.map(|&at| recorded_line(at)).collect();
-    assert_eq!(engine_lines(&script), expected);
+    let mut answers = recorded(&START[..NETWORK_MADE]);
+    answers.push(Answer::Hold);
+    answers.push(Answer::Recorded(NETWORK_RM));
+    let (_, dir, _root) = run_stopped_after(&tls, &answers, Stop::Cancel, NETWORK_MADE).await;
+    let mut expected = recorded_verbs(&START[..=NETWORK_MADE]);
+    expected.extend(recorded_verbs(&[NETWORK_RM]));
+    assert_eq!(verbs(&dir), expected);
     let steps = [
         step("Set up job", SUCCESS),
         step(INITIALIZE, CANCELLED),
@@ -376,47 +447,45 @@ async fn a_cancel_during_the_pull_lets_the_post_step_remove_the_network() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_cancel_during_the_create_removes_the_network_and_no_container() {
-    // A container without an id is not removed; the network is. The next
-    // job's label cleanup removes a container the engine made anyway.
+async fn a_cancel_during_the_create_keeps_the_container_for_the_post_step() {
+    // The create runs to its end, so its container is known and "Stop
+    // containers" removes it with the network.
     let tls = TlsMock::start().await;
     serve(&tls).await;
-    let created = NETWORK_MADE + 1;
-    let mut script_answers = answers(&START[..created]);
-    script_answers.push(UnixAnswer::Hold(Vec::new()));
-    script_answers.extend(answers(&NETWORK_RM));
-    let script = UnixScript::start_with(script_answers);
-    let root = TempDir::new().unwrap();
-    let host = hosting(on_engine(&root, &script));
-    let creating = async || script.requests().len() > created;
-    run_stopped(&tls, host, Stop::Cancel, creating).await;
-    let made = START[..=created].iter().chain(&NETWORK_RM);
-    let expected: Vec<String> = made.map(|&at| recorded_line(at)).collect();
-    assert_eq!(engine_lines(&script), expected);
+    let mut answers = recorded(&START[..CREATE]);
+    answers.push(Answer::Late(START[CREATE]));
+    answers.extend(recorded(&REMOVE));
+    let (_, dir, _root) = run_stopped_after(&tls, &answers, Stop::Cancel, CREATE).await;
+    let seen = verbs(&dir);
+    assert_eq!(first(&seen, CREATE + 1), recorded_verbs(&START[..=CREATE]));
+    let last: Vec<String> = seen.iter().rev().take(2).rev().cloned().collect();
+    assert_eq!(last, recorded_verbs(&REMOVE));
+    assert!(!seen.contains(&"inspect".to_owned()), "{seen:?}");
     let steps = [
         step("Set up job", SUCCESS),
         step(INITIALIZE, CANCELLED),
         step(STOP, SUCCESS),
     ];
     assert_eq!(records(&tls).await, steps);
+    let removed = format!(
+        "rm --force {}",
+        command(REMOVE[0])["args"][3].as_str().unwrap()
+    );
+    assert!(calls(&dir).contains(&removed));
     assert_eq!(completion(&tls).await, (json!("canceled"), json!([])));
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_shutdown_during_the_pull_skips_the_post_step_and_logs_its_line_once() {
-    // A shutdown is not checked against always(),
-    // so the post step is skipped. The job context's line comes before the
-    // step's error, and only once.
+    // A shutdown is not checked against always(), so the post step is
+    // skipped. The job context's line comes before the step's error, and
+    // only once.
     let tls = TlsMock::start().await;
     serve(&tls).await;
-    let mut script_answers = answers(&START[..NETWORK_MADE]);
-    script_answers.push(held_pull());
-    let script = UnixScript::start_with(script_answers);
-    let root = TempDir::new().unwrap();
-    let host = hosting(on_engine(&root, &script));
-    let pulled = async || script.requests().len() > NETWORK_MADE;
-    let lines = run_stopped(&tls, host, Stop::Shutdown, pulled).await;
-    assert_eq!(script.requests().len(), NETWORK_MADE + 1);
+    let mut answers = recorded(&START[..NETWORK_MADE]);
+    answers.push(Answer::Hold);
+    let (lines, dir, _root) = run_stopped_after(&tls, &answers, Stop::Shutdown, NETWORK_MADE).await;
+    assert_eq!(calls(&dir).len(), NETWORK_MADE + 1);
     let steps = [
         step("Set up job", SUCCESS),
         step(INITIALIZE, CANCELLED),
@@ -441,22 +510,15 @@ async fn a_shutdown_during_the_pull_skips_the_post_step_and_logs_its_line_once()
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancel_during_the_post_step_lets_it_end_and_cancels_the_job() {
-    // A cancel while a step runs marks the job
-    // canceled; the step of always() goes on.
+    // A cancel while a step runs marks the job canceled; the step of
+    // always() goes on.
     let tls = TlsMock::start().await;
     serve(&tls).await;
-    let mut script_answers = answers(&START);
-    script_answers.push(UnixAnswer::Late(
-        recorded(REMOVE[0]),
-        Duration::from_millis(300),
-    ));
-    script_answers.extend(answers(&REMOVE[1..]));
-    let script = UnixScript::start_with(script_answers);
-    let root = TempDir::new().unwrap();
-    let host = hosting(on_engine(&root, &script));
-    let removing = async || script.requests().len() > START.len();
-    run_stopped(&tls, host, Stop::Cancel, removing).await;
-    assert_eq!(script.requests().len(), START.len() + REMOVE.len());
+    let mut answers = recorded(&START);
+    answers.push(Answer::Late(REMOVE[0]));
+    answers.push(Answer::Recorded(REMOVE[1]));
+    let (_, dir, _root) = run_stopped_after(&tls, &answers, Stop::Cancel, START.len()).await;
+    assert_eq!(calls(&dir).len(), START.len() + REMOVE.len());
     let steps = [
         step("Set up job", SUCCESS),
         step(INITIALIZE, SUCCESS),
@@ -468,15 +530,13 @@ async fn a_cancel_during_the_post_step_lets_it_end_and_cancels_the_job() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_shutdown_during_the_post_step_cuts_it() {
+    // The cut removal ends the step before the network.
     let tls = TlsMock::start().await;
     serve(&tls).await;
-    let mut script_answers = answers(&START);
-    script_answers.push(UnixAnswer::Hold(Vec::new()));
-    let script = UnixScript::start_with(script_answers);
-    let root = TempDir::new().unwrap();
-    let host = hosting(on_engine(&root, &script));
-    let removing = async || script.requests().len() > START.len();
-    run_stopped(&tls, host, Stop::Shutdown, removing).await;
+    let mut answers = recorded(&START);
+    answers.push(Answer::Hold);
+    let (_, dir, _root) = run_stopped_after(&tls, &answers, Stop::Shutdown, START.len()).await;
+    assert_eq!(calls(&dir).len(), START.len() + 1);
     let steps = [
         step("Set up job", SUCCESS),
         step(INITIALIZE, SUCCESS),
@@ -488,18 +548,16 @@ async fn a_shutdown_during_the_post_step_cuts_it() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_after_the_last_step_leaves_the_job_failed() {
-    // Completing the job keeps the result the steps gave.
-    // The job log metadata answers late, so the cancel comes while the
-    // queues drain.
+    // Completing the job keeps the result the steps gave. The job log
+    // metadata answers late, so the cancel comes while the queues drain.
     let tls = TlsMock::start().await;
     let late = json_answer(200, &json!({ "ok": true })).set_delay(Duration::from_millis(300));
     mount(&tls, "POST", JOB_METADATA, late, 1).await;
     serve(&tls).await;
-    let script = UnixScript::start_with(answers(&[&START[..], &REMOVE[..]].concat()));
     let root = TempDir::new().unwrap();
-    let host = hosting(on_engine(&root, &script));
+    let (settings, _) = on_fake(&root, &recorded(&[&START[..], &REMOVE[..]].concat()));
     let draining = async || !requests(&tls, "POST", JOB_METADATA).await.is_empty();
-    run_stopped(&tls, host, Stop::Cancel, draining).await;
+    run_stopped(&tls, hosting(settings), Stop::Cancel, draining).await;
     let (conclusion, annotations) = completion(&tls).await;
     assert_eq!(conclusion, "failed");
     assert_eq!(annotations, failure(STEPS_CANNOT_RUN));
@@ -507,21 +565,21 @@ async fn a_stop_after_the_last_step_leaves_the_job_failed() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_before_the_container_step_skips_it_and_registers_no_post_step() {
-    // The step starts first, then the stop is read;
-    // the post step is registered only by the step's own work.
+    // The step starts first, then the stop is read; the post step is
+    // registered only by the step's own work.
     for stop in [Stop::Cancel, Stop::Shutdown] {
         let tls = TlsMock::start().await;
         serve(&tls).await;
-        let script = UnixScript::start(Vec::new());
         let root = TempDir::new().unwrap();
-        let ran = steps_after(&tls, hosting(on_engine(&root, &script)), stop).await;
+        let (settings, dir) = on_fake(&root, &[]);
+        let ran = steps_after(&tls, hosting(settings), stop).await;
         let shutdown = stop == Stop::Shutdown;
         let expected = Ran {
             reached: Reached::NotStarted,
             stop: Some(stop),
         };
         assert_eq!(ran, expected);
-        assert_eq!(script.requests(), Vec::<Vec<u8>>::new());
+        assert_eq!(calls(&dir), Vec::<String>::new());
         let steps = [step("Set up job", SUCCESS), step(INITIALIZE, SKIPPED)];
         assert_eq!(records(&tls).await, steps, "{stop:?}");
         let line = format!("##[error]{}", crate::job::SHUTDOWN_SIGNAL);

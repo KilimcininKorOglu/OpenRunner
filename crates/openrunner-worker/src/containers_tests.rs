@@ -1,10 +1,12 @@
 // The fixed texts of the happy path match the "Initialize containers" and
-// "Stop containers" logs of the recorded run. The docker output the engine
-// stands in for is synthetic.
+// "Stop containers" logs of the recorded run. The docker output the script
+// stands in for is synthetic. Which commands the cancel stops: the commands
+// that return an exit code (pull, start, rm, logs, network create, rm and
+// prune) take it; the commands that return lines (version, ps, create,
+// inspect) do not.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::future::{Ready, ready};
 use std::path::PathBuf;
 
 use openrunner_protocol::proxy::Proxies;
@@ -17,39 +19,47 @@ const ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd
 const NETWORK: &str = "github_network_cccccccccccccccccccccccccccccccc";
 const NAME: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_ubuntu2404_bbbbbb";
 
-/// One scripted command: the parts it streams, then its output.
+/// One scripted command: the lines it gives, in order, and how it ends.
 struct Answer {
-    parts: Vec<(Stream, &'static [u8])>,
-    output: Output,
+    lines: Vec<(Stream, String)>,
+    ended: Ended,
 }
 
-fn out(stdout: &str, stderr: &str, code: i32) -> Answer {
+fn answer(lines: &[(Stream, &str)], code: i32) -> Answer {
     Answer {
-        parts: Vec::new(),
-        output: Output {
-            stdout: stdout.as_bytes().to_vec(),
-            stderr: stderr.as_bytes().to_vec(),
-            code,
-        },
+        lines: lines
+            .iter()
+            .map(|(stream, line)| (*stream, (*line).to_owned()))
+            .collect(),
+        ended: Ended::Exited(code),
     }
 }
 
-fn streamed(parts: Vec<(Stream, &'static [u8])>, code: i32) -> Answer {
+/// Standard output lines and an exit code.
+fn out(lines: &[&str], code: i32) -> Answer {
+    let lines: Vec<(Stream, &str)> = lines.iter().map(|line| (Stream::Stdout, *line)).collect();
+    answer(&lines, code)
+}
+
+/// Standard error lines and an exit code.
+fn err(lines: &[&str], code: i32) -> Answer {
+    let lines: Vec<(Stream, &str)> = lines.iter().map(|line| (Stream::Stderr, *line)).collect();
+    answer(&lines, code)
+}
+
+fn canceled() -> Answer {
     Answer {
-        parts,
-        output: Output {
-            code,
-            ..Output::default()
-        },
+        lines: Vec::new(),
+        ended: Ended::Canceled,
     }
 }
 
-/// An engine that answers each command with the next scripted answer and
-/// keeps the commands it was asked for.
+/// Commands that answer each run with the next scripted answer and keep
+/// the argument texts they ran, each with whether the cancel could stop it.
 #[derive(Default)]
 struct Script {
     answers: RefCell<VecDeque<Answer>>,
-    calls: RefCell<Vec<String>>,
+    calls: RefCell<Vec<(String, bool)>>,
 }
 
 impl Script {
@@ -60,78 +70,35 @@ impl Script {
         }
     }
 
-    fn next(&self, call: &str, out: &mut dyn FnMut(Stream, &[u8])) -> Ready<Output> {
-        self.calls.borrow_mut().push(call.to_owned());
-        let answer = self
-            .answers
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or_else(|| panic!("no answer left for {call}"));
-        for (stream, bytes) in answer.parts {
-            out(stream, bytes);
-        }
-        ready(answer.output)
-    }
-
-    fn plain(&self, call: &str) -> Ready<Output> {
-        self.next(call, &mut |_, _| panic!("a plain command streams nothing"))
-    }
-
-    fn calls(&self) -> Vec<String> {
+    fn calls(&self) -> Vec<(String, bool)> {
         self.calls.borrow().clone()
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.calls().into_iter().map(|(text, _)| text).collect()
     }
 }
 
-// Each answer is ready at once, so the methods return a ready future.
-impl Engine for Script {
-    fn version(&self, part: VersionPart) -> impl Future<Output = Output> {
-        self.plain(&format!("version {part:?}"))
-    }
-    fn ps(&self, query: &Ps) -> impl Future<Output = Output> {
-        self.plain(&format!("ps {query:?}"))
-    }
-    fn rm(&self, id: &ContainerId) -> impl Future<Output = Output> {
-        self.plain(&format!("rm {id}"))
-    }
-    fn network_prune(&self, label: &Name) -> impl Future<Output = Output> {
-        self.plain(&format!("network prune {label}"))
-    }
-    fn network_create(&self, label: &Name, network: &Name) -> impl Future<Output = Output> {
-        self.plain(&format!("network create {label} {network}"))
-    }
-    fn network_rm(&self, network: &Name) -> impl Future<Output = Output> {
-        self.plain(&format!("network rm {network}"))
-    }
-    fn pull(&self, image: &str, stdout: &mut dyn FnMut(&[u8])) -> impl Future<Output = Output> {
-        self.next(&format!("pull {image}"), &mut |stream, bytes| {
-            assert_eq!(stream, Stream::Stdout);
-            stdout(bytes);
-        })
-    }
-    fn create(
-        &self,
-        spec: &Create,
-        lookup: &dyn Fn(&str) -> Option<String>,
-        stderr: &mut dyn FnMut(&[u8]),
-    ) -> impl Future<Output = Output> {
-        assert_eq!(lookup("HOME"), None);
-        self.next(&format!("create {}", spec.name), &mut |stream, bytes| {
-            assert_eq!(stream, Stream::Stderr);
-            stderr(bytes);
-        })
-    }
-    fn start(&self, id: &ContainerId) -> impl Future<Output = Output> {
-        self.plain(&format!("start {id}"))
-    }
-    fn logs(
-        &self,
-        id: &ContainerId,
-        out: &mut dyn FnMut(Stream, &[u8]),
-    ) -> impl Future<Output = Output> {
-        self.next(&format!("logs {id}"), out)
-    }
-    fn inspect_env(&self, id: &ContainerId) -> impl Future<Output = Output> {
-        self.plain(&format!("inspect {id}"))
+impl Run for &Script {
+    async fn run(
+        &mut self,
+        arguments: &str,
+        cancellable: bool,
+        line: &mut dyn FnMut(Stream, String),
+    ) -> Result<Ended, ProcessError> {
+        self.calls
+            .borrow_mut()
+            .push((arguments.to_owned(), cancellable));
+        // A command gives way before its output, as a process does.
+        tokio::task::yield_now().await;
+        let Some(answer) = self.answers.borrow_mut().pop_front() else {
+            let missing = std::io::Error::other(format!("no answer left for {arguments}"));
+            return Err(ProcessError::Wait(missing));
+        };
+        for (stream, text) in answer.lines {
+            line(stream, text);
+        }
+        Ok(answer.ended)
     }
 }
 
@@ -168,10 +135,10 @@ fn job(proxies: &Proxies) -> JobContainer {
     })
 }
 
-/// The `docker create` line of [`job`] without proxies.
-fn create_line() -> String {
+/// The argument text of `docker create` for [`job`] without proxies.
+fn create_text() -> String {
     [
-        "##[command]/usr/bin/docker create --name ",
+        "create --name ",
         NAME,
         " --label 714225 --workdir /__w/repo/repo --network ",
         NETWORK,
@@ -189,11 +156,16 @@ fn create_line() -> String {
     .concat()
 }
 
+/// The `##[command]` line of `text`.
+fn command(text: &str) -> String {
+    format!("##[command]/usr/bin/docker {text}")
+}
+
 fn no_backoff() -> u64 {
     panic!("no pull failed")
 }
 
-/// The mount step of [`run`]: it joins the engine's calls as `mount`.
+/// The mount step of [`run`]: it joins the calls as `mount`.
 const MOUNT: &str = "mount";
 
 async fn run(
@@ -202,7 +174,7 @@ async fn run(
     backoff: &mut dyn FnMut() -> u64,
 ) -> (Result<(), ContainerError>, State, Vec<String>) {
     let mut mount = || {
-        script.calls.borrow_mut().push(MOUNT.to_owned());
+        script.calls.borrow_mut().push((MOUNT.to_owned(), false));
         Ok(())
     };
     run_with(script, cgroup, backoff, &mut mount).await
@@ -216,99 +188,99 @@ async fn run_with(
 ) -> (Result<(), ContainerError>, State, Vec<String>) {
     let container = job(&Proxies::default());
     let mut start = Start {
-        docker: DOCKER,
         cgroup,
         container: &container,
         selinux: false,
-        lookup: &|_| None,
         backoff,
         mount,
     };
     let mut state = State::default();
     let mut lines = Lines::default();
-    let result = run_start(script, &mut start, &mut state, &mut lines).await;
+    let mut runner = script;
+    let result = run_start(&mut runner, DOCKER, &mut start, &mut state, &mut lines).await;
     (result, state, lines.0)
 }
 
 const CGROUP: &[u8] = b"0::/init.scope\n";
 
+const SERVER_VERSION: &str = "version --format '{{.Server.APIVersion}}'";
+const CLIENT_VERSION: &str = "version --format '{{.Client.APIVersion}}'";
+const STALE: &str = "ps --all --quiet --no-trunc --filter \"label=714225\"";
+const PRUNE: &str = "network prune --force --filter \"label=714225\"";
+
+fn network_create() -> String {
+    format!("network create --label 714225 {NETWORK}")
+}
+
+fn running_ps() -> String {
+    format!(
+        "ps --all --filter id={ID} --filter status=running --no-trunc --format \"{{{{.ID}}}} {{{{.Status}}}}\""
+    )
+}
+
+fn any_ps() -> String {
+    format!("ps --all --filter id={ID} --no-trunc --format \"{{{{.ID}}}} {{{{.Status}}}}\"")
+}
+
+fn inspect() -> String {
+    format!("inspect --format \"{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}\" {ID}")
+}
+
 fn version_ok() -> Vec<Answer> {
-    vec![out("'1.47'\n", "", 0), out("'1.47'\n", "", 0)]
+    vec![out(&["'1.47'"], 0), out(&["'1.47'"], 0)]
 }
 
 fn version_lines() -> Vec<String> {
-    [
-        "##[group]Checking docker version",
-        "##[command]/usr/bin/docker version --format '{{.Server.APIVersion}}'",
-        "'1.47'",
-        "Docker daemon API version: '1.47'",
-        "##[command]/usr/bin/docker version --format '{{.Client.APIVersion}}'",
-        "'1.47'",
-        "Docker client API version: '1.47'",
-        "##[endgroup]",
+    vec![
+        "##[group]Checking docker version".to_owned(),
+        command(SERVER_VERSION),
+        "'1.47'".to_owned(),
+        "Docker daemon API version: '1.47'".to_owned(),
+        command(CLIENT_VERSION),
+        "'1.47'".to_owned(),
+        "Docker client API version: '1.47'".to_owned(),
+        "##[endgroup]".to_owned(),
     ]
-    .map(str::to_owned)
-    .to_vec()
 }
 
 /// The answers up to a created network, with nothing left to clean.
 fn to_network() -> Vec<Answer> {
     let mut answers = version_ok();
-    answers.extend([out("", "", 0), out("", "", 0), out("4f2a\n", "", 0)]);
+    answers.extend([out(&[], 0), out(&[], 0), out(&["4f2a"], 0)]);
     answers
 }
 
 fn network_lines() -> Vec<String> {
     let mut lines = version_lines();
-    lines.extend(
-        [
-            "##[group]Clean up resources from previous jobs",
-            "##[command]/usr/bin/docker ps --all --quiet --no-trunc --filter \"label=714225\"",
-            "##[command]/usr/bin/docker network prune --force --filter \"label=714225\"",
-            "##[endgroup]",
-            "##[group]Create local container network",
-            &format!("##[command]/usr/bin/docker network create --label 714225 {NETWORK}"),
-            "4f2a",
-            "##[endgroup]",
-            "##[group]Starting job container",
-        ]
-        .map(str::to_owned),
-    );
+    lines.extend([
+        "##[group]Clean up resources from previous jobs".to_owned(),
+        command(STALE),
+        command(PRUNE),
+        "##[endgroup]".to_owned(),
+        "##[group]Create local container network".to_owned(),
+        command(&network_create()),
+        "4f2a".to_owned(),
+        "##[endgroup]".to_owned(),
+        "##[group]Starting job container".to_owned(),
+    ]);
     lines
 }
 
+const PULLED: [&str; 4] = [
+    "24.04: Pulling from library/ubuntu",
+    "Digest: sha256:0f",
+    "Status: Image is up to date for ubuntu:24.04",
+    "docker.io/library/ubuntu:24.04",
+];
+
 fn pulled() -> Answer {
-    streamed(
-        vec![
-            (Stream::Stdout, b"24.04: Pulling from library/ubuntu\nDigest: sha256:"),
-            (Stream::Stdout, b"0f\nStatus: Image is up to date for ubuntu:24.04\ndocker.io/library/ubuntu:24.04\n"),
-        ],
-        0,
-    )
+    out(&PULLED, 0)
 }
 
 fn pull_lines() -> Vec<String> {
-    [
-        "##[command]/usr/bin/docker pull ubuntu:24.04",
-        "24.04: Pulling from library/ubuntu",
-        "Digest: sha256:0f",
-        "Status: Image is up to date for ubuntu:24.04",
-        "docker.io/library/ubuntu:24.04",
-    ]
-    .map(str::to_owned)
-    .to_vec()
-}
-
-fn running_ps() -> String {
-    format!(
-        "##[command]/usr/bin/docker ps --all --filter id={ID} --filter status=running --no-trunc --format \"{{{{.ID}}}} {{{{.Status}}}}\""
-    )
-}
-
-fn inspect_line() -> String {
-    format!(
-        "##[command]/usr/bin/docker inspect --format \"{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}\" {ID}"
-    )
+    let mut lines = vec![command("pull ubuntu:24.04")];
+    lines.extend(PULLED.map(str::to_owned));
+    lines
 }
 
 /// The answers from the pull to a running container's environment.
@@ -316,9 +288,9 @@ fn to_inspect() -> Vec<Answer> {
     let mut answers = to_network();
     answers.extend([
         pulled(),
-        out(&format!("{ID}\n"), "", 0),
-        out(&format!("{ID}\n"), "", 0),
-        out(&format!("{ID} Up Less than a second\n"), "", 0),
+        out(&[ID], 0),
+        out(&[ID], 0),
+        out(&[&format!("{ID} Up Less than a second")], 0),
     ]);
     answers
 }
@@ -327,13 +299,13 @@ fn to_inspect_lines() -> Vec<String> {
     let mut lines = network_lines();
     lines.extend(pull_lines());
     lines.extend([
-        create_line(),
+        command(&create_text()),
         ID.to_owned(),
-        format!("##[command]/usr/bin/docker start {ID}"),
+        command(&format!("start {ID}")),
         ID.to_owned(),
-        running_ps(),
+        command(&running_ps()),
         format!("{ID} Up Less than a second"),
-        inspect_line(),
+        command(&inspect()),
     ]);
     lines
 }
@@ -341,7 +313,7 @@ fn to_inspect_lines() -> Vec<String> {
 #[tokio::test]
 async fn a_job_container_starts_with_the_recorded_commands_and_lines() {
     let mut answers = to_inspect();
-    answers.push(out("HOME=/github/home\nPATH=/usr/bin:/bin\n\n", "", 0));
+    answers.push(out(&["HOME=/github/home", "PATH=/usr/bin:/bin", ""], 0));
     let script = Script::new(answers);
     let (result, state, lines) = run(&script, CGROUP, &mut no_backoff).await;
     assert_eq!(result, Ok(()));
@@ -357,25 +329,23 @@ async fn a_job_container_starts_with_the_recorded_commands_and_lines() {
         .map(str::to_owned),
     );
     assert_eq!(lines, expected);
-    assert_eq!(state.network, Some(Name::new(NETWORK).unwrap()));
-    assert_eq!(state.id, Some(ContainerId::new(ID).unwrap()));
+    assert_eq!(state.network.as_deref(), Some(NETWORK));
+    assert_eq!(state.id.as_deref(), Some(ID));
     assert_eq!(state.path.as_deref(), Some("/usr/bin:/bin"));
-    assert_eq!(
-        script.calls(),
-        [
-            "version Server".to_owned(),
-            "version Client".to_owned(),
-            "ps Label(\"714225\")".to_owned(),
-            "network prune 714225".to_owned(),
-            format!("network create 714225 {NETWORK}"),
-            "pull ubuntu:24.04".to_owned(),
-            MOUNT.to_owned(),
-            format!("create {NAME}"),
-            format!("start {ID}"),
-            format!("ps Running(ContainerId(\"{ID}\"))"),
-            format!("inspect {ID}"),
-        ]
-    );
+    let calls = [
+        (SERVER_VERSION.to_owned(), false),
+        (CLIENT_VERSION.to_owned(), false),
+        (STALE.to_owned(), false),
+        (PRUNE.to_owned(), true),
+        (network_create(), true),
+        ("pull ubuntu:24.04".to_owned(), true),
+        (MOUNT.to_owned(), false),
+        (create_text(), false),
+        (format!("start {ID}"), true),
+        (running_ps(), false),
+        (inspect(), false),
+    ];
+    assert_eq!(script.calls(), calls);
 }
 
 /// The directory mounts fail between the pull and the create: the step
@@ -393,13 +363,13 @@ async fn a_failed_mount_ends_the_start_before_the_create() {
             "the directory could not be made".to_owned()
         ))
     );
-    assert_eq!(state.network, Some(Name::new(NETWORK).unwrap()));
+    assert_eq!(state.network.as_deref(), Some(NETWORK));
     assert!(state.id.is_none());
     let mut expected = network_lines();
     expected.extend(pull_lines());
     assert_eq!(lines, expected);
     assert_eq!(
-        script.calls().last().map(String::as_str),
+        script.texts().last().map(String::as_str),
         Some("pull ubuntu:24.04")
     );
 }
@@ -409,12 +379,12 @@ async fn a_failed_mount_ends_the_start_before_the_create() {
 async fn a_failed_pull_makes_no_directories() {
     let mut answers = to_network();
     for _ in 0..3 {
-        answers.push(out("", "Error response from daemon: x\n", 1));
+        answers.push(err(&["Error response from daemon: x"], 1));
     }
     let script = Script::new(answers);
     let (result, _, _) = run(&script, CGROUP, &mut || 1000).await;
     assert_eq!(result, Err(ContainerError::Pull(1)));
-    assert!(!script.calls().iter().any(|call| call == MOUNT));
+    assert!(!script.texts().iter().any(|call| call == MOUNT));
 }
 
 #[tokio::test]
@@ -432,7 +402,7 @@ async fn a_runner_inside_a_docker_container_runs_no_command() {
 
 #[tokio::test]
 async fn an_old_engine_is_refused_after_the_version_group_closes() {
-    let script = Script::new(vec![out("'1.34'\n", "", 0), out("'1.34'\n", "", 0)]);
+    let script = Script::new(vec![out(&["'1.34'"], 0), out(&["'1.34'"], 0)]);
     let (result, _, lines) = run(&script, CGROUP, &mut no_backoff).await;
     assert_eq!(
         result.unwrap_err().to_string(),
@@ -444,8 +414,11 @@ async fn an_old_engine_is_refused_after_the_version_group_closes() {
 
 #[tokio::test]
 async fn a_failed_version_command_throws_with_its_arguments_and_leaves_the_group_open() {
-    let unreachable = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n";
-    let script = Script::new(vec![out("\n", unreachable, 1)]);
+    let unreachable = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
+    let script = Script::new(vec![answer(
+        &[(Stream::Stdout, ""), (Stream::Stderr, unreachable)],
+        1,
+    )]);
     let (result, _, lines) = run(&script, CGROUP, &mut no_backoff).await;
     assert_eq!(
         result.unwrap_err().to_string(),
@@ -454,16 +427,16 @@ async fn a_failed_version_command_throws_with_its_arguments_and_leaves_the_group
     assert_eq!(
         lines,
         [
-            "##[group]Checking docker version",
-            "##[command]/usr/bin/docker version --format '{{.Server.APIVersion}}'",
-            unreachable.trim_end(),
+            "##[group]Checking docker version".to_owned(),
+            command(SERVER_VERSION),
+            unreachable.to_owned(),
         ]
     );
 }
 
 #[tokio::test]
 async fn a_version_command_without_a_line_has_no_server_version() {
-    let script = Script::new(vec![out("\n\n", "", 0)]);
+    let script = Script::new(vec![out(&["", ""], 0)]);
     let (result, _, lines) = run(&script, CGROUP, &mut no_backoff).await;
     assert_eq!(
         result.unwrap_err().to_string(),
@@ -477,37 +450,35 @@ async fn stale_containers_and_networks_are_removed_with_warnings_for_failures() 
     let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let mut answers = version_ok();
     answers.extend([
-        out(&format!("{ID}\n\n{other}\n"), "", 0),
-        out(&format!("{ID}\n"), "", 0),
-        out("", "Error response from daemon: busy\n", 1),
-        out("", "\nboom\n", 1),
-        out("", "", 1),
+        out(&[ID, "", other], 0),
+        out(&[ID], 0),
+        err(&["Error response from daemon: busy"], 1),
+        err(&["", "boom"], 1),
+        out(&[], 1),
     ]);
     let script = Script::new(answers);
     let (result, _, lines) = run(&script, CGROUP, &mut no_backoff).await;
     assert_eq!(result.unwrap_err(), ContainerError::NetworkCreate(1));
-    let expected: Vec<String> = [
-        "##[group]Clean up resources from previous jobs",
-        "##[command]/usr/bin/docker ps --all --quiet --no-trunc --filter \"label=714225\"",
-        ID,
-        other,
-        &format!("##[command]/usr/bin/docker rm --force {ID}"),
-        ID,
-        &format!("##[command]/usr/bin/docker rm --force {other}"),
-        "Error response from daemon: busy",
-        &format!(
+    let expected = [
+        "##[group]Clean up resources from previous jobs".to_owned(),
+        command(STALE),
+        ID.to_owned(),
+        other.to_owned(),
+        command(&format!("rm --force {ID}")),
+        ID.to_owned(),
+        command(&format!("rm --force {other}")),
+        "Error response from daemon: busy".to_owned(),
+        format!(
             "##[warning]Delete stale containers failed, docker rm fail with exit code 1 for container {other}"
         ),
-        "##[command]/usr/bin/docker network prune --force --filter \"label=714225\"",
-        "",
-        "boom",
-        "##[warning]Delete stale container networks failed, docker network prune fail with exit code 1",
-        "##[endgroup]",
-        "##[group]Create local container network",
-        &format!("##[command]/usr/bin/docker network create --label 714225 {NETWORK}"),
-    ]
-    .map(str::to_owned)
-    .to_vec();
+        command(PRUNE),
+        String::new(),
+        "boom".to_owned(),
+        "##[warning]Delete stale container networks failed, docker network prune fail with exit code 1".to_owned(),
+        "##[endgroup]".to_owned(),
+        "##[group]Create local container network".to_owned(),
+        command(&network_create()),
+    ];
     assert_eq!(lines[8..], expected);
 }
 
@@ -515,9 +486,9 @@ async fn stale_containers_and_networks_are_removed_with_warnings_for_failures() 
 async fn a_failed_network_create_leaves_no_network_to_remove() {
     let mut answers = version_ok();
     answers.extend([
-        out("", "", 0),
-        out("", "", 0),
-        out("", "Error response from daemon: x\n", 1),
+        out(&[], 0),
+        out(&[], 0),
+        err(&["Error response from daemon: x"], 1),
     ]);
     let script = Script::new(answers);
     let (result, state, lines) = run(&script, CGROUP, &mut no_backoff).await;
@@ -532,21 +503,11 @@ async fn a_failed_network_create_leaves_no_network_to_remove() {
     );
 }
 
-#[tokio::test]
-async fn a_stale_id_the_engine_names_outside_plain_characters_is_refused() {
-    let mut answers = version_ok();
-    answers.push(out("../x\n", "", 0));
-    let script = Script::new(answers);
-    let (result, _, _) = run(&script, CGROUP, &mut no_backoff).await;
-    assert!(matches!(result, Err(ContainerError::BadName(_))));
-    assert_eq!(script.calls().len(), 3);
-}
-
 #[tokio::test(start_paused = true)]
 async fn the_pull_is_tried_three_times_with_a_wait_between() {
     let mut answers = to_network();
     for _ in 0..3 {
-        answers.push(streamed(vec![(Stream::Stdout, b"x")], 1));
+        answers.push(out(&["x"], 1));
     }
     let script = Script::new(answers);
     let mut waits = vec![1500, 9999].into_iter();
@@ -559,18 +520,20 @@ async fn the_pull_is_tried_three_times_with_a_wait_between() {
         "Docker pull failed with exit code 1"
     );
     assert!(state.id.is_none());
-    let pull = "##[command]/usr/bin/docker pull ubuntu:24.04";
+    let pull = command("pull ubuntu:24.04");
     assert_eq!(
         lines[network_lines().len()..],
         [
+            pull.clone(),
+            "x".to_owned(),
+            "##[warning]Docker pull failed with exit code 1, back off 1.5 seconds before retry."
+                .to_owned(),
+            pull.clone(),
+            "x".to_owned(),
+            "##[warning]Docker pull failed with exit code 1, back off 9.999 seconds before retry."
+                .to_owned(),
             pull,
-            "x",
-            "##[warning]Docker pull failed with exit code 1, back off 1.5 seconds before retry.",
-            pull,
-            "x",
-            "##[warning]Docker pull failed with exit code 1, back off 9.999 seconds before retry.",
-            pull,
-            "x",
+            "x".to_owned(),
         ]
     );
 }
@@ -578,9 +541,9 @@ async fn the_pull_is_tried_three_times_with_a_wait_between() {
 #[tokio::test(start_paused = true)]
 async fn a_pull_that_succeeds_on_the_second_try_goes_on_to_create() {
     let mut answers = to_network();
-    answers.push(streamed(Vec::new(), 1));
+    answers.push(out(&[], 1));
     answers.push(pulled());
-    answers.push(out("", "Error response from daemon: Conflict.\n", 125));
+    answers.push(err(&["Error response from daemon: Conflict."], 125));
     let script = Script::new(answers);
     let mut backoff = || 1000;
     let (result, state, lines) = run(&script, CGROUP, &mut backoff).await;
@@ -600,16 +563,20 @@ async fn a_pull_that_succeeds_on_the_second_try_goes_on_to_create() {
 }
 
 // The pull returns its exit code, so every line of its output is written,
-// the empty ones too; a final `\r` ends an empty line at the end of the
-// stream.
+// the empty ones too.
 #[tokio::test]
 async fn the_pull_writes_its_empty_lines() {
     let mut answers = to_network();
-    answers.push(streamed(
-        vec![(Stream::Stdout, b"a\n\n"), (Stream::Stdout, b"\nb\n\r")],
+    answers.push(answer(
+        &[
+            (Stream::Stdout, "a"),
+            (Stream::Stdout, ""),
+            (Stream::Stderr, ""),
+            (Stream::Stdout, "b"),
+        ],
         0,
     ));
-    answers.push(out("", "x\n", 125));
+    answers.push(err(&["x"], 125));
     let script = Script::new(answers);
     let (result, _, lines) = run(&script, CGROUP, &mut no_backoff).await;
     assert!(matches!(
@@ -619,14 +586,13 @@ async fn the_pull_writes_its_empty_lines() {
     assert_eq!(
         lines[network_lines().len()..],
         [
-            "##[command]/usr/bin/docker pull ubuntu:24.04",
-            "a",
-            "",
-            "",
-            "b",
-            "",
-            create_line().as_str(),
-            "x",
+            command("pull ubuntu:24.04"),
+            "a".to_owned(),
+            String::new(),
+            String::new(),
+            "b".to_owned(),
+            command(&create_text()),
+            "x".to_owned(),
         ]
     );
 }
@@ -635,32 +601,26 @@ async fn the_pull_writes_its_empty_lines() {
 async fn a_failed_create_throws_with_the_create_arguments() {
     let mut answers = to_network();
     answers.push(pulled());
-    answers.push(Answer {
-        parts: vec![(
-            Stream::Stderr,
-            b"Unable to find image 'ubuntu:24.04' locally\n\nfailed\n",
-        )],
-        output: Output {
-            code: 125,
-            ..Output::default()
-        },
-    });
+    answers.push(err(
+        &["Unable to find image 'ubuntu:24.04' locally", "", "failed"],
+        125,
+    ));
     let script = Script::new(answers);
     let (result, state, lines) = run(&script, CGROUP, &mut no_backoff).await;
-    let arguments = create_line().replace("##[command]/usr/bin/docker ", "");
     assert_eq!(
         result.unwrap_err().to_string(),
         format!(
-            "Exit code 125 returned from process: file name '/usr/bin/docker', arguments '{arguments}'."
+            "Exit code 125 returned from process: file name '/usr/bin/docker', arguments '{}'.",
+            create_text()
         )
     );
     assert!(state.id.is_none());
     assert_eq!(
         lines[lines.len() - 3..],
         [
-            create_line().as_str(),
-            "Unable to find image 'ubuntu:24.04' locally",
-            "failed"
+            command(&create_text()),
+            "Unable to find image 'ubuntu:24.04' locally".to_owned(),
+            "failed".to_owned(),
         ]
     );
 }
@@ -669,7 +629,7 @@ async fn a_failed_create_throws_with_the_create_arguments() {
 async fn a_create_that_names_no_container_has_no_id() {
     let mut answers = to_network();
     answers.push(pulled());
-    answers.push(out("\n", "", 0));
+    answers.push(out(&[""], 0));
     let script = Script::new(answers);
     let (result, state, _) = run(&script, CGROUP, &mut no_backoff).await;
     assert_eq!(
@@ -683,59 +643,58 @@ async fn a_create_that_names_no_container_has_no_id() {
 async fn a_failed_start_keeps_the_id_for_the_stop() {
     let mut answers = to_network();
     answers.push(pulled());
-    answers.push(out(&format!("{ID}\n"), "", 0));
-    answers.push(out("", "Error response from daemon: no\n", 1));
+    answers.push(out(&[ID], 0));
+    answers.push(err(&["Error response from daemon: no"], 1));
     let script = Script::new(answers);
     let (result, state, _) = run(&script, CGROUP, &mut no_backoff).await;
     assert_eq!(
         result.unwrap_err().to_string(),
         "Docker start fail with exit code 1"
     );
-    assert_eq!(state.id, Some(ContainerId::new(ID).unwrap()));
+    assert_eq!(state.id.as_deref(), Some(ID));
     assert!(state.path.is_none());
 }
 
 /// The answers to the container's start.
 fn to_start() -> Vec<Answer> {
     let mut answers = to_network();
-    answers.extend([
-        pulled(),
-        out(&format!("{ID}\n"), "", 0),
-        out(&format!("{ID}\n"), "", 0),
-    ]);
+    answers.extend([pulled(), out(&[ID], 0), out(&[ID], 0)]);
     answers
+}
+
+/// Where the lines of the running check start.
+fn check_start() -> usize {
+    network_lines().len() + pull_lines().len() + 4
 }
 
 #[tokio::test]
 async fn a_container_that_does_not_run_gets_its_logs_and_two_warnings() {
     let mut answers = to_start();
     answers.extend([
-        out("", "", 0),
-        out(&format!("{ID} Exited (1) 1 second ago\n"), "", 0),
-        streamed(
-            vec![
-                (Stream::Stdout, b"out "),
-                (Stream::Stderr, b"err\n"),
-                (Stream::Stdout, b"line\n\n"),
+        out(&[], 0),
+        out(&[&format!("{ID} Exited (1) 1 second ago")], 0),
+        answer(
+            &[
+                (Stream::Stderr, "err"),
+                (Stream::Stdout, "out line"),
+                (Stream::Stdout, ""),
             ],
             1,
         ),
-        out("PATH=/bin\n", "", 0),
+        out(&["PATH=/bin"], 0),
     ]);
     let script = Script::new(answers);
     let (result, state, lines) = run(&script, CGROUP, &mut no_backoff).await;
     assert_eq!(result, Ok(()));
     assert_eq!(state.path.as_deref(), Some("/bin"));
-    let start = network_lines().len() + pull_lines().len() + 4;
+    let start = check_start();
     assert_eq!(
         lines[start..start + 9],
         [
-            running_ps(),
-            format!(
-                "##[command]/usr/bin/docker ps --all --filter id={ID} --no-trunc --format \"{{{{.ID}}}} {{{{.Status}}}}\""
-            ),
+            command(&running_ps()),
+            command(&any_ps()),
             format!("{ID} Exited (1) 1 second ago"),
-            format!("##[command]/usr/bin/docker logs --details {ID}"),
+            command(&format!("logs --details {ID}")),
             "err".to_owned(),
             "out line".to_owned(),
             String::new(),
@@ -743,41 +702,68 @@ async fn a_container_that_does_not_run_gets_its_logs_and_two_warnings() {
             format!("##[warning]Docker container {ID} is not in running state."),
         ]
     );
+    let logs = (format!("logs --details {ID}"), true);
+    assert!(script.calls().contains(&logs));
 }
 
 #[tokio::test]
 async fn a_failed_running_check_is_swallowed() {
     let mut answers = to_start();
-    answers.extend([out("", "boom\n", 1), out("PATH=/bin\n", "", 0)]);
+    answers.extend([err(&["boom"], 1), out(&["PATH=/bin"], 0)]);
     let script = Script::new(answers);
     let (result, _, lines) = run(&script, CGROUP, &mut no_backoff).await;
     assert_eq!(result, Ok(()));
-    let start = network_lines().len() + pull_lines().len() + 4;
+    let start = check_start();
     assert_eq!(
         lines[start..start + 3],
-        [running_ps(), "boom".to_owned(), inspect_line()]
+        [
+            command(&running_ps()),
+            "boom".to_owned(),
+            command(&inspect())
+        ]
     );
+}
+
+/// A cancel that stops the logs of a container that does not run ends the
+/// check like any failure in it; the environment is read all the same.
+#[tokio::test]
+async fn a_canceled_check_of_the_container_is_swallowed_too() {
+    let mut answers = to_start();
+    answers.extend([
+        out(&[], 0),
+        out(&[&format!("{ID} Exited (1) 1 second ago")], 0),
+        canceled(),
+        out(&["PATH=/bin"], 0),
+    ]);
+    let script = Script::new(answers);
+    let (result, state, lines) = run(&script, CGROUP, &mut no_backoff).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(state.path.as_deref(), Some("/bin"));
+    assert!(!lines.iter().any(|line| line.starts_with("##[warning]")));
+    assert_eq!(script.texts().last(), Some(&inspect()));
 }
 
 #[tokio::test]
 async fn a_failed_second_listing_skips_the_logs_and_the_warnings() {
     let mut answers = to_start();
-    answers.extend([
-        out("x Up\n", "", 0),
-        out("", "", 1),
-        out("PATH=/bin\n", "", 0),
-    ]);
+    answers.extend([out(&["x Up"], 0), out(&[], 1), out(&["PATH=/bin"], 0)]);
     let script = Script::new(answers);
     let (result, _, lines) = run(&script, CGROUP, &mut no_backoff).await;
     assert_eq!(result, Ok(()));
     assert!(!lines.iter().any(|line| line.starts_with("##[warning]")));
-    assert!(!script.calls().iter().any(|call| call.starts_with("logs")));
+    assert!(!script.texts().iter().any(|call| call.starts_with("logs")));
 }
 
 #[tokio::test]
 async fn a_failed_inspect_throws_and_leaves_the_group_open() {
     let mut answers = to_inspect();
-    answers.push(out("\n", "error: no such object\n", 1));
+    answers.push(answer(
+        &[
+            (Stream::Stdout, ""),
+            (Stream::Stderr, "error: no such object"),
+        ],
+        1,
+    ));
     let script = Script::new(answers);
     let (result, state, lines) = run(&script, CGROUP, &mut no_backoff).await;
     assert!(matches!(result, Err(ContainerError::Exit { code: 1, .. })));
@@ -788,44 +774,64 @@ async fn a_failed_inspect_throws_and_leaves_the_group_open() {
     );
 }
 
+/// A command the cancel stopped ends the step as canceled, and no command
+/// runs after it.
+#[tokio::test]
+async fn a_canceled_command_ends_the_start_and_runs_no_later_command() {
+    let mut answers = version_ok();
+    answers.extend([out(&[], 0), canceled()]);
+    let script = Script::new(answers);
+    let (result, state, lines) = run(&script, CGROUP, &mut no_backoff).await;
+    assert_eq!(result, Err(ContainerError::Canceled));
+    assert_eq!(state, State::default());
+    assert_eq!(script.texts().last().map(String::as_str), Some(PRUNE));
+    assert_eq!(lines.last(), Some(&command(PRUNE)));
+}
+
 async fn stop_lines(script: &Script, state: &State) -> (Result<(), ContainerError>, Vec<String>) {
     let mut lines = Lines::default();
-    let result = run_stop(script, DOCKER, &job(&Proxies::default()), state, &mut lines).await;
+    let mut runner = script;
+    let container = job(&Proxies::default());
+    let result = run_stop(&mut runner, DOCKER, &container, state, &mut lines).await;
     (result, lines.0)
 }
 
 fn started() -> State {
     State {
-        network: Some(Name::new(NETWORK).unwrap()),
-        id: Some(ContainerId::new(ID).unwrap()),
+        network: Some(NETWORK.to_owned()),
+        id: Some(ID.to_owned()),
         path: Some("/bin".to_owned()),
     }
 }
 
 #[tokio::test]
 async fn the_stop_removes_the_container_then_the_network() {
-    let script = Script::new(vec![
-        out(&format!("{ID}\n"), "", 0),
-        out(&format!("{NETWORK}\n"), "", 0),
-    ]);
+    let script = Script::new(vec![out(&[ID], 0), out(&[NETWORK], 0)]);
     let (result, lines) = stop_lines(&script, &started()).await;
     assert_eq!(result, Ok(()));
     assert_eq!(
         lines,
         [
             format!("Stop and remove container: {NAME}"),
-            format!("##[command]/usr/bin/docker rm --force {ID}"),
+            command(&format!("rm --force {ID}")),
             ID.to_owned(),
             format!("Remove container network: {NETWORK}"),
-            format!("##[command]/usr/bin/docker network rm {NETWORK}"),
+            command(&format!("network rm {NETWORK}")),
             NETWORK.to_owned(),
+        ]
+    );
+    assert_eq!(
+        script.calls(),
+        [
+            (format!("rm --force {ID}"), true),
+            (format!("network rm {NETWORK}"), true),
         ]
     );
 }
 
 #[tokio::test]
 async fn failed_removals_are_warnings() {
-    let script = Script::new(vec![out("", "a\n", 1), out("", "b\n", 1)]);
+    let script = Script::new(vec![err(&["a"], 1), err(&["b"], 1)]);
     let (result, lines) = stop_lines(&script, &started()).await;
     assert_eq!(result, Ok(()));
     assert_eq!(lines[3], "##[warning]Docker rm fail with exit code 1");
@@ -842,36 +848,21 @@ async fn a_stop_without_a_container_removes_the_network_alone() {
         path: None,
         ..started()
     };
-    let script = Script::new(vec![out("", "", 0)]);
+    let script = Script::new(vec![out(&[], 0)]);
     let (result, lines) = stop_lines(&script, &state).await;
     assert_eq!(result, Ok(()));
     assert_eq!(lines[0], format!("Remove container network: {NETWORK}"));
-    assert_eq!(script.calls(), [format!("network rm {NETWORK}")]);
+    assert_eq!(script.texts(), [format!("network rm {NETWORK}")]);
 }
 
-// The output of these commands comes at their end, and stdout is written
-// first.
+/// A cancel that stops the container's removal leaves the network.
 #[tokio::test]
-async fn a_command_that_returns_its_code_writes_stdout_before_stderr() {
-    let state = State {
-        id: None,
-        path: None,
-        ..started()
-    };
-    let script = Script::new(vec![out("x\n", "y\n", 0)]);
-    let (result, lines) = stop_lines(&script, &state).await;
-    assert_eq!(result, Ok(()));
-    assert_eq!(lines[2..], ["x", "y"]);
-}
-
-#[tokio::test]
-async fn a_command_that_returns_lines_writes_stdout_before_stderr() {
-    let mut answers = to_inspect();
-    answers.push(out("PATH=/bin\n", "warning: y\n", 1));
-    let script = Script::new(answers);
-    let (result, _, lines) = run(&script, CGROUP, &mut no_backoff).await;
-    assert!(matches!(result, Err(ContainerError::Exit { code: 1, .. })));
-    assert_eq!(lines[lines.len() - 2..], ["PATH=/bin", "warning: y"]);
+async fn a_canceled_removal_ends_the_stop_before_the_network() {
+    let script = Script::new(vec![canceled()]);
+    let (result, lines) = stop_lines(&script, &started()).await;
+    assert_eq!(result, Err(ContainerError::Canceled));
+    assert_eq!(script.texts(), [format!("rm --force {ID}")]);
+    assert_eq!(lines.len(), 2);
 }
 
 #[tokio::test]

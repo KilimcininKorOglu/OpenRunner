@@ -3,25 +3,25 @@
 //! and the lines they write for them.
 //!
 //! Every command first writes its `##[command]` line with the docker path
-//! and the argument text. A command that returns an exit code writes every
-//! line of both streams; a command that returns lines writes and keeps the
-//! lines that are not empty and fails on an exit code other than 0. A
-//! command whose output does not stream gives its output at its end, and
-//! its stdout lines are written before its stderr lines.
+//! and the argument text, then runs. A command that returns an exit code
+//! writes every line of both streams as it comes, and the step's cancel
+//! stops it. A command that returns lines writes the lines that are not
+//! empty, keeps those of its standard output, runs to its end whatever the
+//! cancel, and fails on an exit code other than 0.
 
 use std::fmt;
+use std::path::Path;
 use std::time::Duration;
 
-use crate::command::{self, BadName, ContainerId, Create, Name, Output, Ps, Stream, VersionPart};
 use crate::container::JobContainer;
-use crate::daemon::Daemon;
 use crate::engine::{self, VersionError};
-use crate::output::LineReader;
+use crate::process::{self, Cancel, Command, Ended, ProcessError, Stream, Waits};
 
 #[path = "containers_args.rs"]
 mod args;
 
 pub use args::create_arguments;
+use args::{Ps, VersionPart};
 
 /// How many times the image is pulled before the step fails.
 const PULL_TRIES: u32 = 3;
@@ -41,9 +41,9 @@ pub trait Log {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct State {
     /// The job network, once `docker network create` succeeded.
-    pub network: Option<Name>,
+    pub network: Option<String>,
     /// The job container, once `docker create` named it.
-    pub id: Option<ContainerId>,
+    pub id: Option<String>,
     /// The container's `PATH`, once read.
     pub path: Option<String>,
 }
@@ -81,13 +81,16 @@ pub enum ContainerError {
     /// The network was never created.
     #[error("Value cannot be null. (Parameter 'network')")]
     NoNetwork,
-    /// The engine gave a container name that is not sent back to it.
-    #[error(transparent)]
-    BadName(#[from] BadName),
-    /// The host directories the job container mounts could not be made;
-    /// the text says why.
+    /// A host file the step reads or a directory the job container mounts
+    /// could not be used; the text says why.
     #[error("{0}")]
     Mount(String),
+    /// The step's cancel stopped a command.
+    #[error("The operation was canceled.")]
+    Canceled,
+    /// A command could not run; the text says why.
+    #[error("{0}")]
+    Process(String),
 }
 
 impl fmt::Debug for ContainerError {
@@ -107,17 +110,56 @@ impl fmt::Debug for ContainerError {
     }
 }
 
-/// What "Initialize containers" needs besides the engine.
-pub struct Start<'a> {
+/// The docker program of a step and how its commands run: in `directory`
+/// with `env`, and the commands that return an exit code stopped by
+/// `cancel` after `waits`.
+pub struct Cli<'a, 'c> {
     /// The docker path found in `PATH`.
     pub docker: &'a str,
+    pub directory: &'a Path,
+    pub env: &'a [(String, String)],
+    pub waits: Waits,
+    pub cancel: &'a mut Cancel<'c>,
+}
+
+/// Runs one docker command. [`Cli`] starts the process; the tests script
+/// the commands.
+pub(crate) trait Run {
+    /// Runs the command `arguments` and gives each line of its output to
+    /// `line`; the cancel stops it only when it is `cancellable`.
+    async fn run(
+        &mut self,
+        arguments: &str,
+        cancellable: bool,
+        line: &mut dyn FnMut(Stream, String),
+    ) -> Result<Ended, ProcessError>;
+}
+
+impl Run for Cli<'_, '_> {
+    async fn run(
+        &mut self,
+        arguments: &str,
+        cancellable: bool,
+        line: &mut dyn FnMut(Stream, String),
+    ) -> Result<Ended, ProcessError> {
+        let command = Command {
+            program: self.docker,
+            arguments,
+            directory: self.directory,
+            env: self.env,
+        };
+        let cancel = cancellable.then_some(&mut *self.cancel);
+        process::run(&command, self.waits, cancel, line).await
+    }
+}
+
+/// What "Initialize containers" needs besides the docker program.
+pub struct Start<'a> {
     /// The contents of `/proc/1/cgroup`.
     pub cgroup: &'a [u8],
     pub container: &'a JobContainer,
     /// Whether the binds get the `SELinux` relabel option.
     pub selinux: bool,
-    /// The value of a bare `-e NAME` from the environment.
-    pub lookup: &'a dyn Fn(&str) -> Option<String>,
     /// The wait before the next pull, in milliseconds from 1000 up to but
     /// not including 10000.
     pub backoff: &'a mut dyn FnMut() -> u64,
@@ -131,251 +173,120 @@ pub struct Start<'a> {
 ///
 /// # Errors
 ///
-/// The [`ContainerError`] whose text is written as the step's error. The
-/// open group stays open.
+/// The [`ContainerError`] whose text is written as the step's error, and
+/// [`ContainerError::Canceled`] when the cancel stopped a command. The open
+/// group stays open.
 pub async fn start(
-    daemon: &Daemon,
+    cli: &mut Cli<'_, '_>,
     start: &mut Start<'_>,
     state: &mut State,
     log: &mut dyn Log,
 ) -> Result<(), ContainerError> {
-    run_start(daemon, start, state, log).await
+    let docker = cli.docker;
+    run_start(cli, docker, start, state, log).await
 }
 
 /// "Stop containers".
 ///
 /// # Errors
 ///
-/// [`ContainerError::NoNetwork`] when the network was never created.
+/// [`ContainerError::NoNetwork`] when the network was never created, and
+/// [`ContainerError::Canceled`] when the cancel stopped a command.
 pub async fn stop(
-    daemon: &Daemon,
-    docker: &str,
+    cli: &mut Cli<'_, '_>,
     container: &JobContainer,
     state: &State,
     log: &mut dyn Log,
 ) -> Result<(), ContainerError> {
-    run_stop(daemon, docker, container, state, log).await
+    let docker = cli.docker;
+    run_stop(cli, docker, container, state, log).await
 }
 
-/// The docker commands the steps run. [`Daemon`] runs them on the engine;
-/// the tests script them.
-pub(crate) trait Engine {
-    async fn version(&self, part: VersionPart) -> Output;
-    async fn ps(&self, query: &Ps) -> Output;
-    async fn rm(&self, id: &ContainerId) -> Output;
-    async fn network_prune(&self, label: &Name) -> Output;
-    async fn network_create(&self, label: &Name, network: &Name) -> Output;
-    async fn network_rm(&self, network: &Name) -> Output;
-    async fn pull(&self, image: &str, stdout: &mut dyn FnMut(&[u8])) -> Output;
-    async fn create(
-        &self,
-        spec: &Create,
-        lookup: &dyn Fn(&str) -> Option<String>,
-        stderr: &mut dyn FnMut(&[u8]),
-    ) -> Output;
-    async fn start(&self, id: &ContainerId) -> Output;
-    async fn logs(&self, id: &ContainerId, out: &mut dyn FnMut(Stream, &[u8])) -> Output;
-    async fn inspect_env(&self, id: &ContainerId) -> Output;
-}
-
-impl Engine for Daemon {
-    async fn version(&self, part: VersionPart) -> Output {
-        command::version(self, part).await
-    }
-    async fn ps(&self, query: &Ps) -> Output {
-        command::ps(self, query).await
-    }
-    async fn rm(&self, id: &ContainerId) -> Output {
-        command::rm(self, id).await
-    }
-    async fn network_prune(&self, label: &Name) -> Output {
-        command::network_prune(self, label).await
-    }
-    async fn network_create(&self, label: &Name, network: &Name) -> Output {
-        command::network_create(self, label, network).await
-    }
-    async fn network_rm(&self, network: &Name) -> Output {
-        command::network_rm(self, network).await
-    }
-    async fn pull(&self, image: &str, stdout: &mut dyn FnMut(&[u8])) -> Output {
-        command::pull(self, image, stdout).await
-    }
-    async fn create(
-        &self,
-        spec: &Create,
-        lookup: &dyn Fn(&str) -> Option<String>,
-        stderr: &mut dyn FnMut(&[u8]),
-    ) -> Output {
-        command::create(self, spec, lookup, stderr).await
-    }
-    async fn start(&self, id: &ContainerId) -> Output {
-        command::start(self, id).await
-    }
-    async fn logs(&self, id: &ContainerId, out: &mut dyn FnMut(Stream, &[u8])) -> Output {
-        command::logs(self, id, out).await
-    }
-    async fn inspect_env(&self, id: &ContainerId) -> Output {
-        command::inspect_env(self, id).await
-    }
-}
-
-/// The engine, the docker path and the log of one step.
-struct Docker<'a, E> {
-    engine: &'a E,
+/// The commands, the docker path and the log of one step.
+struct Docker<'a, R> {
+    runner: &'a mut R,
     path: &'a str,
     log: &'a mut dyn Log,
 }
 
-impl<E: Engine> Docker<'_, E> {
+impl<R: Run> Docker<'_, R> {
     /// Writes the `##[command]` line of `arguments`.
     fn announce(&mut self, arguments: &str) {
         self.log.command(&format!("{} {arguments}", self.path));
     }
 
-    /// The end of a command that returns its exit code: every line of both
-    /// streams.
-    fn code(&mut self, output: &Output) -> i32 {
-        for line in lines(&output.stdout).iter().chain(&lines(&output.stderr)) {
-            self.log.output(line);
-        }
-        output.code
+    /// A command that returns its exit code: every line of both streams.
+    async fn code(&mut self, arguments: &str) -> Result<i32, ContainerError> {
+        self.announce(arguments);
+        let log = &mut *self.log;
+        let ended = self
+            .runner
+            .run(arguments, true, &mut |_, line| log.output(&line))
+            .await;
+        exit_code(ended)
     }
 
-    /// The end of a command that returns lines: the lines that are not
-    /// empty, and an exception for an exit code other than 0.
-    fn listed(&mut self, output: &Output, arguments: &str) -> Result<Vec<String>, ContainerError> {
-        let stdout = kept(&output.stdout);
-        for line in stdout.iter().chain(&kept(&output.stderr)) {
-            self.log.output(line);
-        }
-        if output.code == 0 {
-            Ok(stdout)
-        } else {
-            Err(ContainerError::Exit {
-                code: output.code,
+    /// A command that returns lines: the lines that are not empty, and an
+    /// error for an exit code other than 0.
+    async fn listed(&mut self, arguments: &str) -> Result<Vec<String>, ContainerError> {
+        self.announce(arguments);
+        let log = &mut *self.log;
+        let mut kept = Vec::new();
+        let ended = self
+            .runner
+            .run(arguments, false, &mut |stream, line| {
+                if line.is_empty() {
+                    return;
+                }
+                log.output(&line);
+                if stream == Stream::Stdout {
+                    kept.push(line);
+                }
+            })
+            .await;
+        match exit_code(ended)? {
+            0 => Ok(kept),
+            code => Err(ContainerError::Exit {
+                code,
                 docker: self.path.to_owned(),
                 arguments: arguments.to_owned(),
-            })
-        }
-    }
-
-    async fn ps(&mut self, query: &Ps) -> Result<Vec<String>, ContainerError> {
-        let arguments = args::ps(query);
-        self.announce(&arguments);
-        let output = self.engine.ps(query).await;
-        self.listed(&output, &arguments)
-    }
-
-    async fn rm(&mut self, id: &ContainerId) -> i32 {
-        self.announce(&format!("rm --force {id}"));
-        let output = self.engine.rm(id).await;
-        self.code(&output)
-    }
-
-    async fn logs(&mut self, id: &ContainerId) -> i32 {
-        self.announce(&format!("logs --details {id}"));
-        let (mut stdout, mut stderr) = (LineReader::default(), LineReader::default());
-        let mut parts: Vec<String> = Vec::new();
-        let output = {
-            let log = &mut *self.log;
-            let mut write = |stream: Stream, bytes: &[u8]| {
-                let reader = match stream {
-                    Stream::Stdout => &mut stdout,
-                    Stream::Stderr => &mut stderr,
-                };
-                reader.read(bytes, &mut parts);
-                for line in parts.drain(..) {
-                    log.output(&line);
-                }
-            };
-            self.engine.logs(id, &mut write).await
-        };
-        stdout.finish(&mut parts);
-        stderr.finish(&mut parts);
-        for line in parts {
-            self.log.output(&line);
-        }
-        self.code(&output)
-    }
-}
-
-/// The lines of `bytes`.
-fn lines(bytes: &[u8]) -> Vec<String> {
-    let mut reader = LineReader::default();
-    let mut lines = Vec::new();
-    reader.read(bytes, &mut lines);
-    reader.finish(&mut lines);
-    lines
-}
-
-/// The lines of `bytes` that are not empty.
-fn kept(bytes: &[u8]) -> Vec<String> {
-    let mut lines = lines(bytes);
-    lines.retain(|line| !line.is_empty());
-    lines
-}
-
-/// Writes the lines a streamed output completes as they come.
-struct Streamed<'a> {
-    reader: LineReader,
-    log: &'a mut dyn Log,
-    parts: Vec<String>,
-}
-
-impl<'a> Streamed<'a> {
-    fn new(log: &'a mut dyn Log) -> Self {
-        Self {
-            reader: LineReader::default(),
-            log,
-            parts: Vec::new(),
-        }
-    }
-
-    /// Writes every line `bytes` completes; `keep_empty` is false for a
-    /// command that returns lines.
-    fn write(&mut self, bytes: &[u8], keep_empty: bool) {
-        self.reader.read(bytes, &mut self.parts);
-        for line in self.parts.drain(..) {
-            if keep_empty || !line.is_empty() {
-                self.log.output(&line);
-            }
-        }
-    }
-
-    /// Writes the line the end of the stream completes, which is never empty.
-    fn finish(mut self) {
-        self.reader.finish(&mut self.parts);
-        for line in self.parts {
-            self.log.output(&line);
+            }),
         }
     }
 }
 
-pub(crate) async fn run_start<E: Engine>(
-    engine: &E,
+fn exit_code(ended: Result<Ended, ProcessError>) -> Result<i32, ContainerError> {
+    match ended {
+        Ok(Ended::Exited(code)) => Ok(code),
+        Ok(Ended::Canceled) => Err(ContainerError::Canceled),
+        Err(error) => Err(ContainerError::Process(error.to_string())),
+    }
+}
+
+pub(crate) async fn run_start<R: Run>(
+    runner: &mut R,
+    path: &str,
     start: &mut Start<'_>,
     state: &mut State,
     log: &mut dyn Log,
 ) -> Result<(), ContainerError> {
-    let mut docker = Docker {
-        engine,
-        path: start.docker,
-        log,
-    };
+    let mut docker = Docker { runner, path, log };
     assert_compatible(&mut docker, start.cgroup).await?;
     let container = start.container;
-    let label = Name::new(&container.label)?;
-    clean_up(&mut docker, &label).await?;
+    clean_up(&mut docker, &container.label).await?;
     docker.log.output("##[group]Create local container network");
-    let network = Name::new(&container.network)?;
-    docker.announce(&format!("network create --label {label} {network}"));
-    let output = engine.network_create(&label, &network).await;
-    let code = docker.code(&output);
+    let network = &container.network;
+    let code = docker
+        .code(&format!(
+            "network create --label {} {network}",
+            container.label
+        ))
+        .await?;
     if code != 0 {
         return Err(ContainerError::NetworkCreate(code));
     }
     docker.log.output("##[endgroup]");
-    state.network = Some(network);
+    state.network = Some(network.clone());
     start_container(&mut docker, start, state).await?;
     docker
         .log
@@ -386,18 +297,18 @@ pub(crate) async fn run_start<E: Engine>(
 
 /// The check that a job container can run: this process is not inside a
 /// container and the engine is new enough.
-async fn assert_compatible<E: Engine>(
-    docker: &mut Docker<'_, E>,
+async fn assert_compatible<R: Run>(
+    docker: &mut Docker<'_, R>,
     cgroup: &[u8],
 ) -> Result<(), ContainerError> {
     if engine::runs_in_container(cgroup) {
         return Err(ContainerError::InContainer);
     }
     docker.log.output("##[group]Checking docker version");
-    let server = version(docker, VersionPart::Server).await?;
+    let server = docker.listed(&args::version(VersionPart::Server)).await?;
     let server = engine::server_line(&server)?.to_owned();
     docker.log.output(&engine::daemon_line(&server));
-    let client = version(docker, VersionPart::Client).await?;
+    let client = docker.listed(&args::version(VersionPart::Client)).await?;
     docker
         .log
         .output(&engine::client_line(client.first().map(String::as_str)));
@@ -406,36 +317,23 @@ async fn assert_compatible<E: Engine>(
     Ok(())
 }
 
-async fn version<E: Engine>(
-    docker: &mut Docker<'_, E>,
-    part: VersionPart,
-) -> Result<Vec<String>, ContainerError> {
-    let arguments = args::version(part);
-    docker.announce(&arguments);
-    let output = docker.engine.version(part).await;
-    docker.listed(&output, &arguments)
-}
-
 /// The containers and networks earlier jobs of the registration left.
-async fn clean_up<E: Engine>(
-    docker: &mut Docker<'_, E>,
-    label: &Name,
-) -> Result<(), ContainerError> {
+async fn clean_up<R: Run>(docker: &mut Docker<'_, R>, label: &str) -> Result<(), ContainerError> {
     docker
         .log
         .output("##[group]Clean up resources from previous jobs");
-    let stale = docker.ps(&Ps::label(&label.to_string())?).await?;
+    let stale = docker.listed(&args::ps(Ps::Label(label))).await?;
     for id in stale {
-        let code = docker.rm(&ContainerId::new(&id)?).await;
+        let code = docker.code(&format!("rm --force {id}")).await?;
         if code != 0 {
             docker.log.warning(&format!(
                 "Delete stale containers failed, docker rm fail with exit code {code} for container {id}"
             ));
         }
     }
-    docker.announce(&format!("network prune --force --filter \"label={label}\""));
-    let output = docker.engine.network_prune(label).await;
-    let code = docker.code(&output);
+    let code = docker
+        .code(&format!("network prune --force --filter \"label={label}\""))
+        .await?;
     if code != 0 {
         docker.log.warning(&format!(
             "Delete stale container networks failed, docker network prune fail with exit code {code}"
@@ -447,8 +345,8 @@ async fn clean_up<E: Engine>(
 
 /// The start of the job container: pull, create, start, check and the
 /// read of its `PATH`.
-async fn start_container<E: Engine>(
-    docker: &mut Docker<'_, E>,
+async fn start_container<R: Run>(
+    docker: &mut Docker<'_, R>,
     start: &mut Start<'_>,
     state: &mut State,
 ) -> Result<(), ContainerError> {
@@ -457,32 +355,34 @@ async fn start_container<E: Engine>(
     (start.mount)().map_err(ContainerError::Mount)?;
     let id = create(docker, start).await?;
     state.id = Some(id.clone());
-    docker.announce(&format!("start {id}"));
-    let output = docker.engine.start(&id).await;
-    let code = docker.code(&output);
+    let code = docker.code(&format!("start {id}")).await?;
     if code != 0 {
         return Err(ContainerError::Start(code));
     }
-    check_running(docker, &id).await;
-    let arguments =
-        format!("inspect --format \"{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}\" {id}");
-    docker.announce(&arguments);
-    let output = docker.engine.inspect_env(&id).await;
-    let env = docker.listed(&output, &arguments)?;
+    // The check is best effort: its failure, a cancel included, ends it
+    // without a line of its own.
+    let _ = check_running(docker, &id).await;
+    let env = docker
+        .listed(&format!(
+            "inspect --format \"{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}\" {id}"
+        ))
+        .await?;
     state.path = Some(engine::path_from_env(&env).to_owned());
     docker.log.output("##[endgroup]");
     Ok(())
 }
 
-/// The pull with its retries.
-async fn pull<E: Engine>(
-    docker: &mut Docker<'_, E>,
+/// The pull with its retries. The wait between two tries is not cut by the
+/// cancel; the next try is.
+async fn pull<R: Run>(
+    docker: &mut Docker<'_, R>,
     image: &str,
     backoff: &mut dyn FnMut() -> u64,
 ) -> Result<(), ContainerError> {
+    let arguments = args::trimmed(&format!("pull {image}"));
     let mut tries = 0;
     loop {
-        let code = pull_once(docker, image).await;
+        let code = docker.code(&arguments).await?;
         if code == 0 {
             return Ok(());
         }
@@ -511,55 +411,31 @@ fn total_seconds(ms: u64) -> String {
     format!("{whole}.{}", digits.trim_end_matches('0'))
 }
 
-async fn pull_once<E: Engine>(docker: &mut Docker<'_, E>, image: &str) -> i32 {
-    docker.announce(&args::trimmed(&format!("pull {image}")));
-    let mut stdout = Streamed::new(&mut *docker.log);
-    let output = docker
-        .engine
-        .pull(image, &mut |bytes| stdout.write(bytes, true))
-        .await;
-    stdout.finish();
-    docker.code(&output)
-}
-
-/// `docker create` and the id check after it.
-async fn create<E: Engine>(
-    docker: &mut Docker<'_, E>,
+/// `docker create` and the id it printed first.
+async fn create<R: Run>(
+    docker: &mut Docker<'_, R>,
     start: &Start<'_>,
-) -> Result<ContainerId, ContainerError> {
+) -> Result<String, ContainerError> {
     let arguments = args::trimmed(&format!(
         "create {}",
         create_arguments(start.container, start.selinux)
     ));
-    docker.announce(&arguments);
-    let spec = Create::job(start.container, start.selinux);
-    let mut stderr = Streamed::new(&mut *docker.log);
-    let output = docker
-        .engine
-        .create(&spec, start.lookup, &mut |bytes| stderr.write(bytes, false))
-        .await;
-    stderr.finish();
-    let lines = docker.listed(&output, &arguments)?;
-    let first = lines.first().ok_or(ContainerError::NoContainerId)?;
-    Ok(ContainerId::new(first)?)
+    let lines = docker.listed(&arguments).await?;
+    lines
+        .into_iter()
+        .next()
+        .ok_or(ContainerError::NoContainerId)
 }
 
-/// The best effort check that the container runs. A failed
-/// listing ends the check without a warning.
-async fn check_running<E: Engine>(docker: &mut Docker<'_, E>, id: &ContainerId) {
-    let Ok(running) = docker.ps(&Ps::Running(id.clone())).await else {
-        return;
-    };
-    let up = running
-        .first()
-        .is_some_and(|line| line.starts_with(&id.to_string()));
-    if up {
-        return;
+/// The check that the container runs; for one that does not, its status,
+/// its logs and two warnings.
+async fn check_running<R: Run>(docker: &mut Docker<'_, R>, id: &str) -> Result<(), ContainerError> {
+    let running = docker.listed(&args::ps(Ps::Running(id))).await?;
+    if running.first().is_some_and(|line| line.starts_with(id)) {
+        return Ok(());
     }
-    if docker.ps(&Ps::Any(id.clone())).await.is_err() {
-        return;
-    }
-    let code = docker.logs(id).await;
+    docker.listed(&args::ps(Ps::Any(id))).await?;
+    let code = docker.code(&format!("logs --details {id}")).await?;
     if code != 0 {
         docker
             .log
@@ -568,21 +444,22 @@ async fn check_running<E: Engine>(docker: &mut Docker<'_, E>, id: &ContainerId) 
     docker
         .log
         .warning(&format!("Docker container {id} is not in running state."));
+    Ok(())
 }
 
-pub(crate) async fn run_stop<E: Engine>(
-    engine: &E,
+pub(crate) async fn run_stop<R: Run>(
+    runner: &mut R,
     path: &str,
     container: &JobContainer,
     state: &State,
     log: &mut dyn Log,
 ) -> Result<(), ContainerError> {
-    let mut docker = Docker { engine, path, log };
+    let mut docker = Docker { runner, path, log };
     if let Some(id) = &state.id {
         docker
             .log
             .output(&format!("Stop and remove container: {}", container.name));
-        let code = docker.rm(id).await;
+        let code = docker.code(&format!("rm --force {id}")).await?;
         if code != 0 {
             docker
                 .log
@@ -593,9 +470,7 @@ pub(crate) async fn run_stop<E: Engine>(
     docker
         .log
         .output(&format!("Remove container network: {network}"));
-    docker.announce(&format!("network rm {network}"));
-    let output = engine.network_rm(network).await;
-    let code = docker.code(&output);
+    let code = docker.code(&format!("network rm {network}")).await?;
     if code != 0 {
         docker
             .log

@@ -6,7 +6,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use openrunner_worker::reference;
 use serde::Deserialize;
 
 use crate::files::{self, Access, FileError};
@@ -218,13 +217,19 @@ fn parse_label((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
     Ok(value.clone())
 }
 
-/// An image `docker pull` takes, since the job container's image is pulled
-/// first; the reason is the text `docker pull` prints for one it refuses.
+/// An image that stays one argument of the docker commands it is written
+/// into: not empty, no space, tab or double quote, and no leading `-`.
 fn parse_image((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
     let Some(value) = &raw.value else {
         return Ok(DEFAULT_IMAGE.to_owned());
     };
-    reference::pull(value).map_err(|error| invalid(key, &raw, error.to_string()))?;
+    if value.is_empty() || value.starts_with('-') || value.contains([' ', '\t', '"']) {
+        return Err(invalid(
+            key,
+            &raw,
+            "must be one image reference: not empty, no space, tab or double quote, no leading -",
+        ));
+    }
     Ok(value.clone())
 }
 
@@ -279,29 +284,27 @@ mod tests {
         assert_eq!(config.default_image, "ghcr.io/example/runner:1");
     }
 
-    /// The texts `docker pull` printed for these references
-    /// (`tests/fixtures/docker/references.jsonl`). An image id is refused
-    /// too: `docker create` would take it, but the pull comes first.
+    /// The image is written into the argument texts of `docker pull` and
+    /// `docker create`; a value that would not stay one argument, or would
+    /// read as an option, is refused before any job.
     #[test]
-    fn a_default_image_docker_pull_refuses_is_refused_with_the_pull_text() {
-        let id = "dbcc1c35ac38df41fd2f5e4130b32ffdb93ebae8b3dbe638c23575912276fc9c";
-        let id_text =
-            format!("invalid repository name ({id}), cannot specify 64-byte hexadecimal strings");
+    fn a_default_image_that_is_not_one_plain_argument_is_refused() {
         let refused = [
-            ("", "invalid reference format"),
-            (" busybox", "invalid reference format"),
-            ("busybox ", "invalid reference format"),
-            ("busy box", "invalid reference format"),
-            ("busybox\t", "invalid reference format"),
-            (id, id_text.as_str()),
+            "",
+            " busybox",
+            "busybox ",
+            "busy box",
+            "busybox\t",
+            "busy\"box",
+            "--all-tags",
         ];
-        for (image, text) in refused {
+        for image in refused {
             let env = env_of(&[("OPENRUNNER_DEFAULT_IMAGE", image)]);
             let dir = tempfile::tempdir().unwrap();
             let err = Config::load(&dir.path().join("config.toml"), false, &env).unwrap_err();
             assert_eq!(
                 err.to_string(),
-                format!("environment variable OPENRUNNER_DEFAULT_IMAGE: default_image: {text}"),
+                "environment variable OPENRUNNER_DEFAULT_IMAGE: default_image: must be one image reference: not empty, no space, tab or double quote, no leading -",
                 "{image:?}"
             );
         }

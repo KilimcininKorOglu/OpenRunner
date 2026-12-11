@@ -3,17 +3,19 @@
 //!
 //! A stop before "Initialize containers" skips it, and "Stop containers" is
 //! never registered: the step registers it as it starts. A stop while it
-//! runs cuts it and ends its docker command; the step writes the message of
-//! the cut and is canceled.
+//! runs stops the docker command that returns an exit code, which runs then
+//! or next; the step writes the message of the cut and is canceled. A stop
+//! that comes once no such command is left lets the step end as it would.
 //! "Stop containers" has the condition `always()`: a cancel lets it run, and
-//! only a shutdown skips or cuts it (`:149-185`, `:205-208`).
+//! only a shutdown skips it or stops its commands.
 
 use std::fs;
+use std::pin::pin;
 
-use openrunner_worker::containers::{self, ContainerError, Start, State};
-use openrunner_worker::daemon::Daemon;
+use openrunner_worker::containers::{self, Cli, ContainerError, Start, State};
 use openrunner_worker::log::LogError;
 use openrunner_worker::prepare;
+use openrunner_worker::process::Cancel;
 use openrunner_worker::queue::{Sender, TaskResult};
 use openrunner_worker::timeline::{StepLog, StepRun, Timeline};
 use tokio::sync::watch;
@@ -83,19 +85,20 @@ pub async fn run<S: Sender>(
     }
     let post = timeline.post_step(job.stop_id, STOP)?;
     let mut state = State::default();
-    let mut daemon = None;
     let initialized = {
         let mut log = StepLog::new(timeline, &mut initialize);
-        let started = start(job, &mut daemon, &mut state, &mut log);
-        let initialized = tokio::select! {
-            biased;
-            () = until_stopped(stop) => Initialized::Cut(*stop.borrow()),
-            started = started => started.map_or_else(Initialized::Failed, |()| Initialized::Started),
+        let stopped = pin!(until_stopped(stop));
+        let mut cancel = Cancel::new(stopped);
+        let initialized = start(job, &mut cancel, &mut state, &mut log).await;
+        let initialized = match initialized {
+            Err(ContainerError::Canceled) => Initialized::Cut(*stop.borrow()),
+            Err(error) => Initialized::Failed(error.to_string()),
+            Ok(()) => Initialized::Started,
         };
         log.finish().map(|()| initialized)
     };
     let completed = complete_initialize(timeline, initialize, initialized, logged);
-    let removed = remove(timeline, post, (job, daemon.as_ref(), &state), stop, logged).await;
+    let removed = remove(timeline, post, (job, &state), stop, logged).await;
     let reached = completed?;
     removed?;
     Ok(Steps {
@@ -137,43 +140,42 @@ async fn until_shutdown(stop: &watch::Receiver<Stop>) {
     }
 }
 
-/// What "Initialize containers" runs: the files it reads, the engine, then
-/// [`containers::start`]. The engine goes to `daemon` and what the step made
-/// to `state`, so "Stop containers" has them however far it came.
+/// The docker program of `job`, run in its workspace with the process
+/// environment and stopped by `cancel`.
+fn cli<'a, 'c>(job: &'a ContainerJob<'_>, cancel: &'a mut Cancel<'c>) -> Cli<'a, 'c> {
+    Cli {
+        docker: &job.prepared.docker,
+        directory: &job.prepared.workspace,
+        env: &job.settings.env,
+        waits: job.settings.docker_waits,
+        cancel,
+    }
+}
+
+/// What "Initialize containers" runs: the files it reads, then
+/// [`containers::start`]. What the step made goes to `state`, so "Stop
+/// containers" has it however far it came.
 async fn start(
     job: &ContainerJob<'_>,
-    daemon: &mut Option<Daemon>,
+    cancel: &mut Cancel<'_>,
     state: &mut State,
     log: &mut dyn containers::Log,
-) -> Result<(), String> {
+) -> Result<(), ContainerError> {
     let settings = job.settings;
-    let cgroup = prepare::cgroup(fs::read(&settings.cgroup)).map_err(|error| error.to_string())?;
-    let selinux = prepare::enforces(fs::read(&settings.selinux_enforce))
-        .map_err(|error| error.to_string())?;
-    let socket = settings
-        .docker_socket
-        .as_deref()
-        .map_err(ToString::to_string)?;
-    let connected = Daemon::connect(socket)
-        .await
-        .map_err(|error| error.to_string())?;
-    let daemon = daemon.insert(connected);
+    let read = |error: prepare::PrepareError| ContainerError::Mount(error.to_string());
+    let cgroup = prepare::cgroup(fs::read(&settings.cgroup)).map_err(read)?;
+    let selinux = prepare::enforces(fs::read(&settings.selinux_enforce)).map_err(read)?;
     let prepared = job.prepared;
-    let lookup = |name: &str| settings.variable(name);
     let mut backoff = settings.backoff;
     let mut mount = || prepare::mount(&prepared.directories).map_err(|error| error.to_string());
     let mut start = Start {
-        docker: &prepared.docker,
         cgroup: &cgroup,
         container: &prepared.container,
         selinux,
-        lookup: &lookup,
         backoff: &mut backoff,
         mount: &mut mount,
     };
-    containers::start(daemon, &mut start, state, log)
-        .await
-        .map_err(|error| error.to_string())
+    containers::start(&mut cli(job, cancel), &mut start, state, log).await
 }
 
 /// Completes "Initialize containers" as it ended.
@@ -212,13 +214,12 @@ fn cut<S: Sender>(
     timeline.error(record, CANCELED).map(drop)
 }
 
-/// "Stop containers": skipped on a shutdown, cut by a shutdown while it
-/// runs. Without an engine nothing was made, and the step fails as it does
-/// without a network.
+/// "Stop containers": skipped on a shutdown, and its commands stopped by a
+/// shutdown while it runs.
 async fn remove<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     mut post: StepRun,
-    (job, daemon, state): (&ContainerJob<'_>, Option<&Daemon>, &State),
+    (job, state): (&ContainerJob<'_>, &State),
     stop: &watch::Receiver<Stop>,
     logged: &mut bool,
 ) -> Result<(), LogError> {
@@ -230,36 +231,22 @@ async fn remove<S: Sender>(
     }
     let removed = {
         let mut log = StepLog::new(timeline, &mut post);
-        let prepared = job.prepared;
-        let removed = async {
-            let Some(daemon) = daemon else {
-                return Err(ContainerError::NoNetwork);
-            };
-            containers::stop(
-                daemon,
-                &prepared.docker,
-                &prepared.container,
-                state,
-                &mut log,
-            )
-            .await
-        };
-        let removed = tokio::select! {
-            biased;
-            () = until_shutdown(stop) => None,
-            removed = removed => Some(removed),
-        };
+        let shut_down = pin!(until_shutdown(stop));
+        let mut cancel = Cancel::new(shut_down);
+        let container = &job.prepared.container;
+        let removed =
+            containers::stop(&mut cli(job, &mut cancel), container, state, &mut log).await;
         log.finish().map(|()| removed)
     }?;
     let result = match removed {
-        Some(Ok(())) => TaskResult::Succeeded,
-        Some(Err(error)) => {
-            timeline.error(&mut post, &error.to_string())?;
-            TaskResult::Failed
-        }
-        None => {
+        Ok(()) => TaskResult::Succeeded,
+        Err(ContainerError::Canceled) => {
             cut(timeline, &mut post, Stop::Shutdown, logged)?;
             TaskResult::Canceled
+        }
+        Err(error) => {
+            timeline.error(&mut post, &error.to_string())?;
+            TaskResult::Failed
         }
     };
     timeline.complete(post, result).map(drop)

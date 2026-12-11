@@ -13,7 +13,7 @@ use openrunner_protocol::http::{self, HttpError};
 use openrunner_protocol::proxy::Proxies;
 use openrunner_protocol::retry::random_millis;
 use openrunner_protocol::vss;
-use openrunner_worker::daemon;
+use openrunner_worker::process::Waits;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
@@ -335,7 +335,7 @@ fn runner_host(
         work: config.data_dir.join(WORK),
         externals: config.data_dir.join(EXTERNALS),
         proxies: proxies.clone(),
-        docker_socket: daemon::socket_path(lookup(env, "DOCKER_HOST").as_deref()),
+        docker_waits: Waits::default(),
         cgroup: PathBuf::from("/proc/1/cgroup"),
         selinux_enforce: PathBuf::from("/sys/fs/selinux/enforce"),
         backoff: || random_millis(PULL_BACKOFF_MS),

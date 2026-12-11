@@ -1,8 +1,25 @@
 //! The argument texts of the docker commands, as the `##[command]` lines and
 //! the exit code errors show them.
 
-use crate::command::{Ps, VersionPart};
 use crate::container::JobContainer;
+
+/// The part of `docker version --format` that is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VersionPart {
+    Server,
+    Client,
+}
+
+/// The `docker ps` calls of a job, all with `--all` and `--no-trunc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ps<'a> {
+    /// The ids of the containers with the label.
+    Label(&'a str),
+    /// The container with the id while it runs, with its status.
+    Running(&'a str),
+    /// The container with the id in any state, with its status.
+    Any(&'a str),
+}
 
 /// The command and its options with the white space at both ends trimmed.
 pub(super) fn trimmed(arguments: &str) -> String {
@@ -19,7 +36,7 @@ pub(super) fn version(part: VersionPart) -> String {
 }
 
 /// The `docker ps` calls.
-pub(super) fn ps(query: &Ps) -> String {
+pub(super) fn ps(query: Ps<'_>) -> String {
     match query {
         Ps::Label(label) => {
             format!("ps --all --quiet --no-trunc --filter \"label={label}\"")

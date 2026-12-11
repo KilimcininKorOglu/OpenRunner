@@ -39,7 +39,7 @@ fn settings(root: &Path) -> JobSettings {
         work: root.join("work"),
         externals: root.join("externals"),
         proxies: Proxies::default(),
-        docker_socket: Ok(root.join("docker.sock")),
+        docker_waits: openrunner_worker::process::Waits::default(),
         cgroup: root.join("cgroup"),
         selinux_enforce: root.join("enforce"),
         backoff: || 0,
