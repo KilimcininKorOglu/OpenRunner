@@ -430,6 +430,26 @@ fn a_null_mapping_value_is_a_null_token() {
 }
 
 #[test]
+fn a_null_mapping_key_is_a_null_token() {
+    let value = json!({ "type": 2, "map": [{ "Key": null, "Value": "v" }] });
+    let body = read(&with_inputs(&value)).unwrap();
+    let Some(TokenValue::Mapping(pairs)) = body.steps[0].inputs.as_ref().map(|t| &t.value) else {
+        panic!("expected a mapping, found {:?}", body.steps[0].inputs);
+    };
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].0.value, TokenValue::Null);
+    assert_eq!(pairs[0].1.value, TokenValue::String("v".to_owned()));
+}
+
+#[test]
+fn a_missing_mapping_key_is_refused() {
+    let value = json!({ "type": 2, "map": [{ "Value": "v" }] });
+    let error = read(&with_inputs(&value)).unwrap_err();
+    assert!(error.path.ends_with("map[0].key"), "{error}");
+    assert!(error.reason.contains("missing"), "{error}");
+}
+
+#[test]
 fn every_context_data_type_is_read() {
     // Bare values are literals; `t` is string 0, array 1, dictionary 2,
     // boolean 3, number 4, case-sensitive dictionary 5, with the members `s`, `a`, `d` (`k`, `v`),

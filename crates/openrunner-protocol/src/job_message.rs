@@ -512,23 +512,28 @@ fn int32_text(text: &str) -> Option<i32> {
     i32::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
-/// A pair of a mapping: a scalar key and a token value. A `null` value is
-/// a null token; a missing value is refused.
+/// A pair of a mapping: a scalar key and a token value. A `null` key or
+/// value is a null token; a missing key or value is refused.
 fn mapping_pair(node: Node, path: &str) -> Result<(Token, Token), JobMessageError> {
     let mut fields = object(node, path)?;
-    let key = required(&mut fields, path, "key", token)?;
+    let key = present_token(&mut fields, path, "key")?;
     if matches!(key.value, TokenValue::Sequence(_) | TokenValue::Mapping(_)) {
         return Err(refused(
             &child(path, "key"),
             "a mapping key must be a scalar",
         ));
     }
-    let at = child(path, "value");
-    let value = match fields.take("value") {
-        Some(node) => token(node, &at)?,
-        None => return Err(refused(&at, "the member is missing")),
-    };
+    let value = present_token(&mut fields, path, "value")?;
     Ok((key, value))
+}
+
+/// A token member that must be present; `null` is a null token.
+fn present_token(fields: &mut Fields, path: &str, name: &str) -> Result<Token, JobMessageError> {
+    let at = child(path, name);
+    match fields.take(name) {
+        Some(node) => token(node, &at),
+        None => Err(refused(&at, "the member is missing")),
+    }
 }
 
 /// Reads a context value; `null` is `None`.
