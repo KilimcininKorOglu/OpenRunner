@@ -1,5 +1,4 @@
-//! The evaluator: each node's evaluation with the runner's memory
-//! accounting.
+//! The evaluator: each node's evaluation with its memory accounting.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -11,8 +10,8 @@ use crate::node::{Call, Literal, Node};
 use crate::parser::Expression;
 use crate::value::{self, Data, DataKind, Value};
 
-/// The job status the status functions read; the runner reads Success when
-/// the job has none yet.
+/// The job status the status functions read; it is Success when the job has
+/// none yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobStatus {
     Success,
@@ -23,19 +22,19 @@ pub enum JobStatus {
 
 /// The memory limit when the caller passes 0: 1 MiB.
 const DEFAULT_MAX_MEMORY: usize = 1_048_576;
-/// The size the runner counts for any value but a string.
+/// The size counted for any value but a string.
 const MIN_OBJECT_SIZE: usize = 24;
-/// The size the runner counts for an empty string.
+/// The size counted for an empty string.
 const STRING_BASE_SIZE: usize = 26;
-/// The pointer size of the 64-bit runner.
+/// The size counted for a pointer on a 64-bit target.
 const POINTER_SIZE: usize = 8;
 
-/// The size the runner counts for a string: two bytes per UTF-16 code unit.
+/// The size counted for a string: two bytes per UTF-16 code unit.
 fn string_size(text: &str) -> usize {
     STRING_BASE_SIZE + 2 * text.encode_utf16().count()
 }
 
-/// The size the runner counts for a canonical value.
+/// The size counted for a canonical value.
 fn value_size<D>(value: &Value<'_, D>) -> usize {
     match value {
         Value::String(text) => string_size(text),
@@ -44,14 +43,14 @@ fn value_size<D>(value: &Value<'_, D>) -> usize {
 }
 
 impl Expression {
-    /// Evaluates the expression as the runner does.
+    /// Evaluates the expression.
     /// `contexts` are the named values (looked up without case);
-    /// `max_memory` 0 is 1 MiB, and the runner passes 10 MiB. The result
+    /// `max_memory` 0 is 1 MiB. The result
     /// can borrow from the expression and from the data.
     ///
     /// # Errors
     ///
-    /// An `EvalError` with the runner's text.
+    /// An `EvalError` when the expression cannot be evaluated.
     pub fn evaluate<'v, 'd: 'v, D: Data<'d>>(
         &'v self,
         contexts: &[(&str, D)],
@@ -485,7 +484,7 @@ enum Segment<'f> {
     Argument(usize, String),
 }
 
-/// Reads a `format` string as the runner does; each literal part
+/// Reads a `format` string; each literal part
 /// is counted as it is read. Positions are byte offsets: every character
 /// the reader looks for is ASCII.
 struct FormatReader<'f, 'v> {

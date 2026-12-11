@@ -1,18 +1,18 @@
-//! The ordinal comparison without case, as the runner runs it on Linux.
+//! The ordinal comparison without case.
 //!
 //! It compares one character at a time after a simple uppercase mapping: the
-//! ICU mapping for a character of the Basic Multilingual Plane, with U+0131
-//! and U+017F left unmapped, and the runtime's own table for a surrogate
+//! mapping table for a character of the Basic Multilingual Plane, with U+0131
+//! and U+017F left unmapped, and a second table for a surrogate
 //! pair. A BMP character sorts before a surrogate pair, so the order is the
 //! code point order; equal prefixes compare by length. Both tables carry
-//! Unicode 15.0 data (ICU 72).
+//! Unicode 15.0 data.
 
 use std::cmp::Ordering;
 
 /// Code points whose simple uppercase mapping exists in Rust's Unicode tables
 /// but not in Unicode 15.0 (additions of the later versions the pinned
 /// toolchain carries). They stay unmapped.
-/// Measured against `UnicodeData.txt` 15.0.0; the test
+/// Checked against `UnicodeData.txt` 15.0.0; the test
 /// `every_code_point_maps_as_unicode_15` keeps this list in step with the
 /// toolchain.
 const NEWER_MAPPINGS: &[(u32, u32)] = &[
@@ -64,7 +64,7 @@ pub fn upper(c: char) -> char {
 fn exception(c: char) -> Option<char> {
     let code = u32::from(c);
     match code {
-        // The runner turns off the Turkish I mapping for ordinal comparisons.
+        // The dotless i and the long s keep their own code point.
         0x0131 | 0x017F => Some(c),
         // Greek letters with ypogegrammeni: Rust's full mapping gives two
         // characters, the simple mapping gives the titlecase letter.
@@ -80,14 +80,14 @@ fn exception(c: char) -> Option<char> {
     }
 }
 
-/// Compares two strings ordinally without case, as the runner does.
+/// Compares two strings ordinally without case.
 #[must_use]
 pub fn compare_ignore_case(a: &str, b: &str) -> Ordering {
     a.chars().map(upper).cmp(b.chars().map(upper))
 }
 
-/// Tests two strings for equality ordinally without case, as the runner does;
-/// dictionary keys of the runner's contexts compare this way.
+/// Tests two strings for equality ordinally without case; dictionary keys of
+/// the contexts compare this way.
 #[must_use]
 pub fn eq_ignore_case(a: &str, b: &str) -> bool {
     compare_ignore_case(a, b) == Ordering::Equal

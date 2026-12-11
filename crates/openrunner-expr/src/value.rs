@@ -30,7 +30,7 @@ pub trait Data<'v>: Copy {
 
     /// The member named `key`: `Ok(None)` when the key is absent; a member
     /// whose value is null is `Some` of a null node. A dictionary that holds
-    /// a key twice fails as the runner's dictionary does on its first lookup.
+    /// a key twice fails on its first lookup.
     ///
     /// # Errors
     ///
@@ -173,7 +173,7 @@ impl<D: Copy> Value<'_, D> {
 }
 
 impl<D> Value<'_, D> {
-    /// The kind name the runner prints for the value.
+    /// The kind name printed for the value.
     #[must_use]
     pub fn kind_name(&self) -> &'static str {
         match self {
@@ -187,7 +187,7 @@ impl<D> Value<'_, D> {
     }
 }
 
-/// A canonical value as a number: the JavaScript `Number` rules for
+/// A canonical value as a number: the ECMA-262 `ToNumber` rules for
 /// primitives, `NaN` otherwise.
 fn number_of<D: Copy>(operand: Operand<'_, D>) -> f64 {
     match operand {

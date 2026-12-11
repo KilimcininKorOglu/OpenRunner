@@ -57,7 +57,7 @@ impl Op {
     }
 }
 
-/// A token; `index` counts UTF-16 code units, as the runner's strings do.
+/// A token; `index` counts UTF-16 code units.
 #[derive(Clone, Debug)]
 pub(crate) struct Token<'e> {
     pub(crate) kind: Kind,

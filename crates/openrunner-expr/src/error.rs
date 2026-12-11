@@ -1,5 +1,5 @@
-//! Errors with the texts the runner gives when it reads or evaluates an
-//! expression.
+//! Errors, with their texts, for an expression that cannot be read or
+//! evaluated.
 
 use std::fmt::{self, Debug, Display, Formatter};
 
@@ -35,7 +35,7 @@ impl ParseErrorKind {
     }
 }
 
-/// An expression that cannot be read. `Display` gives the runner's text.
+/// An expression that cannot be read. `Display` gives the error text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
     pub kind: ParseErrorKind,
@@ -61,7 +61,7 @@ impl Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// An expression that cannot be evaluated. `Display` gives the runner's
+/// An expression that cannot be evaluated. `Display` gives the error
 /// text, which can hold a value (a format string, a dictionary key); the
 /// caller masks it before writing it out. `Debug` names only the kind.
 #[derive(Clone, PartialEq, Eq)]

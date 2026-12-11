@@ -13,8 +13,8 @@ pub const MAX_DEPTH: usize = 50;
 /// The expression length limit, in UTF-16 code units.
 pub const MAX_LENGTH: usize = 21000;
 
-/// A function the caller allows besides the built-in ones. The runner adds
-/// these for a step condition.
+/// A function the caller allows besides the built-in ones: the status
+/// functions of a step condition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
     Always,
@@ -69,19 +69,19 @@ pub struct Expression {
 }
 
 impl Display for Expression {
-    /// The expression text the runner prints for the tree.
+    /// The expression text printed for the tree.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.root)
     }
 }
 
-/// Parses an expression as the runner does. `named_values`
+/// Parses an expression. `named_values`
 /// are the context names (compared without case); `functions` the extra
 /// functions. An empty expression gives `None`.
 ///
 /// # Errors
 ///
-/// A `ParseError` with the runner's kind and text.
+/// A `ParseError` with its kind and text.
 pub fn parse(
     expression: &str,
     named_values: &[&str],

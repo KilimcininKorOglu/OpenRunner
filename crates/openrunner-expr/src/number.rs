@@ -1,5 +1,5 @@
-//! Numbers as the runner reads them from text and writes them as text (15
-//! significant digits, invariant culture).
+//! Numbers read from text and written as text (15 significant digits, the
+//! same for every locale).
 
 use std::num::FpCategory;
 
@@ -36,7 +36,7 @@ fn int32(digits: &str, radix: u32) -> f64 {
 }
 
 /// A decimal number with a leading sign, a decimal point and an exponent, in
-/// the invariant culture: the number may end in NUL characters, else
+/// the same form for every locale: the number may end in NUL characters, else
 /// the symbols `Infinity`, `-Infinity` and `NaN` with an optional sign,
 /// compared without case.
 fn try_parse_double(text: &str) -> Option<f64> {
@@ -95,7 +95,7 @@ fn digits(bytes: &[u8], index: &mut usize) -> usize {
     *index - start
 }
 
-/// A number as the runner writes it: 15 significant digits rounded
+/// A number as text: 15 significant digits rounded
 /// half to even, trailing zeros removed; fixed notation when the exponent is
 /// above -5 and below 15, else `d.dddE+XX` with at least two exponent digits.
 pub(crate) fn format_number(value: f64) -> String {

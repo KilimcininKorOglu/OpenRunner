@@ -1,4 +1,4 @@
-//! Every expected value comes from the runner's own expression library:
+//! Every expected value is recorded:
 //! `tools/expr-probe` evaluated each case and wrote the results in
 //! `tests/fixtures/expressions/`.
 
@@ -13,7 +13,7 @@ const FIXTURES: &str = concat!(
     "/../../tests/fixtures/expressions"
 );
 
-/// The probe's functions: the runner's step status functions.
+/// The probe's functions: the step status functions.
 const FUNCTIONS: &[Function] = &[
     Function::Always,
     Function::Cancelled,
@@ -56,7 +56,7 @@ fn status_of(text: &str) -> JobStatus {
     }
 }
 
-/// Context data read from JSON as the runner builds it from a JSON object.
+/// Context data read from a JSON object.
 #[derive(Clone, Copy)]
 struct JsonData<'v>(Option<&'v Json>);
 
@@ -214,7 +214,7 @@ fn differences<'v, D: Data<'v>>(
     wrong
 }
 
-/// A function stage 3 adds; the runner evaluates it, this crate refuses it.
+/// A function stage 3 adds; this crate refuses it.
 fn deferred(actual: &Map<String, Json>, expected: &Map<String, Json>) -> bool {
     actual.get("error") == Some(&json!("Unsupported")) && !expected.contains_key("error")
 }
@@ -263,7 +263,7 @@ fn only_the_known_functions_are_deferred() {
     assert_eq!(deferred, ["contains('abc', 'b')"]);
 }
 
-/// `Generated()` of `tools/expr-probe/Program.cs`.
+/// The generated cases of `tools/expr-probe`.
 fn generate(name: &str) -> String {
     let repeat = |text: &str, count: usize| text.repeat(count);
     match name {
@@ -312,7 +312,7 @@ fn memory_cases_match_the_runner_at_100_bytes() {
 }
 
 /// Context data in the job message form (`{"t":..}`), with the lookup table
-/// the runner's dictionaries build, with and without case.
+/// of the keys, with and without case.
 enum Typed {
     String(String),
     Dictionary {
@@ -358,7 +358,7 @@ fn key_eq(case_sensitive: bool, a: &str, b: &str) -> bool {
     }
 }
 
-/// Builds the index as the runner's dictionary does: it stops at the first
+/// Builds the index; it stops at the first
 /// key that is there already.
 fn index(entries: &[(String, Option<Typed>)], case_sensitive: bool) -> (usize, Option<String>) {
     for (at, (key, _)) in entries.iter().enumerate() {
@@ -458,7 +458,7 @@ fn debug_output_holds_no_value() {
     let planted = "planted-secret-value";
     let root = json!({ "secrets": { "a": planted } });
     let contexts = contexts(&root);
-    // A lone `}` makes the format string invalid; the runner's text holds it.
+    // A lone `}` makes the format string invalid; the error text holds it.
     let expression = format!("format('{planted}}}', 1)");
     let tree = parse(&expression, &["secrets"], &[]).unwrap().unwrap();
     let error = tree.evaluate(&contexts, JobStatus::Success, 0).unwrap_err();

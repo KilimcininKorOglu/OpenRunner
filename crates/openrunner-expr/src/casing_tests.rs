@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use super::upper;
 
-/// Field 12 of `UnicodeData.txt` 15.0.0, the data of the runner and ICU 72.
+/// Field 12 of `UnicodeData.txt` 15.0.0, the simple uppercase mapping.
 const TABLE: &str = include_str!("../../../tests/fixtures/unicode/simple-uppercase.txt");
 
 fn table() -> HashMap<u32, u32> {
@@ -26,7 +26,7 @@ fn every_code_point_maps_as_unicode_15() {
     let mut wrong = Vec::new();
     for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
         let code = u32::from(c);
-        // The runner leaves the dotless i and the long s unmapped.
+        // The dotless i and the long s stay unmapped.
         let expected = match code {
             0x0131 | 0x017F => code,
             _ => table.get(&code).copied().unwrap_or(code),
