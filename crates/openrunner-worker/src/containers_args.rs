@@ -103,7 +103,7 @@ pub(super) fn variable(entry: &str) -> String {
 
 /// Each run of backslashes before a `"` doubles and gains one more (`(\\*)"`), then the
 /// run at the end doubles (`(\\+)$`), and the text goes between quotes.
-pub(super) fn escape(value: &str) -> String {
+pub(crate) fn escape(value: &str) -> String {
     let mut out = String::new();
     let mut run = 0;
     for c in value.chars() {

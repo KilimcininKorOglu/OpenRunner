@@ -21,6 +21,7 @@ use crate::process::{self, Cancel, Command, Ended, ProcessError, Stream, Waits};
 mod args;
 
 pub use args::create_arguments;
+pub(crate) use args::escape;
 use args::{Ps, VersionPart};
 
 /// How many times the image is pulled before the step fails.

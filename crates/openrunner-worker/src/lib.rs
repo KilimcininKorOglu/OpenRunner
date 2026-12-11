@@ -10,6 +10,7 @@ pub mod output;
 pub mod prepare;
 pub mod process;
 pub mod queue;
+pub mod script;
 pub mod timeline;
 pub mod upload;
 pub mod which;
