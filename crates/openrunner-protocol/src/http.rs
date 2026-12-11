@@ -47,7 +47,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The settings `lookup` gives: a value [`int32`] cannot read is
+    /// The settings `lookup` gives: a value `int32` cannot read is
     /// left out; the retries are kept between 3 and 10 and the timeout
     /// between 100 and 1200 seconds.
     #[must_use]
