@@ -114,7 +114,7 @@ fn check(case: &Value, expected: &Value) {
 }
 
 #[test]
-fn every_case_finds_what_the_runner_found() {
+fn every_case_finds_the_recorded_path() {
     let cases = lines(CASES);
     let results = lines(RESULTS);
     let names = |lines: &[Value]| {

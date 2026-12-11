@@ -69,7 +69,7 @@ fn refused(result: Result<Response, DaemonError>) -> (u16, Vec<u8>) {
     }
 }
 
-fn cli_text(result: Result<Response, DaemonError>) -> Vec<u8> {
+fn printed_text(result: Result<Response, DaemonError>) -> Vec<u8> {
     refused(result).1
 }
 
@@ -98,7 +98,7 @@ fn pull_line(version: &str) -> String {
 }
 
 #[tokio::test]
-async fn refusals_come_back_as_the_cli_printed_them() {
+async fn refusals_come_back_as_recorded() {
     let cases: Vec<_> = lines()
         .into_iter()
         .filter(|line| line.get("content_type").is_some())
@@ -176,7 +176,7 @@ fn one_ping_round(case: &serde_json::Value) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn versions_follow_the_ping_as_the_cli_chose_them() {
+async fn versions_follow_the_ping_as_recorded() {
     let cases: Vec<_> = lines()
         .into_iter()
         .filter(|line| line.get("ping_status").is_some())
@@ -220,7 +220,7 @@ fn crafted(dir: &Path, case: &str) -> PathBuf {
 }
 
 #[tokio::test]
-async fn unreachable_sockets_read_as_the_cli_printed_them() {
+async fn unreachable_sockets_read_as_recorded() {
     let cases: Vec<_> = lines()
         .into_iter()
         .filter(|line| line.get("uid").is_some())
@@ -275,7 +275,7 @@ async fn the_status_names_the_reason_the_engine_sent() {
             b"",
         );
         let script = UnixScript::start(vec![ping_ok(), refusal]);
-        let printed = cli_text(pull(script.path()).await);
+        let printed = printed_text(pull(script.path()).await);
         assert_eq!(
             String::from_utf8_lossy(&printed),
             empty_body_text(status, script.path())
@@ -290,7 +290,7 @@ async fn an_endless_error_body_is_read_to_the_limit_only() {
     let mut refusal = b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 1000000000\r\n\r\n".to_vec();
     refusal.extend(std::iter::repeat_n(b'x', 2 * BODY_LIMIT));
     let script = UnixScript::start(vec![ping_ok(), refusal]);
-    let printed = cli_text(pull(script.path()).await);
+    let printed = printed_text(pull(script.path()).await);
     let url = api::request_url(path_bytes(script.path()), &pull_target("1.57"));
     assert_eq!(
         String::from_utf8_lossy(&printed),
@@ -360,7 +360,7 @@ pub(crate) fn header(request: &[u8], name: &str) -> Option<String> {
 /// other methods announce none; the recorded pull carried
 /// `Content-Length: 0`.
 #[tokio::test]
-async fn a_request_without_a_body_announces_the_length_go_sends() {
+async fn a_request_without_a_body_announces_the_recorded_length() {
     let cases = [
         (Method::POST, Some("0")),
         (Method::PUT, Some("0")),
@@ -397,7 +397,7 @@ async fn a_connection_closed_without_an_answer_is_a_transport_failure() {
 /// The socket `docker version` reached for each `DOCKER_HOST` on the test
 /// machine.
 #[test]
-fn docker_host_names_the_socket_the_cli_reaches() {
+fn docker_host_names_the_socket_to_reach() {
     let reached = [
         (None, "/var/run/docker.sock"),
         (Some(""), "/var/run/docker.sock"),

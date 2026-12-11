@@ -72,7 +72,7 @@ fn message_of(case: &Value) -> String {
 }
 
 #[test]
-fn every_case_gives_the_bytes_the_runner_sends() {
+fn every_case_gives_the_recorded_bytes() {
     let frames = fixture("frames.jsonl");
     let cases = fixture("cases.jsonl");
     assert_eq!(cases.len(), frames.len());

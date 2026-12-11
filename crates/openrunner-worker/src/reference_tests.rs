@@ -78,7 +78,7 @@ fn check_refused(case: &serde_json::Value, image: &str) {
 /// error printed without asking the engine. A reference that starts with
 /// `-` is a flag of `docker pull` (exit 125) and is not read.
 #[test]
-fn every_reference_reads_as_the_docker_cli_reads_it() {
+fn every_reference_reads_as_recorded() {
     let cases = json_lines(REFERENCES);
     assert_eq!(cases[0]["client"]["GoVersion"], "go1.27.4");
     let mut read = 0;
@@ -145,6 +145,6 @@ fn a_control_character_is_an_invalid_format() {
 /// U+A7DD has a lower case only from Unicode 18; the Unicode 17 tables
 /// leave the name as it is, so the name is not uppercase but invalid.
 #[test]
-fn a_character_newer_than_go_tables_is_an_invalid_format() {
+fn a_character_newer_than_the_case_tables_is_an_invalid_format() {
     assert_eq!(pull("a\u{a7dd}"), Err(ReferenceError::InvalidFormat));
 }

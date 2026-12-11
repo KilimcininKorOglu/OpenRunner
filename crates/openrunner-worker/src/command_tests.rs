@@ -238,7 +238,7 @@ async fn replay_all(command: &str, count: usize) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn read_commands_print_and_send_what_the_cli_did() {
+async fn read_commands_print_and_send_the_recorded_output() {
     let mut names = replay_all("version", 22).await;
     names.extend(replay_all("ps", 37).await);
     names.extend(replay_all("inspect", 26).await);
@@ -247,7 +247,7 @@ async fn read_commands_print_and_send_what_the_cli_did() {
 }
 
 #[tokio::test]
-async fn lifecycle_commands_print_and_send_what_the_cli_did() {
+async fn lifecycle_commands_print_and_send_the_recorded_output() {
     let mut names = replay_all("start", 4).await;
     names.extend(replay_all("rm", 2).await);
     names.extend(replay_all("network", 37).await);
@@ -377,7 +377,7 @@ async fn a_second_config_object_fills_the_first() {
 }
 
 #[tokio::test]
-async fn a_refusal_is_printed_with_its_bytes_as_the_cli_printed_them() {
+async fn a_refusal_is_printed_with_its_bytes_as_recorded() {
     // `engine-answers.jsonl`: an invalid UTF-8 byte of a plain text refusal
     // is printed unchanged.
     let case = lines()

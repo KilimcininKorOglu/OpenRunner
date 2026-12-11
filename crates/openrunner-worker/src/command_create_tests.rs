@@ -15,7 +15,7 @@ use crate::container::{Directories, Names, Spec};
 
 /// The value of a variable in the environment of the recording
 /// (`command-answers.jsonl`, first line).
-fn cli_lookup(name: &str) -> Option<String> {
+fn recorded_env(name: &str) -> Option<String> {
     let first: Value =
         serde_json::from_str(ANSWERS.lines().next().expect("a line")).expect("a JSON line");
     first["cli_env"][name].as_str().map(str::to_owned)
@@ -81,7 +81,7 @@ async fn run(spec: &Create, answers: Vec<Vec<u8>>) -> (Output, UnixScript) {
     let script = UnixScript::start(answers);
     let daemon = Daemon::connect(script.path()).await.expect("a client");
     let mut stderr = Vec::new();
-    let mut output = create(&daemon, spec, &cli_lookup, &mut |part| {
+    let mut output = create(&daemon, spec, &recorded_env, &mut |part| {
         stderr.extend_from_slice(part);
     })
     .await;
@@ -158,7 +158,7 @@ fn unordered((content_type, mut body): (Option<String>, Vec<u8>)) -> Unordered {
 }
 
 #[tokio::test]
-async fn create_prints_and_sends_what_the_cli_did() {
+async fn create_prints_and_sends_the_recorded_output() {
     let cases = cases("create");
     assert_eq!(cases.len(), 41);
     for case in &cases {
@@ -204,7 +204,7 @@ async fn an_env_value_with_an_empty_name_stops_before_any_request() {
 }
 
 #[tokio::test]
-async fn an_empty_name_is_quoted_as_go_quotes_it() {
+async fn an_empty_name_is_quoted_as_recorded() {
     // The quoted name: `"` and `\` get a backslash, a newline its short
     // form, an unprintable character `\x`, `\u` or `\U`; the text after
     // `variable:` stays raw. `-e ""` has an empty name too.
@@ -233,7 +233,7 @@ async fn sent_body(spec: &Create) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn env_and_binds_keep_the_runner_order_without_repeats() {
+async fn env_and_binds_keep_their_order_without_repeats() {
     // One entry per name and per bind, the last value of a name winning
     // (`command-answers.jsonl` "create environment shapes"), each at its
     // first place.

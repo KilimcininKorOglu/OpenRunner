@@ -41,7 +41,7 @@ fn lines(texts: &[&str]) -> Vec<String> {
 // The version check.
 
 #[test]
-fn the_version_output_is_what_the_cli_printed_for_the_runner() {
+fn the_version_output_is_the_recorded_output() {
     let api_version = answer(|path| path.ends_with("/version"))["ApiVersion"].clone();
     let output = version_output(api_version.as_str().expect("ApiVersion"));
     let recorded = command(&["version", "--format", "'{{.Server.APIVersion}}'"]);
@@ -49,7 +49,7 @@ fn the_version_output_is_what_the_cli_printed_for_the_runner() {
 }
 
 #[test]
-fn the_log_lines_are_the_official_runner_lines() {
+fn the_log_lines_are_the_recorded_lines() {
     // The recorded job log holds the output line, then the daemon line, for
     // server and client.
     let kept = kept_lines(&version_output("1.57"));
@@ -163,7 +163,7 @@ fn digits_outside_the_basic_plane_are_no_digits() {
 // The container check.
 
 #[test]
-fn a_docker_cgroup_line_means_the_runner_is_in_a_container() {
+fn a_docker_cgroup_line_means_the_process_is_in_a_container() {
     assert!(runs_in_container(b"12:pids:/docker/0123abcd\n"));
     assert!(runs_in_container(b"0::/\n1:name=systemd:/DOCKER/x"));
     assert!(!runs_in_container(b"0::/\n"));
@@ -196,7 +196,7 @@ fn a_utf16_cgroup_file_is_decoded_first() {
 // The container's PATH.
 
 #[test]
-fn the_env_output_is_what_the_cli_printed_and_gives_the_path() {
+fn the_env_output_is_the_recorded_output_and_gives_the_path() {
     // `docker inspect` asks for /containers/{id}/json, not the list.
     let container = answer(|path| {
         path.contains("/containers/")
@@ -226,7 +226,7 @@ fn the_first_exact_path_entry_wins() {
 }
 
 #[test]
-fn a_line_end_inside_a_value_splits_it_as_in_the_runner() {
+fn a_line_end_inside_a_value_splits_it() {
     let env = lines(&["NOTE=a\nPATH=/from/a/value", "PATH=/usr/bin"]);
     assert_eq!(
         path_from_env(&kept_lines(&env_output(&env))),

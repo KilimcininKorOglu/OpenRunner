@@ -77,7 +77,7 @@ fn expected(case: &Value) -> Output {
 }
 
 #[tokio::test]
-async fn logs_prints_and_sends_what_the_cli_did() {
+async fn logs_prints_and_sends_the_recorded_output() {
     let cases = cases("logs");
     assert_eq!(cases.len(), 29);
     let mut deviations = Vec::new();

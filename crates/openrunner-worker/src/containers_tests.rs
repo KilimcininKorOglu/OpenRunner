@@ -339,7 +339,7 @@ fn to_inspect_lines() -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_job_container_starts_with_the_runners_commands_and_lines() {
+async fn a_job_container_starts_with_the_recorded_commands_and_lines() {
     let mut answers = to_inspect();
     answers.push(out("HOME=/github/home\nPATH=/usr/bin:/bin\n\n", "", 0));
     let script = Script::new(answers);
@@ -914,7 +914,7 @@ fn with_selinux_each_mount_shows_its_relabel_option() {
 }
 
 #[test]
-fn escape_follows_the_runners_two_regexes() {
+fn escape_applies_both_regexes() {
     // `(\\*)"` -> `$1$1\"`, then `(\\+)$` -> `$1$1`, where `$` also
     // matches before a final line feed.
     let cases = [

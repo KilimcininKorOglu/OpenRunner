@@ -4,7 +4,7 @@ use super::*;
 /// upper-lower range at both offsets, a lower case with delta 0, and the
 /// characters whose deltas take them out of their script.
 #[test]
-fn lower_case_follows_go_case_ranges() {
+fn lower_case_follows_the_case_ranges() {
     let cases = [
         ('A', 'a'),
         ('\u{100}', '\u{101}'),
@@ -26,7 +26,7 @@ fn lower_case_follows_go_case_ranges() {
 /// Unicode 18 gives these characters lower cases; the Unicode 17 tables
 /// hold no range for them, so they stay as they are.
 #[test]
-fn characters_newer_than_go_tables_stay() {
+fn characters_newer_than_the_tables_stay() {
     for character in [
         '\u{a7dd}',
         '\u{a7e2}',

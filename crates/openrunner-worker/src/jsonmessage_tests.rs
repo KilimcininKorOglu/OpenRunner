@@ -75,7 +75,7 @@ fn check_case(case: &serde_json::Value, size: usize) {
 /// one byte at a time. The answers with an error status are read by the
 /// engine client before any display.
 #[test]
-fn every_crafted_answer_prints_as_the_docker_cli_printed_it() {
+fn every_crafted_answer_prints_as_recorded() {
     let cases = json_lines(STREAMS);
     assert_eq!(cases[0]["client"]["GoVersion"], "go1.27.4");
     let (shown, errors): (Vec<_>, Vec<_>) =

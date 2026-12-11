@@ -60,7 +60,7 @@ pub(crate) fn socket() -> Vec<u8> {
 }
 
 #[test]
-fn refusals_read_as_the_cli_printed_them() {
+fn refusals_read_as_recorded() {
     let url = request_url(&socket(), &pull_target());
     let cases: Vec<_> = lines()
         .into_iter()
@@ -129,7 +129,7 @@ fn a_deep_json_body_stops_at_the_depth_limit() {
 }
 
 #[test]
-fn the_version_follows_the_ping_as_the_cli_chose_it() {
+fn the_version_follows_the_ping_as_recorded() {
     let cases: Vec<_> = lines()
         .into_iter()
         .filter(|line| line["ping_status"] == 200)
@@ -180,7 +180,7 @@ fn hostile_versions_leave_the_clients_own() {
 }
 
 #[test]
-fn unreachable_sockets_read_as_the_cli_printed_them() {
+fn unreachable_sockets_read_as_recorded() {
     let cases: Vec<_> = lines()
         .into_iter()
         .filter(|line| line.get("uid").is_some())
@@ -202,7 +202,7 @@ fn unreachable_sockets_read_as_the_cli_printed_them() {
 }
 
 #[test]
-fn urls_escape_as_go_escapes_them() {
+fn urls_escape_as_recorded() {
     // A host keeps the sub-delimiters, `:`, `[`, `]`, `<`,
     // `>` and `"`, and escapes `/`, `?`, `@`, spaces and bytes from 0x80.
     assert_eq!(

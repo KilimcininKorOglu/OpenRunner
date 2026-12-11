@@ -23,7 +23,7 @@ fn two_registrations_get_two_labels() {
 }
 
 #[test]
-fn the_label_lower_cases_like_the_runner_and_keeps_the_dotted_capital_i() {
+fn the_label_lower_cases_invariantly_and_keeps_the_dotted_capital_i() {
     // The recorded lower case keeps U+0130 and maps both sigmas of "ΣΑΣ"
     // to U+03C3.
     // printf '{"agentname":"\xc4\xb0stanbul-\xcf\x83\xce\xb1\xcf\x83"}' | shasum -a 256
@@ -37,7 +37,7 @@ fn the_label_lower_cases_like_the_runner_and_keeps_the_dotted_capital_i() {
 /// `Test lower`).
 const LOWER_INVARIANT: &str = include_str!("../../../tests/fixtures/unicode/lower-invariant.txt");
 
-fn lowered_by_the_runner() -> std::collections::HashMap<char, String> {
+fn recorded_lower_cases() -> std::collections::HashMap<char, String> {
     let parse = |hex: &str| char::from_u32(u32::from_str_radix(hex, 16).unwrap()).unwrap();
     LOWER_INVARIANT
         .lines()
@@ -50,8 +50,8 @@ fn lowered_by_the_runner() -> std::collections::HashMap<char, String> {
 }
 
 #[test]
-fn every_character_lower_cases_as_the_runner_lower_cases_it() {
-    let expected = lowered_by_the_runner();
+fn every_character_lower_cases_as_recorded() {
+    let expected = recorded_lower_cases();
     let differences: Vec<String> = (0..=0x10_FFFF_u32)
         .filter_map(char::from_u32)
         .filter_map(|c| {
@@ -84,7 +84,7 @@ fn sanitize_keeps_letters_underscores_and_digits_after_the_first_kept_character(
 }
 
 #[test]
-fn the_names_have_the_measured_form() {
+fn the_names_have_the_recorded_form() {
     let names = Names::from_ids(
         "ubuntu:24.04",
         "0123456789abcdef0123456789abcdef",
@@ -219,7 +219,7 @@ fn mount(source: &str, target: &str, read_only: bool) -> Mount {
 }
 
 #[test]
-fn the_job_container_has_the_measured_name_label_network_and_workdir() {
+fn the_job_container_has_the_recorded_name_label_network_and_workdir() {
     let job = container(&dirs(&[]), &Proxies::default());
     assert_eq!(job.name, format!("{}_ubuntu2404_bbbbbb", "a".repeat(32)));
     assert_eq!(job.label, "714225");
@@ -229,7 +229,7 @@ fn the_job_container_has_the_measured_name_label_network_and_workdir() {
 }
 
 #[test]
-fn the_job_container_has_the_measured_mounts_in_order() {
+fn the_job_container_has_the_recorded_mounts_in_order() {
     let job = container(&dirs(&[]), &Proxies::default());
     assert_eq!(
         job.mounts,
@@ -264,7 +264,7 @@ fn a_tool_cache_outside_the_work_directory_is_mounted_at_t() {
 }
 
 #[test]
-fn the_job_container_has_the_measured_variables_in_order() {
+fn the_job_container_has_the_recorded_variables_in_order() {
     let proxies = proxies(&[
         ("http_proxy", "http://proxy.example:8080"),
         ("https_proxy", "http://proxy.example:8080"),

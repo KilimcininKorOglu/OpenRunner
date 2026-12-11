@@ -9,11 +9,11 @@ const RECORD: &str = "6f3b2a10-8c4d-4e5f-9a0b-1c2d3e4f5a6b";
 
 /// The time of the first line of the recorded run log:
 /// `2026-12-07T18:16:53.6147636Z`.
-fn measured_time() -> SystemTime {
+fn recorded_time() -> SystemTime {
     UNIX_EPOCH + Duration::new(1_796_667_413, 614_763_600)
 }
 
-/// The round-trip UTC time of `measured_time`: 28 characters and a space.
+/// The round-trip UTC time of `recorded_time`: 28 characters and a space.
 const PREFIX: &str = "2026-12-07T18:16:53.6147636Z ";
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -58,7 +58,7 @@ fn log(dir: &Dir) -> PagingLog {
 }
 
 fn write(log: &mut PagingLog, message: &str) -> Written {
-    log.write(message, measured_time()).expect("write a line")
+    log.write(message, recorded_time()).expect("write a line")
 }
 
 fn contents(lines: &[&str]) -> Vec<u8> {
@@ -212,7 +212,7 @@ fn an_existing_block_file_is_kept() {
     let dir = Dir::new("existing");
     fs::write(dir.block(1), b"kept").expect("write a block file");
     let mut log = log(&dir);
-    let result = log.write("a", measured_time());
+    let result = log.write("a", recorded_time());
     assert!(matches!(result, Err(LogError::Io(_))));
     assert_eq!(fs::read(dir.block(1)).expect("read the block"), b"kept");
     dir.remove();

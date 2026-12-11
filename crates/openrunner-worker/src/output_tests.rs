@@ -67,7 +67,7 @@ fn lines_of<'a>(reads: impl IntoIterator<Item = &'a [u8]>) -> Vec<String> {
 }
 
 /// The recorded lines of each case and stream.
-fn measured() -> HashMap<(String, String), Vec<String>> {
+fn recorded_lines() -> HashMap<(String, String), Vec<String>> {
     fixture("lines.jsonl")
         .iter()
         .map(|row| {
@@ -89,15 +89,15 @@ fn measured() -> HashMap<(String, String), Vec<String>> {
 /// The cases with the lines both streams gave; stdout and stderr are read
 /// the same way, so a difference would break this test's premise.
 fn cases() -> Vec<(String, Vec<Vec<u8>>, Vec<String>)> {
-    let measured = measured();
+    let recorded = recorded_lines();
     fixture("cases.jsonl")
         .iter()
         .map(|case| {
             let name = case["name"].as_str().expect("a name").to_owned();
-            let stdout = &measured[&(name.clone(), "stdout".to_owned())];
+            let stdout = &recorded[&(name.clone(), "stdout".to_owned())];
             assert_eq!(
                 stdout,
-                &measured[&(name.clone(), "stderr".to_owned())],
+                &recorded[&(name.clone(), "stderr".to_owned())],
                 "{name}"
             );
             (name, writes(case), stdout.clone())
@@ -106,9 +106,9 @@ fn cases() -> Vec<(String, Vec<Vec<u8>>, Vec<String>)> {
 }
 
 #[test]
-fn every_case_reads_as_the_runner_read_it() {
+fn every_case_reads_as_recorded() {
     let cases = cases();
-    assert_eq!(cases.len() * 2, measured().len());
+    assert_eq!(cases.len() * 2, recorded_lines().len());
     let wrong: Vec<_> = cases
         .iter()
         .filter(|(_, reads, expected)| &lines_of(reads.iter().map(Vec::as_slice)) != expected)

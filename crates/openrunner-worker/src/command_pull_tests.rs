@@ -98,7 +98,7 @@ fn printed(case: &Value) -> Output {
 /// Every crafted answer, the 200s and the refusals: the recorded stdout,
 /// stderr and exit code, and the one pull request.
 #[tokio::test]
-async fn every_crafted_answer_pulls_as_the_cli_printed_it() {
+async fn every_crafted_answer_pulls_as_recorded() {
     let cases = json_lines(STREAMS);
     for case in &cases[1..] {
         let code = u16::try_from(case["status"].as_u64().expect("a status")).expect("a code");
@@ -131,7 +131,7 @@ fn recorded_line(request: &Value) -> String {
 /// error without a pull. A reference that starts with `-` is a flag of
 /// `docker pull` (exit 125) and is not read.
 #[tokio::test]
-async fn every_reference_pulls_as_the_cli_printed_it() {
+async fn every_reference_pulls_as_recorded() {
     let cases = json_lines(REFERENCES);
     let mut pulled_count = 0;
     for case in &cases[1..] {
@@ -175,7 +175,7 @@ fn recorded_answer(response: &Value) -> Vec<u8> {
 /// The pulls of the recorded sequence, two refused by Docker Hub: the
 /// recorded output and request.
 #[tokio::test]
-async fn the_recorded_pulls_print_what_the_cli_printed() {
+async fn the_recorded_pulls_print_the_recorded_output() {
     let commands = json_lines(COMMANDS);
     let exchanges = json_lines(EXCHANGES);
     let pulls = commands
@@ -202,7 +202,7 @@ async fn the_recorded_pulls_print_what_the_cli_printed() {
 /// A pull without stored credentials sends `X-Registry-Auth: e30=` and,
 /// for the empty body, `Content-Length: 0`.
 #[tokio::test]
-async fn the_pull_carries_the_headers_the_cli_sends() {
+async fn the_pull_carries_the_recorded_headers() {
     let pulled = run("busybox:1", json_answer(200, b"")).await;
     let request = &pulled.raw[0];
     assert_eq!(header(request, "x-registry-auth").as_deref(), Some("e30="));

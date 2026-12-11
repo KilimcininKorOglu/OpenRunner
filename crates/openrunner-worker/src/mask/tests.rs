@@ -57,7 +57,7 @@ fn whole_characters(theirs: &[u16], value: &[u16]) -> Vec<u16> {
 }
 
 #[test]
-fn every_encoding_is_the_runners() {
+fn every_encoding_gives_the_recorded_value() {
     let mut whole = 0;
     for line in fixture("encode-results.jsonl").lines() {
         let row = Json::parse(line);
@@ -174,7 +174,7 @@ fn check_inputs(number: usize, row: &Json, masker: &SecretMasker) -> bool {
 }
 
 #[test]
-fn every_masking_case_is_the_runners_or_a_listed_difference() {
+fn every_masking_case_is_recorded_or_a_listed_difference() {
     let results = fixture("results.jsonl");
     let rows = results.lines().count();
     let listed = REFUSED_HERE.iter().chain(&HIDES_MORE);
@@ -228,7 +228,7 @@ fn the_word_table_is_the_probe_recording() {
 /// a smaller set masks less through the class, a larger one through its
 /// complement.
 #[test]
-fn digit_and_space_classes_match_the_units_dotnet_matches() {
+fn digit_and_space_classes_match_the_recorded_units() {
     for (escape, name) in [
         (r"\d", "digit-characters.txt"),
         (r"\s", "space-characters.txt"),
@@ -247,7 +247,7 @@ fn digit_and_space_classes_match_the_units_dotnet_matches() {
 }
 
 #[test]
-fn every_dotnet_word_character_is_a_word_character_of_the_regex_crate() {
+fn every_recorded_word_character_is_a_word_character_of_the_regex_crate() {
     for &(start, end) in words::NET_WORD {
         for unit in start..=end {
             let c = char::from_u32(u32::from(unit)).expect("no surrogate in the table");
@@ -421,7 +421,7 @@ fn job() -> JobBody {
 }
 
 #[test]
-fn a_job_masks_the_secrets_the_runner_adds() {
+fn a_job_masks_the_secrets_it_adds() {
     let masker = SecretMasker::for_job(&job(), &["proxy-password"]).expect("builds");
     let cases = [
         // A secret variable: the trimmed value and each trimmed line.

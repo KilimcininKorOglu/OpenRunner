@@ -35,7 +35,7 @@ fn sent(case: &Value) -> &[Value] {
 }
 
 /// The environment of the recording, for a bare `-e NAME`.
-fn cli_env(name: &str) -> Option<String> {
+fn recorded_env(name: &str) -> Option<String> {
     let first = ANSWERS.lines().next().expect("a header line");
     let header: Value = serde_json::from_str(first).expect("a JSON header");
     header["cli_env"][name].as_str().map(str::to_owned)
@@ -109,7 +109,7 @@ async fn run(args: &[&str], answers: Vec<UnixAnswer>) -> (Output, UnixScript) {
     let script = UnixScript::start_with(answers);
     let daemon = Daemon::connect(script.path()).await.expect("a client");
     let mut parts = Vec::new();
-    let output = exec(&daemon, &spec(args), &cli_env, &mut |stream, part| {
+    let output = exec(&daemon, &spec(args), &recorded_env, &mut |stream, part| {
         parts.push((stream, part.to_vec()));
     })
     .await;
@@ -136,7 +136,7 @@ fn expected(case: &Value) -> Output {
 }
 
 #[tokio::test]
-async fn exec_prints_and_sends_what_the_cli_did() {
+async fn exec_prints_and_sends_the_recorded_output() {
     let cases = cases("exec");
     assert_eq!(cases.len(), 55);
     let mut deviations = Vec::new();

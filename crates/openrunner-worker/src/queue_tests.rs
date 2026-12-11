@@ -508,7 +508,7 @@ fn only_task_records_are_sent_grouped_by_parent_in_first_order() {
 }
 
 #[test]
-fn a_step_carries_the_record_as_the_runner_converts_it() {
+fn a_step_carries_the_converted_record() {
     // A record becomes a step with its status and conclusion mapped.
     let started = UNIX_EPOCH + Duration::from_secs(10);
     let finished = UNIX_EPOCH + Duration::from_secs(20);
@@ -537,7 +537,7 @@ fn a_step_carries_the_record_as_the_runner_converts_it() {
 }
 
 #[test]
-fn states_and_results_map_as_the_runner_maps_them() {
+fn states_and_results_map_to_their_wire_values() {
     let states = [
         (RecordState::Pending, StepStatus::Pending),
         (RecordState::InProgress, StepStatus::InProgress),
