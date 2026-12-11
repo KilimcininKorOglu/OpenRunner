@@ -1,4 +1,4 @@
-//! .NET-compatible composite string formatting for string arguments.
+//! Composite string formatting for string arguments.
 
 /// Maximum value accepted for an argument index or alignment width.
 const MAX_DIGITS_VALUE: usize = 1_000_000;
