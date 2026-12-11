@@ -3,6 +3,7 @@
 {"name":"env-format","method":"env","token":{"type":2,"map":[{"key":{"type":0,"lit":"A"},"value":{"type":3,"expr":"format('{0}-{1}', github.event_name, matrix.n)","file":1,"line":4,"col":10}}]}}
 {"name":"env-number-literals","method":"env","token":{"type":2,"map":[{"key":{"type":0,"lit":"A"},"value":{"type":6,"num":1.0}},{"key":{"type":0,"lit":"B"},"value":{"type":6,"num":0.30000000000000004}},{"key":{"type":0,"lit":"C"},"value":{"type":6,"num":1e21}},{"key":{"type":0,"lit":"D"},"value":{"type":6,"num":-0.0}},{"key":{"type":0,"lit":"E"},"value":{"type":6,"num":1234567890123445}},{"key":{"type":0,"lit":"F"},"value":{"type":6,"num":0.00001}}]}}
 {"name":"env-other-literals","method":"env","token":{"type":2,"map":[{"key":{"type":0,"lit":"A"},"value":{"type":5,"bool":true}},{"key":{"type":0,"lit":"B"},"value":{"type":5,"bool":false}},{"key":{"type":0,"lit":"C"},"value":{"type":7}},{"key":{"type":0,"lit":"D"},"value":null},{"key":{"type":0,"lit":"E"},"value":""},{"key":{"type":0,"lit":"F"},"value":7},{"key":{"type":0,"lit":"G"},"value":true}]}}
+{"name":"env-bare-null-key","method":"env","token":{"type":2,"map":[{"key":null,"value":{"type":0,"lit":"a"}},{"key":{"type":0,"lit":"B"},"value":{"type":0,"lit":"b"}}]}}
 {"name":"env-expression-kinds","method":"env","token":{"type":2,"map":[{"key":{"type":0,"lit":"A"},"value":{"type":3,"expr":"matrix.n"}},{"key":{"type":0,"lit":"B"},"value":{"type":3,"expr":"true"}},{"key":{"type":0,"lit":"C"},"value":{"type":3,"expr":"vars.missing"}},{"key":{"type":0,"lit":"D"},"value":{"type":3,"expr":"0.1"}},{"key":{"type":0,"lit":"E"},"value":{"type":3,"expr":"github.event.pairs.Y"}}]}}
 {"name":"env-expression-object","method":"env","token":{"type":2,"map":[{"key":{"type":0,"lit":"A","file":1,"line":4,"col":7},"value":{"type":3,"expr":"github.event.pairs","file":1,"line":4,"col":10}}]}}
 {"name":"env-expression-array","method":"env","token":{"type":2,"map":[{"key":{"type":0,"lit":"A","file":1,"line":4,"col":7},"value":{"type":3,"expr":"github.event.arr","file":1,"line":4,"col":10}}]}}
@@ -90,6 +91,7 @@
 {"name":"with-duplicate-case","method":"with","token":{"type":2,"map":[{"key":{"type":0,"lit":"script","file":1,"line":4,"col":7},"value":{"type":0,"lit":"a"}},{"key":{"type":0,"lit":"Script","file":1,"line":5,"col":7},"value":{"type":0,"lit":"b"}}]}}
 {"name":"with-number","method":"with","token":{"type":2,"map":[{"key":{"type":0,"lit":"n"},"value":{"type":6,"num":2.5}}]}}
 {"name":"with-not-mapping","method":"with","token":{"type":0,"lit":"x","file":1,"line":3,"col":5}}
+{"name":"with-bare-null-key","method":"with","token":{"type":2,"map":[{"key":null,"value":{"type":0,"lit":"a"}},{"key":{"type":0,"lit":"script"},"value":{"type":0,"lit":"b"}}]}}
 {"name":"name-literal","method":"name","token":{"type":0,"lit":"Build"}}
 {"name":"name-expression","method":"name","token":{"type":3,"expr":"format('Run {0}', matrix.os)"}}
 {"name":"name-number","method":"name","token":{"type":6,"num":1.5}}
@@ -106,6 +108,7 @@
 {"name":"continue-null-result","method":"continue","token":{"type":3,"expr":"vars.missing","file":1,"line":6,"col":24}}
 {"name":"defaults-literals","method":"defaults","token":{"type":2,"map":[{"key":{"type":0,"lit":"shell"},"value":{"type":0,"lit":"bash"}},{"key":{"type":0,"lit":"working-directory"},"value":{"type":0,"lit":"dir"}}]}}
 {"name":"defaults-expression","method":"defaults","token":{"type":2,"map":[{"key":{"type":0,"lit":"working-directory"},"value":{"type":3,"expr":"github.ref"}}]}}
+{"name":"defaults-bare-null-key","method":"defaults","token":{"type":2,"map":[{"key":null,"value":{"type":0,"lit":"a"}},{"key":{"type":0,"lit":"shell"},"value":{"type":0,"lit":"bash"}}]}}
 {"name":"defaults-unknown-key","method":"defaults","token":{"type":2,"map":[{"key":{"type":0,"lit":"foo","file":1,"line":3,"col":7},"value":{"type":0,"lit":"x"}},{"key":{"type":0,"lit":"shell"},"value":{"type":0,"lit":"sh"}}]}}
 {"name":"defaults-key-case","method":"defaults","token":{"type":2,"map":[{"key":{"type":0,"lit":"Shell"},"value":{"type":0,"lit":"bash"}}]}}
 {"name":"defaults-empty-value","method":"defaults","token":{"type":2,"map":[{"key":{"type":0,"lit":"shell","file":1,"line":3,"col":7},"value":{"type":0,"lit":"","file":1,"line":3,"col":14}}]}}

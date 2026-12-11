@@ -3,6 +3,7 @@
 {"name":"env-format","method":"env","result":[["A","push-3"]]}
 {"name":"env-number-literals","method":"env","result":[["A","1"],["B","0.3"],["C","1E+21"],["D","0"],["E","1.23456789012344E+15"],["F","1E-05"]]}
 {"name":"env-other-literals","method":"env","result":[["A","true"],["B","false"],["C",""],["D",""],["E",""],["F","7"],["G","true"]]}
+{"name":"env-bare-null-key","method":"env","error":"TemplateValidationException","message":"The template is not valid. Unexpected value ''","errors":["Unexpected value ''"]}
 {"name":"env-expression-kinds","method":"env","result":[["A","3"],["B","true"],["C",""],["D","0.1"],["E","2"]]}
 {"name":"env-expression-object","method":"env","error":"TemplateValidationException","message":"The template is not valid. .github/workflows/test.yml (Line: 4, Col: 10): A mapping was not expected","errors":[".github/workflows/test.yml (Line: 4, Col: 10): A mapping was not expected"]}
 {"name":"env-expression-array","method":"env","error":"TemplateValidationException","message":"The template is not valid. .github/workflows/test.yml (Line: 4, Col: 10): A sequence was not expected","errors":[".github/workflows/test.yml (Line: 4, Col: 10): A sequence was not expected"]}
@@ -90,6 +91,7 @@
 {"name":"with-duplicate-case","method":"with","error":"TemplateValidationException","message":"The template is not valid. .github/workflows/test.yml (Line: 5, Col: 7): 'Script' is already defined","errors":[".github/workflows/test.yml (Line: 5, Col: 7): 'Script' is already defined"]}
 {"name":"with-number","method":"with","result":[["n","2.5"]]}
 {"name":"with-not-mapping","method":"with","error":"TemplateValidationException","message":"The template is not valid. .github/workflows/test.yml (Line: 3, Col: 5): Unexpected value 'x'","errors":[".github/workflows/test.yml (Line: 3, Col: 5): Unexpected value 'x'"]}
+{"name":"with-bare-null-key","method":"with","error":"TemplateValidationException","message":"The template is not valid. Unexpected value ''","errors":["Unexpected value ''"]}
 {"name":"name-literal","method":"name","result":"Build"}
 {"name":"name-expression","method":"name","result":"Run linux"}
 {"name":"name-number","method":"name","result":"1.5"}
@@ -106,6 +108,7 @@
 {"name":"continue-null-result","method":"continue","error":"TemplateValidationException","message":"The template is not valid. .github/workflows/test.yml (Line: 6, Col: 24): Unexpected value ''","errors":[".github/workflows/test.yml (Line: 6, Col: 24): Unexpected value ''"]}
 {"name":"defaults-literals","method":"defaults","result":[["shell","bash"],["working-directory","dir"]]}
 {"name":"defaults-expression","method":"defaults","result":[["working-directory","refs/heads/example"]]}
+{"name":"defaults-bare-null-key","method":"defaults","error":"TemplateValidationException","message":"The template is not valid. Unexpected value ''","errors":["Unexpected value ''"]}
 {"name":"defaults-unknown-key","method":"defaults","error":"TemplateValidationException","message":"The template is not valid. .github/workflows/test.yml (Line: 3, Col: 7): Unexpected value 'foo'","errors":[".github/workflows/test.yml (Line: 3, Col: 7): Unexpected value 'foo'"]}
 {"name":"defaults-key-case","method":"defaults","error":"TemplateValidationException","message":"The template is not valid. Unexpected value 'Shell'","errors":["Unexpected value 'Shell'"]}
 {"name":"defaults-empty-value","method":"defaults","error":"TemplateValidationException","message":"The template is not valid. .github/workflows/test.yml (Line: 3, Col: 14): Unexpected value ''","errors":[".github/workflows/test.yml (Line: 3, Col: 14): Unexpected value ''"]}
