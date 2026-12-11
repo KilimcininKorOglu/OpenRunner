@@ -20,6 +20,7 @@ const TOKEN_VARIABLES: [&str; 2] = ["system.accessToken", "system.github.token"]
 const GITHUB_TOKEN: &str = "system.github.token";
 const GITHUB_JOB: &str = "system.github.job";
 const RUNNER_ENVIRONMENT: &str = "system.runnerEnvironment";
+const HOST_WORKSPACE: &str = "host-workspace";
 
 /// The `github` keys a step gets as `GITHUB_` variables.
 const GITHUB_ENV_KEYS: [&str; 39] = [
@@ -98,6 +99,7 @@ impl StepResult {
 }
 
 /// The contexts of one job.
+#[derive(Clone)]
 pub struct JobContexts {
     values: Pairs,
 }
@@ -231,6 +233,45 @@ impl JobContexts {
         with_pairs(slot(&mut self.values, context), |pairs, case_sensitive| {
             set_pair(pairs, name, value, case_sensitive);
         });
+    }
+
+    /// A copy whose `github` and `runner` dictionaries translate non-empty
+    /// text values through `resolve`, leaving `host-workspace` untouched.
+    #[must_use]
+    pub fn resolved_for_container(&self, resolve: &dyn Fn(&str) -> String) -> Self {
+        let mut copy = self.clone();
+        for (name, value) in &mut copy.values {
+            if (eq_ignore_case(name, "github") || eq_ignore_case(name, "runner"))
+                && let Some(data) = value
+            {
+                resolve_dictionary(data, resolve);
+            }
+        }
+        copy
+    }
+}
+
+fn resolve_dictionary(data: &mut ContextData, resolve: &dyn Fn(&str) -> String) {
+    let (ContextData::Dictionary(pairs) | ContextData::CaseSensitiveDictionary(pairs)) = data
+    else {
+        return;
+    };
+    for (key, value) in pairs {
+        if key != HOST_WORKSPACE
+            && let Some(inner) = value
+        {
+            resolve_value(inner, resolve);
+        }
+    }
+}
+
+fn resolve_value(data: &mut ContextData, resolve: &dyn Fn(&str) -> String) {
+    match data {
+        ContextData::String(text) if !text.is_empty() => *text = resolve(text),
+        ContextData::Dictionary(_) | ContextData::CaseSensitiveDictionary(_) => {
+            resolve_dictionary(data, resolve);
+        }
+        _ => {}
     }
 }
 

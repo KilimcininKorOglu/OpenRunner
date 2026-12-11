@@ -48,6 +48,7 @@ const ACCESS_TOKEN: &str = "AccessToken";
 /// The job variable that turns `ACTIONS_ORCHESTRATION_ID` on.
 const ORCHESTRATION_FLAG: &str = "actions_set_orchestration_id_env_for_actions";
 const ORCHESTRATION_ID: &str = "system.orchestrationId";
+const USE_CONTAINER_PATH_FOR_TEMPLATE: &str = "DistributedTask.UseContainerPathForTemplate";
 /// The error of a shell option whose command is empty.
 const EMPTY_COMMAND: &str = "Value cannot be null. (Parameter 'command')";
 
@@ -177,9 +178,18 @@ impl Run<'_, '_, '_, '_> {
         self.log.output("##[endgroup]");
     }
 
-    /// The step inputs, evaluated against the contexts.
+    /// The step inputs, evaluated against the contexts, translating `github`
+    /// and `runner` paths when `DistributedTask.UseContainerPathForTemplate`
+    /// is enabled.
     fn inputs(&self, step: &Step) -> Result<Vec<(String, String)>, Outcome> {
-        let values = self.contexts.contexts();
+        let use_container = contexts::variable(self.job.body, USE_CONTAINER_PATH_FOR_TEMPLATE)
+            .is_some_and(contexts::is_true);
+        let translated = use_container.then(|| {
+            self.contexts
+                .resolved_for_container(&|path| self.host.container.resolve(path))
+        });
+        let contexts = translated.as_ref().unwrap_or(self.contexts);
+        let values = contexts.contexts();
         let templates = Templates::new(&self.job.body.file_table, &values, Functions::Step);
         templates
             .step_inputs(step.inputs.as_ref())

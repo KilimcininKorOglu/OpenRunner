@@ -398,3 +398,98 @@ fn step_results_are_written_in_lower_case() {
     let expected = owned(&[("a", Some(step_record("cancelled", "skipped")))]);
     assert_eq!(pairs_of(&contexts, "steps"), expected);
 }
+
+#[test]
+fn resolved_for_container_translates_github_and_runner_strings_recursively() {
+    let event = ContextData::Dictionary(
+        vec![
+            ("path", Some(text("/host/work/file"))),
+            ("empty", Some(text(""))),
+            ("count", Some(ContextData::Number(2.0))),
+            (
+                "items",
+                Some(ContextData::Array(vec![Some(text("/host/work/in-array"))])),
+            ),
+            (
+                "exact",
+                Some(ContextData::CaseSensitiveDictionary(vec![
+                    ("a".to_owned(), Some(text("/host/work/a"))),
+                    ("A".to_owned(), Some(text("/host/work/A"))),
+                ])),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect(),
+    );
+    let github = dict(&[
+        ("workspace", Some(text("/host/work/repo"))),
+        ("host-workspace", Some(text("/host/work/repo"))),
+        ("event", Some(event)),
+    ]);
+    let message = body(
+        &[
+            ("github", Some(github)),
+            (
+                "vars",
+                Some(dict(&[("dir", Some(text("/host/work/vars")))])),
+            ),
+        ],
+        Vec::new(),
+    );
+    let Ok(mut contexts) = JobContexts::from_message(&message) else {
+        panic!("valid contexts");
+    };
+    contexts.set_runner("temp", "/host/work/_temp");
+    contexts.set_env("DIR", "/host/work/env");
+
+    let resolved = contexts.resolved_for_container(&|value| value.replace("/host/work", "/__w"));
+
+    let github_resolved = pairs_of(&resolved, "github");
+    assert_eq!(github_resolved[1].1, Some(text("/__w/repo")));
+    assert_eq!(github_resolved[2].1, Some(text("/host/work/repo")));
+    let Some(ContextData::Dictionary(event_pairs)) = &github_resolved[3].1 else {
+        panic!("expected event dictionary");
+    };
+    assert_eq!(event_pairs[0].1, Some(text("/__w/file")));
+    assert_eq!(event_pairs[1].1, Some(text("")));
+    assert_eq!(
+        event_pairs[3].1,
+        Some(ContextData::Array(vec![Some(text("/host/work/in-array"))]))
+    );
+    assert!(matches!(
+        event_pairs[4].1,
+        Some(ContextData::CaseSensitiveDictionary(ref inner))
+            if inner[0].1 == Some(text("/__w/a")) && inner[1].1 == Some(text("/__w/A"))
+    ));
+    assert_eq!(pairs_of(&resolved, "runner")[0].1, Some(text("/__w/_temp")));
+    assert_eq!(
+        pairs_of(&resolved, "vars")[0].1,
+        Some(text("/host/work/vars"))
+    );
+    assert_eq!(
+        pairs_of(&resolved, "env")[0].1,
+        Some(text("/host/work/env"))
+    );
+    assert_eq!(
+        pairs_of(&contexts, "github")[1].1,
+        Some(text("/host/work/repo"))
+    );
+
+    let upper_message = body(
+        &[(
+            "github",
+            Some(dict(&[("HOST-WORKSPACE", Some(text("/host/work/repo")))])),
+        )],
+        Vec::new(),
+    );
+    let Ok(upper_contexts) = JobContexts::from_message(&upper_message) else {
+        panic!("valid upper contexts");
+    };
+    let upper_resolved =
+        upper_contexts.resolved_for_container(&|value| value.replace("/host/work", "/__w"));
+    assert_eq!(
+        pairs_of(&upper_resolved, "github")[1].1,
+        Some(text("/__w/repo"))
+    );
+}

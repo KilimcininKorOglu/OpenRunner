@@ -808,3 +808,80 @@ async fn null_or_repeated_key_github_event_fails_before_details_and_docker() {
     );
     assert_eq!((lines.len(), fixture.calls()), (0, 0));
 }
+
+#[tokio::test]
+async fn step_inputs_translate_container_paths_only_when_feature_flag_is_true() {
+    let expr = "format('{0}|{1}|{2}|{3}|{4}|{5}|{6}', github.workspace, github.event_path, github.output, runner.temp, runner.tool_cache, github['host-workspace'], github.event.quoted)";
+    let make_body = |flag: Option<&str>| {
+        body(|body| {
+            body["steps"][0]["inputs"] = json!({ "type": 2, "map": [
+                { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 3, "expr": expr } },
+                { "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "bash" } },
+            ] });
+            if let Some(flag) = flag {
+                body["variables"]["DistributedTask.UseContainerPathForTemplate"] =
+                    json!({ "value": flag });
+            }
+        })
+    };
+
+    for flag in [None, Some("false"), Some("1"), Some("yes")] {
+        let fixture = fixture();
+        let body = make_body(flag);
+        let mut contexts = fixture.contexts(&body);
+        contexts.set_github(
+            "host-workspace",
+            Some(ContextData::String(fixture.workspace.clone())),
+        );
+        let quoted_path = format!("\"{}/sub\"", fixture.directories.work.display());
+        contexts.set_github(
+            "event",
+            Some(ContextData::Dictionary(vec![(
+                "quoted".to_owned(),
+                Some(ContextData::String(quoted_path.clone())),
+            )])),
+        );
+        let (ran, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+        assert_eq!(ran.outcome, Outcome::Succeeded, "{flag:?}");
+        assert!(
+            lines[0].contains(&fixture.workspace),
+            "expected host path for {flag:?}: {}",
+            lines[0]
+        );
+        assert!(lines[0].contains(&quoted_path), "{}", lines[0]);
+    }
+
+    let fixture = fixture();
+    let body = make_body(Some(" True "));
+    let mut contexts = fixture.contexts(&body);
+    contexts.set_github(
+        "host-workspace",
+        Some(ContextData::String(fixture.workspace.clone())),
+    );
+    let quoted_path = format!("\"{}/sub\"", fixture.directories.work.display());
+    contexts.set_github(
+        "event",
+        Some(ContextData::Dictionary(vec![(
+            "quoted".to_owned(),
+            Some(ContextData::String(quoted_path)),
+        )])),
+    );
+    let (ran, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    let Ok(Some(ContextData::String(output_host))) = github(&contexts, "output") else {
+        panic!("expected host github.output");
+    };
+    let output_name = Path::new(&output_host)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let expected = format!(
+        "##[group]Run /__w/repo/repo|/github/workflow/event.json|/__w/_temp/_runner_file_commands/{output_name}|/__w/_temp|/__w/_tool|{}|/__w/sub",
+        fixture.workspace
+    );
+    assert_eq!(lines[0], expected);
+    assert_eq!(
+        github(&contexts, "workspace"),
+        Ok(Some(ContextData::String(fixture.workspace.clone())))
+    );
+}
