@@ -1,12 +1,11 @@
-//! The GUID parser of the official runner. Both registration paths read the
-//! client id with the runner's GUID parser: the runner-admin path calls it
-//! directly, the pipelines path through the runner's JSON reader. This is a
-//! port of that parser in the runtime the runner targets. It works on UTF-16
-//! code units, so every position and length is the one the runner sees.
+//! The GUID parser. Both registration paths read the client id with it: the
+//! runner-admin path directly, the pipelines path through the JSON reader. It
+//! works on UTF-16 code units, so every position and length is counted in
+//! those units.
 
 use std::fmt;
 
-/// A GUID in the runner's field order: three leading fields, then eight bytes.
+/// A GUID in field order: three leading fields, then eight bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Guid {
     a: u32,
@@ -16,7 +15,7 @@ pub(crate) struct Guid {
 }
 
 impl Guid {
-    /// Parses `text` as the runner does; `None` where the runner fails.
+    /// Parses `text`; `None` where the text is no GUID.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let units: Vec<u16> = text.encode_utf16().collect();
         let trimmed = trim(&units);
@@ -38,7 +37,7 @@ impl Guid {
         self.a == 0 && self.b == 0 && self.c == 0 && self.rest == [0; 8]
     }
 
-    /// A new GUID from `bytes` as the runner makes it: the bytes fill the
+    /// A new GUID from `bytes`: the bytes fill the
     /// fields in memory order on a little-endian machine, then the version
     /// nibble of the third field becomes 4 and the top two bits of the first
     /// trailing byte become `10`.
@@ -60,8 +59,8 @@ impl Guid {
 #[error("the system random generator failed")]
 pub struct RandomError;
 
-/// A new random GUID in the lower-case `D` form, as the runner makes it from
-/// the system's secure random generator.
+/// A new random GUID in the lower-case `D` form, from the system's secure
+/// random generator.
 ///
 /// # Errors
 ///
@@ -72,7 +71,7 @@ pub fn new_guid() -> Result<String, RandomError> {
     Ok(Guid::from_random(bytes).to_string())
 }
 
-/// The `D` format with lower-case digits, as the runner writes it.
+/// The `D` format with lower-case digits.
 impl fmt::Display for Guid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let r = &self.rest;
@@ -93,13 +92,13 @@ const CLOSE_BRACE: u16 = b'}' as u16;
 const OPEN_PAREN: u16 = b'(' as u16;
 const CLOSE_PAREN: u16 = b')' as u16;
 
-/// The runner's white space test for one UTF-16 unit; a surrogate is not
+/// The white space test for one UTF-16 unit; a surrogate is not
 /// white space.
 fn is_white(unit: u16) -> bool {
     char::from_u32(u32::from(unit)).is_some_and(char::is_whitespace)
 }
 
-/// White space cut from both ends, as the runner trims.
+/// White space cut from both ends.
 fn trim(units: &[u16]) -> &[u16] {
     let start = units
         .iter()
@@ -131,7 +130,7 @@ struct Hex {
     overflow: bool,
 }
 
-/// The runner's hex number read: one optional `+`, then one optional `0x` or
+/// The hex number read: one optional `+`, then one optional `0x` or
 /// `0X`, leading zeros, then hex digits. The value wraps at 32 bits.
 fn parse_hex(units: &[u16]) -> Option<Hex> {
     let units = units.strip_prefix(&[PLUS]).unwrap_or(units);
@@ -202,8 +201,8 @@ fn from_groups(groups: [&[u16]; 4]) -> Option<Guid> {
 }
 
 /// The leftover `D` behaviour: a group may start with `+` and `0x` inside
-/// its fixed length; the last eight digits stay plain hex. The runner runs
-/// it only when the text holds `+`, `x` or `X`; without them it
+/// its fixed length; the last eight digits stay plain hex. It runs only
+/// when the text holds `+`, `x` or `X`; without them it
 /// cannot succeed where the fast path failed, so the result is the same.
 fn compat_d(units: &[u16]) -> Option<Guid> {
     let short =

@@ -287,7 +287,7 @@ async fn a_job_message_larger_than_other_answers_is_read() {
 
 // Renew (recorded post-renewjob-200).
 
-/// A renew answer in the measured form: the recorded body, whose scrubbed
+/// A renew answer in the recorded form: the recorded body, whose scrubbed
 /// `lockedUntil` gets a time with nine fraction digits and `Z`.
 const LOCKED_UNTIL: &str = "2000-02-29T12:34:56.789123456Z";
 
@@ -348,8 +348,8 @@ async fn the_renew_request_matches_the_recorded_one_and_returns_the_lock_end() {
     assert!(locked.is_some());
 }
 
-// The runner finds a member in any case and leaves a missing time at the
-// smallest time value: a lock that is already over.
+// A member is found in any case, and a missing time stays at the smallest
+// time value: a lock that is already over.
 #[tokio::test(flavor = "current_thread")]
 async fn a_renew_answer_without_the_member_has_no_lock_end_and_any_case_is_read() {
     assert_eq!(renew_answering(200, "{}", 1).await.unwrap(), None);
@@ -358,7 +358,7 @@ async fn a_renew_answer_without_the_member_has_no_lock_end_and_any_case_is_read(
     assert_eq!(locked, timestamp::parse_utc(LOCKED_UNTIL));
 }
 
-// A renew answer the runner cannot read fails the call, which its retry
+// A renew answer that cannot be read fails the call, which the retry
 // tries five times; the error never quotes the value.
 #[tokio::test(flavor = "current_thread")]
 async fn a_renew_answer_that_cannot_be_read_is_tried_five_times_and_not_quoted() {
@@ -412,13 +412,13 @@ async fn renew_404_from_the_run_service_is_sent_once_and_a_500_five_times() {
     );
 }
 
-// Complete, filled as the runner fills it when it force-fails a job.
+// Complete, filled for a job failed by force.
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_job_is_completed_with_one_annotation_and_no_null_members() {
     let recorded = fixture(COMPLETE);
     let tls = TlsMock::start().await;
-    // The runner leaves null members of the complete job body out;
+    // Null members of the complete job body are left out;
     // the conclusion is written like the recorded "succeeded".
     let expected = json!({
         "planId": "dfb3bb70-1eec-48d7-8383-703a7f5bdd9b",

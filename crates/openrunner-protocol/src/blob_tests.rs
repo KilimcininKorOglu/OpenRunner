@@ -15,7 +15,7 @@ const PUT_BLOB: &str = include_str!("../../../tests/fixtures/protocol/official/p
 /// A value planted in the signed query; no error or `Debug` text may hold it.
 const PLANTED: &str = "planted-credential";
 
-/// A log block as the runner writes it: a BOM and one line.
+/// A log block: a BOM and one line.
 const CONTENT: &[u8] = b"\xef\xbb\xbf2000-02-29T12:34:56.7890000Z line\n";
 
 const LOG: Block<'static> = Block {
@@ -115,7 +115,7 @@ fn assert_hides_planted(error: &ResultsError) {
     assert!(text.contains("/container/blob"), "{text}");
 }
 
-// The SDK upload (the runner's SDK switch on and an Azure blob).
+// The SDK path (the SDK job variable on and an Azure blob).
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_upload_sends_what_the_runner_sends() {
@@ -133,7 +133,7 @@ async fn the_sdk_upload_sends_what_the_runner_sends() {
     assert_eq!(request.body, CONTENT);
     for (name, value) in recorded["request"]["headers"].as_object().unwrap() {
         match name.as_str() {
-            // The SDK names itself; OpenRunner sends its own agent.
+            // OpenRunner sends its own agent.
             "User-Agent" => {}
             // A new GUID for each upload.
             "x-ms-client-request-id" => assert!(is_guid_v4(header(request, name).unwrap())),
@@ -265,7 +265,7 @@ async fn other_error_codes_are_not_retried() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_repeated_error_code_is_not_retried() {
-    // The SDK reads repeated values joined with a comma, so "ServerBusy,ServerBusy"
+    // Repeated values are joined with a comma, so "ServerBusy,ServerBusy"
     // matches no retried code.
     for name in ["x-ms-error-code", "x-ms-copy-source-error-code"] {
         let template = ResponseTemplate::new(400)
@@ -403,12 +403,8 @@ fn the_server_wait_is_read_as_the_sdk_reads_it() {
             ],
             None,
         ),
-        // A repeated retry-after joins to "7,7", which the SDK's date reading
-        // takes as 7 July of the current year
-        // (measured in the SDK image tools/expr-probe/run.sh pins).
-        // OpenRunner reads HTTP-dates only, so it waits the computed delay:
-        // the SDK waits the same once that date has passed and until it
-        // otherwise (plan.md deviation).
+        // A repeated retry-after joins to "7,7", which is no HTTP-date, so
+        // the computed delay applies.
         (&[("retry-after", "7"), ("retry-after", "7")], None),
         (&[("retry-after-ms", "1500")], millis(1_500)),
         (&[("x-ms-retry-after-ms", "250")], millis(250)),
@@ -462,8 +458,8 @@ async fn each_sdk_attempt_gives_up_after_thirty_seconds() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_plain_upload_sends_the_blob_type_and_the_content_type_only() {
-    // The runner's only custom header is the content type,
-    // and nothing of the SDK request is sent.
+    // The only custom header is the content type,
+    // and nothing of the SDK path request is sent.
     let tls = answered(ResponseTemplate::new(201)).await;
     upload(&tls, &planted_at(&tls, Some(AZURE)), false, LOG)
         .await

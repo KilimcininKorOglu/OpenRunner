@@ -6,8 +6,7 @@ use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
 
-// exponential_backoff: 10 s + (2^attempt - 1) * delta, at most 10 minutes
-// (the runner's backoff and retry options).
+// exponential_backoff: 10 s + (2^attempt - 1) * delta, at most 10 minutes.
 
 #[test]
 fn the_first_wait_is_ten_seconds_plus_one_step() {
@@ -29,7 +28,7 @@ fn the_wait_never_passes_ten_minutes() {
     );
 }
 
-// retry_after, as the runner reads the Retry-After header.
+// retry_after: the wait the Retry-After header gives.
 
 #[test]
 fn seconds_inside_the_range_are_used_as_given() {
@@ -146,7 +145,7 @@ async fn four_attempts_end_with_the_last_answer() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_connection_policy_sends_the_request_and_each_retry() {
-    // The runner's retry handler sends the request and then up to the set
+    // The retry sends the request and then up to the set
     // number of retries; GITHUB_ACTIONS_RUNNER_HTTP_RETRY allows 10.
     let tls = TlsMock::start().await;
     Mock::given(method("POST"))
@@ -208,7 +207,7 @@ async fn retry_after_seconds_set_the_wait() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_host_offline_header_stops_the_retries() {
-    // The runner's host shutdown filter.
+    // An answer marked host offline is not retried.
     let tls = TlsMock::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(503).insert_header("X-VSS-HostOfflineError", "true"))
@@ -255,7 +254,7 @@ async fn count_sends(client: &reqwest::Client, url: &str) -> (Result<Response, H
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_refused_connection_is_not_tried_again() {
-    // A refused connection is not in the runner's transient socket error list.
+    // A refused connection is not in the transient socket error list.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!(
         "https://127.0.0.1:{}/item",
@@ -338,7 +337,7 @@ impl reqwest::dns::Resolve for NoNames {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_name_lookup_is_tried_four_times() {
-    // A host not found and a try-again answer are in the runner's socket error list.
+    // A host not found and a try-again answer are in the socket error list.
     let client = crate::http::client_builder()
         .dns_resolver(NoNames)
         .build()
@@ -382,7 +381,7 @@ async fn a_client_timeout_is_not_tried_again() {
     assert_eq!(sent, 1);
 }
 
-// is_transient_io: the runner's transient socket error list.
+// is_transient_io: the transient socket error list.
 
 /// `ENETRESET` and `EHOSTDOWN` from `sys/errno.h` and `asm-generic/errno.h`.
 #[cfg(target_os = "macos")]

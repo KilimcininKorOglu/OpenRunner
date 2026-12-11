@@ -3,8 +3,8 @@
 //! `docs/protocol.md`.
 //!
 //! With the job variable `system.github.results_upload_with_sdk` and an Azure
-//! blob the official runner uploads through the storage SDK: a
-//! `Put Blob` with `If-None-Match: *` and the retry rules of the SDK. In every
+//! blob the upload takes the SDK path: a
+//! `Put Blob` with `If-None-Match: *` and its own retry rules. In every
 //! other case it sends a plain PUT through the results client and its retry
 //! handler. Neither carries the results token: the query of the URL is the
 //! credential, so no error shows it.
@@ -28,12 +28,10 @@ use crate::vss;
 /// The blob storage type of an Azure blob.
 pub const AZURE: &str = "BLOB_STORAGE_TYPE_AZURE";
 
-/// The attempts the runner gives the SDK client: the first and 3 retries;
-/// the SDK's own default of 5 retries is replaced.
+/// The attempts of the SDK path: the first and 3 retries.
 const SDK_ATTEMPTS: u32 = 4;
 
-/// The network timeout the runner gives the SDK client. The SDK applies it
-/// after its retry step, so each attempt has its own.
+/// The network timeout of the SDK path; each attempt has its own.
 pub const SDK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The SDK's retry options: the first wait and the longest computed wait.
@@ -57,8 +55,8 @@ const APPEND_BLOB: &str = "AppendBlob";
 const BLOB_CONTENT_TYPE: &str = "x-ms-blob-content-type";
 const BLOB_SEALED: &str = "x-ms-blob-sealed";
 
-/// The content type the runner's empty text body carries before the runner
-/// adds its own.
+/// The content type an empty text body carries before the log's own type is
+/// added.
 const STRING_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 /// The content type of an uploaded block.
@@ -76,7 +74,7 @@ impl ContentType {
     }
 }
 
-/// The bytes of one block and the content type the runner gives it.
+/// The bytes of one block and its content type.
 #[derive(Clone, Copy, Debug)]
 pub struct Block<'a> {
     pub content: &'a [u8],
@@ -153,7 +151,7 @@ where
 }
 
 /// Where a block sits in its log: whether it is the first block and whether
-/// it ends the log, as the runner tells its upload.
+/// it ends the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     /// The one and only block: a block blob.
@@ -284,7 +282,7 @@ async fn plain_append(
     let append = || {
         let mut request = client.put(with_comp_last(url, suffix));
         if azure {
-            // The runner writes the flag as "True" or "False".
+            // The flag is written as "True" or "False".
             request = request.header(BLOB_SEALED, if last { "True" } else { "False" });
         }
         request.body(block.content.to_vec())
@@ -292,11 +290,8 @@ async fn plain_append(
     plain_send(url, append, policy, pause).await
 }
 
-/// The append blob create without the SDK. The runner adds its content type
-/// to an empty text body that already has one, which the runner's HTTP stack
-/// refuses with an exception before the request goes out
-/// (`tests/fixtures/blob/plain-upload.jsonl`). `OpenRunner` sends the request
-/// the runner builds, with its content type in place of the default one.
+/// The append blob create on the plain path. It sends the log's content type
+/// in place of the default one of an empty text body.
 fn plain_create(client: &Client, url: &SignedUrl, azure: bool, block: Block<'_>) -> RequestBuilder {
     let mut request = client.put(url.expose().clone());
     if azure {
@@ -312,8 +307,8 @@ fn plain_create(client: &Client, url: &SignedUrl, azure: bool, block: Block<'_>)
         .body(Vec::new())
 }
 
-/// The runner appends `&{suffix}` to the URL text; the query is extended the
-/// same way, and a fragment, which no request carries, stays out of it.
+/// `&{suffix}` goes to the end of the query; a fragment, which no request
+/// carries, stays out of it.
 fn with_comp_last(url: &SignedUrl, suffix: &str) -> Url {
     let mut target = url.expose().clone();
     let signed = url.expose().query().unwrap_or_default();
@@ -321,7 +316,7 @@ fn with_comp_last(url: &SignedUrl, suffix: &str) -> Url {
     target
 }
 
-/// The SDK's block blob upload with `If-None-Match: *` and the runner's
+/// The block blob upload of the SDK path with `If-None-Match: *` and its
 /// retry options.
 async fn sdk_upload(
     client: &Client,

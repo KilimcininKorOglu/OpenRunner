@@ -13,7 +13,7 @@ fn object_members(node: Node) -> Vec<(String, Node)> {
 
 #[test]
 fn a_member_is_found_in_any_case() {
-    // The runner's converters look members up without case.
+    // Members are looked up without case.
     let mut fields = Fields::new(object_members(tree(r#"{"Type": 2, "Key": "k"}"#))).unwrap();
     assert_eq!(fields.take("type"), Some(Node::Number(Number::from(2))));
     assert_eq!(fields.take("KEY"), Some(Node::String("k".to_owned())));
@@ -37,10 +37,10 @@ fn every_member_of_an_object_is_kept_in_order_duplicates_included() {
 
 #[test]
 fn an_exact_comparison_keeps_names_that_differ_only_in_case() {
-    // The runner's case-sensitive dictionary context compares keys exactly.
+    // A case-sensitive dictionary context compares keys exactly.
     let pairs = vec![("a".to_owned(), 1), ("A".to_owned(), 2)];
     assert_eq!(unique(pairs.clone(), str::to_owned), Ok(pairs.clone()));
-    // The runner's dictionary context compares them without case.
+    // A dictionary context compares them without case.
     assert_eq!(unique(pairs, str::to_ascii_lowercase), Err("A".to_owned()));
 }
 

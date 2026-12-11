@@ -1,6 +1,6 @@
 use super::*;
 
-/// The example GUID the runner's parser documents.
+/// An example GUID.
 const EXAMPLE: &str = "d85b1407-351d-4694-9392-03acc5870eb1";
 
 fn parsed(text: &str) -> Option<String> {
@@ -33,7 +33,7 @@ fn digit_case_is_ignored_and_the_d_format_is_lower_case() {
 
 #[test]
 fn white_space_at_both_ends_is_trimmed() {
-    // U+00A0 is white space for the runner.
+    // U+00A0 counts as white space.
     assert_example(" \t\r\n d85b1407-351d-4694-9392-03acc5870eb1 \u{a0}");
     assert_example("\u{3000}(d85b1407-351d-4694-9392-03acc5870eb1)\u{2028}");
 }
@@ -158,8 +158,7 @@ fn wrong_lengths_dashes_and_brackets_are_refused() {
 #[test]
 fn digits_outside_ascii_are_refused() {
     for text in [
-        // Fullwidth and Arabic-Indic digits are digits, but not hex for the
-        // runner.
+        // Fullwidth and Arabic-Indic digits are digits, but not hex digits.
         "\u{ff10}85b1407-351d-4694-9392-03acc5870eb1",
         "d85b1407-351d-4694-9392-03acc5870eb\u{661}",
         "d85b1407351d4694939203acc5870e\u{ff42}1",

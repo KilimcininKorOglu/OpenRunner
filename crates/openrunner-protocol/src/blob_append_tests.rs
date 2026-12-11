@@ -1,7 +1,7 @@
-//! The upload of a log longer than one block. The SDK requests are compared
+//! The upload of a log longer than one block. The SDK path requests are compared
 //! with the recorded append blob upload (`put-root-201-appendblob`,
 //! `put-root-201-appendblock`, `put-root-200-seal`), the plain ones with the
-//! runner's own client (`tests/fixtures/blob/plain-upload.jsonl`).
+//! recorded plain requests (`tests/fixtures/blob/plain-upload.jsonl`).
 
 use wiremock::matchers::{query_param, query_param_is_missing};
 
@@ -17,7 +17,7 @@ const PLAIN: &str = include_str!("../../../tests/fixtures/blob/plain-upload.json
 /// A signed query whose escaped bytes must reach the server unchanged.
 const ESCAPED: &str = "sp=cw&sig=a%2Bb%2Fc%3D";
 
-/// Headers that a request carries only where the runner sends them.
+/// Headers that a request carries only where the recording has them.
 const WATCHED: [&str; 6] = [
     "if-none-match",
     "x-ms-blob-type",
@@ -177,7 +177,7 @@ async fn the_sdk_append_sends_what_the_runner_sends() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn each_place_sends_the_requests_of_its_block() {
-    // The runner's log upload: the first block creates, the last block
+    // A log upload: the first block creates, the last block
     // seals, the one and only block is a block blob.
     let cases = [
         (Place::Only, vec!["BlockBlob"]),
@@ -316,7 +316,7 @@ async fn the_signed_query_reaches_the_server_byte_for_byte() {
 
 // The plain path.
 
-/// The cases of the runner's own client that sent a blob request.
+/// The recorded plain cases that sent a blob request.
 fn plain_cases() -> Vec<(Value, Value)> {
     PLAIN
         .lines()
@@ -345,7 +345,7 @@ fn place_of(case: &Value) -> Place {
     }
 }
 
-/// The plain request sends the content headers the runner's client set, and
+/// The plain request sends the recorded content headers, and
 /// no other watched header.
 fn assert_sends_plain_headers(request: &wiremock::Request, put: &Value) {
     let pairs = put["content_headers"].as_array().unwrap();
@@ -395,9 +395,8 @@ async fn the_plain_upload_sends_what_the_runners_client_sends() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_plain_create_sends_the_request_the_runner_builds() {
-    // The runner's create throws before it sends (plain-upload.jsonl); the
-    // owner chose to send the request the runner builds,
-    // with the log's content type in place of the default one.
+    // The plain create sends the log's content type in place of the
+    // default one.
     for (storage, blob_type) in [(Some(AZURE), Some("AppendBlob")), (None, None)] {
         let tls = serving(201, 201, 200).await;
         let target = planted_at(&tls, storage);
@@ -441,9 +440,9 @@ async fn the_plain_create_sends_the_request_the_runner_builds() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_sdk_variable_without_an_azure_blob_takes_the_plain_path() {
-    // The runner takes the SDK only for an Azure blob, on
-    // create and append alike; the plain requests are those of
-    // plain-upload.jsonl and the owner's create.
+    // The SDK path is taken only for an Azure blob, on create and append
+    // alike; the plain requests are those of plain-upload.jsonl and the
+    // plain create.
     let tls = serving(201, 201, 200).await;
     let target = planted_at(&tls, None);
     append(&tls, &target, true, LOG, Place::First)

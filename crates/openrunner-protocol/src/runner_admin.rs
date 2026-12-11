@@ -1,8 +1,9 @@
-//! The runner-admin calls of the runner's configuration, used when runner-registration
+//! The runner-admin calls of a registration, used when runner-registration
 //! selects that flow (`use_v2_flow`): the runner groups, the search for a
-//! runner with the same name, and adding or replacing the runner. Every call
-//! goes to the github.com API with the registration token as `RemoteAuth`,
-//! and the runner's retry tries it three times on any error but 404.
+//! registration with the same name, and adding or replacing the
+//! registration. Every call goes to the github.com API with the registration
+//! token as `RemoteAuth`, and the retry tries it three times on any error
+//! but 404.
 //! The checks of the answer run after the retry, so a refused answer never
 //! sends the registration again.
 
@@ -16,7 +17,7 @@ use crate::http;
 use crate::pipelines::{self, AgentError, Label, NewAgent, Pool, Registered, Unusable};
 use crate::retry;
 
-/// A runner the name search found.
+/// A registration the name search found.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ExistingRunner {
     pub id: u64,
@@ -29,7 +30,7 @@ struct GroupList {
     runner_groups: Option<Vec<Group>>,
 }
 
-/// A runner group, read as a pool the way the runner reads it: the default
+/// A runner group, read as a pool: the default
 /// group is the internal pool.
 #[derive(Deserialize)]
 struct Group {
@@ -58,7 +59,7 @@ struct RunnerList {
     runners: Option<Vec<ExistingRunner>>,
 }
 
-/// The body of `POST actions/runners/register`, in the runner's member order.
+/// The body of `POST actions/runners/register`, in the recorded member order.
 #[derive(Serialize)]
 struct RegisterBody<'a> {
     url: &'a str,
@@ -75,7 +76,7 @@ struct RegisterBody<'a> {
     replace: Option<bool>,
 }
 
-/// A registered runner as the answer gives it; the fields are checked after
+/// A registration as the answer gives it; the fields are checked after
 /// the retry.
 #[derive(Deserialize)]
 struct RunnerAnswer {
@@ -112,12 +113,12 @@ impl Api {
         Ok(groups.into_iter().map(Group::into_pool).collect())
     }
 
-    /// The first runner named `name`.
+    /// The first registration named `name`.
     ///
     /// # Errors
     ///
     /// Fails when every attempt fails, at once on 404, and when the answer
-    /// has no runner list.
+    /// has no `runners` list.
     pub async fn find_runner(
         &self,
         client: &Client,
@@ -134,7 +135,7 @@ impl Api {
         Ok(runners.into_iter().next())
     }
 
-    /// Registers a new runner in group `group_id`.
+    /// Adds a new registration in group `group_id`.
     ///
     /// # Errors
     ///
@@ -156,8 +157,8 @@ impl Api {
     /// # Errors
     ///
     /// [`AgentError::Request`] when every attempt fails, at once on 404, and
-    /// when the answer has no runner id; [`AgentError::Unusable`] when the
-    /// runner is registered but the answer cannot be used.
+    /// when the answer has no id; [`AgentError::Unusable`] when the
+    /// registration exists but the answer cannot be used.
     pub async fn replace_runner(
         &self,
         client: &Client,
@@ -171,9 +172,9 @@ impl Api {
             .await
     }
 
-    /// Deletes runner `runner_id` with a remove token. Any success status
-    /// ends the call; a body is read as JSON, as the runner's retry does,
-    /// and the call is tried again when it is not.
+    /// Deletes registration `runner_id` with a remove token. Any success
+    /// status ends the call; a body is read as JSON inside the retry, and the
+    /// call is tried again when it is not.
     ///
     /// # Errors
     ///
@@ -273,9 +274,9 @@ impl Api {
     }
 }
 
-/// What the runner keeps of a runner-admin answer: the broker URL, the V2
-/// flow, and, when a legacy token URL is given, the legacy URL for tokens
-/// with the new one kept for the migration. The name is the runner's own.
+/// What is kept of a runner-admin answer: the broker URL, the V2 flow, and,
+/// when a legacy token URL is given, the legacy URL for tokens with the new
+/// one kept for the migration. The name is the one the registration sent.
 fn registered(
     endpoint: &Url,
     pool_id: i32,
@@ -304,14 +305,14 @@ fn registered(
         client_id,
         authorization_url: urls.authorization_url,
         authorization_url_v2: urls.authorization_url_v2,
-        // The runner reads it from its own agent, which never holds it.
+        // Not read from the answer; always true here.
         require_fips_cryptography: true,
         server_url_v2: Some(urls.server_url),
         use_v2_flow: true,
     })
 }
 
-/// The URLs of a runner-admin answer as the runner keeps them.
+/// The URLs kept of a runner-admin answer.
 struct AnswerUrls {
     authorization_url: Url,
     authorization_url_v2: Option<Url>,
@@ -340,7 +341,7 @@ impl AnswerUrls {
     }
 }
 
-/// A present, non-empty https URL. The runner reads `""` as no URL.
+/// A present, non-empty https URL; `""` counts as no URL.
 fn https_url(value: Option<&str>) -> Option<Url> {
     value
         .filter(|text| !text.is_empty())
@@ -358,7 +359,7 @@ fn legacy_url(value: Option<&str>) -> Result<Option<Url>, &'static str> {
     }
 }
 
-/// The runner's URI data escape: every byte of the UTF-8 text but the RFC 3986
+/// The URI data escape: every byte of the UTF-8 text but the RFC 3986
 /// unreserved characters becomes `%XX` with upper-case digits.
 pub(crate) fn escape_data_string(text: &str) -> String {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";

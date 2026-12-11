@@ -451,7 +451,7 @@ async fn a_failed_status_is_an_error_without_the_body() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_without_a_signed_https_upload_url_is_refused() {
     let insecure = json!({ "logs_url": format!("http://blob.example.com/b?{PLANTED}") });
-    // The runner's credential read fails without a query.
+    // A URL without a query carries no credential.
     let unsigned = json!({ "logs_url": "https://blob.example.com/b" });
     let empty = json!({ "logs_url": format!("https://blob.example.com/b?#{PLANTED}") });
     for body in [
@@ -526,9 +526,8 @@ async fn limit_from(limit: &Value) -> Result<Option<i64>, ResultsError> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_soft_size_limit_is_read_as_json_net_reads_a_long() {
-    // protojson writes int64 as a string. The runner reads a string into a
-    // 64-bit integer as an integer number style allows, and takes a whole
-    // number as it is.
+    // An int64 comes as a string. A string is read into a 64-bit integer
+    // with the integer number style, and a whole number is taken as it is.
     assert_eq!(
         limit_from(&json!("1048576")).await.unwrap(),
         Some(1_048_576)
@@ -552,10 +551,8 @@ async fn the_soft_size_limit_is_read_as_json_net_reads_a_long() {
         let error = limit_from(&refused).await.unwrap_err();
         assert!(matches!(error, ResultsError::Invalid { .. }), "{refused}");
     }
-    // The runner refuses a whole number beyond 64 bits and converts a
-    // fraction or a bool. OpenRunner
-    // refuses both, a deviation recorded in plan.md, as protojson never
-    // writes them.
+    // A whole number beyond 64 bits, a fraction and a bool are refused;
+    // the server never writes them.
     for refused in [
         json!(1.5),
         json!(9_223_372_036_854_775_808_u64),
@@ -568,7 +565,7 @@ async fn the_soft_size_limit_is_read_as_json_net_reads_a_long() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_metadata_answer_that_is_not_ok_fails() {
-    // The runner fails when `ok` is not true; a missing ok is false.
+    // The call fails when `ok` is not true; a missing ok is false.
     let recorded = fixture(JOB_METADATA);
     let job = job_ids(&recorded["request"]["body"]);
     for body in [json!({ "ok": false }), json!({})] {
@@ -597,7 +594,7 @@ fn a_signed_url_shows_no_credential_in_debug() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_call_keeps_the_timeout_of_the_client() {
-    // The results client takes the runner's HTTP settings, whose send
+    // The results client takes the HTTP settings, whose send
     // timeout follows GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT; a timeout is
     // not retried.
     let silent = SilentServer::start().await;

@@ -120,7 +120,7 @@ async fn a_refresh_sends_the_file_as_a_json_string_and_reads_the_new_one() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_value_member_is_matched_without_case() {
-    // The runner matches member names without case.
+    // Member names match without case.
     let tls = TlsMock::start().await;
     answer_with(&tls, json_answer(&json!({ "Count": 4, "VALUE": "e30=" }))).await;
     let new = refresh(&tls, ConfigType::Runner).await.unwrap();
@@ -241,8 +241,8 @@ async fn an_update_puts_the_state_and_trace_in_the_query_without_a_body() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_trace_is_escaped_like_uri_escape_data_string() {
-    // The runner's URI data escape of the same text, measured (the value of
-    // the runner-admin name test).
+    // The URI data escape of the same text (the value of the runner-admin
+    // name test).
     let tls = TlsMock::start().await;
     Mock::given(method("PUT"))
         .respond_with(json_answer(&json!({})))

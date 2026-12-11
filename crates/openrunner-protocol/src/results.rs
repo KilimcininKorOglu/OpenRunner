@@ -5,12 +5,10 @@
 //!
 //! The base URL is the job variable `system.github.results_endpoint` and the
 //! token the access token of `SystemVssConnection`. Every call goes through
-//! the runner's VSS retry and keeps the timeout
+//! the VSS retry and keeps the timeout
 //! `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` sets, which is the client's.
 //!
-//! The official runner reads an error answer as the expected answer and fails
-//! later on its empty fields. Here any answer
-//! that is not a success is an error at once, and its body is never kept: it
+//! Any answer that is not a success is an error at once, and its body is never kept: it
 //! can carry a signed URL.
 
 use std::cell::Cell;
@@ -63,7 +61,7 @@ pub enum ResultsError {
 pub struct SignedUrl(Url);
 
 impl SignedUrl {
-    /// An https URL with a query. The SDK upload takes the credential from the
+    /// An https URL with a query. The SDK path takes the credential from the
     /// query and fails on a URL without one; `OpenRunner` refuses it on
     /// every path.
     pub(crate) fn parse(text: &str) -> Option<Self> {
@@ -130,8 +128,7 @@ pub enum StepConclusion {
     Skipped = 7,
 }
 
-/// One step of a step update, made from a timeline record as the runner
-/// makes it.
+/// One step of a step update, made from a timeline record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Step<'a> {
     /// The id of the timeline record.
@@ -154,7 +151,7 @@ pub struct Results {
     pause: fn(Duration) -> Duration,
     /// The change counter: starts at 1 and is taken by each step update
     /// before it is sent. A `Cell`, so the step update and the log uploads
-    /// of a job share one client, as the runner's queues do.
+    /// of a job share one client.
     next_change: Cell<i64>,
 }
 
@@ -354,7 +351,7 @@ fn parse<T: DeserializeOwned>(url: &Url, bytes: &[u8]) -> Result<T, ResultsError
     })
 }
 
-/// The upload URL an answer gives. The official runner stops without one.
+/// The upload URL an answer gives; an answer without one fails.
 fn upload_from(url: &Url, bytes: &[u8]) -> Result<LogUpload, ResultsError> {
     let answer: UrlAnswer = parse(url, bytes)?;
     let logs_url = answer
@@ -377,8 +374,7 @@ fn upload_from(url: &Url, bytes: &[u8]) -> Result<LogUpload, ResultsError> {
     })
 }
 
-/// The answer to a metadata create: anything but `ok` true fails, as the
-/// official runner fails when `ok` is not true.
+/// The answer to a metadata create: anything but `ok` true fails.
 fn created(url: &Url, bytes: &[u8]) -> Result<(), ResultsError> {
     let answer: Created = parse(url, bytes)?;
     if answer.ok == Some(true) {
@@ -388,7 +384,7 @@ fn created(url: &Url, bytes: &[u8]) -> Result<(), ResultsError> {
     }
 }
 
-/// The runner reads a string into a 64-bit integer: white
+/// A string read into a 64-bit integer: white
 /// space before and after, an optional sign, digits.
 fn int64(text: &str) -> Option<i64> {
     text.trim_matches(|c| matches!(c, '\t'..='\r' | ' '))
@@ -437,7 +433,7 @@ struct StepsUpdate<'a> {
     workflow_run_backend_id: &'a str,
 }
 
-/// A step as the official runner writes it: the times are null when unset,
+/// A step as it is written: the times are null when unset,
 /// the background fields are left out at their defaults.
 #[derive(Serialize)]
 struct StepBody<'a> {
@@ -471,7 +467,7 @@ struct UrlAnswer {
     blob_storage_type: Option<String>,
 }
 
-/// protojson writes an int64 as a string; the runner reads a number too.
+/// An int64 comes as a string; a number is read too.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum SizeLimit {

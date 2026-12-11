@@ -17,9 +17,8 @@ pub const API_BASE: &str = "https://api.github.com/";
 
 /// Attempts for the token and runner-registration calls.
 ///
-/// These calls and the runner-admin calls go through a plain HTTP client in
-/// the runner, whose timeout stays at its default
-/// of 100 seconds whatever `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` says; each
+/// These calls and the runner-admin calls keep a timeout of 100 seconds
+/// whatever `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` says; each
 /// request sets [`http::REQUEST_TIMEOUT`].
 pub(crate) const ATTEMPTS: u32 = 3;
 
@@ -60,7 +59,7 @@ pub enum UrlError {
     NotScope(String),
 }
 
-/// Where a runner is registered.
+/// Where a registration lives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
     Repository { owner: String, repo: String },
@@ -108,7 +107,7 @@ impl GitHubUrl {
         })
     }
 
-    /// The address as the user gave it; the official runner sends it unchanged.
+    /// The address as the user gave it; it is sent unchanged.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.text
@@ -264,7 +263,7 @@ pub struct Api {
 }
 
 impl Api {
-    /// The API of github.com, with the official runner's random retry wait.
+    /// The API of github.com, with a random retry wait.
     #[must_use]
     pub fn github() -> Self {
         Self::with_base(API_BASE.to_owned(), retry::random_wait)

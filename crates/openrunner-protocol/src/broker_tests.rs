@@ -235,7 +235,7 @@ async fn the_delete_request_matches_the_recorded_one() {
 
 #[test]
 fn the_delete_gives_up_after_thirty_seconds() {
-    // The runner cancels the delete after thirty seconds.
+    // The delete is cancelled after thirty seconds.
     let broker = Broker::new("https://broker.example.com/").unwrap();
     let (request, _) = broker
         .delete_request(&Client::new(), &token(), RECORDED_SESSION)
@@ -258,7 +258,7 @@ async fn a_failed_delete_is_an_error() {
     );
 }
 
-// Poll, with the runner's retry.
+// Poll, with its retry.
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_job_request_is_returned_with_the_recorded_query() {
@@ -350,7 +350,7 @@ async fn the_broker_kinds_of_a_poll_end_it_at_once() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_kind_from_another_source_is_a_plain_error_and_retried_five_times() {
-    // Only the broker listener's errors carry a kind the runner reads.
+    // Only the broker listener's errors carry a kind that is read.
     let mut body = fixture(SESSION_INVALID)["response"]["body"].clone();
     body["source"] = json!("actions-run-service");
     let (error, waits) = poll_error(400, &body, 5).await;
@@ -369,7 +369,7 @@ async fn a_kind_from_another_source_is_a_plain_error_and_retried_five_times() {
 
 #[test]
 fn the_poll_wait_never_reaches_fifteen_seconds() {
-    // The runner asks a random wait from 5 s to 15 s in milliseconds; the
+    // A random wait from 5 s to 15 s in milliseconds is drawn; the
     // upper bound is never returned.
     assert_eq!(POLL_WAIT_MS, 5_000..15_000);
 }
@@ -417,7 +417,7 @@ async fn poll_answer(template: ResponseTemplate) -> (Option<Message>, usize) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_json_body_that_does_not_parse_is_no_message() {
-    // The runner drops the error of a body that is not JSON.
+    // The error of a body that is not JSON is dropped.
     for text in [
         "{\"messageId\":",
         "not json",
@@ -430,7 +430,7 @@ async fn a_json_body_that_does_not_parse_is_no_message() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn missing_and_null_members_keep_their_defaults() {
-    // The runner leaves a missing or null member at its default value.
+    // A missing or null member keeps its default value.
     let answer = json!({ "messageId": null, "messageType": null });
     let (message, waits) = poll_answer(json_answer(200, &answer)).await;
     let message = message.unwrap();
@@ -443,7 +443,7 @@ async fn missing_and_null_members_keep_their_defaults() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_member_of_the_wrong_type_is_an_error_and_retried() {
     // A value of the wrong type raises a conversion error, which the
-    // runner's retry treats like any other failure.
+    // retry treats like any other failure.
     let (error, waits) = poll_error(200, &json!({ "messageId": "x" }), 5).await;
     assert!(matches!(error, BrokerError::Json { .. }), "{error:?}");
     assert_eq!(waits.len(), 4);
@@ -527,7 +527,7 @@ async fn acknowledge_reads_its_two_kinds_only() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn acknowledge_gives_up_after_five_seconds() {
-    // The runner cancels the call after five seconds.
+    // The call is cancelled after five seconds.
     let limit = Duration::from_secs(5);
     let tls = TlsMock::start().await;
     let slow = ResponseTemplate::new(200).set_delay(limit + Duration::from_secs(2));

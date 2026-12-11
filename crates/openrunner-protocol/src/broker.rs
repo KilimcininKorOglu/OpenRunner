@@ -1,10 +1,10 @@
-//! The broker calls of a listening runner: create and delete the session,
+//! The broker calls of a listening registration: create and delete the session,
 //! poll for a message and acknowledge a job request. Sections 3 and 4 of
 //! `docs/protocol.md`.
 //!
 //! The calls hold no state; the caller keeps the access token, renews it
 //! after [`BrokerError::Unauthorized`] and decides what each error means for
-//! the session, as the runner's listener does.
+//! the session.
 
 use std::time::Duration;
 
@@ -17,12 +17,10 @@ use crate::guid::Guid;
 use crate::http::{self, HttpError};
 use crate::retry;
 
-/// The runner reads the error kind only from errors of the broker's
-/// listener.
+/// The error kind is read only from errors of the broker's listener.
 const LISTENER_SOURCE: &str = "actions-broker-listener";
 
-/// A new session carries the empty GUID: the runner never sets the session
-/// id of a new session.
+/// A new session carries the empty GUID as its session id.
 const EMPTY_SESSION: &str = "00000000-0000-0000-0000-000000000000";
 
 const JSON: &str = "application/json";
@@ -34,7 +32,7 @@ pub const ACKNOWLEDGE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The session is deleted within thirty seconds.
 pub const DELETE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The runner sends a poll at most five times, waiting five to fifteen
+/// A poll is sent at most five times, waiting five to fifteen
 /// seconds between attempts.
 pub const POLL_ATTEMPTS: u32 = retry::REQUEST_ATTEMPTS;
 /// The wait in milliseconds: a random value from the minimum up to, but not
@@ -42,7 +40,7 @@ pub const POLL_ATTEMPTS: u32 = retry::REQUEST_ATTEMPTS;
 #[cfg(test)]
 const POLL_WAIT_MS: std::ops::Range<u64> = retry::REQUEST_WAIT_MS;
 
-/// The runner status as the poll and acknowledge queries name it.
+/// The registration status as the poll and acknowledge queries name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Online,
@@ -58,7 +56,7 @@ impl Status {
     }
 }
 
-/// The broker error kinds the runner acts on.
+/// The broker error kinds acted on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     RunnerNotFound,
@@ -66,7 +64,7 @@ pub enum ErrorKind {
     /// code 1).
     RunnerVersionTooOld,
     HostedRunnerDeprovisioned,
-    /// The session is gone; the runner opens a new one.
+    /// The session is gone; a new one is opened.
     RunnerSessionInvalid,
     /// Acknowledge only: the job request is gone.
     AcknowledgeJobNotFound,
@@ -125,7 +123,7 @@ pub enum BrokerError {
 }
 
 impl BrokerError {
-    /// As the runner's broker client decides: everything but a refused token,
+    /// Everything but a refused token,
     /// a denied access and the kinds that end the listener is tried again.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
@@ -139,7 +137,7 @@ impl BrokerError {
     }
 }
 
-/// The runner a session is opened for.
+/// The registration a session is opened for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
     pub id: u64,
@@ -154,14 +152,14 @@ pub struct Report<'a> {
     pub session_id: &'a str,
     pub status: Status,
     pub runner_version: &'a str,
-    /// The operating system as the runner names it, for example `Linux`.
+    /// The operating system name, for example `Linux`.
     pub os: &'a str,
-    /// The architecture as the runner names it, for example `X64` or `ARM64`.
+    /// The architecture name, for example `X64` or `ARM64`.
     pub architecture: &'a str,
 }
 
-/// A broker message. `body` is JSON text. The runner leaves a missing or
-/// null member at its default, so these do too.
+/// A broker message. `body` is JSON text. A missing or null member keeps
+/// its default.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -191,8 +189,8 @@ struct SessionRequest<'a> {
     broker_session: bool,
 }
 
-/// The runner reference as the session request serializes it: the runner
-/// sets only id, name, version and OS description, so `ephemeral` and
+/// The registration reference as the session request serializes it: only
+/// id, name, version and OS description are set, so `ephemeral` and
 /// `provisioningState` are null and `status` is 0.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -309,7 +307,7 @@ impl Broker {
         Ok((request, url))
     }
 
-    /// Long-polls for the next message with the runner's retry: up to
+    /// Long-polls for the next message with retry: up to
     /// [`POLL_ATTEMPTS`] attempts while the error is retryable. `pause`
     /// turns each wait into the time actually slept. `None` means the broker
     /// had no message.
@@ -479,10 +477,10 @@ fn session_from(url: &Url, status: StatusCode, text: &str) -> Result<String, Bro
         })
 }
 
-/// The runner's reading of a poll answer: a success with a JSON body is a
+/// The reading of a poll answer: a success with a JSON body is a
 /// message; a success without one (202, no content) means no message. A
-/// body that is not JSON at all is no message either, because the runner
-/// drops that read error; a value of the wrong type raises a conversion
+/// body that is not JSON at all is no message either, because that read
+/// error is dropped; a value of the wrong type raises a conversion
 /// error, which reaches the caller and is retried.
 fn message_from(url: &Url, is_json: bool, text: &str) -> Result<Option<Message>, BrokerError> {
     if !is_json || text.is_empty() {
@@ -516,8 +514,8 @@ fn plain_failure(url: &Url, status: StatusCode, text: &str) -> Option<BrokerErro
 }
 
 /// A failed status: a broker error of one of `kinds` when the listener
-/// wrote the body, else a plain failure. A 401 never reaches the body: the
-/// runner's message handler turns it into an authorization error first.
+/// wrote the body, else a plain failure. A 401 never reaches the body: it
+/// becomes an authorization error first.
 fn failure(url: &Url, status: StatusCode, text: &str, kinds: &[ErrorKind]) -> BrokerError {
     let kind = if status == StatusCode::UNAUTHORIZED {
         None

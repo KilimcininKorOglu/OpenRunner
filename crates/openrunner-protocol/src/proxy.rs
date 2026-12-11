@@ -1,4 +1,4 @@
-//! The proxy the official runner takes from the environment:
+//! The proxy taken from the environment:
 //! `https_proxy` and `http_proxy`, each read under its
 //! lower-case name first, and the `no_proxy` bypass list. `ALL_PROXY` is not
 //! read, and loopback destinations never go through a proxy.
@@ -64,8 +64,8 @@ impl fmt::Display for Unusable {
 
 impl Proxies {
     /// The proxies `variable` gives, and each proxy variable whose value
-    /// cannot be used. The official runner leaves such a value out without
-    /// a word; the requests go without a proxy in both.
+    /// cannot be used. Such a value is left out; the requests go without a
+    /// proxy in both.
     pub fn from_env(variable: &dyn Fn(&str) -> Option<String>) -> (Self, Vec<Unusable>) {
         let mut unusable = Vec::new();
         let mut address = |names: [&'static str; 2]| {
@@ -95,7 +95,7 @@ impl Proxies {
         (proxies, unusable)
     }
 
-    /// The proxy variables the runner gives a job container, in its order:
+    /// The proxy variables a job container gets, in this order:
     /// each proxy address as written, credentials included, under both
     /// cases, then the `no_proxy` value as the environment holds it.
     #[must_use]
@@ -137,13 +137,11 @@ impl Proxies {
     }
 
     /// The proxy passwords for the secret masker: the http proxy's, then the
-    /// https proxy's, each unescaped and only when it is not empty, as the
-    /// runner adds them. After each comes the password as the address text
-    /// writes it, when that differs (deviation, not runner behaviour): the
-    /// runner's encoders give only its own escaped form, so a password
-    /// written with other escapes,
-    /// such as `%2f` or `%41` or an unescaped `!`, stayed visible in the proxy
-    /// variables of the container's command line.
+    /// https proxy's, each unescaped and only when it is not empty. After
+    /// each comes the password as the address text writes it, when that
+    /// differs, so a password written with other escapes, such as `%2f` or
+    /// `%41` or an unescaped `!`, is masked in the proxy variables of the
+    /// container's command line too.
     #[must_use]
     pub fn passwords(&self) -> Vec<&str> {
         let mut passwords = Vec::new();
@@ -187,7 +185,7 @@ impl Proxies {
         builder
     }
 
-    /// Whether the runner's bypass list holds the destination.
+    /// Whether the bypass list holds the destination.
     fn is_listed(&self, destination: &Url) -> bool {
         let host = destination
             .host_str()
@@ -218,8 +216,7 @@ fn read(
     (!value.is_empty()).then(|| (name, value.to_owned()))
 }
 
-/// A proxy URL. A value with no scheme gets `http://`, which the official
-/// runner does after Go's rule. Only `http`
+/// A proxy URL. A value with no scheme gets `http://`. Only `http`
 /// and `https` proxies with a host are taken.
 fn parse_address(value: &str) -> Option<Address> {
     let text = if value.contains("://") {
@@ -255,7 +252,7 @@ fn written_password(text: &str) -> Option<String> {
     (!password.is_empty()).then(|| password.to_owned())
 }
 
-/// The user information unescaped and split as the runner splits it.
+/// The user information unescaped and split.
 fn credentials(url: &Url) -> Option<(String, String)> {
     let raw = match url.password() {
         Some(password) => format!("{}:{password}", url.username()),
@@ -266,8 +263,8 @@ fn credentials(url: &Url) -> Option<(String, String)> {
     Some((username.to_owned(), password.to_owned()))
 }
 
-/// The runner's two-part split at colons with empty parts dropped, measured
-/// on the runner's target framework: colons at the start are skipped, the
+/// A two-part split at colons with empty parts dropped: colons at the start
+/// are skipped, the
 /// user name runs to the next
 /// colon, the colons after it are skipped, and the password is the rest,
 /// colons at its end kept (`::u` gives `u`; `u::p:` gives `u` and `p:`).
@@ -330,7 +327,7 @@ fn bypass_list(value: &str) -> Vec<Bypass> {
     list
 }
 
-/// The runner's IPv4 pattern: four decimal numbers from 0 to 255 without
+/// The IPv4 pattern: four decimal numbers from 0 to 255 without
 /// leading zeros.
 fn is_ipv4(text: &str) -> bool {
     let parts: Vec<&str> = text.split('.').collect();
@@ -356,7 +353,7 @@ fn is_secure(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "wss")
 }
 
-/// The runner's loopback test: the names `localhost` and `loopback`, 127.0.0.0/8,
+/// The loopback test: the names `localhost` and `loopback`, 127.0.0.0/8,
 /// `::1`, and 127.0.0.1 written as `::127.0.0.1` or `::ffff:127.0.0.1`.
 fn is_loopback(url: &Url) -> bool {
     match url.host() {

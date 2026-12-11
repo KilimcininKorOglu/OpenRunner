@@ -1,6 +1,5 @@
-//! The HTTP client every protocol call goes through, with the policy of the
-//! official runner: no redirects and a 100-second timeout per request, plus
-//! a cap on response bodies.
+//! The HTTP client every protocol call goes through: no redirects and a
+//! 100-second timeout per request, plus a cap on response bodies.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,11 +11,11 @@ use rustls::crypto::CryptoProvider;
 
 use crate::proxy::Proxies;
 
-/// The official runner's request timeout.
+/// The request timeout.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(100);
 
-/// The variable that sets how often the runner's pipelines retry sends a
-/// request again.
+/// The variable that sets how often the pipelines retry sends a request
+/// again.
 pub const RETRY_VARIABLE: &str = "GITHUB_ACTIONS_RUNNER_HTTP_RETRY";
 
 /// The variable that sets the request timeout in seconds.
@@ -30,8 +29,7 @@ const MAX_RETRIES: i32 = 10;
 const MIN_TIMEOUT_SECS: i32 = 100;
 const MAX_TIMEOUT_SECS: i32 = 1_200;
 
-/// The request settings the official runner reads from its environment for
-/// every connection.
+/// The request settings read from the environment for every connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// The timeout of one request.
@@ -71,7 +69,7 @@ impl Settings {
     }
 }
 
-/// A signed 32-bit integer as the runner reads it: white space before and
+/// A signed 32-bit integer read with white space before and
 /// after, an optional sign, digits.
 pub(crate) fn int32(text: &str) -> Option<i32> {
     text.trim_matches(|c| matches!(c, '\t'..='\r' | ' '))
@@ -94,7 +92,7 @@ pub enum HttpError {
         #[source]
         source: reqwest::Error,
     },
-    /// The official runner prints the error body of the answer.
+    /// The error body of the answer is printed.
     #[error("{url} answered {status}: {body}")]
     Status {
         url: String,
@@ -147,7 +145,7 @@ pub const UPGRADE_ALPN: &[&[u8]] = &[b"http/1.1"];
 /// (`verifier`, TLS 1.2 and 1.3, no client certificate, `alpn`) with
 /// session resumption off. With resumption on, rustls keeps the tickets of
 /// up to 32 server names and their certificate chains for the life of the
-/// process, and a job adds to them (measured: 316 kB over 30 jobs).
+/// process, and every job adds to them.
 ///
 /// # Errors
 ///

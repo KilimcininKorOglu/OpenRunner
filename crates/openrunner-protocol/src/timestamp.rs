@@ -1,4 +1,4 @@
-//! UTC times in the text forms the official runner sends and reads.
+//! UTC times in the text forms the services send and read.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -38,8 +38,8 @@ pub fn millisecond_utc(time: SystemTime) -> String {
     )
 }
 
-/// An ISO 8601 time as the runner reads it into a date value, in the form the
-/// run service writes (measured: `2026-12-09T15:07:00.123456789Z`): date,
+/// An ISO 8601 time, in the form the run service writes
+/// (`2026-12-09T15:07:00.123456789Z`): date,
 /// `T`, time with an optional fraction of any length (digits past the
 /// ninth are dropped), then `Z`, an offset `±HH:mm` or no zone, which
 /// counts as UTC. `None` for any other text or a date that does not exist.
@@ -59,7 +59,7 @@ pub fn parse_utc(text: &str) -> Option<SystemTime> {
 }
 
 /// The time without its zone, and the zone's offset from UTC in seconds.
-/// The runner's offsets reach 14 hours.
+/// Offsets reach 14 hours.
 fn split_zone(time: &str) -> Option<(&str, i64)> {
     if let Some(clock) = time.strip_suffix('Z') {
         return Some((clock, 0));
@@ -105,8 +105,7 @@ fn nanoseconds(fraction: &str) -> Option<u32> {
     Some(nine.fold(0, |nanos, digit| nanos * 10 + u32::from(digit - b'0')))
 }
 
-/// Days from 1970-01-01 to a `yyyy-MM-dd` date of the years the runner's
-/// date value holds (1 to 9999).
+/// Days from 1970-01-01 to a `yyyy-MM-dd` date of the years 1 to 9999.
 fn date_days(date: &str) -> Option<i64> {
     let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = *date.as_bytes() else {
         return None;

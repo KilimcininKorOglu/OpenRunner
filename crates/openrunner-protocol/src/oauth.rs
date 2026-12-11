@@ -1,5 +1,5 @@
 //! The OAuth access token: the client credentials grant with a signed JWT
-//! assertion, as the runner's OAuth client sends it. Section 2
+//! assertion. Section 2
 //! of `docs/protocol.md`.
 
 use std::time::Duration;
@@ -67,7 +67,7 @@ struct TokenAnswer {
 
 /// Exchanges the signed `assertion` for an access token at `token_url`.
 ///
-/// The request is retried like the official token client: 429, 500, 502,
+/// The request is retried on 429, 500, 502,
 /// 503, 504 and transient network errors, up to six attempts. `pause` turns
 /// each wait into the time actually slept.
 ///
@@ -159,8 +159,7 @@ pub(crate) fn is_json(value: Option<&HeaderValue>) -> bool {
         .is_some_and(|media| media.trim().eq_ignore_ascii_case(JSON))
 }
 
-/// The runner's form body: each name and value escaped as the runner
-/// escapes URI data (RFC 3986 unreserved characters stay, every other byte becomes
+/// The form body: each name and value escaped as URI data (RFC 3986 unreserved characters stay, every other byte becomes
 /// `%XX`), a space as `+`, pairs joined with `&`.
 fn form(pairs: &[(&str, &str)]) -> String {
     let mut text = String::new();

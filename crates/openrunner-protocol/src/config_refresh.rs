@@ -2,7 +2,7 @@
 //! file for its new version and the update-state call that carries the
 //! telemetry of a refresh and of auth migration. Both go through the generic
 //! pipelines connection, so they carry the tenant token and follow the
-//! runner's pipelines retry policy.
+//! pipelines retry policy.
 
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Response, Url};
@@ -24,7 +24,7 @@ const ACCEPT_UPDATES: &str = "application/json; api-version=5.1-preview.1";
 /// The state every update of a refresh and of auth migration reports.
 pub const REFRESH_STATE: &str = "RefreshConfig";
 
-/// The file a refresh exchanges; the runner sends these literal names.
+/// The file a refresh exchanges; these literal names are sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigType {
     Runner,
@@ -43,14 +43,13 @@ impl ConfigType {
 
 impl Pipelines {
     /// Sends `encoded`, the base64 of the current file, and returns the
-    /// base64 of the new one. The runner's client reads a string answer as a
+    /// base64 of the new one. A string answer is read as a
     /// collection, so the string comes in the `value` member of a
     /// `{count, value}` wrapper; github.com answers that way. `None` means
     /// the file has not changed: an answer without content, a missing or
     /// null `value` and an empty one all say so.
     ///
-    /// The runner casts the agent id to a 32-bit number; ids above that
-    /// range would wrap there, and are sent as they are here.
+    /// The agent id is sent with its full 64-bit value.
     ///
     /// # Errors
     ///
@@ -93,8 +92,8 @@ impl Pipelines {
     }
 
     /// Reports the `RefreshConfig` state with `trace`: a PUT without a body,
-    /// the state and the trace in the query, escaped as the runner escapes
-    /// URI data. The answer, the runner, is not used.
+    /// the state and the trace in the query, escaped as URI data. The answer
+    /// is not used.
     ///
     /// # Errors
     ///
@@ -155,7 +154,7 @@ async fn refreshed(endpoint: &Url, response: Response) -> Result<Option<String>,
             url: endpoint.to_string(),
             source,
         })?;
-    // The runner matches member names without case.
+    // Member names match without case.
     let value = wrapper
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("value"))

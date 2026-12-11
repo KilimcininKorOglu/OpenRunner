@@ -86,7 +86,7 @@ async fn the_default_group_is_the_internal_pool() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn every_scope_has_its_own_actions_path() {
-    // The runner's scope paths: orgs/{org}/actions and enterprises/{enterprise}/actions.
+    // The scope paths: orgs/{org}/actions and enterprises/{enterprise}/actions.
     for (text, expected) in [
         (
             "https://github.com/example-org",
@@ -113,7 +113,7 @@ async fn every_scope_has_its_own_actions_path() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_without_a_group_list_is_refused_at_once() {
-    // The runner reads the group list after its retry, so it fails without
+    // The group list is read after the retry, so it fails without
     // a second request.
     let tls = TlsMock::start().await;
     let body = ResponseTemplate::new(200).set_body_json(json!({ "total_count": 0 }));
@@ -124,7 +124,7 @@ async fn an_answer_without_a_group_list_is_refused_at_once() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_group_call_is_tried_three_times_but_not_after_404() {
-    // The runner's retry: three attempts on any error but 404, parsing included.
+    // The retry: three attempts on any error but 404, parsing included.
     for (body, calls) in [
         (ResponseTemplate::new(500), 3),
         (ResponseTemplate::new(200).set_body_string("not json"), 3),
@@ -178,7 +178,7 @@ async fn a_success_with_a_json_body_also_ends_the_delete() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_delete_is_tried_three_times_but_not_after_404() {
-    // The runner's retry: reading a body that is not JSON fails, and the
+    // The retry: reading a body that is not JSON fails, and the
     // call is tried again like any error but 404.
     for (body, calls) in [
         (ResponseTemplate::new(500), 3),
@@ -214,7 +214,7 @@ async fn an_empty_runner_list_means_a_new_runner() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_name_is_escaped_like_uri_escape_data_string() {
-    // The runner's URI data escape of the same text, measured.
+    // The URI data escape of the same text.
     let tls = TlsMock::start().await;
     Mock::given(method("GET"))
         .respond_with(answer(&fixture(BY_NAME)))
@@ -358,8 +358,8 @@ async fn add_sends_the_source_body_and_keeps_the_broker_url() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_flags_are_sent_and_not_checked_against_the_answer() {
-    // The official runner compares the flags with its own agent, so an answer
-    // without them is accepted. Each flag is sent on its own: ephemeral and
+    // The flags of the answer are not checked, so an answer without them is
+    // accepted. Each flag is sent on its own: ephemeral and
     // updates_disabled must not trade places.
     for (ephemeral, disable_update) in [(true, false), (false, true)] {
         let tls = TlsMock::start().await;
@@ -438,7 +438,7 @@ async fn an_empty_legacy_url_is_no_legacy_url() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_unreadable_answer_sends_the_registration_again() {
-    // The runner reads the answer inside its retry.
+    // The answer is read inside the retry.
     let tls = TlsMock::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
@@ -452,7 +452,7 @@ async fn an_unreadable_answer_sends_the_registration_again() {
     assert_eq!(requests(&tls).await.len(), 3);
 }
 
-// Hostile answers: the runner exists, so the error names it and the
+// Hostile answers: the registration exists, so the error names it and the
 // registration is sent once.
 
 async fn add_answered(reply: Value) -> AgentError {
@@ -549,9 +549,9 @@ async fn an_answer_without_a_runner_id_is_refused() {
     }
 }
 
-// Timeout: the runner's retry builds a plain HTTP client, whose timeout stays
-// at its default of 100 s, even when GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT gives
-// the other connections 1200 s. Each call makes three attempts; the waits
+// Timeout: these calls keep a timeout of 100 s, even when
+// GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT gives the other connections 1200 s.
+// Each call makes three attempts; the waits
 // between them are zero here.
 
 fn client_with_the_longest_timeout() -> Client {

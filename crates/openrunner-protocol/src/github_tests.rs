@@ -242,7 +242,7 @@ async fn the_registration_token_request_matches_the_source() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn each_scope_and_token_kind_has_its_own_path() {
-    // The registration and the remove flows of the runner.
+    // The registration and the remove flows.
     let cases = [
         (
             "https://github.com/example-org",
@@ -326,8 +326,8 @@ async fn a_failure_then_a_success_returns_the_token() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_without_a_token_is_refused() {
-    // The runner parses the answer inside its retry loop, so a bad answer is
-    // also tried three times.
+    // The answer is parsed inside the retry loop, so a bad answer is also
+    // tried three times.
     for body in [r"{}", r#"{"token":""}"#, r#"{"token":null}"#] {
         let tls = TlsMock::start().await;
         answer_token_calls(&tls, ResponseTemplate::new(201).set_body_string(body), 3).await;
@@ -423,7 +423,7 @@ async fn use_v2_flow_selects_the_runner_admin_path() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_remove_event_is_sent_for_removal() {
-    // The runner's remove event name.
+    // The remove event name.
     let tls = TlsMock::start().await;
     Mock::given(method("POST"))
         .and(body_json(serde_json::json!({
@@ -514,8 +514,7 @@ async fn errors_and_answers_never_show_a_token() {
     assert!(!shown.contains(REGISTRATION), "{shown}");
 }
 
-// Timeout: the runner sends these calls through a plain HTTP client, whose
-// timeout stays at its default of 100 s, even when
+// Timeout: these calls keep a timeout of 100 s, even when
 // GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT gives the other connections 1200 s.
 // Each call makes three attempts; the waits between them
 // are zero here.

@@ -1,4 +1,4 @@
-//! The runner's RSA key: generating it, loading it from the parts in
+//! The registration's RSA key: generating it, loading it from the parts in
 //! `.credentials_rsaparams`, signing, and the public key forms the
 //! registration calls send.
 
@@ -13,11 +13,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::der::{self, DerError, OCTET_STRING, Reader, SEQUENCE};
 
-/// The smallest modulus the official runner signs with.
+/// The smallest modulus used for signing.
 pub const MIN_KEY_BITS: usize = 2048;
 
 /// The parts of an RSA private key as unsigned big-endian bytes, named as
-/// the runner's key export names them.
+/// in `.credentials_rsaparams`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RsaParameters {
     pub modulus: Vec<u8>,
@@ -55,7 +55,7 @@ pub enum KeyError {
     Sign,
 }
 
-/// The JWT signature algorithms the official runner uses.
+/// The JWT signature algorithms in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SigningAlgorithm {
     /// RSASSA-PKCS1-v1_5 with SHA-256.
@@ -92,8 +92,7 @@ impl SigningAlgorithm {
     }
 }
 
-/// The public part of the key, unsigned big-endian without leading zeros, as
-/// the runner's public key export gives it.
+/// The public part of the key, unsigned big-endian without leading zeros.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicKey {
     pub modulus: Vec<u8>,
@@ -127,7 +126,7 @@ impl fmt::Debug for RunnerKey {
 }
 
 impl RunnerKey {
-    /// A new 2048-bit key, as the runner makes it.
+    /// A new 2048-bit key.
     ///
     /// # Errors
     ///
@@ -214,8 +213,7 @@ fn private_key_der(parameters: &RsaParameters) -> Vec<u8> {
 }
 
 /// The parts of the `RSAPrivateKey` inside a PKCS#8 `PrivateKeyInfo`
-/// (RFC 5208 section 5), padded to the widths the runner's key export
-/// writes: the private exponent as long as the modulus, the two primes, the
+/// (RFC 5208 section 5), padded to fixed widths: the private exponent as long as the modulus, the two primes, the
 /// two CRT exponents and the CRT coefficient (RFC 8017 appendix A.1.2) half
 /// as long, rounded up.
 fn parameters_from_pkcs8(pkcs8: &[u8]) -> Result<RsaParameters, KeyError> {

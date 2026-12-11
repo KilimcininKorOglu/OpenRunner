@@ -1,14 +1,13 @@
-//! The live console feed: the runner's results websocket that carries the
-//! lines of a running step.
+//! The live console feed: the results websocket that carries the lines of a
+//! running step.
 //!
 //! reqwest sends the upgrade request, so the feed goes through the proxy and
 //! TLS rules of every other call; tokio-tungstenite frames the upgraded
 //! stream. The feed is best effort: a failure costs lines, never the job.
 //!
-//! The runner retries a failed send on a new client it does not wait for,
-//! which cannot succeed. [`Feed`] keeps the intent: wait a random 100 to
-//! 500 ms, connect again and send the whole message again, three tries in
-//! all; then go on without a socket and connect once more when ten minutes
+//! After a failed send [`Feed`] waits a random 100 to 500 ms, connects again
+//! and sends the whole message again, three tries in all; then it goes on
+//! without a socket and connect once more when ten minutes
 //! have passed since the socket was lost.
 
 use std::cell::{Cell, RefCell};
@@ -55,8 +54,8 @@ pub const RECONNECT_AFTER: Duration = Duration::from_mins(10);
 /// The GUID RFC 6455 section 1.3 appends to the key.
 const ACCEPT_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
-/// The largest frame and message taken from the server. The runner never
-/// reads its socket, so the server has nothing to send but control frames,
+/// The largest frame and message taken from the server. No data is expected
+/// from the server, so it has nothing to send but control frames,
 /// whose payload RFC 6455 section 5.5 caps at 125 bytes. A larger one ends
 /// the socket instead of filling memory.
 const PEER_PAYLOAD: usize = 125;
@@ -91,7 +90,7 @@ pub enum FeedError {
 }
 
 /// The URL to send the upgrade request to: `FeedStreamUrl` with `wss`
-/// turned into `https`, as the runner's websocket client does. Any other scheme
+/// turned into `https`. Any other scheme
 /// is refused before a request is made. A `wss` URL that parses always has a
 /// host: the URL standard refuses an empty one for this scheme.
 ///
@@ -152,8 +151,7 @@ pub struct Socket {
     ws: WebSocketStream<Upgraded>,
 }
 
-/// The upgrade request of RFC 6455 section 4.1 with the bearer token the
-/// runner's feed client sends.
+/// The upgrade request of RFC 6455 section 4.1 with the bearer token.
 ///
 /// # Errors
 ///
@@ -240,7 +238,7 @@ fn random<const N: usize>() -> Result<[u8; N], FeedError> {
 }
 
 impl Socket {
-    /// The runner never reads its feed socket. Reading what has already
+    /// Reading what has already
     /// arrived shows a close from the server before a message is written into
     /// a dead connection, and answers a ping. The loop stops at the first
     /// message that has not arrived, and each message is at most
@@ -316,7 +314,7 @@ impl<C: Connect> Feed<C> {
         }
     }
 
-    /// Connects as the runner does when the feed starts: up to
+    /// Connects when the feed starts: up to
     /// [`CONNECT_ATTEMPTS`] attempts of at most [`CONNECT_TIMEOUT`] each.
     /// Later calls do nothing.
     pub async fn start(&self) -> Vec<FeedError> {
@@ -351,10 +349,9 @@ impl<C: Connect> Feed<C> {
     }
 
     /// Sends a close frame on the open socket, if there is one, as far as it
-    /// goes without waiting: the runner does not wait for its close either,
-    /// so a stalled server cannot hold the end of the job.
+    /// goes without waiting, so a stalled server cannot hold the end of the job.
     ///
-    /// The close ends the feed: the runner's queue closes it last, so a later
+    /// The close ends the feed: the queue closes it last, so a later
     /// call neither starts it nor
     /// connects again, even after a loss ten minutes old.
     pub fn close(&self) -> Option<FeedError> {
@@ -460,7 +457,7 @@ fn backoff() -> Result<Duration, FeedError> {
 }
 
 /// The wait a random `draw` picks: whole milliseconds from [`BACKOFF_MIN`]
-/// up to [`BACKOFF_MAX`] left out, as the runner draws it.
+/// up to [`BACKOFF_MAX`] left out.
 fn wait_for(draw: u64) -> Duration {
     let min = BACKOFF_MIN.as_secs() * 1000 + u64::from(BACKOFF_MIN.subsec_millis());
     let max = BACKOFF_MAX.as_secs() * 1000 + u64::from(BACKOFF_MAX.subsec_millis());

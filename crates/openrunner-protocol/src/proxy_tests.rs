@@ -85,7 +85,7 @@ fn a_blank_value_is_no_proxy() {
 
 #[test]
 fn loopback_destinations_go_direct() {
-    // The runner sends loopback addresses direct.
+    // Loopback addresses go direct.
     let proxies = proxies(&[("https_proxy", PROXY)]);
     for destination in [
         "https://localhost/",
@@ -147,7 +147,7 @@ fn a_port_entry_matches_that_port_only() {
 
 #[test]
 fn an_ipv4_entry_is_left_out() {
-    // The runner does not support an IP address in no_proxy.
+    // An IP address in no_proxy is not supported.
     assert!(!bypassed("10.0.0.1", "https://10.0.0.1/"));
     assert!(bypassed("10.0.0.1, github.com", "https://github.com/"));
 }
@@ -169,10 +169,9 @@ fn the_credentials_leave_the_proxy_url() {
 
 #[test]
 fn the_user_info_is_split_as_the_runner_splits_it() {
-    // The runner unescapes the user info and splits it into two parts at
-    // colons, empty parts dropped. Expected values measured in the SDK
-    // container of the runner's target framework: empty parts are skipped before
-    // the two parts are filled, colons at the end of the password stay.
+    // The user info is unescaped and split into two parts at colons, empty
+    // parts dropped: empty parts are skipped before the two parts are
+    // filled, colons at the end of the password stay.
     for (info, expected) in [
         (":u:p", Some(("u", "p"))),
         ("u::p", Some(("u", "p"))),
@@ -203,9 +202,8 @@ fn the_masked_passwords_are_the_http_one_then_the_https_one() {
         ("https_proxy", "http://user:https%2Dpass@proxy.example:3128"),
         ("http_proxy", "http://user:http-pass@proxy.example:3128"),
     ]);
-    // The owner's decision (deviation, not runner behaviour): the password
-    // as the URL writes it follows, when it differs; `%2D` is not the
-    // runner's escaped form of `-`, which stays unescaped.
+    // The password as the URL writes it follows, when it differs; `-`
+    // stays unescaped, so `%2D` is a different written form.
     assert_eq!(
         both.passwords(),
         ["http-pass", "https-pass", "https%2Dpass"]
@@ -214,7 +212,7 @@ fn the_masked_passwords_are_the_http_one_then_the_https_one() {
 
 #[test]
 fn the_written_password_is_cut_where_the_unescaped_one_is() {
-    // The runner unescapes the user info, then splits it at the
+    // The user info is unescaped, then split at the
     // first colon, so an escaped colon in the user name starts the password.
     for (value, expected) in [
         (
@@ -237,7 +235,7 @@ fn the_written_password_is_cut_where_the_unescaped_one_is() {
 
 #[test]
 fn a_user_name_alone_adds_no_written_password() {
-    // `http://:pass@` unescapes to `:pass`; the runner drops the empty part,
+    // `http://:pass@` unescapes to `:pass`; the empty part is dropped,
     // so `pass` is the user name and no password is masked. The written
     // form follows that.
     for value in [
@@ -290,8 +288,8 @@ fn a_proxy_that_is_not_http_is_reported_by_name_only() {
 #[test]
 fn a_job_container_gets_each_proxy_as_written_under_both_cases() {
     // The address is trimmed and keeps its credentials as written; no_proxy
-    // goes as the environment holds it. The measured order of the official
-    // container job: HTTP, HTTPS, then NO_PROXY, upper case first.
+    // goes as the environment holds it. The order:
+    // HTTP, HTTPS, then NO_PROXY, upper case first.
     let proxies = proxies(&[
         ("https_proxy", " http://user:p%40ss@proxy.example:3128 "),
         ("HTTP_PROXY", "http://proxy.example:8080"),
@@ -325,7 +323,7 @@ fn a_job_container_gets_http_added_to_an_address_without_a_scheme() {
 
 #[test]
 fn a_job_container_gets_no_bypass_list_without_a_proxy() {
-    // The runner stops before reading no_proxy when neither proxy is set.
+    // no_proxy is not read when neither proxy is set.
     assert_eq!(proxies(&[("no_proxy", "localhost")]).container_env(), []);
     assert_eq!(proxies(&[]).container_env(), []);
 }

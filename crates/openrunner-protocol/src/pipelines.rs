@@ -1,7 +1,7 @@
-//! The pipelines (VSS) calls of the runner's configuration when runner-registration does not
-//! select the runner-admin flow: the connection check, the runner groups, the
-//! search for a runner with the same name, and adding or replacing the
-//! runner. Every call carries the tenant token and goes through the runner's
+//! The pipelines (VSS) calls of a registration when runner-registration does
+//! not select the runner-admin flow: the connection check, the runner groups,
+//! the search for a registration with the same name, and adding or replacing
+//! the registration. Every call carries the tenant token and goes through the
 //! pipelines retry policy.
 
 use std::time::Duration;
@@ -21,9 +21,9 @@ use crate::key::PublicKey;
 use crate::vss;
 
 const ACCEPT_JSON: &str = "application/json";
-/// The API version of the pool list (`official/get-apis-distributedtask-pools-200.json`).
+/// The API version of the pool list.
 const ACCEPT_POOLS: &str = "application/json; api-version=5.1-preview.1";
-/// The API version of the agent calls (`official/*-pools-agents-*.json`).
+/// The API version of the agent calls.
 const ACCEPT_AGENTS: &str = "application/json; api-version=6.0-preview.2";
 const AGENT_BODY: &str = "application/json; charset=utf-8; api-version=6.0-preview.2";
 
@@ -55,7 +55,7 @@ pub enum PoolError {
     NoGroupNamed(String),
 }
 
-/// The pool a runner joins: when a
+/// The pool a registration joins: when a
 /// self-hosted pool exists, the one named `group` (default: the internal
 /// pool's name, else `default`), compared without case; otherwise the
 /// internal pool.
@@ -77,7 +77,7 @@ pub fn choose_pool<'a>(pools: &'a [Pool], group: Option<&str>) -> Result<&'a Poo
         .ok_or_else(|| PoolError::NoGroupNamed(name.to_owned()))
 }
 
-/// The runner's architecture label for a Rust target
+/// The architecture label for a Rust target
 /// architecture (`std::env::consts::ARCH`).
 #[must_use]
 pub fn architecture_label(arch: &str) -> Option<&'static str> {
@@ -90,7 +90,7 @@ pub fn architecture_label(arch: &str) -> Option<&'static str> {
     }
 }
 
-/// A runner label with its default id.
+/// A label with its default id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Label {
     id: i32,
@@ -125,7 +125,7 @@ impl Label {
 )]
 pub struct NoLabels;
 
-/// The labels of a runner: the system
+/// The labels of a registration: the system
 /// labels `self-hosted`, `Linux`, the architecture and the `OpenRunner`
 /// label, then the user labels. `--no-default-labels` drops every system
 /// label.
@@ -152,7 +152,7 @@ pub fn labels(
     Ok(system.chain(user).collect())
 }
 
-/// What the runner's configuration sends about a runner.
+/// What configuration sends about a registration.
 #[derive(Clone, Debug)]
 pub struct NewAgent {
     pub name: String,
@@ -187,7 +187,7 @@ impl WireAuthorization {
     }
 }
 
-/// The body of `POST pools/{pool}/agents` for a new runner.
+/// The body of `POST pools/{pool}/agents` for a new registration.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AddBody<'a> {
@@ -224,7 +224,7 @@ impl<'a> AddBody<'a> {
     }
 }
 
-/// A runner the agent search found. The fields the server owns go back
+/// A registration the agent search found. The fields the server owns go back
 /// unchanged in a replace.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -241,7 +241,7 @@ pub struct ExistingAgent {
     provisioning_state: Value,
 }
 
-/// The body of `PUT pools/{pool}/agents/{id}` for a replaced runner.
+/// The body of `PUT pools/{pool}/agents/{id}` for a replaced registration.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReplaceBody<'a> {
@@ -284,7 +284,7 @@ impl<'a> ReplaceBody<'a> {
     }
 }
 
-/// A registered runner: what `.runner` and `.credentials` need.
+/// A finished registration: what `.runner` and `.credentials` need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registered {
     pub pool_id: i32,
@@ -334,7 +334,7 @@ struct PoolList {
     value: Vec<Pool>,
 }
 
-/// An answer to add or replace that leaves a runner on the server which this
+/// An answer to add or replace that leaves a registration on the server which this
 /// process cannot use; the user has to remove it.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
@@ -422,7 +422,7 @@ impl Pipelines {
         Ok(response)
     }
 
-    /// `GET _apis/connectionData`, the runner's connection check.
+    /// `GET _apis/connectionData`, the connection check.
     ///
     /// # Errors
     ///
@@ -463,7 +463,7 @@ impl Pipelines {
         Ok(list.value)
     }
 
-    /// The first runner named `name` in any pool.
+    /// The first agent named `name` in any pool.
     ///
     /// # Errors
     ///
@@ -488,7 +488,7 @@ impl Pipelines {
         Ok(list.value.into_iter().next())
     }
 
-    /// Deletes runner `agent_id`. The runner sends pool 0; the server ignores
+    /// Deletes agent `agent_id`. The call sends pool 0; the server ignores
     /// the pool.
     ///
     /// # Errors
@@ -512,7 +512,7 @@ impl Pipelines {
         Ok(())
     }
 
-    /// Adds a runner to `pool_id`.
+    /// Adds an agent to `pool_id`.
     ///
     /// # Errors
     ///
@@ -627,7 +627,7 @@ fn check_flags(agent: &NewAgent, answer: &AgentAnswer) -> Result<(), &'static st
     Ok(())
 }
 
-/// A non-empty GUID in any form the runner reads, in the `D` format the
+/// A non-empty GUID in any form the GUID parser reads, in the `D` format the
 /// credentials file keeps.
 pub(crate) fn client_id(value: Option<&str>) -> Result<String, &'static str> {
     let value = value.ok_or("the answer has no client id")?;
@@ -676,9 +676,8 @@ impl Properties {
     }
 }
 
-/// `AuthorizationUrlV2`: the runner keeps it only when it is a non-empty
-/// string; a value it would keep
-/// must be an https URL.
+/// `AuthorizationUrlV2`: kept only when it is a non-empty string; a value
+/// that is kept must be an https URL.
 fn migration_url(map: &serde_json::Map<String, Value>) -> Result<Option<Url>, &'static str> {
     let refused = "AuthorizationUrlV2 is not an https URL";
     match property(map, "AuthorizationUrlV2") {
@@ -697,7 +696,7 @@ fn property<'a>(map: &'a serde_json::Map<String, Value>, name: &str) -> Option<&
     map.get(name).and_then(|entry| entry.get("$value"))
 }
 
-/// A property flag as the runner reads it, `default` when absent.
+/// A property flag, `default` when absent.
 fn flag(
     map: &serde_json::Map<String, Value>,
     name: &str,

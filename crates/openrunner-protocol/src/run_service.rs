@@ -2,7 +2,7 @@
 //! lock and complete the job. Section 5 of `docs/protocol.md`.
 //!
 //! The job is acquired at the `run_service_url` of the broker message with
-//! the runner's access token. Renew and complete go to the URL and token of
+//! the registration's access token. Renew and complete go to the URL and token of
 //! the job's `SystemVssConnection` endpoint.
 
 use std::collections::HashMap;
@@ -20,8 +20,7 @@ use crate::job_message::{self, JobBody, JobMessageError};
 use crate::json_tree::{Fields, Node};
 use crate::{retry, timestamp};
 
-/// The run service answers only errors from itself, as the runner's run
-/// service client reads them.
+/// Only error answers from the run service itself are read as its errors.
 const RUN_SERVICE_SOURCE: &str = "actions-run-service";
 
 /// The endpoint of the job message that carries the run service URL and the
@@ -31,7 +30,7 @@ const SYSTEM_CONNECTION: &str = "SystemVssConnection";
 const JSON: &str = "application/json";
 const JSON_UTF8: &str = "application/json; charset=utf-8";
 
-/// The largest job message read. The official runner sets no limit. A job
+/// The largest job message read. A job
 /// message carries the event payload, which GitHub caps at 25 MB for
 /// webhooks, so the cap leaves room above that.
 pub const MAX_JOB_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -48,7 +47,7 @@ pub enum RunServiceError {
     /// `statusCode` 404: the job is not found.
     #[error("the job is not found: {message}")]
     JobNotFound { message: String },
-    /// `statusCode` 409 on acquire: another runner holds the job.
+    /// `statusCode` 409 on acquire: another registration holds the job.
     #[error("the job is already acquired: {message}")]
     JobAlreadyAcquired { message: String },
     /// `statusCode` 422 on acquire: the job cannot be processed.
@@ -64,7 +63,7 @@ pub enum RunServiceError {
     },
     #[error("the answer from {url} is refused: {reason}")]
     Invalid { url: String, reason: &'static str },
-    /// A renew answer the runner cannot read; the
+    /// A renew answer that cannot be read; the
     /// call is tried again like any other failure but 404. The reason
     /// never quotes a value.
     #[error("the renew answer from {url} cannot be read: {reason}")]
@@ -72,7 +71,7 @@ pub enum RunServiceError {
 }
 
 impl RunServiceError {
-    /// The runner's acquire: everything but 404, 409 and 422 is tried
+    /// Acquire: everything but 404, 409 and 422 is tried
     /// again. A refused token is not: the caller renews it.
     fn acquire_is_retryable(&self) -> bool {
         !matches!(
@@ -84,12 +83,12 @@ impl RunServiceError {
         ) && self.is_answer_retryable()
     }
 
-    /// The runner's renew: everything but 404 is tried again.
+    /// Renew: everything but 404 is tried again.
     fn renew_is_retryable(&self) -> bool {
         !matches!(self, Self::JobNotFound { .. }) && self.is_answer_retryable()
     }
 
-    /// The runner's complete: everything but 401 and 404 is tried again.
+    /// Complete: everything but 401 and 404 is tried again.
     fn complete_is_retryable(&self) -> bool {
         !matches!(self, Self::Unauthorized { .. } | Self::JobNotFound { .. })
             && self.is_answer_retryable()
@@ -116,7 +115,7 @@ pub enum Conclusion {
     Abandoned,
 }
 
-/// The level of an annotation; the runner writes the names in camel case.
+/// The level of an annotation; the names are written in camel case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnnotationLevel {
@@ -125,7 +124,7 @@ pub enum AnnotationLevel {
     Failure,
 }
 
-/// An annotation as the runner makes it from an issue with a message
+/// An annotation made from an issue with a message
 /// and no file, line or column: every other member has its default value
 /// and is left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -138,7 +137,7 @@ pub struct Annotation<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobRequest<'a> {
     pub runner_request_id: &'a str,
-    /// The runner's OS name, for example `Linux`.
+    /// The OS name, for example `Linux`.
     pub runner_os: &'a str,
     pub billing_owner_id: Option<&'a str>,
 }
@@ -160,8 +159,7 @@ impl fmt::Debug for JobConnection {
 
 /// An acquired job message. The envelope (ids, name, billing owner and the
 /// job connection) is read on its own: with it the job can be renewed and
-/// completed even when the body cannot be read, as the runner force-fails a
-/// job it cannot run.
+/// completed as failed even when the body cannot be read.
 #[derive(Debug)]
 pub struct AcquiredJob {
     /// The plan id of the job message, in the lower-case `D` form.
@@ -202,7 +200,7 @@ struct JobIds<'a> {
     job_id: &'a str,
 }
 
-/// The complete job body as the runner fills it when it fails a job by force: outputs, step results,
+/// The complete job body of a job failed by force: outputs, step results,
 /// environment URL, telemetry and failure category are null and left out.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,7 +273,7 @@ impl RunService {
             .ok_or_else(|| RunServiceError::NotHttps(url.to_owned()))
     }
 
-    /// Acquires the job message of `job`, with the runner's retry.
+    /// Acquires the job message of `job`, with the request retry.
     ///
     /// # Errors
     ///
@@ -304,9 +302,9 @@ impl RunService {
         .await
     }
 
-    /// Renews the lock of the job, with the runner's retry, and returns the
+    /// Renews the lock of the job, with the request retry, and returns the
     /// `lockedUntil` of the answer. `None` when the answer leaves it out: the
-    /// runner then keeps the smallest date, a lock already over.
+    /// caller then keeps the smallest date, a lock already over.
     ///
     /// # Errors
     ///
@@ -331,7 +329,7 @@ impl RunService {
         .await
     }
 
-    /// Completes the job, with the runner's retry.
+    /// Completes the job, with the request retry.
     ///
     /// # Errors
     ///
@@ -371,10 +369,9 @@ impl RunService {
     }
 }
 
-/// `lockedUntil` of a renew answer, found in any case as the runner finds a
-/// member. An answer that is not an object or holds anything but a readable
-/// time fails as the runner fails. A repeated member is refused, where the
-/// runner keeps the last value.
+/// `lockedUntil` of a renew answer, the member name found in any case. An
+/// answer that is not an object or holds anything but a readable time
+/// fails. A repeated member is refused.
 fn locked_until(url: &Url, text: &str) -> Result<Option<SystemTime>, RunServiceError> {
     let refused = |reason| RunServiceError::RenewAnswer {
         url: url.to_string(),
@@ -522,7 +519,7 @@ fn valid_guid(text: &str) -> Option<String> {
 }
 
 /// The `SystemVssConnection` endpoint (name compared without case), with an
-/// https URL and an `OAuth` access token, as the runner reads it.
+/// https URL and an `OAuth` access token.
 fn system_connection(endpoints: Vec<Endpoint>) -> Option<JobConnection> {
     let endpoint = endpoints.into_iter().find(|endpoint| {
         endpoint

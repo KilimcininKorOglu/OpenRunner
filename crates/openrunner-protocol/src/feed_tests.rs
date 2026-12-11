@@ -22,7 +22,7 @@ fn url(server: &WsServer) -> Url {
     feed_url(&server.url("/ingest.sock")).unwrap()
 }
 
-/// The fragments the runner's serializer gave for each case of
+/// The recorded fragments for each case of
 /// `tests/fixtures/feed/frames.jsonl`.
 fn recorded_fragments() -> Vec<(String, Vec<Vec<u8>>)> {
     let text = include_str!("../../../tests/fixtures/feed/frames.jsonl");
@@ -44,7 +44,7 @@ fn header(head: &str, name: &str) -> Option<String> {
     openrunner_testkit::ws_header(head, name)
 }
 
-// RFC 6455 section 4.1 and the runner's feed client.
+// The upgrade request of RFC 6455 section 4.1.
 #[tokio::test(flavor = "current_thread")]
 async fn the_upgrade_request_carries_the_websocket_headers_and_the_token() {
     let server = WsServer::start(WsAnswer::Upgrade, None).await;
@@ -85,7 +85,7 @@ async fn each_connection_sends_a_new_key() {
     assert_ne!(keys[0], keys[1]);
 }
 
-// The runner's frames; the bytes are the runner's own (`frames.jsonl`).
+// The frames; the bytes are the recorded ones (`frames.jsonl`).
 #[tokio::test(flavor = "current_thread")]
 async fn a_message_goes_in_the_fragments_the_runner_sends() {
     let server = WsServer::start(WsAnswer::Upgrade, None).await;
@@ -233,7 +233,7 @@ fn an_upgrade_token_in_a_connection_list_is_taken() {
     assert!(!upgrades(&headers));
 }
 
-// The runner never reads the socket, so the server has only control frames
+// No data is expected from the server, so it has only control frames
 // to send (RFC 6455 section 5.5: at most 125 bytes). A text frame of 126
 // bytes ends the socket before anything is written.
 #[tokio::test(flavor = "current_thread")]
@@ -301,7 +301,7 @@ async fn a_failed_connection_names_neither_the_url_nor_the_token() {
     assert!(!text.contains("ingest.sock"), "{text}");
 }
 
-// The runner never reads the socket; OpenRunner reads what has arrived, so a
+// OpenRunner reads what has arrived, so a
 // close from the server costs no message.
 #[tokio::test(flavor = "current_thread")]
 async fn a_close_from_the_server_is_seen_and_the_message_goes_on_a_new_socket() {
@@ -484,7 +484,7 @@ async fn a_failed_send_waits_connects_again_and_sends_the_whole_message() {
     assert!(wait >= BACKOFF_MIN && wait < BACKOFF_MAX, "{wait:?}");
 }
 
-// The runner's draw takes 100 ms and leaves 500 ms out.
+// The draw takes 100 ms and leaves 500 ms out.
 #[test]
 fn the_wait_takes_the_lower_bound_and_leaves_out_the_upper() {
     assert_eq!(wait_for(0), Duration::from_millis(100));
@@ -494,7 +494,7 @@ fn the_wait_takes_the_lower_bound_and_leaves_out_the_upper() {
     assert_eq!(wait_for(u64::MAX), Duration::from_millis(115));
 }
 
-// The runner's draw: 64 draws all fall in [100, 500) ms.
+// The draw: 64 draws all fall in [100, 500) ms.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn every_wait_falls_in_the_source_range() {
     for _ in 0..64 {
@@ -612,7 +612,7 @@ async fn close_closes_the_open_socket_once() {
     assert_eq!(log.borrow().closed, [1]);
 }
 
-// The runner's queue closes the feed last, so nothing connects
+// The queue closes the feed last, so nothing connects
 // after it.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_closed_feed_does_not_connect_again() {
@@ -626,7 +626,7 @@ async fn a_closed_feed_does_not_connect_again() {
     assert_eq!(log.borrow().sent, [(1, b"line".to_vec())]);
 }
 
-// The runner keeps the time of a failure for good; a close still ends the
+// The time of a failure is kept for good; a close still ends the
 // feed.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_feed_closed_after_a_loss_does_not_connect_again() {
@@ -651,7 +651,7 @@ async fn a_feed_closed_before_it_started_does_not_connect() {
     assert_eq!(connects(&log), 0);
 }
 
-// The runner does not wait for the close.
+// The close is not waited for.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn close_does_not_wait_for_a_stalled_socket() {
     let (feed, log) = fake(&[Plan::Open {

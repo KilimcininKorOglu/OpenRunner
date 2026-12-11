@@ -1,5 +1,5 @@
-//! The client assertion the runner signs to get an OAuth access token: the
-//! JWT Bearer profile of RFC 7523, built as the runner builds it.
+//! The client assertion a registration signs to get an OAuth access token:
+//! the JWT Bearer profile of RFC 7523.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::key::{KeyError, RunnerKey, SigningAlgorithm};
 
-/// How long an assertion is valid, as the runner sets it.
+/// How long an assertion is valid.
 pub const ASSERTION_LIFETIME: Duration = Duration::from_mins(5);
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -67,7 +67,7 @@ fn encode(value: &Value) -> String {
     URL_SAFE_NO_PAD.encode(value.to_string())
 }
 
-/// A random (version 4) GUID in the lowercase form the runner writes
+/// A random (version 4) GUID in lowercase form
 /// (RFC 9562 section 5.4).
 fn token_id() -> Result<String, AssertionError> {
     let mut bytes = [0_u8; 16];

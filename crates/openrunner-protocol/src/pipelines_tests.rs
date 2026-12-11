@@ -156,7 +156,7 @@ fn with_only_hosted_pools_the_internal_pool_or_nothing() {
 
 #[test]
 fn group_names_compare_by_simple_upper_case() {
-    // The runner's case-blind compare maps each character on its own: ß has no single
+    // The case-blind compare maps each character on its own: ß has no single
     // upper-case character and stays ß.
     let pools = [pool(9, "Grüße", false, false)];
     assert_eq!(choose_pool(&pools, Some("GRÜßE")).unwrap().id, 9);
@@ -166,8 +166,7 @@ fn group_names_compare_by_simple_upper_case() {
 
 #[test]
 fn group_names_differ_where_the_runner_has_no_upper_case() {
-    // The runner leaves ı and ſ unmapped and has no upper case for ƛ
-    // (Unicode 15).
+    // ı and ſ stay unmapped, and ƛ has no upper case (Unicode 15).
     let pools = [
         pool(9, "\u{131}", false, false),
         pool(10, "\u{17f}", false, false),
@@ -417,7 +416,7 @@ async fn add_exchange(tls: &TlsMock, agent: &NewAgent, response: ResponseTemplat
 
 fn added_body(exchange: &Value, agent: &NewAgent) -> Value {
     let mut body = recorded_body(exchange, agent);
-    // Scrubbed in the fixture; the raw recording holds the runner's defaults.
+    // Scrubbed in the fixture; the raw recording holds the default values.
     body["createdOn"] = json!("0001-01-01T00:00:00");
     body["id"] = json!(0);
     body["name"] = json!(agent.name);
@@ -477,7 +476,7 @@ async fn replace_sends_the_found_runner_with_the_new_fields() {
     assert_eq!(registered.agent_id, 36);
 }
 
-/// An id above both `i32` and `u32` (the runner keeps it in 64 unsigned bits).
+/// An id above both `i32` and `u32` (kept in 64 unsigned bits).
 const WIDE_ID: u64 = 4_294_967_297;
 
 #[tokio::test(flavor = "current_thread")]
@@ -550,7 +549,7 @@ async fn a_refused_add_keeps_the_server_answer() {
     assert!(error.to_string().contains("exists"), "{error}");
 }
 
-// Hostile answers to add: the runner exists on the server, so the error names it.
+// Hostile answers to add: the registration exists on the server, so the error names it.
 
 async fn add_answered(answer_body: Value, agent: &NewAgent) -> AgentError {
     let tls = TlsMock::start().await;
@@ -607,7 +606,7 @@ async fn a_client_id_that_is_not_a_guid_is_refused() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_client_id_in_another_dotnet_form_is_kept_in_the_d_form() {
-    // The runner reads the GUID in any form it accepts; `.credentials` holds
+    // The GUID is read in any form the parser accepts; `.credentials` holds
     // the `D` form.
     let tls = TlsMock::start().await;
     let agent = new_agent(false, false);
@@ -753,7 +752,7 @@ async fn a_bad_migration_property_is_refused() {
         json!(5),
     ] {
         // Refused even when the flag is off: the server sent a value no
-        // runner may use.
+        // registration may use.
         for flag in [json!(true), json!(false)] {
             let body = with_migration(flag, url.clone());
             assert_unusable(body, &agent, "AuthorizationUrlV2 is not an https URL").await;

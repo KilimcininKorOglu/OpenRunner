@@ -1,4 +1,4 @@
-//! The retry loop the official runner uses for its GitHub API calls during
+//! The retry loop of the GitHub API calls during
 //! configuration: every error but a 404 is retried, with a random wait of one
 //! to five seconds between attempts.
 
@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 /// The wait between attempts in milliseconds,
-/// a random wait from 1 s up to but not including 5 s, as the runner draws it.
+/// a random wait from 1 s up to but not including 5 s.
 const WAIT_MS: Range<u64> = 1_000..5_000;
 
 /// The shortest wait between attempts, and the bound every wait stays below.
@@ -17,8 +17,7 @@ pub const MAX_WAIT: Duration = Duration::from_millis(WAIT_MS.end);
 
 /// An error that tells whether another attempt can help.
 pub trait Retryable {
-    /// True when the server answered 404, which the official runner does not
-    /// retry.
+    /// True when the server answered 404, which is not retried.
     fn is_not_found(&self) -> bool;
 }
 
@@ -61,14 +60,13 @@ pub fn random_wait() -> Duration {
     Duration::from_millis(random_millis(WAIT_MS))
 }
 
-/// The runner's retry sends a listener or run service call at most five
-/// times.
+/// The retry sends a listener or run service call at most five times.
 pub const REQUEST_ATTEMPTS: u32 = 5;
 /// The wait between those attempts in milliseconds,
 /// a random wait from 5 s up to but not including 15 s.
 pub const REQUEST_WAIT_MS: Range<u64> = 5_000..15_000;
 
-/// The runner's request retry: runs `attempt` up to [`REQUEST_ATTEMPTS`]
+/// The request retry: runs `attempt` up to [`REQUEST_ATTEMPTS`]
 /// times while `should_retry` accepts the error, with a random wait of
 /// [`REQUEST_WAIT_MS`] between attempts. `pause` turns each wait into the
 /// time actually slept.
@@ -100,8 +98,7 @@ where
     }
 }
 
-/// A random number in `range` (`range.start` when it is empty), as the
-/// runner draws one.
+/// A random number in `range` (`range.start` when it is empty).
 #[must_use]
 pub fn random_millis(range: Range<u64>) -> u64 {
     let span = range.end.saturating_sub(range.start).max(1);
@@ -178,20 +175,20 @@ mod tests {
 
     #[test]
     fn the_wait_never_reaches_five_seconds() {
-        // The runner draws a whole number of milliseconds from 1000 up to 5000.
+        // A whole number of milliseconds from 1000 up to 5000.
         assert_eq!(WAIT_MS, 1_000..5_000);
     }
 
     #[test]
     fn the_wait_is_random() {
-        // The runner picks a new random wait for every attempt.
+        // Every attempt gets a new random wait.
         let waits: HashSet<Duration> = (0..50).map(|_| random_wait()).collect();
         assert!(waits.len() > 10, "{waits:?}");
     }
 
     #[test]
     fn random_millis_stays_in_the_half_open_range() {
-        // The runner's draw: min <= result < max, and min when the
+        // The draw: min <= result < max, and min when the
         // range is empty.
         for _ in 0..1_000 {
             let value = random_millis(800..1_200);

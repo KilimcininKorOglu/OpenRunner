@@ -1,5 +1,5 @@
-//! The retry policy of the runner's pipelines HTTP client, which it uses for
-//! every pipelines call: 429, 502, 503 and 504 answers and the transient
+//! The retry policy of the pipelines HTTP client, used for every pipelines
+//! call: 429, 502, 503 and 504 answers and the transient
 //! network errors the client lists are
 //! retried, up to `GITHUB_ACTIONS_RUNNER_HTTP_RETRY` retries plus the first
 //! attempt (four attempts by default), with an exponential wait or the server's
@@ -38,17 +38,17 @@ impl Policy {
 }
 
 /// The policy of a connection without `GITHUB_ACTIONS_RUNNER_HTTP_RETRY`:
-/// the runner allows 3 retries, so a request is sent at most four times.
+/// 3 retries, so a request is sent at most four times.
 pub const CONNECTION: Policy = Policy::connection(3);
 
-/// The policy of the OAuth token request: the runner's default retry options
-/// allow 5 retries, so six attempts, and the token client adds 500.
+/// The policy of the OAuth token request: 5 retries, so six attempts, and
+/// 500 is retried as well.
 pub const TOKEN: Policy = Policy {
     max_attempts: 6,
     server_error: true,
 };
 
-/// The runner's retry options: the shortest and longest wait.
+/// The shortest and longest wait between attempts.
 pub const MIN_BACKOFF: Duration = Duration::from_secs(10);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(600);
 
@@ -64,12 +64,12 @@ const SPREAD_MS: u64 = 30_000;
 /// `X-VSS-HostOfflineError`: an answer with this header is not retried.
 const HOST_OFFLINE: &str = "x-vss-hostofflineerror";
 
-/// The text of the connector error for a failed name lookup. The official
-/// runner retries a host not found and a try-again answer, so every lookup failure is
+/// The text of the connector error for a failed name lookup. A host not
+/// found and a try-again answer are both retried, so every lookup failure is
 /// transient.
 const DNS_ERROR: &str = "dns error";
 
-/// `ENETRESET` and `EHOSTDOWN`, which the official runner retries and the
+/// `ENETRESET` and `EHOSTDOWN`, which are retried and which the
 /// standard library maps to no `ErrorKind` (Linux `asm-generic/errno.h`,
 /// macOS `sys/errno.h`).
 #[cfg(target_os = "linux")]
@@ -132,7 +132,7 @@ fn is_retryable(policy: Policy, response: &Response) -> bool {
     status && !response.headers().contains_key(HOST_OFFLINE)
 }
 
-/// The runner's transient network test: any cause in the chain is one of
+/// The transient network test: any cause in the chain is one of
 /// the transient socket or lookup errors.
 fn is_transient(error: &reqwest::Error) -> bool {
     let mut cause: Option<&(dyn StdError + 'static)> = Some(error);
@@ -165,7 +165,7 @@ fn is_transient_cause(cause: &(dyn StdError + 'static)) -> bool {
     }
 }
 
-/// The socket errors the runner treats as transient.
+/// The socket errors treated as transient.
 fn is_transient_io(io: &std::io::Error) -> bool {
     let mapped = matches!(
         io.kind(),
