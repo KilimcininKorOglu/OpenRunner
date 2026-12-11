@@ -19,7 +19,7 @@ set -eu
 # The zig release of every musl build (the ICU archives here and the binary
 # through cargo-zigbuild). Newer zig gives musl targets its own malloc over
 # std.heap.SmpAllocator, which keeps freed memory on other CPUs' free lists:
-# the runner's anonymous memory grew with every job. See
+# the process's anonymous memory grew with every job. See
 # https://codeberg.org/ziglang/zig/issues/36969. Older zig uses musl's own
 # malloc, which stays flat.
 zig_pin=0.15.2
