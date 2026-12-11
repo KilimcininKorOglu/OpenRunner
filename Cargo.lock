@@ -956,6 +956,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "openrunner-template"
+version = "0.1.0"
+dependencies = [
+ "openrunner-expr",
+ "openrunner-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "openrunner-testkit"
 version = "0.1.0"
 dependencies = [

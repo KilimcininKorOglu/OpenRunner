@@ -1,0 +1,19 @@
+[package]
+name = "openrunner-template"
+description = "Evaluates the template tokens of a job message: step env, if, inputs, display name, continue-on-error and job defaults"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+openrunner-expr = { path = "../openrunner-expr" }
+openrunner-protocol = { path = "../openrunner-protocol" }
+
+[dev-dependencies]
+serde_json = "1.0"
+
+[lints]
+workspace = true

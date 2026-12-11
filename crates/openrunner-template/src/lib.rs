@@ -1,0 +1,203 @@
+//! Evaluates the template tokens of a job message: step env, if, inputs,
+//! display name, continue-on-error and job defaults.
+
+mod context;
+mod convert;
+mod data;
+mod error;
+mod evaluate;
+mod expand;
+mod memory;
+mod node;
+mod reader;
+mod schema;
+
+use std::fmt::{self, Display, Formatter};
+
+use openrunner_expr::JobStatus;
+use openrunner_protocol::job_message::{Token, TokenValue};
+
+pub use data::Contexts;
+pub use expand::Functions;
+
+use convert::{DEFAULTS_RUN, ENVIRONMENT, INPUTS, Names};
+use expand::Expressions;
+use memory::Limits;
+use schema::Def;
+
+/// Why a template gave no value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemplateError {
+    /// The errors recorded while the template was read, in their order.
+    Invalid(Vec<String>),
+    /// A failure outside the reading of the template.
+    Failed(String),
+}
+
+impl Display for TemplateError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            TemplateError::Invalid(errors) => {
+                write!(f, "The template is not valid. {}", errors.join(","))
+            }
+            TemplateError::Failed(text) => f.write_str(text),
+        }
+    }
+}
+
+impl std::error::Error for TemplateError {}
+
+/// Evaluates templates against shared contexts, which keep the key index
+/// each dictionary builds on its first lookup.
+pub struct Templates<'t> {
+    files: &'t [String],
+    contexts: &'t Contexts<'t>,
+    functions: Functions,
+    limits: Limits,
+}
+
+impl<'t> Templates<'t> {
+    /// Templates whose positions name `files`, counted from 1.
+    #[must_use]
+    pub fn new(files: &'t [String], contexts: &'t Contexts<'t>, functions: Functions) -> Self {
+        Self {
+            files,
+            contexts,
+            functions,
+            limits: Limits::DEFAULT,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The value of `token` read against `def`; errors recorded while it
+    /// is read, or by `convert`, fail it.
+    fn evaluate<T>(
+        &self,
+        token: &Token,
+        def: Def,
+        status: Option<JobStatus>,
+        convert: impl FnOnce(&Token) -> Result<T, String>,
+    ) -> Result<T, TemplateError> {
+        let hook = Expressions::new(self.contexts, self.functions, status);
+        let (value, errors) = evaluate::run(token, def, self.files, self.limits, hook)
+            .map_err(|failure| TemplateError::Failed(failure.to_string()))?;
+        match value {
+            Some(value) if errors.is_empty() => {
+                convert(&value).map_err(|error| TemplateError::Invalid(vec![error]))
+            }
+            _ => Err(TemplateError::Invalid(errors)),
+        }
+    }
+
+    /// The step environment, in its order; a key compares exactly.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn step_env(&self, token: Option<&Token>) -> Result<Vec<(String, String)>, TemplateError> {
+        self.string_pairs(token, Def::StringMapping, &ENVIRONMENT, false)
+            .map(Option::unwrap_or_default)
+    }
+
+    /// The step inputs, in their order; a key compares without case.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn step_inputs(
+        &self,
+        token: Option<&Token>,
+    ) -> Result<Vec<(String, String)>, TemplateError> {
+        self.string_pairs(token, Def::StringMapping, &INPUTS, true)
+            .map(Option::unwrap_or_default)
+    }
+
+    /// The `run` defaults of the job; none without a token.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn job_defaults_run(
+        &self,
+        token: Option<&Token>,
+    ) -> Result<Option<Vec<(String, String)>>, TemplateError> {
+        self.string_pairs(token, Def::JobDefaultsRun, &DEFAULTS_RUN, true)
+    }
+
+    fn string_pairs(
+        &self,
+        token: Option<&Token>,
+        def: Def,
+        names: &Names,
+        ignore_case: bool,
+    ) -> Result<Option<Vec<(String, String)>>, TemplateError> {
+        let Some(token) = given(token) else {
+            return Ok(None);
+        };
+        self.evaluate(token, def, None, |value| {
+            convert::string_pairs(value, names, ignore_case)
+        })
+        .map(Some)
+    }
+
+    /// Whether the step runs, with `status` as the job status.
+    ///
+    /// # Errors
+    ///
+    /// A missing or null token, or the errors of the template or of its
+    /// value.
+    pub fn step_if(&self, token: Option<&Token>, status: JobStatus) -> Result<bool, TemplateError> {
+        let Some(token) = given(token) else {
+            return Err(TemplateError::Failed("Step if cannot be null".to_owned()));
+        };
+        self.evaluate(token, Def::StepIfResult, Some(status), convert::condition)
+    }
+
+    /// The step display name; none without a token.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn step_display_name(
+        &self,
+        token: Option<&Token>,
+    ) -> Result<Option<String>, TemplateError> {
+        let Some(token) = given(token) else {
+            return Ok(None);
+        };
+        self.evaluate(token, Def::String, None, |value| {
+            convert::string(value, "step name")
+        })
+        .map(Some)
+    }
+
+    /// Whether the step continues on error; false without a token.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn step_continue_on_error(&self, token: Option<&Token>) -> Result<bool, TemplateError> {
+        let Some(token) = given(token) else {
+            return Ok(false);
+        };
+        self.evaluate(token, Def::Boolean, None, |value| {
+            convert::boolean(value, "step continue-on-error")
+        })
+    }
+}
+
+/// The token, unless it is missing or null.
+fn given(token: Option<&Token>) -> Option<&Token> {
+    token.filter(|token| !matches!(token.value, TokenValue::Null))
+}
+
+#[cfg(test)]
+mod reader_tests;
+
+#[cfg(test)]
+mod template_tests;
