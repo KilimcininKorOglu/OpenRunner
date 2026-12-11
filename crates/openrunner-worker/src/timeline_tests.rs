@@ -312,7 +312,7 @@ async fn container_step(
             timeline.start(&mut step);
             work(&mut timeline, &mut step)?;
             timeline.complete(step, TaskResult::Succeeded)?;
-            timeline.end()
+            timeline.end().map(drop)
         })
         .await
         .expect("the step is written");
@@ -647,7 +647,7 @@ async fn a_set_up_job_that_succeeds_holds_the_runner_lines_alone() {
             let mut timeline = Timeline::new(&queues, masker(), &dir.0, JOB, clock)?;
             let step = start_setup(&mut timeline, SETUP, &runner)?;
             timeline.complete(step, TaskResult::Succeeded)?;
-            timeline.end()
+            timeline.end().map(drop)
         })
         .await
         .expect("the setup record is written");
@@ -728,7 +728,7 @@ async fn renaming_a_step_queues_its_updated_name() {
             timeline.rename(&mut step, "Run 20");
             tokio::time::sleep(crate::queue::RECORD_DELAY + Duration::from_millis(10)).await;
             timeline.complete(step, TaskResult::Succeeded)?;
-            timeline.end()
+            timeline.end().map(drop)
         })
         .await;
     dir.remove();
@@ -772,4 +772,100 @@ async fn debug_lines_are_written_per_line_with_masking_only_when_enabled() {
     .await;
     let expected = ["##[debug]first ***", "##[debug]second", "##[debug]third"];
     assert_eq!(uploads(&on)[0], (SETUP, block(&expected).as_str()));
+}
+
+fn record_limit_timeline(
+    queues: &Queues<Fake>,
+    masker: SecretMasker,
+    dir: &std::path::Path,
+) -> Result<CompletedTimeline, LogError> {
+    let mut timeline = Timeline::new(queues, masker, dir, JOB, clock)?;
+    timeline.set_debug(true);
+    timeline.job_debug(&format!("job debug {SECRET}"))?;
+    assert_eq!(timeline.job_error(&format!("job err {SECRET}"))?, Some(2));
+    let mut s1 = timeline.step(SETUP, "Set up job")?;
+    s1.set_telemetry("runner", Some("setup_job".to_owned()));
+    timeline.start(&mut s1);
+    assert_eq!(timeline.warning(&mut s1, "warn one")?, Some(1));
+    assert_eq!(timeline.error(&mut s1, "   ")?, Some(2));
+    log_ten_errors(&mut timeline, &mut s1)?;
+    timeline.complete(s1, TaskResult::Failed)?;
+    complete_skipped(&mut timeline)?;
+    timeline.end()
+}
+
+fn complete_skipped(timeline: &mut Timeline<'_, Fake>) -> Result<(), LogError> {
+    let mut s2 = timeline.step(SECOND, "Skipped")?;
+    timeline.start(&mut s2);
+    timeline.complete(s2, TaskResult::Skipped)?;
+    Ok(())
+}
+
+fn log_ten_errors(timeline: &mut Timeline<'_, Fake>, step: &mut StepRun) -> Result<(), LogError> {
+    for i in 0_u32..10 {
+        let line = timeline.error(step, &format!("err {i}"))?;
+        assert_eq!(line, Some(u64::from(i + 3)));
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeline_collects_step_results_annotations_and_respects_issue_limit() {
+    let dir = Dir::new("results-limit");
+    let queues = Queues::new(Fake::default());
+    let mut masker = SecretMasker::new();
+    assert!(masker.add_value(SECRET).is_ok());
+    let result = queues
+        .serve(async { record_limit_timeline(&queues, masker, &dir.0) })
+        .await;
+    let Ok(completed) = result else {
+        panic!("timeline end failed: {result:?}");
+    };
+    dir.remove();
+    assert_collected_timeline(&completed);
+
+    let sent = queues.sender().sent.take();
+    let job_upload = uploads(&sent)
+        .into_iter()
+        .find(|(id, _)| *id == JOB)
+        .map(|(_, body)| body.to_owned());
+    assert!(
+        job_upload
+            .as_deref()
+            .is_some_and(|text| text.contains("##[debug]job debug ***\n")
+                && text.contains("##[error]err 9\n")),
+        "{job_upload:?}"
+    );
+}
+
+fn assert_collected_timeline(completed: &CompletedTimeline) {
+    use openrunner_protocol::run_service::{AnnotationLevel, Conclusion, StepResultStatus};
+
+    assert_eq!(completed.job_annotations.len(), 1);
+    assert_eq!(completed.job_annotations[0].level, AnnotationLevel::Failure);
+    assert_eq!(completed.job_annotations[0].message, "job err ***");
+    assert_eq!(completed.job_annotations[0].start_line, 2);
+    assert_eq!(completed.job_annotations[0].step_number, 0);
+
+    assert_eq!(completed.step_results.len(), 2);
+    let r1 = &completed.step_results[0];
+    assert_eq!(r1.number, 1);
+    assert_eq!(r1.step_type.as_deref(), Some("runner"));
+    assert_eq!(r1.action_name.as_deref(), Some("setup_job"));
+    assert_eq!(r1.status, StepResultStatus::Completed);
+    assert_eq!(r1.conclusion, Conclusion::Failed);
+    assert_eq!(r1.annotations.len(), 10);
+    assert_eq!(r1.annotations[0].level, AnnotationLevel::Warning);
+    assert_eq!(r1.annotations[0].start_line, 1);
+    assert_eq!(r1.annotations[0].step_number, 1);
+    assert_eq!(r1.annotations[9].level, AnnotationLevel::Failure);
+    assert_eq!(r1.annotations[9].message, "err 8");
+    assert_eq!(r1.annotations[9].start_line, 11);
+
+    let r2 = &completed.step_results[1];
+    assert_eq!(r2.number, 2);
+    assert_eq!(r2.step_type, None);
+    assert_eq!(r2.action_name, None);
+    assert_eq!(r2.conclusion, Conclusion::Skipped);
+    assert_eq!(r2.annotations, []);
 }

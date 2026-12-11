@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::container::Directories;
@@ -107,6 +108,67 @@ pub fn set_up(directories: &Directories, name: &str) -> Result<PathBuf, PrepareE
 pub fn mount(directories: &Directories) -> Result<(), PrepareError> {
     make(&directories.github_home())?;
     make(&directories.github_workflow())
+}
+
+/// Clears all entries inside `temp` and ensures `temp` exists.
+///
+/// # Errors
+///
+/// [`PrepareError::Directory`] when `temp` cannot be created after cleanup.
+pub fn init_temp(temp: &Path) -> Result<(), PrepareError> {
+    clean_temp(temp);
+    make(temp)
+}
+
+/// Removes all contents inside `temp` without following symlinks or deleting `temp` itself.
+pub fn clean_temp(temp: &Path) {
+    let Ok(meta) = fs::symlink_metadata(temp) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    make_writable(temp, true);
+    remove_dir_contents(temp);
+}
+
+fn remove_dir_contents(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        remove_entry(&entry.path());
+    }
+}
+
+fn remove_entry(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        make_writable(path, false);
+        let _ = fs::remove_file(path);
+        return;
+    }
+    make_writable(path, true);
+    remove_dir_contents(path);
+    let _ = fs::remove_dir(path);
+}
+
+fn make_writable(path: &Path, is_dir: bool) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    let mode = perms.mode();
+    let extra = if is_dir { 0o700 } else { 0o200 };
+    if mode & extra != extra {
+        perms.set_mode(mode | extra);
+        let _ = fs::set_permissions(path, perms);
+    }
 }
 
 /// Whether `SELinux` enforces, from the read of `/sys/fs/selinux/enforce`:

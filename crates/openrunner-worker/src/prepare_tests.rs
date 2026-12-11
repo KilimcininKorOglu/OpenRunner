@@ -3,7 +3,10 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::{NAME_LIMIT, PrepareError, cgroup, enforces, mount, set_up, workspace, workspace_name};
+use super::{
+    NAME_LIMIT, PrepareError, cgroup, clean_temp, enforces, init_temp, mount, set_up, workspace,
+    workspace_name,
+};
 use crate::container::Directories;
 
 fn directories(root: &Path) -> Directories {
@@ -210,4 +213,41 @@ fn every_cgroup_read_error_fails_the_step() {
         cgroup(Ok(b"0::/init.scope\n".to_vec())),
         Ok(b"0::/init.scope\n".to_vec())
     );
+}
+
+#[test]
+fn init_and_clean_temp_clear_nested_and_readonly_files_without_following_symlinks() {
+    let Ok(root) = tempfile::tempdir() else {
+        panic!("create temp dir");
+    };
+    let temp = root.path().join("_temp");
+    let outside = root.path().join("outside");
+    assert!(fs::create_dir_all(&outside).is_ok());
+    assert!(fs::write(outside.join("kept.txt"), b"keep").is_ok());
+
+    let nested = temp.join("nested");
+    assert!(fs::create_dir_all(&nested).is_ok());
+    let ro_file = nested.join("readonly.txt");
+    assert!(fs::write(&ro_file, b"stale").is_ok());
+    assert!(fs::set_permissions(&ro_file, fs::Permissions::from_mode(0o444)).is_ok());
+    assert!(fs::set_permissions(&nested, fs::Permissions::from_mode(0o555)).is_ok());
+    assert!(std::os::unix::fs::symlink(&outside, temp.join("link")).is_ok());
+
+    assert!(init_temp(&temp).is_ok());
+    assert!(temp.is_dir());
+    let Ok(entries) = fs::read_dir(&temp) else {
+        panic!("read temp");
+    };
+    assert_eq!(entries.count(), 0);
+    assert!(outside.join("kept.txt").is_file());
+
+    assert!(fs::write(temp.join("after.txt"), b"x").is_ok());
+    clean_temp(&temp);
+    assert!(temp.is_dir());
+    let Ok(after) = fs::read_dir(&temp) else {
+        panic!("read temp after clean");
+    };
+    assert_eq!(after.count(), 0);
+
+    clean_temp(&root.path().join("missing"));
 }

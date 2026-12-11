@@ -244,7 +244,7 @@ async fn send<O>(
                 (stop, ran),
             )
             .await?;
-            timeline.end()
+            timeline.end().map(drop)
         })
         .await;
     let removed = remove_if_empty(&dir);
