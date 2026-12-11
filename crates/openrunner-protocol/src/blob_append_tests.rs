@@ -128,7 +128,7 @@ fn kinds(requests: &[wiremock::Request]) -> Vec<String> {
 // The SDK path.
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_sdk_append_sends_what_the_runner_sends() {
+async fn the_sdk_append_sends_the_recorded_requests() {
     let (create, block, seal) = (fixture(CREATE), fixture(APPEND), fixture(SEAL));
     let created = recorded_url(&create);
     let signed = created.query().unwrap();
@@ -364,7 +364,7 @@ fn assert_sends_plain_headers(request: &wiremock::Request, put: &Value) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_plain_upload_sends_what_the_runners_client_sends() {
+async fn the_plain_upload_sends_the_recorded_requests() {
     let cases = plain_cases();
     // Six of the eight cases send a blob request; the two first blocks of
     // several end before it (the create, see below).
@@ -394,7 +394,7 @@ async fn the_plain_upload_sends_what_the_runners_client_sends() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_plain_create_sends_the_request_the_runner_builds() {
+async fn the_plain_create_sends_the_recorded_request() {
     // The plain create sends the log's content type in place of the
     // default one.
     for (storage, blob_type) in [(Some(AZURE), Some("AppendBlob")), (None, None)] {

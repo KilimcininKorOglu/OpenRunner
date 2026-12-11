@@ -168,7 +168,7 @@ fn the_credentials_leave_the_proxy_url() {
 }
 
 #[test]
-fn the_user_info_is_split_as_the_runner_splits_it() {
+fn the_user_info_is_unescaped_and_split_in_two() {
     // The user info is unescaped and split into two parts at colons, empty
     // parts dropped: empty parts are skipped before the two parts are
     // filled, colons at the end of the password stay.

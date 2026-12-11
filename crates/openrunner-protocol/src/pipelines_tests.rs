@@ -165,7 +165,7 @@ fn group_names_compare_by_simple_upper_case() {
 }
 
 #[test]
-fn group_names_differ_where_the_runner_has_no_upper_case() {
+fn group_names_differ_where_a_letter_has_no_upper_case() {
     // ı and ſ stay unmapped, and ƛ has no upper case (Unicode 15).
     let pools = [
         pool(9, "\u{131}", false, false),
@@ -216,7 +216,7 @@ fn labels_without_user() -> Result<Vec<Label>, NoLabels> {
 }
 
 #[test]
-fn rust_architectures_map_to_the_runner_labels() {
+fn rust_architectures_map_to_the_platform_labels() {
     assert_eq!(architecture_label("x86_64"), Some("X64"));
     assert_eq!(architecture_label("aarch64"), Some("ARM64"));
     assert_eq!(architecture_label("arm"), Some("ARM"));
@@ -274,7 +274,7 @@ async fn delete_agent_reports_a_refused_delete() {
 // connect, pools, find_agent.
 
 #[tokio::test(flavor = "current_thread")]
-async fn connect_asks_for_connection_data_like_the_official_runner() {
+async fn connect_asks_for_the_recorded_connection_data() {
     let tls = TlsMock::start().await;
     Mock::given(method("GET"))
         .and(path(format!("{TENANT_PATH}/_apis/connectionData")))
@@ -605,7 +605,7 @@ async fn a_client_id_that_is_not_a_guid_is_refused() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_client_id_in_another_dotnet_form_is_kept_in_the_d_form() {
+async fn a_client_id_in_another_guid_form_is_kept_in_the_d_form() {
     // The GUID is read in any form the parser accepts; `.credentials` holds
     // the `D` form.
     let tls = TlsMock::start().await;
@@ -673,7 +673,7 @@ async fn a_flag_property_that_is_not_a_boolean_is_refused() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn missing_properties_take_the_official_defaults() {
+async fn missing_properties_take_the_defaults() {
     let tls = TlsMock::start().await;
     let agent = new_agent(false, false);
     let mut body = recorded_answer();

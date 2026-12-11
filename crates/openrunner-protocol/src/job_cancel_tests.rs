@@ -24,7 +24,7 @@ fn the_recorded_cancellation_names_its_job() {
 }
 
 #[test]
-fn the_job_id_is_read_like_a_dotnet_guid_and_written_in_the_d_form() {
+fn the_job_id_is_read_in_any_guid_form_and_written_in_the_d_form() {
     // Upper-case digits, braces and the N form are read; the dispatcher
     // compares GUID values, so the form does not matter.
     let (_, job) = recorded();

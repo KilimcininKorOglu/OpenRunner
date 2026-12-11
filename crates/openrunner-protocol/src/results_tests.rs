@@ -101,7 +101,7 @@ async fn assert_sent(tls: &TlsMock, recorded: &Value, body: &Value) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_step_log_url_call_sends_what_the_runner_sends() {
+async fn the_step_log_url_call_sends_the_recorded_request() {
     let recorded = fixture(STEP_URL);
     let tls = TlsMock::start().await;
     mount_recorded(&tls, &recorded).await;
@@ -123,7 +123,7 @@ async fn the_step_log_url_call_sends_what_the_runner_sends() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_job_log_url_call_sends_what_the_runner_sends() {
+async fn the_job_log_url_call_sends_the_recorded_request() {
     let recorded = fixture(JOB_URL);
     let tls = TlsMock::start().await;
     mount_recorded(&tls, &recorded).await;
@@ -229,7 +229,7 @@ fn with_moment(mut body: Value) -> Value {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_step_update_sends_what_the_runner_sends() {
+async fn a_step_update_sends_the_recorded_request() {
     let recorded = fixture(STEPS);
     let tls = TlsMock::start().await;
     mount_recorded(&tls, &recorded).await;
@@ -264,7 +264,7 @@ fn numbers(status: StepStatus, conclusion: StepConclusion) -> (Value, Value) {
 }
 
 #[test]
-fn step_states_are_written_as_the_runner_numbers_them() {
+fn step_states_are_written_as_their_wire_numbers() {
     // The recorded update holds only some of them.
     let statuses = [
         (StepStatus::Unknown, 0),
@@ -525,7 +525,7 @@ async fn limit_from(limit: &Value) -> Result<Option<i64>, ResultsError> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_soft_size_limit_is_read_as_json_net_reads_a_long() {
+async fn the_soft_size_limit_is_read_as_a_64_bit_integer() {
     // An int64 comes as a string. A string is read into a 64-bit integer
     // with the integer number style, and a whole number is taken as it is.
     assert_eq!(

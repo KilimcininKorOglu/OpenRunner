@@ -118,7 +118,7 @@ fn assert_hides_planted(error: &ResultsError) {
 // The SDK path (the SDK job variable on and an Azure blob).
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_sdk_upload_sends_what_the_runner_sends() {
+async fn the_sdk_upload_sends_the_recorded_requests() {
     let recorded = recorded();
     let (path, query) = recorded_target();
     let tls = answered(ResponseTemplate::new(201)).await;

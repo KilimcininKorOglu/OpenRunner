@@ -72,7 +72,7 @@ fn the_header_names_the_algorithm_and_type_jwt() {
 }
 
 #[test]
-fn the_claims_follow_the_bearer_assertion_of_the_official_runner() {
+fn the_claims_follow_the_recorded_bearer_assertion() {
     let [_, claims, _] = parts(&assertion(SigningAlgorithm::Ps256));
     let claims = object(&claims);
     let mut names: Vec<&str> = claims.keys().map(String::as_str).collect();

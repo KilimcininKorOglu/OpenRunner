@@ -87,7 +87,7 @@ async fn each_connection_sends_a_new_key() {
 
 // The frames; the bytes are the recorded ones (`frames.jsonl`).
 #[tokio::test(flavor = "current_thread")]
-async fn a_message_goes_in_the_fragments_the_runner_sends() {
+async fn a_message_goes_in_the_recorded_fragments() {
     let server = WsServer::start(WsAnswer::Upgrade, None).await;
     let mut socket = connect(&client(&server), &url(&server), &token())
         .await

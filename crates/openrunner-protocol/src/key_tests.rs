@@ -115,7 +115,7 @@ fn padded_parts_load_like_unpadded_ones() {
 }
 
 #[test]
-fn a_generated_key_has_2048_bits_and_the_dotnet_part_widths() {
+fn a_generated_key_has_2048_bits_and_fixed_part_widths() {
     let key = RunnerKey::generate().unwrap();
     let parts = key.parameters();
     assert_eq!(bit_length(&parts.modulus), 2048);
