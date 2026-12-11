@@ -49,6 +49,7 @@ public static class Program
         ["which"] = args => WhichProbe.Run(args[1]),
         ["template"] = args => TemplateProbe.Run(args[1], args[2]),
         ["event"] = args => EventProbe.Run(args[1]),
+        ["format"] = args => FormatProbe.Run(args[1]),
     };
 
     public static int Main(string[] args)

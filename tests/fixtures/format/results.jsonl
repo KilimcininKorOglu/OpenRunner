@@ -1,0 +1,60 @@
+{"name":"escaped-open","output":"{"}
+{"name":"escaped-close","output":"}"}
+{"name":"triple-around-arg","output":"{x}"}
+{"name":"escaped-zero","output":"{0}"}
+{"name":"four-open","output":"{{"}
+{"name":"lone-open","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 1. Format item ends prematurely."}
+{"name":"lone-close","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 1. Format item ends prematurely."}
+{"name":"unclosed-index","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 2. Format item ends prematurely."}
+{"name":"unopened-close","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 2. Format item ends prematurely."}
+{"name":"arg-then-open","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 4. Format item ends prematurely."}
+{"name":"arg-then-close","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 4. Format item ends prematurely."}
+{"name":"plain-zero","output":"/w/a.sh"}
+{"name":"zero-padded-2","output":"x"}
+{"name":"zero-padded-3","output":"x"}
+{"name":"zero-padded-6","output":"x"}
+{"name":"index-1-missing","error":"System.FormatException: Index (zero based) must be greater than or equal to zero and less than the size of the argument list."}
+{"name":"index-1-present","output":"b"}
+{"name":"negative-index","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 1. Expected an ASCII digit."}
+{"name":"leading-space-index","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 1. Expected an ASCII digit."}
+{"name":"trailing-space-index","output":"x"}
+{"name":"max-index-in-range","error":"System.FormatException: Index (zero based) must be greater than or equal to zero and less than the size of the argument list."}
+{"name":"index-over-limit","error":"System.FormatException: Index (zero based) must be greater than or equal to zero and less than the size of the argument list."}
+{"name":"alpha-index","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 1. Expected an ASCII digit."}
+{"name":"empty-braces","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 1. Expected an ASCII digit."}
+{"name":"align-right","output":"   xy"}
+{"name":"align-left","output":"xy   "}
+{"name":"align-zero","output":"xy"}
+{"name":"align-shorter","output":"abcd"}
+{"name":"align-leading-space","output":"   xy"}
+{"name":"align-negative-spaces","output":"xy   "}
+{"name":"align-minus-space","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 4. Expected an ASCII digit."}
+{"name":"align-plus","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 3. Expected an ASCII digit."}
+{"name":"align-trailing-space","output":"   xy"}
+{"name":"align-both-spaces","output":"   xy"}
+{"name":"align-20","output":"                  xy"}
+{"name":"bad-after-index","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 2. Format item ends prematurely."}
+{"name":"bad-after-align","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 4. Format item ends prematurely."}
+{"name":"lone-close-mid","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 2. Unexpected closing brace without a corresponding opening brace."}
+{"name":"lone-open-mid","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 2. Expected an ASCII digit."}
+{"name":"index-trailing-space-colon","output":"x"}
+{"name":"index-trailing-space-comma","output":"   xy"}
+{"name":"unicode-error-offset","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 3. Format item ends prematurely."}
+{"name":"huge-index","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 8. Format item ends prematurely."}
+{"name":"huge-align","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 10. Format item ends prematurely."}
+{"name":"align-empty","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 3. Expected an ASCII digit."}
+{"name":"align-minus-only","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 4. Expected an ASCII digit."}
+{"name":"align-utf16-surrogate","output":"  😀"}
+{"name":"align-empty-arg","output":"[   ]"}
+{"name":"spec-x","output":"val"}
+{"name":"spec-empty","output":"val"}
+{"name":"spec-abc","output":"val"}
+{"name":"align-and-spec","output":"   xy"}
+{"name":"spec-escaped-braces","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 4. Format item ends prematurely."}
+{"name":"spec-open-brace","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 4. Format item ends prematurely."}
+{"name":"spec-close-brace","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 7. Format item ends prematurely."}
+{"name":"spec-double-close-brace","error":"System.FormatException: Input string was not in a correct format. Failure to parse near offset 6. Unexpected closing brace without a corresponding opening brace."}
+{"name":"multi-args","output":"first second"}
+{"name":"repeated-and-reordered","output":"second-first-second"}
+{"name":"index-2-missing","error":"System.FormatException: Index (zero based) must be greater than or equal to zero and less than the size of the argument list."}
+{"name":"display-name-sample","output":"Build ${{ a }} on ${{ b }}"}

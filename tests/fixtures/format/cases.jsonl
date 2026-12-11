@@ -1,0 +1,60 @@
+{"name":"escaped-open","format":"{{","args":["x"]}
+{"name":"escaped-close","format":"}}","args":["x"]}
+{"name":"triple-around-arg","format":"{{{0}}}","args":["x"]}
+{"name":"escaped-zero","format":"{{0}}","args":["x"]}
+{"name":"four-open","format":"{{{{","args":["x"]}
+{"name":"lone-open","format":"{","args":["x"]}
+{"name":"lone-close","format":"}","args":["x"]}
+{"name":"unclosed-index","format":"{0","args":["x"]}
+{"name":"unopened-close","format":"0}","args":["x"]}
+{"name":"arg-then-open","format":"{0}{","args":["x"]}
+{"name":"arg-then-close","format":"{0}}","args":["x"]}
+{"name":"plain-zero","format":"{0}","args":["/w/a.sh"]}
+{"name":"zero-padded-2","format":"{00}","args":["x"]}
+{"name":"zero-padded-3","format":"{000}","args":["x"]}
+{"name":"zero-padded-6","format":"{000000}","args":["x"]}
+{"name":"index-1-missing","format":"{1}","args":["x"]}
+{"name":"index-1-present","format":"{1}","args":["a","b"]}
+{"name":"negative-index","format":"{-1}","args":["x"]}
+{"name":"leading-space-index","format":"{ 0}","args":["x"]}
+{"name":"trailing-space-index","format":"{0 }","args":["x"]}
+{"name":"max-index-in-range","format":"{999999}","args":["x"]}
+{"name":"index-over-limit","format":"{1000000}","args":["x"]}
+{"name":"alpha-index","format":"{a}","args":["x"]}
+{"name":"empty-braces","format":"{}","args":["x"]}
+{"name":"align-right","format":"{0,5}","args":["xy"]}
+{"name":"align-left","format":"{0,-5}","args":["xy"]}
+{"name":"align-zero","format":"{0,0}","args":["xy"]}
+{"name":"align-shorter","format":"{0,2}","args":["abcd"]}
+{"name":"align-leading-space","format":"{0, 5}","args":["xy"]}
+{"name":"align-negative-spaces","format":"{0,  -5}","args":["xy"]}
+{"name":"align-minus-space","format":"{0,- 5}","args":["xy"]}
+{"name":"align-plus","format":"{0,+5}","args":["xy"]}
+{"name":"align-trailing-space","format":"{0,5 }","args":["xy"]}
+{"name":"align-both-spaces","format":"{0, 5 }","args":["xy"]}
+{"name":"align-20","format":"{0,20}","args":["xy"]}
+{"name":"bad-after-index","format":"{0x}","args":["x"]}
+{"name":"bad-after-align","format":"{0,5x}","args":["x"]}
+{"name":"lone-close-mid","format":"a}b","args":["x"]}
+{"name":"lone-open-mid","format":"a{b","args":["x"]}
+{"name":"index-trailing-space-colon","format":"{0 :x}","args":["x"]}
+{"name":"index-trailing-space-comma","format":"{0 ,5}","args":["xy"]}
+{"name":"unicode-error-offset","format":"😀{","args":["x"]}
+{"name":"huge-index","format":"{10000000000}","args":["x"]}
+{"name":"huge-align","format":"{0,10000000000}","args":["x"]}
+{"name":"align-empty","format":"{0,}","args":["xy"]}
+{"name":"align-minus-only","format":"{0,-}","args":["xy"]}
+{"name":"align-utf16-surrogate","format":"{0,4}","args":["😀"]}
+{"name":"align-empty-arg","format":"[{0,3}]","args":[""]}
+{"name":"spec-x","format":"{0:x}","args":["val"]}
+{"name":"spec-empty","format":"{0:}","args":["val"]}
+{"name":"spec-abc","format":"{0:abc}","args":["val"]}
+{"name":"align-and-spec","format":"{0,5:xyz}","args":["xy"]}
+{"name":"spec-escaped-braces","format":"{0:a{{b}}c}","args":["val"]}
+{"name":"spec-open-brace","format":"{0:a{b}","args":["val"]}
+{"name":"spec-close-brace","format":"{0:a}b}","args":["val"]}
+{"name":"spec-double-close-brace","format":"{0:a}}b}","args":["val"]}
+{"name":"multi-args","format":"{0} {1}","args":["first","second"]}
+{"name":"repeated-and-reordered","format":"{1}-{0}-{1}","args":["first","second"]}
+{"name":"index-2-missing","format":"{2}","args":["a","b"]}
+{"name":"display-name-sample","format":"Build {0} on {1}","args":["${{ a }}","${{ b }}"]}
