@@ -246,8 +246,8 @@ fn a_token_written_as_a_bare_json_value_is_a_literal() {
     assert_eq!(inputs_of(&with_inputs(&Value::Null)).unwrap(), None);
 }
 
-// Recorded by the template probe: a typed number member of -0.0 (`num`,
-// `n`) is written as "0"; a bare -0.0 token or context value as "-0".
+// A typed number member of -0.0 (`num`, `n`) reads as zero; a bare -0.0
+// token or context value keeps its sign.
 #[test]
 fn a_negative_zero_number_member_is_read_as_zero() {
     let message = with_inputs(&json!({ "type": 6, "num": -0.0 }));
