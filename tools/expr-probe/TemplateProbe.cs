@@ -169,6 +169,26 @@ public static class TemplateProbe
         yield return ("if-sequence-depth-49", "if", () => Nested(49));
         yield return ("if-sequence-depth-50", "if", () => Nested(50));
         yield return ("if-sequence-depth-51", "if", () => Nested(51));
+        // One item past the most TemplateMemory.IncrementEvents lets through,
+        // so its message is recorded. Null items stay under the default
+        // MaxResultSize; the env pairs pass it first.
+        yield return ("if-null-items-past-limit", "if", () => NullItems(333332));
+        yield return ("env-pairs-past-limit", "env", () => EnvPairs(249998));
+        // Negative zero as a NumberToken built in code, read by JsonUtility
+        // and read by StringUtil (the job message path), so the text of each
+        // step is known.
+        yield return ("env-negative-zero-token", "env", () => NegativeZero());
+        yield return ("env-negative-zero-json", "env", () => JsonUtility.FromString<TemplateToken>(NegativeZeroJson));
+        yield return ("env-negative-zero-job", "env", () => GitHub.Runner.Sdk.StringUtil.ConvertFromJson<TemplateToken>(NegativeZeroJson));
+    }
+
+    private const string NegativeZeroJson = "{\"type\":2,\"map\":[{\"key\":{\"type\":0,\"lit\":\"A\"},\"value\":{\"type\":6,\"num\":-0.0}}]}";
+
+    private static TemplateToken NegativeZero()
+    {
+        var mapping = new MappingToken(null, null, null);
+        mapping.Add(new StringToken(null, null, null, "A"), new NumberToken(null, null, null, -0.0));
+        return mapping;
     }
 
     private static IEnumerable<(string, string, int, Func<int, TemplateToken>)> Searches()
