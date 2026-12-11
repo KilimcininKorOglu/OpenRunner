@@ -444,3 +444,16 @@ async fn all_proxy_in_the_process_environment_is_not_used() {
     assert!(report.contains("1 passed"), "{report}");
     assert_eq!(proxy.heads(), Vec::<String>::new());
 }
+
+#[test]
+fn proxy_addresses_strip_credentials() {
+    let p = proxies(&[
+        ("http_proxy", "http://alice:s3cr3t@proxy.example:3128"),
+        ("https_proxy", "https://bob:pw@secure.example:8443"),
+    ]);
+    assert_eq!(p.http_address(), Some("http://proxy.example:3128/"));
+    assert_eq!(p.https_address(), Some("https://secure.example:8443/"));
+    let empty = proxies(&[]);
+    assert_eq!(empty.http_address(), None);
+    assert_eq!(empty.https_address(), None);
+}

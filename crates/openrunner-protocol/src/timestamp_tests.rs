@@ -93,3 +93,16 @@ fn the_results_format_keeps_three_fraction_digits_without_rounding() {
     let year_end = UNIX_EPOCH + Duration::new(1_735_689_599, 999_999_999);
     assert_eq!(millisecond_utc(year_end), "2024-12-31T23:59:59.999Z");
 }
+
+#[test]
+fn iso_utc_formats_trimmed_seven_digit_ticks() {
+    assert_eq!(iso_utc(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+    let sub_tick = UNIX_EPOCH + Duration::new(951_827_696, 99);
+    assert_eq!(iso_utc(sub_tick), "2000-02-29T12:34:56Z");
+    let trimmed = UNIX_EPOCH + Duration::new(951_827_696, 789_000_000);
+    assert_eq!(iso_utc(trimmed), "2000-02-29T12:34:56.789Z");
+    let five = UNIX_EPOCH + Duration::new(951_827_696, 123_450_099);
+    assert_eq!(iso_utc(five), "2000-02-29T12:34:56.12345Z");
+    let seven = UNIX_EPOCH + Duration::new(951_827_696, 789_123_456);
+    assert_eq!(iso_utc(seven), "2000-02-29T12:34:56.7891234Z");
+}

@@ -120,15 +120,15 @@ async fn call_job(tls: &TlsMock, call: &str) -> Result<(), RunServiceError> {
             .await
             .map(drop);
     }
-    let annotations = [Annotation {
-        level: AnnotationLevel::Failure,
-        message: "message",
-    }];
+    let annotations = [Annotation::plain(AnnotationLevel::Failure, "message")];
     let completion = Completion {
         plan_id,
         job_id,
         conclusion: Conclusion::Failed,
+        outputs: None,
+        step_results: None,
         annotations: &annotations,
+        telemetry: None,
         billing_owner_id: None,
     };
     service
@@ -478,4 +478,166 @@ fn a_run_service_url_that_is_not_https_is_refused() {
         RunService::new("not a url"),
         Err(RunServiceError::NotHttps(_))
     ));
+}
+
+fn sample_step_results() -> Vec<StepResult> {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let t0 = UNIX_EPOCH + Duration::new(1_735_689_600, 123_450_000);
+    let t1 = UNIX_EPOCH + Duration::new(1_735_689_601, 0);
+    let mut step_annotation = Annotation::plain(AnnotationLevel::Warning, "sample warning message");
+    step_annotation.title = Some("Sample title".to_owned());
+    step_annotation.start_line = 12;
+    step_annotation.end_line = 12;
+    step_annotation.step_number = 7;
+
+    vec![
+        StepResult {
+            external_id: "00000000-0000-0000-0000-000000000001".to_owned(),
+            number: 1,
+            name: "Complete job".to_owned(),
+            action_name: Some("complete_job".to_owned()),
+            git_ref: None,
+            step_type: Some("runner".to_owned()),
+            status: StepResultStatus::Completed,
+            conclusion: Conclusion::Succeeded,
+            started_at: Some(t0),
+            completed_at: Some(t1),
+            annotations: Vec::new(),
+        },
+        StepResult {
+            external_id: "00000000-0000-0000-0000-000000000002".to_owned(),
+            number: 7,
+            name: "Sample step".to_owned(),
+            action_name: Some("sh".to_owned()),
+            git_ref: None,
+            step_type: Some("run".to_owned()),
+            status: StepResultStatus::Completed,
+            conclusion: Conclusion::Succeeded,
+            started_at: Some(t0),
+            completed_at: Some(t1),
+            annotations: vec![step_annotation],
+        },
+        StepResult {
+            external_id: "00000000-0000-0000-0000-000000000003".to_owned(),
+            number: 9,
+            name: "Skipped sample".to_owned(),
+            action_name: None,
+            git_ref: None,
+            step_type: None,
+            status: StepResultStatus::Completed,
+            conclusion: Conclusion::Skipped,
+            started_at: Some(t0),
+            completed_at: Some(t1),
+            annotations: Vec::new(),
+        },
+    ]
+}
+
+fn expected_full_completion(schema: &Value) -> Value {
+    json!({
+        "planId": schema["planId"],
+        "jobId": schema["jobId"],
+        "conclusion": "succeeded",
+        "outputs": {},
+        "stepResults": [
+            {
+                "external_id": "00000000-0000-0000-0000-000000000001",
+                "number": 1,
+                "name": "Complete job",
+                "action_name": "complete_job",
+                "type": "runner",
+                "status": "completed",
+                "conclusion": "succeeded",
+                "started_at": "2025-01-01T00:00:00.12345Z",
+                "completed_at": "2025-01-01T00:00:01Z",
+                "annotations": []
+            },
+            {
+                "external_id": "00000000-0000-0000-0000-000000000002",
+                "number": 7,
+                "name": "Sample step",
+                "action_name": "sh",
+                "type": "run",
+                "status": "completed",
+                "conclusion": "succeeded",
+                "started_at": "2025-01-01T00:00:00.12345Z",
+                "completed_at": "2025-01-01T00:00:01Z",
+                "annotations": [{
+                    "level": "warning",
+                    "message": "sample warning message",
+                    "title": "Sample title",
+                    "startLine": 12,
+                    "endLine": 12,
+                    "stepNumber": 7
+                }]
+            },
+            {
+                "external_id": "00000000-0000-0000-0000-000000000003",
+                "number": 9,
+                "name": "Skipped sample",
+                "status": "completed",
+                "conclusion": "skipped",
+                "started_at": "2025-01-01T00:00:00.12345Z",
+                "completed_at": "2025-01-01T00:00:01Z",
+                "annotations": []
+            }
+        ],
+        "annotations": [],
+        "billingOwnerId": schema["billingOwnerId"]
+    })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_full_completion_writes_outputs_step_results_and_annotations_matching_fixture() {
+    use std::collections::BTreeMap;
+
+    let recorded = fixture(COMPLETE);
+    let schema = &recorded["request"]["body"];
+    let step_results = sample_step_results();
+    let expected = expected_full_completion(schema);
+    let tls = TlsMock::start().await;
+    Mock::given(method("POST"))
+        .and(path("/completejob"))
+        .and(body_json(&expected))
+        .respond_with(ResponseTemplate::new(recorded_status(&recorded)))
+        .mount(tls.server())
+        .await;
+    let Some(plan_id) = schema["planId"].as_str() else {
+        panic!("planId string");
+    };
+    let Some(job_id) = schema["jobId"].as_str() else {
+        panic!("jobId string");
+    };
+    let outputs = BTreeMap::new();
+    let completion = Completion {
+        plan_id,
+        job_id,
+        conclusion: Conclusion::Succeeded,
+        outputs: Some(&outputs),
+        step_results: Some(&step_results),
+        annotations: &[],
+        telemetry: Some(&[]),
+        billing_owner_id: schema["billingOwnerId"].as_str(),
+    };
+    let Ok(service) = RunService::new(&tls.url("/")) else {
+        panic!("valid service url");
+    };
+    let sent = service
+        .complete_job(
+            &tls.trusting_client(),
+            &Secret::new("job-token".to_owned()),
+            &completion,
+            |_| Duration::ZERO,
+        )
+        .await;
+    assert!(sent.is_ok(), "{sent:?}");
+    assert_eq!(
+        tls.server()
+            .received_requests()
+            .await
+            .as_ref()
+            .map(Vec::len),
+        Some(1)
+    );
 }

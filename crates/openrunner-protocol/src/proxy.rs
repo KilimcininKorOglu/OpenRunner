@@ -162,6 +162,18 @@ impl Proxies {
         passwords
     }
 
+    /// The HTTP proxy URL without user information, if configured.
+    #[must_use]
+    pub fn http_address(&self) -> Option<&str> {
+        self.http.as_ref().map(|address| address.url.as_str())
+    }
+
+    /// The HTTPS proxy URL without user information, if configured.
+    #[must_use]
+    pub fn https_address(&self) -> Option<&str> {
+        self.https.as_ref().map(|address| address.url.as_str())
+    }
+
     /// `builder` with these proxies added. A builder from
     /// [`crate::http::client_builder`] has no other: reqwest's own reading
     /// of the environment, `ALL_PROXY` included, is turned off there.

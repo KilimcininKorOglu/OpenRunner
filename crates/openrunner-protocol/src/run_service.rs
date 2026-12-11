@@ -5,7 +5,7 @@
 //! the registration's access token. Renew and complete go to the URL and token of
 //! the job's `SystemVssConnection` endpoint.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -124,13 +124,143 @@ pub enum AnnotationLevel {
     Failure,
 }
 
-/// An annotation made from an issue with a message
-/// and no file, line or column: every other member has its default value
-/// and is left out.
+/// An annotation made from an issue; zero, false and unset fields are omitted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Annotation<'a> {
+#[serde(rename_all = "camelCase")]
+pub struct Annotation {
     pub level: AnnotationLevel,
-    pub message: &'a str,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_details: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub is_infrastructure_issue: bool,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub start_line: i64,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub end_line: i64,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub start_column: i64,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub end_column: i64,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub step_number: i64,
+}
+
+impl Annotation {
+    /// An annotation with only `level` and `message` set.
+    #[must_use]
+    pub fn plain(level: AnnotationLevel, message: impl Into<String>) -> Self {
+        Self {
+            level,
+            message: message.into(),
+            title: None,
+            raw_details: None,
+            path: None,
+            is_infrastructure_issue: false,
+            start_line: 0,
+            end_line: 0,
+            start_column: 0,
+            end_column: 0,
+            step_number: 0,
+        }
+    }
+}
+
+/// The status of a completed step result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StepResultStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Delayed,
+}
+
+/// A step result entry sent in `completejob`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StepResult {
+    pub external_id: String,
+    #[serde(skip_serializing_if = "is_zero_i32")]
+    pub number: i32,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_name: Option<String>,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub step_type: Option<String>,
+    pub status: StepResultStatus,
+    pub conclusion: Conclusion,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_iso_utc"
+    )]
+    pub started_at: Option<SystemTime>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_iso_utc"
+    )]
+    pub completed_at: Option<SystemTime>,
+    pub annotations: Vec<Annotation>,
+}
+
+/// A telemetry entry in `completejob`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Telemetry {
+    pub message: String,
+    #[serde(rename = "type")]
+    pub telemetry_type: String,
+}
+
+/// A job output entry in `completejob`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OutputValue {
+    pub value: String,
+    #[serde(rename = "isSecret", skip_serializing_if = "is_false")]
+    pub is_secret: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes field references"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes field references"
+)]
+fn is_zero_i32(value: &i32) -> bool {
+    *value == 0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes field references"
+)]
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
+}
+
+#[expect(
+    clippy::ref_option,
+    reason = "serde serialize_with passes &Option<SystemTime>"
+)]
+fn serialize_iso_utc<S: serde::Serializer>(
+    time: &Option<SystemTime>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match time {
+        Some(instant) => serializer.serialize_str(&timestamp::iso_utc(*instant)),
+        None => serializer.serialize_none(),
+    }
 }
 
 /// The job a broker message points at.
@@ -179,7 +309,10 @@ pub struct Completion<'a> {
     pub plan_id: &'a str,
     pub job_id: &'a str,
     pub conclusion: Conclusion,
-    pub annotations: &'a [Annotation<'a>],
+    pub outputs: Option<&'a BTreeMap<String, OutputValue>>,
+    pub step_results: Option<&'a [StepResult]>,
+    pub annotations: &'a [Annotation],
+    pub telemetry: Option<&'a [Telemetry]>,
     pub billing_owner_id: Option<&'a str>,
 }
 
@@ -200,15 +333,20 @@ struct JobIds<'a> {
     job_id: &'a str,
 }
 
-/// The complete job body of a job failed by force: outputs, step results,
-/// environment URL, telemetry and failure category are null and left out.
+/// The complete job body; unset members are left out.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CompleteBody<'a> {
     plan_id: &'a str,
     job_id: &'a str,
     conclusion: Conclusion,
-    annotations: &'a [Annotation<'a>],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outputs: Option<&'a BTreeMap<String, OutputValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step_results: Option<&'a [StepResult]>,
+    annotations: &'a [Annotation],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    telemetry: Option<&'a [Telemetry]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     billing_owner_id: Option<&'a str>,
 }
@@ -349,7 +487,10 @@ impl RunService {
             plan_id: completion.plan_id,
             job_id: completion.job_id,
             conclusion: completion.conclusion,
+            outputs: completion.outputs,
+            step_results: completion.step_results,
             annotations: completion.annotations,
+            telemetry: completion.telemetry.filter(|items| !items.is_empty()),
             billing_owner_id: completion.billing_owner_id,
         };
         retry::retry_request(RunServiceError::complete_is_retryable, pause, || async {

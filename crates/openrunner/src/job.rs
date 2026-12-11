@@ -545,16 +545,18 @@ async fn complete<O: Output>(
     };
     let acted = ran.and_then(|ran| ran.stop).unwrap_or(*stop.borrow());
     let (conclusion, message) = complete_verdict(acted, &job.body, ran);
-    let annotation = message.as_deref().map(|message| Annotation {
-        level: AnnotationLevel::Failure,
-        message,
-    });
+    let annotation = message
+        .as_deref()
+        .map(|message| Annotation::plain(AnnotationLevel::Failure, message));
     let annotations = annotation.as_slice();
     let completion = Completion {
         plan_id: &job.plan_id,
         job_id: &job.job_id,
         conclusion,
+        outputs: None,
+        step_results: None,
         annotations,
+        telemetry: None,
         billing_owner_id: job.billing_owner_id.as_deref(),
     };
     let connection = &job.connection;

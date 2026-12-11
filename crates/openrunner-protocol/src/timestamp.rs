@@ -2,20 +2,30 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// The current UTC time in the round-trip format, seven fraction digits:
-/// `2026-12-08T20:44:00.1234567Z`.
-#[must_use]
-pub fn round_trip_utc(time: SystemTime) -> String {
+fn utc_parts(time: SystemTime) -> (u64, u64, u64, u64, u64, u64, u32) {
     let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = since.as_secs();
     let (year, month, day) = civil_from_days(seconds / 86_400);
     let rest = seconds % 86_400;
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:07}Z",
+    (
+        year,
+        month,
+        day,
         rest / 3_600,
         rest % 3_600 / 60,
         rest % 60,
-        since.subsec_nanos() / 100
+        since.subsec_nanos(),
+    )
+}
+
+/// The current UTC time in the round-trip format, seven fraction digits:
+/// `2026-12-08T20:44:00.1234567Z`.
+#[must_use]
+pub fn round_trip_utc(time: SystemTime) -> String {
+    let (year, month, day, hour, minute, second, nanos) = utc_parts(time);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:07}Z",
+        nanos / 100
     )
 }
 
@@ -25,17 +35,25 @@ pub fn round_trip_utc(time: SystemTime) -> String {
 /// it does not round.
 #[must_use]
 pub fn millisecond_utc(time: SystemTime) -> String {
-    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let seconds = since.as_secs();
-    let (year, month, day) = civil_from_days(seconds / 86_400);
-    let rest = seconds % 86_400;
+    let (year, month, day, hour, minute, second, nanos) = utc_parts(time);
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60,
-        since.subsec_millis()
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z",
+        nanos / 1_000_000
     )
+}
+
+/// The current UTC time in ISO 8601 format with up to seven trimmed fraction digits:
+/// `2026-12-08T20:44:00Z` when ticks are zero, or `2026-12-08T20:44:00.12345Z`.
+#[must_use]
+pub fn iso_utc(time: SystemTime) -> String {
+    let (year, month, day, hour, minute, second, nanos) = utc_parts(time);
+    let ticks = nanos / 100;
+    if ticks == 0 {
+        return format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z");
+    }
+    let fraction = format!("{ticks:07}");
+    let trimmed = fraction.trim_end_matches('0');
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{trimmed}Z")
 }
 
 /// An ISO 8601 time, in the form the run service writes
