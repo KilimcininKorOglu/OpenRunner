@@ -430,10 +430,15 @@ fn token_value(fields: &mut Fields, path: &str) -> Result<TokenValue, JobMessage
         3 => defaulted(fields, path, "expr", nullable_string).map(TokenValue::Expression),
         4 => Ok(TokenValue::Insert),
         5 => defaulted(fields, path, "bool", boolean).map(TokenValue::Boolean),
-        6 => defaulted(fields, path, "num", number).map(TokenValue::Number),
+        6 => defaulted(fields, path, "num", number).map(|n| TokenValue::Number(unsigned_zero(n))),
         7 => Ok(TokenValue::Null),
         _ => Err(refused(&child(path, "type"), "the token type is unknown")),
     }
+}
+
+/// A `num` member of negative zero is read as zero.
+fn unsigned_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
 }
 
 /// The `file`, `line` and `col` members. A member that cannot be read

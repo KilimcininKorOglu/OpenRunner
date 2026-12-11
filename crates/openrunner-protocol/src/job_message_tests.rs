@@ -246,6 +246,21 @@ fn a_token_written_as_a_bare_json_value_is_a_literal() {
     assert_eq!(inputs_of(&with_inputs(&Value::Null)).unwrap(), None);
 }
 
+// Recorded by the template probe: a number token whose `num` is -0.0 is
+// written as "0" once read from JSON, and as "-0" when built in code.
+#[test]
+fn a_negative_zero_number_member_is_read_as_zero() {
+    let message = with_inputs(&json!({ "type": 6, "num": -0.0 }));
+    let Some(Token {
+        value: TokenValue::Number(number),
+        ..
+    }) = inputs_of(&message).unwrap()
+    else {
+        panic!("not a number token");
+    };
+    assert_eq!(number.to_bits(), 0.0_f64.to_bits());
+}
+
 #[test]
 fn every_token_type_is_read() {
     // Token types: string 0, sequence 1, mapping 2, basic expression 3,
