@@ -13,7 +13,7 @@ fn utf16(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
-fn dotnet(result: Result<Option<usize>, Error>) -> i64 {
+fn as_index(result: Result<Option<usize>, Error>) -> i64 {
     match result.unwrap() {
         None => -1,
         Some(index) => i64::try_from(index).unwrap(),
@@ -23,7 +23,7 @@ fn dotnet(result: Result<Option<usize>, Error>) -> i64 {
 /// Every line: the source in hex UTF-16 units, the first match of "&+" and
 /// the last match of "&" as recorded.
 #[test]
-fn every_corpus_line_gives_the_dotnet_results() {
+fn every_corpus_line_gives_the_recorded_results() {
     let corpus = fs::read_to_string(format!("{FIXTURES}/search-corpus.tsv")).unwrap();
     let (first, last) = (utf16("&+"), utf16("&"));
     let mut checked = 0;
@@ -36,14 +36,14 @@ fn every_corpus_line_gives_the_dotnet_results() {
         let index: i64 = fields[1].parse().unwrap();
         let last_index: i64 = fields[2].parse().unwrap();
         assert_eq!(
-            dotnet(index_of(&source, &first)),
+            as_index(index_of(&source, &first)),
             index,
             "IndexOf, line {}: {}",
             number + 1,
             fields[0]
         );
         assert_eq!(
-            dotnet(last_index_of(&source, &last)),
+            as_index(last_index_of(&source, &last)),
             last_index,
             "LastIndexOf, line {}: {}",
             number + 1,
@@ -56,12 +56,12 @@ fn every_corpus_line_gives_the_dotnet_results() {
 
 /// The set of units the shortcut compares, written out as one string.
 #[test]
-fn the_plain_units_are_the_dotnet_set() {
-    let dotnet: Vec<u16> = utf16(
+fn the_plain_units_are_the_listed_set() {
+    let listed: Vec<u16> = utf16(
         "\t\u{b}\u{c} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~",
     );
     for unit in 0..=u16::MAX {
-        assert_eq!(ordinal::plain(unit), dotnet.contains(&unit), "{unit:#06x}");
+        assert_eq!(ordinal::plain(unit), listed.contains(&unit), "{unit:#06x}");
     }
 }
 
@@ -69,7 +69,7 @@ fn the_plain_units_are_the_dotnet_set() {
 /// With the targets "&" and "&+" the corpus cannot tell some branches from
 /// ICU's own answer, so the shortcut is checked on its own here.
 #[test]
-fn the_shortcut_follows_the_dotnet_branches() {
+fn the_shortcut_follows_each_branch() {
     let cases = [
         // A target longer than the source.
         ("a", "&+", true, Outcome::Found(None)),
