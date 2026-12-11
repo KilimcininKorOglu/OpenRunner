@@ -512,7 +512,8 @@ fn int32_text(text: &str) -> Option<i32> {
     i32::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
-/// A pair of a mapping: a scalar key and a token value.
+/// A pair of a mapping: a scalar key and a token value. A `null` value is
+/// a null token; a missing value is refused.
 fn mapping_pair(node: Node, path: &str) -> Result<(Token, Token), JobMessageError> {
     let mut fields = object(node, path)?;
     let key = required(&mut fields, path, "key", token)?;
@@ -522,7 +523,11 @@ fn mapping_pair(node: Node, path: &str) -> Result<(Token, Token), JobMessageErro
             "a mapping key must be a scalar",
         ));
     }
-    let value = required(&mut fields, path, "value", token)?;
+    let at = child(path, "value");
+    let value = match fields.take("value") {
+        Some(node) => token(node, &at)?,
+        None => return Err(refused(&at, "the member is missing")),
+    };
     Ok((key, value))
 }
 

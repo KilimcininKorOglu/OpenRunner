@@ -417,6 +417,19 @@ fn a_mapping_key_must_be_a_scalar() {
 }
 
 #[test]
+fn a_null_mapping_value_is_a_null_token() {
+    // A bare JSON null is a null token wherever a token is read, a mapping
+    // value included; only a missing value is refused.
+    let value = json!({ "type": 2, "map": [{ "Key": "k", "Value": null }] });
+    let body = read(&with_inputs(&value)).unwrap();
+    let Some(TokenValue::Mapping(pairs)) = body.steps[0].inputs.as_ref().map(|t| &t.value) else {
+        panic!("expected a mapping, found {:?}", body.steps[0].inputs);
+    };
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].1.value, TokenValue::Null);
+}
+
+#[test]
 fn every_context_data_type_is_read() {
     // Bare values are literals; `t` is string 0, array 1, dictionary 2,
     // boolean 3, number 4, case-sensitive dictionary 5, with the members `s`, `a`, `d` (`k`, `v`),
