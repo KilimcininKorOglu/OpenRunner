@@ -12,6 +12,7 @@ pub mod configure;
 pub mod console;
 pub mod contexts;
 pub mod dispatch;
+pub mod display_name;
 pub mod files;
 pub mod host;
 pub mod jit;

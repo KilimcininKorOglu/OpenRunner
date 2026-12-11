@@ -715,3 +715,40 @@ async fn post_job_steps_take_the_orders_after_the_doubled_child_count() {
     expected.sort();
     assert_eq!(orders(&queues.sender().sent.take()), expected);
 }
+
+#[tokio::test(start_paused = true)]
+async fn renaming_a_step_queues_its_updated_name() {
+    let dir = Dir::new("rename");
+    let queues = Queues::new(Fake::default());
+    let result = queues
+        .serve(async {
+            let mut timeline = Timeline::new(&queues, masker(), &dir.0, JOB, clock)?;
+            let mut step = timeline.step(SECOND, "Run ${{ matrix.node }}")?;
+            timeline.start(&mut step);
+            timeline.rename(&mut step, "Run 20");
+            tokio::time::sleep(crate::queue::RECORD_DELAY + Duration::from_millis(10)).await;
+            timeline.complete(step, TaskResult::Succeeded)?;
+            timeline.end()
+        })
+        .await;
+    dir.remove();
+    assert!(result.is_ok(), "{result:?}");
+    let sent = queues.sender().sent.take();
+    let in_progress: Vec<String> = sent
+        .iter()
+        .filter_map(|item| match item {
+            Sent::Update(_, steps) => Some(
+                steps
+                    .iter()
+                    .filter(|step| step.status == StepStatus::InProgress)
+                    .map(|step| step.name.clone()),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(
+        in_progress.iter().any(|name| name == "Run 20"),
+        "{in_progress:?}"
+    );
+}

@@ -148,6 +148,18 @@ impl<'q, S: Sender> Timeline<'q, S> {
         self.queues.queue_record(step.record.clone());
     }
 
+    /// Updates the record's display name and queues it.
+    pub fn rename(&self, step: &mut StepRun, name: &str) {
+        name.clone_into(&mut step.record.name);
+        self.queues.queue_record(step.record.clone());
+    }
+
+    /// The masker used by this timeline.
+    #[must_use]
+    pub fn masker(&self) -> &SecretMasker {
+        &self.masker
+    }
+
     /// `tag` and `message`, masked, go to the step log, the job log and the
     /// live feed; returns the line number in the step log.
     ///

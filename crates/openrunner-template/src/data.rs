@@ -57,6 +57,13 @@ impl<'d> Contexts<'d> {
             })
             .collect()
     }
+
+    /// Whether `name` is present among these contexts, compared without case.
+    pub(crate) fn has_name(&self, name: &str) -> bool {
+        self.values
+            .iter()
+            .any(|(seen, _)| eq_ignore_case(seen, name))
+    }
 }
 
 /// One context value, or null.

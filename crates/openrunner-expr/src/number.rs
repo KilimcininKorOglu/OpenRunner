@@ -98,7 +98,8 @@ fn digits(bytes: &[u8], index: &mut usize) -> usize {
 /// A number as text: 15 significant digits rounded
 /// half to even, trailing zeros removed; fixed notation when the exponent is
 /// above -5 and below 15, else `d.dddE+XX` with at least two exponent digits.
-pub(crate) fn format_number(value: f64) -> String {
+#[must_use]
+pub fn format_number(value: f64) -> String {
     match value.classify() {
         FpCategory::Nan => return "NaN".to_owned(),
         FpCategory::Infinite if value.is_sign_negative() => return "-Infinity".to_owned(),

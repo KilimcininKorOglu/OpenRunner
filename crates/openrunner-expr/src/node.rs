@@ -48,6 +48,36 @@ pub(crate) enum Node {
     TooDeep,
 }
 
+impl Node {
+    pub(crate) fn walk<'n>(&'n self, visit: &mut impl FnMut(&'n Self)) {
+        visit(self);
+        match self {
+            Self::Index(pair) | Self::Compare(_, pair) => {
+                pair.0.walk(visit);
+                pair.1.walk(visit);
+            }
+            Self::Not(operand) => operand.walk(visit),
+            Self::And(items)
+            | Self::Or(items)
+            | Self::Function {
+                arguments: items, ..
+            } => {
+                for item in items {
+                    item.walk(visit);
+                }
+            }
+            Self::Literal(_) | Self::NamedValue(_) | Self::Wildcard | Self::TooDeep => {}
+        }
+    }
+
+    pub(crate) fn is_container(&self) -> bool {
+        !matches!(
+            self,
+            Self::Literal(_) | Self::NamedValue(_) | Self::Wildcard | Self::TooDeep
+        )
+    }
+}
+
 impl Display for Literal {
     /// The literal as text, without a secret masker.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {

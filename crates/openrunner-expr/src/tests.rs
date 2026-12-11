@@ -538,3 +538,55 @@ fn an_ignored_function_takes_any_arguments_and_gives_null() {
         assert_eq!(value.kind_name(), "Null", "{expression}");
     }
 }
+
+#[test]
+fn syntax_parsing_keeps_unknown_names_and_checks_known_calls() {
+    let Ok(Some(tree)) = crate::parse_syntax("custom(matrix.node, github.ref) && success()") else {
+        panic!("expected a parsed tree");
+    };
+    assert_eq!(tree.named_values(), ["matrix", "github"]);
+    assert_eq!(tree.functions(), ["custom", "success"]);
+    assert!(crate::is_well_known_function("FORMAT"));
+    assert!(!crate::is_well_known_function("custom"));
+    assert!(crate::parse_syntax("format()").is_err());
+    assert!(crate::parse_syntax("case('a', 1)").is_err());
+    assert!(crate::parse_syntax("").is_ok_and(|tree| tree.is_none()));
+}
+
+#[test]
+fn format_display_simplifies_single_parenthesized_container_parameters() {
+    let cases = [
+        (
+            "format('Build {0} on {1}', a || b, (c && d) || e)",
+            Some((
+                "Build {0} on {1}",
+                vec!["${{ a || b }}", "${{ ((c && d) || e) }}"],
+            )),
+        ),
+        (
+            "format('{0} {1}', contains(a, '('), format('{0}', b))",
+            Some((
+                "{0} {1}",
+                vec!["${{ contains(a, '(') }}", "${{ format('{0}', b) }}"],
+            )),
+        ),
+        ("format('{0}')", None),
+        ("format(x, 1)", None),
+        ("matrix.node", None),
+    ];
+    for (expr, expected) in cases {
+        let Ok(Some(tree)) = crate::parse_syntax(expr) else {
+            panic!("parse {expr}");
+        };
+        let actual = tree
+            .format_display()
+            .map(|(fmt, args)| (fmt.to_owned(), args));
+        let expected = expected.map(|(fmt, args)| {
+            (
+                fmt.to_owned(),
+                args.into_iter().map(str::to_owned).collect(),
+            )
+        });
+        assert_eq!(actual, expected, "{expr}");
+    }
+}

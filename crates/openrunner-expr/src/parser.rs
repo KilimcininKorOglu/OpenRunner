@@ -72,6 +72,75 @@ pub struct Expression {
     pub(crate) root: Node,
 }
 
+impl Expression {
+    /// The names of the context roots referenced anywhere in the expression.
+    #[must_use]
+    pub fn named_values(&self) -> Vec<&str> {
+        let mut names = Vec::new();
+        self.root.walk(&mut |node| {
+            if let Node::NamedValue(name) = node {
+                names.push(name.as_str());
+            }
+        });
+        names
+    }
+
+    /// The names of the functions called anywhere in the expression.
+    #[must_use]
+    pub fn functions(&self) -> Vec<&str> {
+        let mut names = Vec::new();
+        self.root.walk(&mut |node| {
+            if let Node::Function { name, .. } = node {
+                names.push(name.as_str());
+            }
+        });
+        names
+    }
+
+    /// When the root is a `format` call with a string literal format and
+    /// at least one argument, returns that format and each argument as a
+    /// `${{ ... }}` display parameter.
+    #[must_use]
+    pub fn format_display(&self) -> Option<(&str, Vec<String>)> {
+        let Node::Function {
+            name, arguments, ..
+        } = &self.root
+        else {
+            return None;
+        };
+        if !eq_ignore_case(name, "format") || arguments.len() <= 1 {
+            return None;
+        }
+        let Node::Literal(Literal::String(format)) = &arguments[0] else {
+            return None;
+        };
+        let args = arguments[1..].iter().map(format_parameter).collect();
+        Some((format, args))
+    }
+}
+
+fn format_parameter(node: &Node) -> String {
+    let mut text = node.to_string();
+    if node.is_container()
+        && text.len() > 2
+        && text.starts_with('(')
+        && text.ends_with(')')
+        && text.chars().filter(|&c| c == '(').count() == 1
+        && text.chars().filter(|&c| c == ')').count() == 1
+    {
+        text = text[1..text.len() - 1].to_owned();
+    }
+    format!("${{{{ {text} }}}}")
+}
+
+/// Whether `name` is one of the built-in expression functions.
+#[must_use]
+pub fn is_well_known_function(name: &str) -> bool {
+    WELL_KNOWN
+        .iter()
+        .any(|known| eq_ignore_case(known.name, name))
+}
+
 impl Display for Expression {
     /// The expression text printed for the tree.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -91,6 +160,26 @@ pub fn parse(
     named_values: &[&str],
     functions: &[Function],
 ) -> Result<Option<Expression>, ParseError> {
+    parse_with(expression, named_values, functions, false)
+}
+
+/// Parses an expression without rejecting unknown context names or unknown
+/// functions. Built-in functions still keep their argument-count checks.
+///
+/// # Errors
+///
+/// A `ParseError` when the expression is longer than [`MAX_LENGTH`],
+/// deeper than [`MAX_DEPTH`], or syntactically invalid.
+pub fn parse_syntax(expression: &str) -> Result<Option<Expression>, ParseError> {
+    parse_with(expression, &[], &[], true)
+}
+
+fn parse_with(
+    expression: &str,
+    named_values: &[&str],
+    functions: &[Function],
+    allow_unknown: bool,
+) -> Result<Option<Expression>, ParseError> {
     if expression.encode_utf16().count() > MAX_LENGTH {
         return Err(ParseError {
             kind: ParseErrorKind::ExceededMaxLength,
@@ -106,6 +195,7 @@ pub fn parse(
         last: None,
         named_values,
         functions,
+        allow_unknown,
     };
     parser.run()
 }
@@ -124,6 +214,7 @@ struct Parser<'e, 'c> {
     last: Option<Token<'e>>,
     named_values: &'c [&'c str],
     functions: &'c [Function],
+    allow_unknown: bool,
 }
 
 impl<'e> Parser<'e, '_> {
@@ -198,32 +289,38 @@ impl<'e> Parser<'e, '_> {
 
     fn push_operand(&mut self, token: &Token<'e>) -> Result<(), ParseError> {
         let node = match token.kind {
-            Kind::Function => {
-                let Some(found) = self.function_info(token.raw) else {
-                    return Err(self.error(ParseErrorKind::UnrecognizedFunction, token));
-                };
-                Node::Function {
-                    name: token.raw.to_owned(),
-                    call: found.call,
-                    arguments: Vec::new(),
-                }
-            }
-            Kind::NamedValue => {
-                if !self
-                    .named_values
-                    .iter()
-                    .any(|name| eq_ignore_case(name, token.raw))
-                {
-                    return Err(self.error(ParseErrorKind::UnrecognizedNamedValue, token));
-                }
-                Node::NamedValue(token.raw.to_owned())
-            }
+            Kind::Function => self.function_node(token)?,
+            Kind::NamedValue => self.named_value_node(token)?,
             Kind::PropertyName => Node::Literal(Literal::String(token.raw.to_owned())),
             Kind::Wildcard => Node::Wildcard,
             _ => Node::Literal(token.literal.clone().unwrap_or(Literal::Null)),
         };
         self.operands.push(Operand { node, height: 1 });
         Ok(())
+    }
+
+    fn function_node(&self, token: &Token<'e>) -> Result<Node, ParseError> {
+        let call = match self.function_info(token.raw) {
+            Some(found) => found.call,
+            None if self.allow_unknown => Call::Unsupported,
+            None => return Err(self.error(ParseErrorKind::UnrecognizedFunction, token)),
+        };
+        Ok(Node::Function {
+            name: token.raw.to_owned(),
+            call,
+            arguments: Vec::new(),
+        })
+    }
+
+    fn named_value_node(&self, token: &Token<'e>) -> Result<Node, ParseError> {
+        let known = self
+            .named_values
+            .iter()
+            .any(|name| eq_ignore_case(name, token.raw));
+        if !known && !self.allow_unknown {
+            return Err(self.error(ParseErrorKind::UnrecognizedNamedValue, token));
+        }
+        Ok(Node::NamedValue(token.raw.to_owned()))
     }
 
     fn push_operator(&mut self, token: &Token<'e>) -> Result<(), ParseError> {
@@ -393,7 +490,11 @@ impl<'e> Parser<'e, '_> {
 
     fn check_count(&self, name: &str, count: usize, start: &Token<'e>) -> Result<(), ParseError> {
         let Some(found) = self.function_info(name) else {
-            return Err(self.error(ParseErrorKind::UnrecognizedFunction, start));
+            return if self.allow_unknown {
+                Ok(())
+            } else {
+                Err(self.error(ParseErrorKind::UnrecognizedFunction, start))
+            };
         };
         let kind = if count < found.min {
             ParseErrorKind::TooFewParameters
