@@ -370,7 +370,7 @@ async fn without_a_token_the_remove_token_is_asked_as_a_secret() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn unattended_without_a_token_ends_with_the_official_message() {
+async fn unattended_without_a_token_ends_with_the_missing_value_message() {
     let tls = TlsMock::start().await;
     let data = tempfile::tempdir().unwrap();
     let dir = registration(data.path(), "repo-a", &settings(false));

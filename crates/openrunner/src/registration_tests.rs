@@ -42,7 +42,7 @@ fn credentials_with(data: &str) -> String {
 
 /// `.credentials` as registration writes it: camelCase `scheme` and `data`,
 /// the OAuth data keys, and bools as `True` or `False`.
-fn official_credentials() -> String {
+fn recorded_credentials() -> String {
     credentials_with(&format!(
         "\"clientId\": \"{CLIENT_ID}\", \"authorizationUrl\": \"{AUTH_URL}\", \"requireFipsCryptography\": \"True\""
     ))
@@ -341,10 +341,10 @@ fn settings_that_are_not_json_are_refused() {
 }
 
 #[test]
-fn credentials_in_the_official_shape_load() {
+fn credentials_in_the_recorded_shape_load() {
     let dir = tempfile::tempdir().unwrap();
     let creds =
-        parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &official_credentials())).unwrap();
+        parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &recorded_credentials())).unwrap();
     assert_eq!(creds.client_id, CLIENT_ID);
     assert!(creds.require_fips_cryptography);
     // Without oauthEndpointUrl the token request goes to authorizationUrl.
@@ -408,7 +408,7 @@ fn the_migration_key_counts_when_present_whatever_its_value() {
             .unwrap()
             .enable_auth_migration_by_default
     );
-    let path = put(dir.path(), CREDENTIALS_FILE, &official_credentials());
+    let path = put(dir.path(), CREDENTIALS_FILE, &recorded_credentials());
     let creds = parse_credentials(&path).unwrap();
     assert!(!creds.enable_auth_migration_by_default);
     assert_eq!(creds.authorization_url_v2, None);
@@ -445,7 +445,7 @@ fn saved_credentials_carry_the_migration_keys_as_config_sh_writes_them() {
 #[test]
 fn saved_credentials_without_migration_have_no_migration_keys() {
     let source = tempfile::tempdir().unwrap();
-    write_all(source.path(), JIT_RUNNER, &official_credentials(), RSA);
+    write_all(source.path(), JIT_RUNNER, &recorded_credentials(), RSA);
     let registration = RegistrationDir::new(source.path()).load().unwrap();
     let target = tempfile::tempdir().unwrap();
     RegistrationDir::new(target.path())
@@ -477,7 +477,7 @@ fn credential_data_with_a_key_twice_in_the_same_case_is_refused() {
 
 #[test]
 fn credentials_with_another_scheme_are_refused() {
-    let text = official_credentials().replace("\"OAuth\"", "\"Basic\"");
+    let text = recorded_credentials().replace("\"OAuth\"", "\"Basic\"");
     assert_eq!(credentials_error(&text), "scheme Basic is not OAuth");
 }
 
@@ -495,7 +495,7 @@ fn credentials_without_an_authorization_url_are_refused() {
 
 #[test]
 fn credentials_with_a_plain_http_token_url_are_refused() {
-    let text = official_credentials().replace("https://tokenghub", "http://tokenghub");
+    let text = recorded_credentials().replace("https://tokenghub", "http://tokenghub");
     assert_eq!(
         credentials_error(&text),
         "data.authorizationUrl is not an https URL"
@@ -570,7 +570,7 @@ fn rsa_parameters_never_print_key_material() {
 #[test]
 fn a_saved_registration_loads_back_with_private_files_in_the_config_sh_shape() {
     let source = tempfile::tempdir().unwrap();
-    write_all(source.path(), JIT_RUNNER, &official_credentials(), RSA);
+    write_all(source.path(), JIT_RUNNER, &recorded_credentials(), RSA);
     let registration = RegistrationDir::new(source.path()).load().unwrap();
 
     let target = tempfile::tempdir().unwrap();
@@ -611,7 +611,7 @@ fn config_sh_runner_hosted() -> String {
 
 fn saved_runner(runner: &str) -> serde_json::Value {
     let source = tempfile::tempdir().unwrap();
-    write_all(source.path(), runner, &official_credentials(), RSA);
+    write_all(source.path(), runner, &recorded_credentials(), RSA);
     let registration = RegistrationDir::new(source.path()).load().unwrap();
     let target = tempfile::tempdir().unwrap();
     RegistrationDir::new(target.path())
@@ -660,7 +660,7 @@ fn a_runner_file_without_the_hosted_server_key_is_saved_without_it() {
 #[test]
 fn a_registration_with_a_shared_key_file_is_refused_and_left_unchanged() {
     let dir = tempfile::tempdir().unwrap();
-    write_all(dir.path(), JIT_RUNNER, &official_credentials(), RSA);
+    write_all(dir.path(), JIT_RUNNER, &recorded_credentials(), RSA);
     let key = dir.path().join(RSA_PARAMS_FILE);
     fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
     let err = RegistrationDir::new(dir.path()).load().unwrap_err();

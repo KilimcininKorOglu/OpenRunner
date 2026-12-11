@@ -254,7 +254,7 @@ fn the_retry_variable_sets_the_policy_of_the_pipelines_calls() {
 }
 
 #[test]
-fn unattended_without_a_url_ends_with_the_official_message() {
+fn unattended_without_a_url_ends_with_the_missing_value_message() {
     // The line for the run option, then the error for a missing value in
     // unattended mode.
     let (result, terminal) = run_with(

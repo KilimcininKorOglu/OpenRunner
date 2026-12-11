@@ -609,7 +609,7 @@ async fn run_cancelled_after(tls: &TlsMock, host: Host, route: &str, count: usiz
 }
 
 #[test]
-fn a_boolean_variable_reads_as_the_runner_reads_it() {
+fn a_boolean_variable_reads_its_true_forms_and_defaults_to_false() {
     // The value is read as a bool, default false.
     for text in ["1", "true", "TRUE", "$true", "$True"] {
         assert!(to_boolean(Some(text)), "{text}");

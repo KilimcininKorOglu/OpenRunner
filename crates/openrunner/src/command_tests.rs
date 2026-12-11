@@ -289,7 +289,7 @@ fn labels_drop_empty_and_repeated_names_without_regard_to_case() {
 /// case for `ƛ` (Unicode 15), so each of these labels stays apart from the
 /// one it resembles.
 #[test]
-fn labels_differ_where_the_runner_has_no_upper_case() {
+fn labels_differ_where_a_letter_has_no_upper_case() {
     let mut command = settings(
         &[("labels", "I,\u{131},S,\u{17f},\u{a7dc},\u{19b}")],
         &[],

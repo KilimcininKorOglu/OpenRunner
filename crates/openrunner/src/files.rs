@@ -261,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn read_strips_the_byte_order_mark_the_official_runner_writes() {
+    fn read_strips_a_leading_byte_order_mark() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".runner");
         write_with_mode(&path, b"\xef\xbb\xbf{\"AgentId\": 1}", 0o600);

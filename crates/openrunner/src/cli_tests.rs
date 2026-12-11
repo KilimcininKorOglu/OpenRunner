@@ -195,7 +195,7 @@ fn each_command_reports_the_options_it_does_not_take() {
 }
 
 #[test]
-fn the_unknown_input_message_is_the_one_of_the_runner() {
+fn the_unknown_input_message_names_the_help_command() {
     // The lines for unknown input, with the OpenRunner help command.
     let parsed = line(&["configure", "--jitconfig", "x", "--local"]);
     let unknown = parsed.unknown();

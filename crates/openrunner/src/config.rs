@@ -283,7 +283,7 @@ mod tests {
     /// (`tests/fixtures/docker/references.jsonl`). An image id is refused
     /// too: `docker create` would take it, but the pull comes first.
     #[test]
-    fn a_default_image_docker_pull_refuses_is_refused_with_the_cli_text() {
+    fn a_default_image_docker_pull_refuses_is_refused_with_the_pull_text() {
         let id = "dbcc1c35ac38df41fd2f5e4130b32ffdb93ebae8b3dbe638c23575912276fc9c";
         let id_text =
             format!("invalid repository name ({id}), cannot specify 64-byte hexadecimal strings");
