@@ -13,13 +13,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
+use openrunner_expr::eq_ignore_case;
 use openrunner_protocol::feed::{Feed, FeedError, Wss, feed_url};
 use openrunner_protocol::guid::{RandomError, new_guid};
-use openrunner_protocol::job_message::{JobBody, VariableValue};
+use openrunner_protocol::job_message::{JobBody, Token, TokenValue, VariableValue};
 use openrunner_protocol::proxy::Proxies;
 use openrunner_protocol::results::{Results, ResultsError};
 use openrunner_protocol::run_service::AcquiredJob;
 use openrunner_protocol::vss;
+use openrunner_template::{Contexts, Functions, Templates};
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
 use openrunner_worker::process::Waits;
@@ -29,6 +31,8 @@ use openrunner_worker::upload::ResultsSender;
 use reqwest::Client;
 use tokio::sync::watch;
 
+use crate::contexts::{JobContexts, RunnerFacts};
+use crate::display_name::StepDisplayName;
 use crate::job::{JobInputs, Stop, printable};
 use crate::listener::Output;
 use crate::set_up::{Prepared, Registered, prepare};
@@ -230,11 +234,7 @@ async fn send<O>(
     let written = queues
         .serve(async {
             let mut timeline = Timeline::new(&queues, masker, &dir, &job.job_id, settings.clock)?;
-            let registered = Registered {
-                work_name: &inputs.work_name,
-                label: &inputs.label,
-            };
-            let set_up = set_up(&mut timeline, &ids, &runner, settings, &registered, body)?;
+            let set_up = set_up(&mut timeline, &ids, &runner, inputs, body)?;
             after_set_up(&mut timeline, set_up, (settings, &ids.stop), (stop, ran)).await?;
             timeline.end()
         })
@@ -278,31 +278,173 @@ async fn after_set_up<S: Sender>(
     Ok(())
 }
 
-/// "Set up job": the process lines, then what [`prepare`] prepares; its
-/// failure is written as the step's error and fails the step. Once
-/// prepared, the record of "Initialize containers" is made before "Set up
-/// job" completes.
-fn set_up<S: Sender>(
+enum PrepareStepError {
+    Step(String),
+    Log(LogError),
+}
+
+impl From<LogError> for PrepareStepError {
+    fn from(error: LogError) -> Self {
+        Self::Log(error)
+    }
+}
+
+/// "Set up job": the process lines, then [`prepare`], job contexts, job env,
+/// job defaults and initial step display names; a failure is written as the
+/// step's error and fails the step. Once prepared, the record of "Initialize
+/// containers" is made before "Set up job" completes.
+fn set_up<S: Sender, O>(
     timeline: &mut Timeline<'_, S>,
     ids: &StepIds,
     runner: &RunnerLines<'_>,
-    settings: &JobSettings,
-    registered: &Registered<'_>,
+    inputs: &JobInputs<O>,
     body: &JobBody,
 ) -> Result<Option<(Prepared, StepRun)>, LogError> {
     let mut step = start_setup(timeline, &ids.set_up, runner)?;
-    match prepare(settings, registered, body) {
+    match prepare_job_state(timeline, &mut step, inputs, body) {
         Ok(prepared) => {
             let initialize = timeline.step(&ids.initialize, steps::INITIALIZE)?;
             timeline.complete(step, TaskResult::Succeeded)?;
             Ok(Some((prepared, initialize)))
         }
-        Err(error) => {
+        Err(PrepareStepError::Step(error)) => {
             timeline.error(&mut step, &error)?;
             timeline.complete(step, TaskResult::Failed)?;
             Ok(None)
         }
+        Err(PrepareStepError::Log(error)) => Err(error),
     }
+}
+
+fn prepare_job_state<S: Sender, O>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    inputs: &JobInputs<O>,
+    body: &JobBody,
+) -> Result<Prepared, PrepareStepError> {
+    let registered = Registered {
+        work_name: &inputs.work_name,
+        label: &inputs.label,
+    };
+    let prepared = prepare(&inputs.settings, &registered, body).map_err(PrepareStepError::Step)?;
+    let mut contexts = JobContexts::from_message(body)
+        .map_err(|error| PrepareStepError::Step(error.to_string()))?;
+    timeline.set_debug(contexts.step_debug());
+    let tool_cache = prepared.directories.tools.to_string_lossy();
+    let temp_dir = prepared.directories.temp();
+    let temp = temp_dir.to_string_lossy();
+    let pipeline_dir = prepared.pipeline_dir.to_string_lossy();
+    let workspace = prepared.workspace.to_string_lossy();
+    let facts = RunnerFacts {
+        name: &inputs.agent_name,
+        arch: &inputs.architecture,
+        tool_cache: &tool_cache,
+        temp: &temp,
+        workspace: &pipeline_dir,
+    };
+    contexts.add_host(body, &facts, &workspace);
+    timeline.debug(step_log, "Evaluating job-level environment variables")?;
+    let _job_env = evaluate_job_env(body, &mut contexts).map_err(PrepareStepError::Step)?;
+    timeline.debug(step_log, "Evaluating job defaults")?;
+    let _defaults_run = evaluate_job_defaults(body, &contexts).map_err(PrepareStepError::Step)?;
+    let _display_names = evaluate_display_names(timeline, step_log, body)?;
+    Ok(prepared)
+}
+
+pub(crate) fn evaluate_job_env(
+    body: &JobBody,
+    contexts: &mut JobContexts,
+) -> Result<Vec<(String, String)>, String> {
+    let mut job_env: Vec<(String, String)> = Vec::new();
+    for token in &body.environment_variables {
+        let values = contexts.contexts();
+        let templates = Templates::new(&body.file_table, &values, Functions::Job);
+        let pairs = templates
+            .step_env(Some(token))
+            .map_err(|error| error.to_string())?;
+        for (key, value) in pairs {
+            contexts.set_env(&key, &value);
+            match job_env.iter_mut().find(|(held, _)| *held == key) {
+                Some((_, held)) => *held = value,
+                None => job_env.push((key, value)),
+            }
+        }
+    }
+    Ok(job_env)
+}
+
+pub(crate) fn evaluate_job_defaults(
+    body: &JobBody,
+    contexts: &JobContexts,
+) -> Result<Option<Vec<(String, String)>>, String> {
+    let values = contexts.contexts();
+    let templates = Templates::new(&body.file_table, &values, Functions::Job);
+    let mut run_defaults: Option<Vec<(String, String)>> = None;
+    for token in &body.defaults {
+        if let Some(run_token) = find_defaults_run(token)?
+            && let Some(pairs) = templates
+                .job_defaults_run(Some(run_token))
+                .map_err(|error| error.to_string())?
+        {
+            let mut kept: Vec<(String, String)> = Vec::new();
+            for (key, value) in pairs {
+                if !value.is_empty() {
+                    set_ignore_case(&mut kept, key, value);
+                }
+            }
+            run_defaults = Some(kept);
+        }
+    }
+    Ok(run_defaults)
+}
+
+fn find_defaults_run(token: &Token) -> Result<Option<&Token>, String> {
+    let TokenValue::Mapping(pairs) = &token.value else {
+        return Err("Job defaults must be a mapping.".to_owned());
+    };
+    for (key, value) in pairs {
+        let TokenValue::String(name) = &key.value else {
+            return Err("Job defaults key must be a string.".to_owned());
+        };
+        if eq_ignore_case(name, "run") {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
+fn set_ignore_case(pairs: &mut Vec<(String, String)>, key: String, value: String) {
+    match pairs
+        .iter_mut()
+        .find(|(held, _)| eq_ignore_case(held, &key))
+    {
+        Some((_, held)) => *held = value,
+        None => pairs.push((key, value)),
+    }
+}
+
+fn evaluate_display_names<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    body: &JobBody,
+) -> Result<Vec<StepDisplayName>, PrepareStepError> {
+    let contexts = Contexts::new(
+        body.context_data
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_ref())),
+    );
+    let templates = Templates::new(&body.file_table, &contexts, Functions::Job);
+    let mut names = Vec::with_capacity(body.steps.len());
+    for step in &body.steps {
+        let mut display = StepDisplayName::new(step);
+        let result = display.evaluate(step, &templates, timeline.masker());
+        if let Some(line) = display.take_debug() {
+            timeline.debug(step_log, &line)?;
+        }
+        result.map_err(|error| PrepareStepError::Step(error.to_string()))?;
+        names.push(display);
+    }
+    Ok(names)
 }
 
 /// The sender of the job's queues; each failure it meets, and a feed that

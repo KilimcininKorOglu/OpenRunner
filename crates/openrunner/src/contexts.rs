@@ -6,7 +6,7 @@
 //! first step on. A name compares without case; a later value of a name
 //! replaces the earlier one and keeps its place and first spelling.
 
-use openrunner_expr::{eq_ignore_case, ordinal_upper};
+use openrunner_expr::{JobStatus, eq_ignore_case, ordinal_upper};
 use openrunner_protocol::job_message::{ContextData, JobBody, JobMessageError, VariableValue};
 use openrunner_template::Contexts;
 
@@ -14,6 +14,8 @@ use openrunner_template::Contexts;
 pub const STEP_DEBUG: &str = "ACTIONS_STEP_DEBUG";
 /// The variable that turns runner diagnostics on.
 pub const RUNNER_DEBUG: &str = "ACTIONS_RUNNER_DEBUG";
+pub(crate) const USE_CONTAINER_PATH_FOR_TEMPLATE: &str =
+    "DistributedTask.UseContainerPathForTemplate";
 
 /// The variables that hold the job token; `secrets` leaves them out.
 const TOKEN_VARIABLES: [&str; 2] = ["system.accessToken", "system.github.token"];
@@ -137,7 +139,8 @@ impl JobContexts {
         Ok(contexts)
     }
 
-    /// Adds the host facts to `runner`, then `github.workspace`.
+    /// Adds the host facts to `runner`, then `github.workspace` (and
+    /// `github.host-workspace` when container path translation is enabled).
     pub fn add_host(&mut self, body: &JobBody, facts: &RunnerFacts<'_>, github_workspace: &str) {
         self.set_runner("os", "Linux");
         self.set_runner("arch", facts.arch);
@@ -149,7 +152,21 @@ impl JobContexts {
         self.set_runner("temp", facts.temp);
         self.set_runner("workspace", facts.workspace);
         let workspace = Some(ContextData::String(github_workspace.to_owned()));
+        if variable(body, USE_CONTAINER_PATH_FOR_TEMPLATE).is_some_and(is_true) {
+            self.set_github(HOST_WORKSPACE, workspace.clone());
+        }
         self.set_github("workspace", workspace);
+    }
+
+    /// Sets `job.status` to the canonical workflow status name.
+    pub fn set_job_status(&mut self, status: JobStatus) {
+        let text = match status {
+            JobStatus::Success => "success",
+            JobStatus::Failure => "failure",
+            JobStatus::Cancelled => "cancelled",
+            JobStatus::Skipped => "skipped",
+        };
+        self.set_in("job", "status", Some(ContextData::String(text.to_owned())));
     }
 
     /// Sets `runner.<name>`.

@@ -511,3 +511,71 @@ fn step_debug_helper_reflects_runner_debug_context() {
     };
     assert!(on.step_debug());
 }
+
+#[test]
+fn set_job_status_writes_lowercase_job_status_strings() {
+    let Ok(mut contexts) = JobContexts::from_message(&github_only()) else {
+        panic!("valid contexts");
+    };
+    let cases = [
+        (openrunner_expr::JobStatus::Success, "success"),
+        (openrunner_expr::JobStatus::Failure, "failure"),
+        (openrunner_expr::JobStatus::Cancelled, "cancelled"),
+        (openrunner_expr::JobStatus::Skipped, "skipped"),
+    ];
+    for (status, expected) in cases {
+        contexts.set_job_status(status);
+        let job = pairs_of(&contexts, "job");
+        let Some((_, Some(value))) = job.iter().find(|(key, _)| key == "status") else {
+            panic!("missing job.status");
+        };
+        assert_eq!(value, &text(expected));
+    }
+}
+
+#[test]
+fn add_host_sets_host_workspace_only_when_container_path_flag_is_enabled() {
+    let facts = RunnerFacts {
+        name: "runner",
+        arch: "ARM64",
+        tool_cache: "/tools",
+        temp: "/work/_temp",
+        workspace: "/work/repo",
+    };
+
+    let without_flag = github_only();
+    let Ok(mut ctx_without) = JobContexts::from_message(&without_flag) else {
+        panic!("valid contexts");
+    };
+    ctx_without.add_host(&without_flag, &facts, "/work/repo/repo");
+    assert!(
+        !pairs_of(&ctx_without, "github")
+            .iter()
+            .any(|(key, _)| key == "host-workspace")
+    );
+
+    let with_flag = body(
+        &[("github", Some(dict(&[])))],
+        vec![plain(
+            crate::contexts::USE_CONTAINER_PATH_FOR_TEMPLATE,
+            "true",
+        )],
+    );
+    let Ok(mut ctx_with) = JobContexts::from_message(&with_flag) else {
+        panic!("valid contexts");
+    };
+    ctx_with.add_host(&with_flag, &facts, "/work/repo/repo");
+    let github = pairs_of(&ctx_with, "github");
+    assert!(
+        github
+            .iter()
+            .any(|(k, v)| k == "host-workspace" && *v == Some(text("/work/repo/repo"))),
+        "{github:?}"
+    );
+    assert!(
+        github
+            .iter()
+            .any(|(k, v)| k == "workspace" && *v == Some(text("/work/repo/repo"))),
+        "{github:?}"
+    );
+}

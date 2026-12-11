@@ -624,3 +624,145 @@ fn a_boolean_variable_reads_its_true_forms_and_defaults_to_false() {
     }
     assert!(!to_boolean(None));
 }
+
+#[test]
+fn evaluate_job_env_and_defaults_evaluate_mappings_and_reject_bad_tokens() {
+    let tls_body = json!({
+        "steps": [{
+            "id": "00000000-0000-0000-0000-000000000001",
+            "type": "action",
+            "condition": "success()",
+            "reference": { "type": "script" }
+        }],
+        "contextData": {
+            "github": { "t": 2, "d": [{ "k": "ref", "v": "refs/heads/topic" }] }
+        },
+        "environmentVariables": [
+            {
+                "type": 2,
+                "map": [
+                    { "Key": { "type": 0, "lit": "FIRST" }, "Value": { "type": 3, "expr": "github.ref" } },
+                    { "Key": { "type": 0, "lit": "KEPT" }, "Value": { "type": 0, "lit": "yes" } }
+                ]
+            },
+            {
+                "type": 2,
+                "map": [
+                    { "Key": { "type": 0, "lit": "first" }, "Value": { "type": 3, "expr": "env.FIRST" } }
+                ]
+            },
+            {
+                "type": 2,
+                "map": [
+                    { "Key": { "type": 0, "lit": "FIRST" }, "Value": { "type": 0, "lit": "override" } }
+                ]
+            }
+        ],
+        "defaults": [{
+            "type": 2,
+            "map": [{
+                "Key": { "type": 0, "lit": "RUN" },
+                "Value": {
+                    "type": 2,
+                    "map": [
+                        { "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "bash" } },
+                        { "Key": { "type": 0, "lit": "working-directory" }, "Value": { "type": 3, "expr": "format('dir/{0}', env.first)" } }
+                    ]
+                }
+            }]
+        }]
+    });
+    let Ok(body) = openrunner_protocol::job_message::parse(&tls_body.to_string()) else {
+        panic!("valid job body");
+    };
+    let Ok(mut contexts) = JobContexts::from_message(&body) else {
+        panic!("valid contexts");
+    };
+    assert_eq!(
+        evaluate_job_env(&body, &mut contexts),
+        Ok(vec![
+            ("FIRST".to_owned(), "override".to_owned()),
+            ("KEPT".to_owned(), "yes".to_owned()),
+            ("first".to_owned(), "refs/heads/topic".to_owned()),
+        ])
+    );
+    assert_eq!(
+        evaluate_job_defaults(&body, &contexts),
+        Ok(Some(vec![
+            ("shell".to_owned(), "bash".to_owned()),
+            (
+                "working-directory".to_owned(),
+                "dir/refs/heads/topic".to_owned()
+            ),
+        ]))
+    );
+
+    let mut bad_env = body.clone();
+    bad_env.environment_variables = vec![openrunner_protocol::job_message::Token::new(
+        openrunner_protocol::job_message::TokenValue::String("not-a-map".to_owned()),
+    )];
+    assert!(evaluate_job_env(&bad_env, &mut contexts).is_err());
+
+    let mut bad_defaults = body;
+    bad_defaults.defaults = vec![openrunner_protocol::job_message::Token::new(
+        openrunner_protocol::job_message::TokenValue::String("not-a-map".to_owned()),
+    )];
+    assert!(evaluate_job_defaults(&bad_defaults, &contexts).is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn setup_job_refuses_non_script_step_with_debug_lines() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["variables"][crate::contexts::STEP_DEBUG] = json!({ "value": "true" });
+    body["steps"] = json!([{
+        "id": "00000000-0000-0000-0000-000000000010",
+        "type": "action",
+        "condition": "success()",
+        "reference": {
+            "type": "repository",
+            "name": "actions/checkout",
+            "ref": "v4",
+            "repositoryType": "GitHub"
+        }
+    }]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    run_job(&tls, hosting(with_docker(root.path()))).await;
+    assert_eq!(
+        records(&tls).await,
+        vec![("Set up job".to_owned(), json!(3))]
+    );
+    let log = uploaded(&tls, JOB_BLOB).await;
+    assert!(
+        log.contains(&format!("##[error]{}", crate::set_up::NON_SCRIPT)),
+        "{log:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn setup_job_logs_env_defaults_and_display_name_debug_lines() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["variables"][crate::contexts::STEP_DEBUG] = json!({ "value": "true" });
+    body["steps"][0]["displayNameToken"] = json!({ "type": 3, "expr": "steps.prev.outputs.x" });
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    run_job(&tls, hosting(with_docker(root.path()))).await;
+    let log = uploaded(&tls, JOB_BLOB).await;
+    assert!(log.contains(&"##[debug]Evaluating job-level environment variables".to_owned()));
+    assert!(log.contains(&"##[debug]Evaluating job defaults".to_owned()));
+    assert!(
+        log.contains(
+            &"##[debug]Set step 'example-a0e7e105eac3' display name to: '${{ steps.prev.outputs.x }}'"
+                .to_owned()
+        ),
+        "{log:?}"
+    );
+}

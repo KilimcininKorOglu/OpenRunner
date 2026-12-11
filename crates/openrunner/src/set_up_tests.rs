@@ -206,3 +206,50 @@ fn docker_is_looked_up_after_the_container_check_and_before_the_label() {
     );
     assert_eq!(refused.err().as_deref(), Some(UNREADABLE_RUNNER));
 }
+
+#[test]
+fn non_script_steps_are_refused_and_pipeline_dir_tracks_work_repo() {
+    let root = TempDir::new().ok();
+    let Some(root) = root else {
+        panic!("create temp dir");
+    };
+    add_docker(root.path());
+    let plain = with_github(&json!([{ "k": "repository", "v": "octo-org/hello" }]));
+    let Ok(ok) = prepared(root.path(), &plain) else {
+        panic!("script job should prepare");
+    };
+    assert_eq!(ok.pipeline_dir, root.path().join("work/runner/hello"));
+
+    for step in [
+        json!({
+            "id": "00000000-0000-0000-0000-000000000010",
+            "type": "action",
+            "condition": "success()",
+            "reference": {
+                "type": "repository",
+                "name": "actions/checkout",
+                "ref": "v4",
+                "repositoryType": "GitHub"
+            }
+        }),
+        json!({
+            "id": "00000000-0000-0000-0000-000000000011",
+            "type": "action",
+            "condition": "success()",
+            "reference": {
+                "type": "containerRegistry",
+                "image": "alpine:3.20"
+            }
+        }),
+    ] {
+        let non_script = body(|message| {
+            message["contextData"]["github"] =
+                json!({ "t": 2, "d": [{ "k": "repository", "v": "octo-org/hello" }] });
+            message["steps"] = json!([step]);
+        });
+        assert_eq!(
+            prepared(root.path(), &non_script).err().as_deref(),
+            Some(NON_SCRIPT)
+        );
+    }
+}

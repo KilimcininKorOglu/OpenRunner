@@ -171,6 +171,8 @@ pub struct JobInputs<O> {
     pub version: String,
     /// `AgentName` of `.runner`.
     pub agent_name: String,
+    /// Architecture label reported in `runner.arch` (such as `X64` or `ARM64`).
+    pub architecture: String,
     /// The name of the registration's work directory: its directory name,
     /// or the agent name of a JIT registration.
     pub work_name: String,

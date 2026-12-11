@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use openrunner_protocol::job_message::{ContextData, JobBody};
+use openrunner_protocol::job_message::{ContextData, JobBody, StepReference};
 use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
 use openrunner_worker::prepare;
 use openrunner_worker::which;
@@ -22,10 +22,15 @@ pub const WORK_NAME: &str = "The registration name is not one plain directory na
 /// A job with `container:` or `services:` (stage 5).
 pub const CONTAINERS: &str = "OpenRunner does not run jobs with a container or services yet.";
 
+/// A job with non-script (`uses:`) steps (stage 4).
+pub const NON_SCRIPT: &str = "OpenRunner does not run action steps yet.";
+
 /// What the container steps of a job that was set up start from.
 pub struct Prepared {
     /// The docker path that is printed.
     pub docker: String,
+    /// The pipeline directory on the host (`{work}/{repo}`).
+    pub pipeline_dir: PathBuf,
     /// The workspace on the host, where the docker commands run.
     pub workspace: PathBuf,
     pub container: JobContainer,
@@ -59,9 +64,17 @@ pub fn prepare(
     );
     let name = prepare::workspace_name(repository(body).unwrap_or_default())
         .map_err(|error| error.to_string())?;
+    let pipeline_dir = directories.work.join(name);
     let workspace = prepare::set_up(&directories, name).map_err(|error| error.to_string())?;
     if body.job_container.is_some() || body.service_containers.is_some() {
         return Err(CONTAINERS.to_owned());
+    }
+    if body
+        .steps
+        .iter()
+        .any(|step| !matches!(step.reference, StepReference::Script))
+    {
+        return Err(NON_SCRIPT.to_owned());
     }
     let docker = which::find_docker(
         settings.variable("PATH").as_deref(),
@@ -81,6 +94,7 @@ pub fn prepare(
     });
     Ok(Prepared {
         docker,
+        pipeline_dir,
         workspace,
         container,
         directories,

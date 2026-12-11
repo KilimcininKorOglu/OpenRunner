@@ -1014,6 +1014,7 @@ where
             settings: Rc::clone(&self.jobs),
             version: self.identity.version.clone(),
             agent_name: self.agent_name.clone(),
+            architecture: self.identity.architecture.clone(),
             work_name,
             label,
         }
