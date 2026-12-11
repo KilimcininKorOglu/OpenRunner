@@ -10,6 +10,7 @@ checkout
 comments
 commits
 complete_job
+events
 container
 labels
 notice
