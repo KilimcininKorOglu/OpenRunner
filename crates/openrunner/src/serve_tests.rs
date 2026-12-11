@@ -144,7 +144,6 @@ async fn a_stop_during_a_held_poll_deletes_the_session_once() {
     let deletes = requests(&tls, "DELETE", "/session").await;
     assert_eq!(deletes.len(), 1);
     assert_eq!(query(&deletes[0], "sessionId"), SESSION_A);
-    // Runner.cs:490-491.
     assert!(lines.has("Current runner version: '3.0.0'"));
     assert!(lines.has("Listening for Jobs"));
 }
@@ -223,7 +222,7 @@ async fn a_shutdown_request_ends_with_success_and_keeps_the_session() {
     mount(&tls, "GET", "/message", held_poll(), 100).await;
     delete_answer(&tls, 204).await;
     let (code, _) = serve_one(&tls, false, async |sender| never_stop(sender).await).await;
-    // Runner.cs:783-790: skipSessionDeletion and Success.
+    // The session stays and the process ends with success.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 0);
 }
@@ -269,7 +268,6 @@ async fn stop_after_polls(tls: &TlsMock, count: usize, sender: watch::Sender<boo
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_runner_refresh_deletes_the_session_and_opens_a_new_one() {
-    // Runner.cs:518-524, :860-866, :884-918.
     let tls = TlsMock::start().await;
     mount(&tls, "POST", "/token", token_answer("token-1"), 100).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -301,7 +299,7 @@ async fn a_runner_refresh_deletes_the_session_and_opens_a_new_one() {
         query(&requests(&tls, "GET", "/message").await[1], "sessionId"),
         SESSION_C
     );
-    // RunAsync writes its lines again.
+    // A new run writes its lines again.
     assert_eq!(lines.count("Listening for Jobs"), 2);
 }
 
@@ -366,7 +364,7 @@ async fn a_stop_during_the_restart_opens_no_session_and_deletes_none_twice() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn unreadable_migrated_credentials_fail_the_runner_with_a_line() {
-    // LoadCredentials throws out of RunAsync (CredentialManager.cs:43-58).
+    // Loading the credentials fails and ends the run.
     let tls = TlsMock::start().await;
     session_and_token(&tls).await;
     let (_data, dir) = registration_dir(&tls);
@@ -457,10 +455,9 @@ async fn a_stop_during_the_first_renew_cancels_the_job_without_completing_it() {
         sender.send_replace(true);
     })
     .await;
-    // JobDispatcher.cs:407-417: the cancel ends the wait for the first
-    // renew; a run service job is not completed by the listener
-    // (:1124-1128). ShutdownAsync awaits it, then the session goes
-    // (Runner.cs:852-866).
+    // The cancel ends the wait for the first renew; a run service job is
+    // not completed by the listener. The shutdown waits for it, then the
+    // session goes.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 0);
     assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
@@ -486,8 +483,8 @@ async fn a_stop_while_the_job_completes_waits_for_it_before_the_session_is_delet
         waited.set(stopped.elapsed());
     })
     .await;
-    // JobDispatcher.ShutdownAsync awaits the job without a limit; the
-    // session goes after it (Runner.cs:852-866).
+    // The shutdown waits for the job without a limit; the session goes
+    // after it.
     assert_eq!(code, SUCCESS);
     // Without the wait, the delete would come within milliseconds.
     assert!(waited.get() >= Duration::from_millis(400), "{waited:?}");
@@ -565,11 +562,9 @@ async fn a_stop_signal_while_the_job_runs_fails_it_without_an_annotation() {
         sender.send_replace(true);
     })
     .await;
-    // Runner.cs:363-389 shuts the runner down; JobDispatcher.cs:626-640
-    // sends the worker RunnerShutdown, which fails the job
-    // (StepsRunner.cs:150-154). The issue of JobRunner.cs:125-142 goes to
-    // the job log; JobRunner.cs:332 sends job annotations only with
-    // `actions_send_job_level_annotations` (ExecutionContext.cs:598).
+    // A shutdown of the process sends the worker RunnerShutdown, which
+    // fails the job. The shutdown issue goes to the job log; job
+    // annotations are sent only with `actions_send_job_level_annotations`.
     assert_eq!(code, SUCCESS);
     let sent = completion(&tls).await;
     assert_eq!(sent["conclusion"], "failed");
@@ -590,8 +585,8 @@ async fn a_stop_signal_after_the_lock_is_lost_leaves_the_job_canceled() {
         sender.send_replace(true);
     })
     .await;
-    // JobDispatcher.cs:612-640: the lost lock sends the worker
-    // CancelRequest first; the later shutdown sends nothing more.
+    // The lost lock sends the worker a cancel first; the later shutdown
+    // sends nothing more.
     assert_eq!(code, SUCCESS);
     let sent = completion(&tls).await;
     assert_eq!(sent["conclusion"], "canceled");
@@ -613,8 +608,8 @@ async fn a_lock_lost_after_a_stop_signal_leaves_the_job_failed() {
         sender.send_replace(true);
     })
     .await;
-    // JobDispatcher.cs:612-640: the shutdown sends the worker
-    // RunnerShutdown first; the lock lost after it sends nothing more.
+    // The shutdown sends the worker RunnerShutdown first; the lock lost
+    // after it sends nothing more.
     assert_eq!(code, SUCCESS);
     let sent = completion(&tls).await;
     assert_eq!(sent["conclusion"], "failed");
@@ -633,8 +628,8 @@ async fn a_shutdown_message_while_the_job_runs_cancels_it() {
     let root = tempfile::TempDir::new().unwrap();
     let (code, lines) =
         serve_jobs(&tls, root.path(), async |sender| never_stop(sender).await).await;
-    // Runner.cs:783-790 ends RunAsync without a shutdown of the runner, so
-    // ShutdownAsync sends the worker CancelRequest (JobDispatcher.cs:626-640).
+    // The run ends without a shutdown of the process, so the job shutdown
+    // sends the worker a cancel.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", STEPS_UPDATE).await.len(), 1);
     let sent = completion(&tls).await;
@@ -650,9 +645,8 @@ async fn a_one_time_runner_polls_busy_during_its_job_and_stops_after_it() {
     job_with(&tls, slow_renew, ResponseTemplate::new(204)).await;
     delete_answer(&tls, 204).await;
     let (code, _) = serve_one(&tls, true, async |sender| never_stop(sender).await).await;
-    // Runner.cs:568-602: the poll goes on while the job runs, with the
-    // Busy status of OnJobStatus; the end of the job ends the runner with
-    // Success.
+    // The poll goes on while the job runs, with the Busy status; the end of
+    // the job ends the process with success.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
     assert_eq!(statuses(&tls, "GET", "/message").await, ["Online", "Busy"]);
@@ -669,7 +663,8 @@ async fn a_one_time_runner_takes_no_second_job_while_its_first_runs() {
     job_with(&tls, slow_renew, ResponseTemplate::new(204)).await;
     delete_answer(&tls, 204).await;
     let (code, _) = serve_one(&tls, true, async |sender| never_stop(sender).await).await;
-    // Runner.cs:682-687: runOnceJobReceived skips the next job request.
+    // Once a one-time registration has its job, the next job request is
+    // skipped.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", "/acknowledge").await.len(), 1);
     assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 1);
@@ -691,7 +686,7 @@ async fn a_one_time_runner_whose_job_is_gone_stops_before_the_acquire() {
     );
     mount(&tls, "POST", "/acknowledge", gone, 1).await;
     let (code, _) = serve_one(&tls, true, async |sender| never_stop(sender).await).await;
-    // Runner.cs:699-703 and BrokerHttpClientL0: Success, no acquire.
+    // Success, no acquire.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 0);
     assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
@@ -721,7 +716,7 @@ async fn a_one_time_runner_listens_on_after_a_skipped_job() {
         sender.send_replace(true);
     })
     .await;
-    // A skipped job is no dispatched job (Runner.cs:735-741).
+    // A skipped job is no dispatched job.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "GET", "/message").await.len(), 2);
 }
@@ -736,8 +731,8 @@ async fn the_poll_held_while_a_job_runs_is_sent_again_as_online_when_it_ends() {
         stop_after_polls(&tls, 3, sender).await;
     })
     .await;
-    // BrokerMessageListener.cs:264-276, :313-317: the job status event
-    // cancels the poll in flight, and the next one carries the new status.
+    // The job status event cancels the poll in flight, and the next one
+    // carries the new status.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
     let expected = ["Online", "Busy", "Online"];
@@ -758,10 +753,9 @@ async fn a_second_job_is_acknowledged_as_busy_and_cancels_the_first() {
         stop_after_polls(&tls, 4, sender).await;
     })
     .await;
-    // BrokerMessageListener.cs:433-446: the acknowledge reports the status.
-    // EnsureDispatchFinished cancels the first job, still in its first
-    // renew, and waits for it; only the second completes
-    // (JobDispatcher.cs:359-371, :407-417).
+    // The acknowledge reports the status. The second job cancels the
+    // first, still in its first renew, and waits for it; only the second
+    // completes.
     assert_eq!(code, SUCCESS);
     let acknowledged = statuses(&tls, "POST", "/acknowledge").await;
     assert_eq!(acknowledged, ["Online", "Busy"]);
@@ -793,8 +787,7 @@ async fn a_runner_refresh_during_a_job_restarts_the_session_after_it() {
         stop_after_polls(&tls, 5, sender).await;
     })
     .await;
-    // Runner.cs:517-524: the pending restart waits until the job
-    // dispatcher is no longer busy.
+    // The pending restart waits until no job runs.
     assert_eq!(code, SUCCESS);
     let order = arrivals(&tls).await;
     let at = |call: &str| order.iter().position(|seen| seen == call);
@@ -836,8 +829,8 @@ async fn a_job_that_ends_while_a_message_is_handled_lets_the_pending_restart_go_
         stop_after_polls(&tls, 4, sender).await;
     })
     .await;
-    // Runner.cs:517-524: at the top of the loop the dispatcher is no
-    // longer busy, so the session restarts before the next read.
+    // At the top of the loop no job runs, so the session restarts before
+    // the next read.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
     assert_eq!(requests(&tls, "POST", "/session").await.len(), 2);
@@ -857,7 +850,7 @@ async fn a_one_time_runner_whose_job_ends_while_a_message_is_handled_stops() {
     mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
     let slow_renew = renewed().set_delay(Duration::from_millis(300));
     run_service_with(&tls, slow_renew, ResponseTemplate::new(204)).await;
-    // The service has no new file (RunnerConfigUpdater.cs:91-96), and it
+    // The service has no new file, and it
     // answers after the job has ended.
     let unchanged =
         json_answer(200, &json!({ "count": 0, "value": "" })).set_delay(Duration::from_millis(900));
@@ -875,13 +868,13 @@ async fn a_one_time_runner_whose_job_ends_while_a_message_is_handled_stops() {
         store,
         Lines::default(),
         async |sender| {
-            // A runner that went on would poll again.
+            // A registration that went on would poll again.
             stop_after_polls(&tls, 3, sender).await;
         },
     )
     .await;
-    // Runner.cs:568-602: the end of its job stops a one-time runner, which
-    // then deletes its local configuration (:877-880).
+    // The end of its job stops a one-time registration, which then deletes
+    // its local configuration.
     assert_eq!(code, SUCCESS);
     assert_eq!(requests(&tls, "POST", refresh).await.len(), 1);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
@@ -912,8 +905,8 @@ async fn a_second_job_runs_only_once_the_first_has_ended() {
         sender.send_replace(true);
     })
     .await;
-    // JobDispatcher.cs:359-371: EnsureDispatchFinished waits for the job
-    // before it, so the second starts after the first has ended.
+    // A new job waits for the job before it, so the second starts after
+    // the first has ended.
     assert_eq!(code, SUCCESS);
     let started = lines.positions("Running job: basic");
     let ended = lines.positions("completed with result");
@@ -957,7 +950,8 @@ async fn a_job_that_cannot_write_its_lines_fails_the_runner_and_the_session_goes
         no_files(),
         output,
         async |sender| {
-            // A runner that went on would poll Online again after the job.
+            // A registration that went on would poll Online again after the
+            // job.
             while !statuses(&tls, "GET", "/message")
                 .await
                 .iter()
@@ -970,8 +964,8 @@ async fn a_job_that_cannot_write_its_lines_fails_the_runner_and_the_session_goes
         },
     )
     .await;
-    // An exception out of the message loop fails the runner, and the
-    // session is deleted in the finally (Runner.cs:852-866).
+    // An error out of the message loop fails the process, and the session
+    // is deleted after it.
     assert_eq!(code, TERMINATED_ERROR);
     assert!(lines.has("error: the job could not finish: the output is closed"));
     assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
@@ -999,8 +993,8 @@ async fn a_job_that_fails_after_a_stop_fails_the_runner_and_the_session_goes() {
         },
     )
     .await;
-    // ShutdownAsync awaits the job; its failure fails the runner, and the
-    // session is deleted after it (Runner.cs:852-866).
+    // The shutdown waits for the job; its failure fails the process, and
+    // the session is deleted after it.
     assert_eq!(code, TERMINATED_ERROR);
     assert!(lines.has("error: the job could not finish: the output is closed"));
     assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
@@ -1088,14 +1082,13 @@ const NOT_APPLIED: &str = "A job cancellation was not applied";
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancellation_of_the_running_job_ends_it_without_completing_it() {
     let tls = TlsMock::start().await;
-    // JobDispatcher.cs:145 compares Guid values, so another form of the id
+    // Ids are compared as values, so another form of the id
     // names the same job.
     let mut body = recorded_cancellation();
     body["jobId"] = json!(format!("{{{}}}", basic_job_id(&tls).to_uppercase()));
     let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
-    // Runner.cs:772-776, JobDispatcher.cs:140-159: the cancellation came on
-    // a Busy poll and ended the wait for the first renew; the listener
-    // completes no run service job (:407-417, :1124-1128).
+    // The cancellation came on a Busy poll and ended the wait for the
+    // first renew; the listener completes no run service job.
     assert_eq!(statuses(&tls, "GET", "/message").await[1], "Busy");
     assert_eq!(sent.len(), 0);
     assert!(lines.has("Running job: basic"));
@@ -1113,7 +1106,7 @@ async fn a_cancellation_of_another_job_leaves_the_running_one() {
     let body = recorded_cancellation();
     assert_ne!(body["jobId"].as_str(), Some(basic_job_id(&tls).as_str()));
     let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
-    // JobDispatcher.cs:145-149: an unknown job id is ignored.
+    // An unknown job id is ignored.
     assert_completed_as_failed(&sent, &lines);
     assert!(!lines.has(NOT_APPLIED));
 }
@@ -1124,7 +1117,7 @@ async fn a_cancellation_without_a_job_id_leaves_the_running_job() {
     let mut body = recorded_cancellation();
     body.as_object_mut().unwrap().remove("jobId").unwrap();
     let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
-    // Json.NET leaves Guid.Empty, which names no running job.
+    // The id reads as the empty id, which names no running job.
     assert_completed_as_failed(&sent, &lines);
     assert!(!lines.has(NOT_APPLIED));
 }
@@ -1135,8 +1128,7 @@ async fn an_unreadable_cancellation_is_reported_and_leaves_the_running_job() {
     let mut body = recorded_cancellation();
     body["jobId"] = json!(7);
     let (lines, sent) = served_with_cancellation(&tls, &body.to_string()).await;
-    // The runner would throw here and stop; OpenRunner reports it once and
-    // the job goes on.
+    // The message is reported once and the job goes on.
     assert_completed_as_failed(&sent, &lines);
     assert_eq!(lines.count(NOT_APPLIED), 1);
 }
@@ -1170,7 +1162,7 @@ async fn a_removed_runner_deletes_its_local_configuration() {
         never_stop(sender).await;
     })
     .await;
-    // Runner.cs:823-829, :877-880 and DeleteLocalRunnerConfig.
+    // The local configuration is deleted.
     assert_eq!(code, SUCCESS);
     assert!(!dir.exists());
     assert!(lines.has("Removed .credentials"));
@@ -1204,7 +1196,8 @@ async fn a_stopped_runner_keeps_its_local_configuration() {
         sender.send_replace(true);
     })
     .await;
-    // Only a removed runner and a finished one-time runner clean up.
+    // Only a removed registration and a finished one-time registration
+    // clean up.
     assert_eq!(code, SUCCESS);
     assert_eq!(has_files(&dir), [true, true, true]);
 }
@@ -1435,7 +1428,7 @@ async fn a_registration_that_ends_leaves_the_others_listening() {
     })
     .await;
     assert_eq!(code, SUCCESS);
-    // `a` keeps its session (Runner.cs:783-790); the others closed theirs
+    // `a` keeps its session; the others closed theirs
     // at the stop.
     assert_eq!(requests(&tls, "DELETE", "/a/session").await.len(), 0);
     assert_eq!(polls_of(&tls, "a").await.len(), 1);

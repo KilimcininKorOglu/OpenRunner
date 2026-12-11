@@ -6,9 +6,8 @@ use super::*;
 const CLIENT_ID: &str = "00000000-0000-4000-8000-000000000001";
 const AUTH_URL: &str = "https://tokenghub.actions.githubusercontent.com/_apis/oauth2/token/00000000-0000-4000-8000-000000000002";
 
-/// The `.runner` field names seen in a measured generate-jitconfig response
-/// (`PascalCase`), with example values, written with the byte order mark the
-/// official runner uses.
+/// The `.runner` field names of a generate-jitconfig response
+/// (`PascalCase`), with example values, written with a byte order mark.
 const JIT_RUNNER: &str = "\u{feff}{
   \"AgentId\": 7,
   \"AgentName\": \"example-runner\",
@@ -23,9 +22,8 @@ const JIT_RUNNER: &str = "\u{feff}{
   \"WorkFolder\": \"_work\"
 }";
 
-/// A `.runner` in the shape `config.sh` writes: Json.NET with
-/// `CamelCasePropertyNamesContractResolver` (`StringUtil.ConvertToJson`) and
-/// `EmitDefaultValue = false`, so false and zero values are left out.
+/// A `.runner` written by registration: camelCase member names, and false
+/// and zero values left out.
 const CONFIG_SH_RUNNER: &str = "\u{feff}{
   \"agentId\": 9,
   \"agentName\": \"example-runner\",
@@ -42,8 +40,8 @@ fn credentials_with(data: &str) -> String {
     format!("{{\"scheme\": \"OAuth\", \"data\": {{{data}}}}}")
 }
 
-/// `.credentials` as `config.sh` writes it: camelCase `scheme` and `data`, the
-/// data keys of `ConfigurationManager.cs:404-406`, and `bool.ToString()`.
+/// `.credentials` as registration writes it: camelCase `scheme` and `data`,
+/// the OAuth data keys, and bools as `True` or `False`.
 fn official_credentials() -> String {
     credentials_with(&format!(
         "\"clientId\": \"{CLIENT_ID}\", \"authorizationUrl\": \"{AUTH_URL}\", \"requireFipsCryptography\": \"True\""
@@ -124,7 +122,7 @@ fn settings_with_the_jit_fields_and_a_byte_order_mark_load() {
     );
 }
 
-/// `.runner` in the shape of a measured generate-jitconfig answer: every
+/// `.runner` in the shape of a generate-jitconfig answer: every
 /// value is a JSON string, the bools in the case GitHub wrote them, and
 /// `PoolName` is null. The values are examples.
 const JIT_RUNNER_AS_TEXT: &str = "{
@@ -143,7 +141,7 @@ const JIT_RUNNER_AS_TEXT: &str = "{
 
 #[test]
 fn settings_with_numbers_and_bools_as_text_load() {
-    // Json.NET converts JSON text to the int, ulong and bool properties.
+    // JSON text is read into the integer and bool fields.
     let dir = tempfile::tempdir().unwrap();
     let path = put(dir.path(), RUNNER_FILE, JIT_RUNNER_AS_TEXT);
     let settings = parse_settings(&path).unwrap();
@@ -158,7 +156,7 @@ fn settings_with_numbers_and_bools_as_text_load() {
 
 #[test]
 fn numbers_as_text_take_white_space_and_one_sign() {
-    // NumberStyles.Integer: leading and trailing white space, a leading sign.
+    // Leading and trailing white space and a leading sign are taken.
     let dir = tempfile::tempdir().unwrap();
     let text = JIT_RUNNER_AS_TEXT
         .replace("\"AgentId\": \"7\"", "\"AgentId\": \" +7\\t\"")
@@ -170,7 +168,7 @@ fn numbers_as_text_take_white_space_and_one_sign() {
 
 #[test]
 fn bools_as_text_match_without_case() {
-    // bool.TryParse ignores case and white space around the word.
+    // A bool word is read without case and with white space around it.
     let dir = tempfile::tempdir().unwrap();
     let text = JIT_RUNNER_AS_TEXT
         .replace("\"Ephemeral\": \"True\"", "\"Ephemeral\": \" FALSE \"")
@@ -184,7 +182,7 @@ fn bools_as_text_match_without_case() {
 
 #[test]
 fn an_empty_or_null_hosted_flag_is_no_value() {
-    // IsHostedServer is bool?: ReadAsBoolean reads empty text as null.
+    // `IsHostedServer` is optional: empty text reads as absent.
     for value in ["\"\"", "null"] {
         let dir = tempfile::tempdir().unwrap();
         let text = JIT_RUNNER_AS_TEXT.replace(
@@ -222,8 +220,8 @@ fn numbers_as_text_that_are_not_whole_numbers_are_refused() {
 
 #[test]
 fn bools_as_text_that_are_not_true_or_false_are_refused() {
-    // bool.TryParse takes neither "1" nor "yes"; empty text is null, which a
-    // bool property cannot hold.
+    // Neither "1" nor "yes" is a bool; empty text is null, which a required
+    // bool field cannot hold.
     for value in ["", "1", "yes", "truee"] {
         let text = JIT_RUNNER_AS_TEXT.replace(
             "\"Ephemeral\": \"True\"",
@@ -277,7 +275,7 @@ fn settings_written_by_config_sh_load() {
 
 #[test]
 fn settings_with_an_empty_github_url_load() {
-    // ConfigurationStore.cs:86: GitHubUrl is empty for a JIT configured runner.
+    // `GitHubUrl` is empty for a JIT configured registration.
     let dir = tempfile::tempdir().unwrap();
     let text = JIT_RUNNER.replace("https://github.com/example/example-repo", "");
     let settings = parse_settings(&put(dir.path(), RUNNER_FILE, &text)).unwrap();
@@ -349,7 +347,7 @@ fn credentials_in_the_official_shape_load() {
         parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &official_credentials())).unwrap();
     assert_eq!(creds.client_id, CLIENT_ID);
     assert!(creds.require_fips_cryptography);
-    // OAuthCredential.cs:39: without oauthEndpointUrl the token request goes to authorizationUrl.
+    // Without oauthEndpointUrl the token request goes to authorizationUrl.
     assert_eq!(creds.token_url(), AUTH_URL);
 }
 
@@ -372,13 +370,13 @@ fn credential_keys_match_without_case() {
     );
     let creds = parse_credentials(&put(dir.path(), CREDENTIALS_FILE, &text)).unwrap();
     assert_eq!(creds.client_id, CLIENT_ID);
-    // OAuthCredential.cs:47: a missing requireFipsCryptography reads as false.
+    // A missing requireFipsCryptography reads as false.
     assert!(!creds.require_fips_cryptography);
 }
 
 const AUTH_URL_V2: &str = "https://token-v2.example.com/_apis/oauth2/token";
 
-/// The migration keys as `ConfigurationManager.cs:410-416` writes them.
+/// The migration keys as registration writes them.
 fn migration_credentials(enable: &str) -> String {
     credentials_with(&format!(
         "\"clientId\": \"{CLIENT_ID}\", \"authorizationUrl\": \"{AUTH_URL}\", \"enableAuthMigrationByDefault\": \"{enable}\", \"authorizationUrlV2\": \"{AUTH_URL_V2}\""
@@ -398,7 +396,7 @@ fn credentials_keep_the_auth_migration_keys() {
 
 #[test]
 fn the_migration_key_counts_when_present_whatever_its_value() {
-    // Runner.cs:321 checks ContainsKey("EnableAuthMigrationByDefault").
+    // The presence of `EnableAuthMigrationByDefault` alone counts.
     let dir = tempfile::tempdir().unwrap();
     let path = put(
         dir.path(),
@@ -517,7 +515,7 @@ fn credentials_with_a_plain_http_oauth_endpoint_are_refused() {
 
 #[test]
 fn boolean_values_follow_convert_to_boolean() {
-    // StringUtil.ConvertToBoolean with a false default.
+    // Text read as a bool, with a false default.
     for value in ["1", "true", "True", "TRUE", "$true", "$True"] {
         assert!(parse_bool(Some(value)), "{value}");
     }
@@ -605,8 +603,8 @@ fn a_saved_registration_loads_back_with_private_files_in_the_config_sh_shape() {
     assert_eq!(rsa["inverseQ"], "Dg8=");
 }
 
-/// `CONFIG_SH_RUNNER` with the `isHostedServer` key `config.sh` sets for
-/// github.com (`ConfigurationManager.cs:166`, `ConfigurationStore.cs:17-18`).
+/// `CONFIG_SH_RUNNER` with the `isHostedServer` key registration sets for
+/// github.com.
 fn config_sh_runner_hosted() -> String {
     CONFIG_SH_RUNNER.replacen('{', "{\n  \"isHostedServer\": true,", 1)
 }
@@ -624,7 +622,7 @@ fn saved_runner(runner: &str) -> serde_json::Value {
 
 #[test]
 fn a_config_sh_runner_file_is_saved_with_the_same_keys_and_values() {
-    // EmitDefaultValue = false: false, zero and absent values are not written.
+    // False, zero and absent values are not written.
     let original = config_sh_runner_hosted();
     let expected: serde_json::Value =
         serde_json::from_str(original.trim_start_matches('\u{feff}')).unwrap();
@@ -646,7 +644,7 @@ fn the_hosted_server_and_session_recover_keys_are_kept() {
     assert_eq!(settings.is_hosted_server, Some(false));
     assert!(settings.skip_session_recover);
     let saved = saved_runner(&text);
-    // A nullable bool keeps an explicit false (ConfigurationStore.cs:17-18).
+    // An optional bool keeps an explicit false.
     assert_eq!(saved["isHostedServer"], false);
     assert_eq!(saved["skipSessionRecover"], true);
     // A false flag and a zero pool id are not written.

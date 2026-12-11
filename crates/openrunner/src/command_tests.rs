@@ -67,7 +67,7 @@ fn a_command_line_value_is_used_without_a_prompt() {
 
 #[test]
 fn a_given_value_is_used_once_and_then_prompted() {
-    // CommandSettings.cs:404-408: a retry asks instead of reusing the value.
+    // A retry asks instead of reusing the value.
     let mut command = settings(&[("name", "first")], &[], &[], &["second"]);
     assert_eq!(command.get_runner_name("host").unwrap(), "first");
     assert_eq!(command.get_runner_name("host").unwrap(), "second");
@@ -133,7 +133,7 @@ fn a_given_value_from_the_environment_is_also_used_once() {
 
 #[test]
 fn flags_come_from_the_command_line_or_a_true_input_variable() {
-    // TestFlag: bool.TryParse of the value, which accepts true in any case.
+    // A flag value is read as a bool, which accepts true in any case.
     let env = [
         ("ACTIONS_RUNNER_INPUT_REPLACE", "True"),
         ("ACTIONS_RUNNER_INPUT_EPHEMERAL", "yes"),
@@ -285,9 +285,9 @@ fn labels_drop_empty_and_repeated_names_without_regard_to_case() {
     assert_eq!(command.get_labels(&[]).unwrap(), ["gpu", "Ä", "big gpu"]);
 }
 
-/// `StringComparer.OrdinalIgnoreCase` on the runner's .NET leaves `ı` and
-/// `ſ` unmapped and has no upper case for `ƛ` (Unicode 15), so each of
-/// these labels stays apart from the one it resembles.
+/// The comparison without case leaves `ı` and `ſ` unmapped and has no upper
+/// case for `ƛ` (Unicode 15), so each of these labels stays apart from the
+/// one it resembles.
 #[test]
 fn labels_differ_where_the_runner_has_no_upper_case() {
     let mut command = settings(
@@ -317,7 +317,7 @@ fn the_labels_prompt_lists_the_system_labels_and_can_be_skipped() {
 
 #[test]
 fn a_label_may_hold_at_most_256_utf16_code_units() {
-    // String.Length counts UTF-16 code units: each emoji counts two.
+    // The length counts UTF-16 code units: each emoji counts two.
     assert!(are_labels(&"x".repeat(256)));
     assert!(!are_labels(&"x".repeat(257)));
     assert!(are_labels(&"\u{1f680}".repeat(128)));

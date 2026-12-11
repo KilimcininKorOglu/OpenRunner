@@ -353,7 +353,7 @@ async fn close_deletes_the_open_session() {
     assert_eq!(closed, (true, true, true));
 }
 
-// 401: one new token, then final (RawHttpMessageHandler.cs:175-214).
+// 401: one new token, then final.
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_poll_refused_once_gets_a_new_token_without_an_error() {
@@ -401,7 +401,7 @@ async fn a_second_401_stops_the_listener() {
     assert_eq!(requests(&tls, "GET", "/message").await.len(), 2);
 }
 
-// Broker kinds (BrokerMessageListener.cs:329-358).
+// Broker kinds.
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_invalid_session_opens_a_new_one_at_once() {
@@ -458,14 +458,13 @@ async fn a_removed_runner_stops_and_keeps_its_session() {
     .await;
     assert!(matches!(ended, Ended::RunnerNotFound), "{ended:?}");
     assert!(!ended.deletes_session());
-    // Runner.cs:825.
     assert!(
         run.lines
             .has("The runner no longer exists on the server. Cleaning up local configuration.")
     );
 }
 
-// Other poll errors (BrokerMessageListener.cs:359-397).
+// Other poll errors.
 
 #[tokio::test(flavor = "current_thread")]
 async fn failing_polls_wait_get_new_tokens_and_stop_on_the_tenth() {
@@ -478,7 +477,7 @@ async fn failing_polls_wait_get_new_tokens_and_stop_on_the_tenth() {
     })
     .await;
     assert!(matches!(ended, Ended::PollFailed(_)), "{ended:?}");
-    // Ten outer errors, each after five broker attempts (RetryRequest).
+    // Ten outer errors, each after five broker attempts.
     assert_eq!(requests(&tls, "GET", "/message").await.len(), 50);
     // One token for the session, one more before each of the nine retries.
     assert_eq!(requests(&tls, "POST", "/token").await.len(), 10);
@@ -491,7 +490,7 @@ async fn failing_polls_wait_get_new_tokens_and_stop_on_the_tenth() {
     assert_eq!(run.lines.count("Runner connect error"), 1);
 }
 
-// Session errors (BrokerMessageListener.cs:168-237, 467-537).
+// Session errors.
 
 #[tokio::test(flavor = "current_thread")]
 async fn session_conflicts_retry_every_thirty_seconds_with_new_tokens_and_stop() {
@@ -620,7 +619,7 @@ async fn a_token_error_that_stays_is_retried() {
 }
 
 // The retry policy of the pipelines calls: GITHUB_ACTIONS_RUNNER_HTTP_RETRY
-// retries plus the first attempt (VssUtil.cs:62-100, VssConnection.cs:62-64).
+// retries plus the first attempt.
 // The listener's pipelines waits are real (at least 10 s each), so the test
 // reads the policy the call gets instead of counting retries.
 
@@ -688,7 +687,7 @@ fn broker_kind(kind: ErrorKind) -> CallError {
 
 #[test]
 fn a_too_old_version_on_a_poll_is_final() {
-    // AccessDeniedException with ErrorCode 1 is rethrown (line 334-337).
+    // An access denied answer with error code 1 ends the listener.
     assert_eq!(
         poll_failure(&broker_kind(ErrorKind::RunnerVersionTooOld)),
         PollFailure::Fatal
@@ -743,8 +742,8 @@ async fn job_inputs_of(store: ConfigStore) -> (String, Result<String, String>) {
 #[tokio::test(flavor = "current_thread")]
 async fn a_job_takes_the_label_of_the_runner_file_and_the_work_name_of_its_store() {
     use std::os::unix::fs::OpenOptionsExt;
-    // DockerCommandManager.cs:50-52: the SHA-256 of the lower-case .runner
-    // text, its first six hex digits. SHA-256("abc") starts ba7816 (FIPS
+    // The first six hex digits of the SHA-256 of the lower-case .runner
+    // text. SHA-256("abc") starts ba7816 (FIPS
     // 180-2, appendix B.1).
     let root = tempfile::TempDir::new().unwrap();
     let dir = root.path().join("build-01");

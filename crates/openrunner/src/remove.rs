@@ -1,10 +1,8 @@
-//! `openrunner remove`: `config.sh remove` (`ConfigurationManager.cs:496-618`,
-//! `Runner.cs:167-186`) for one registration directory.
+//! `openrunner remove`: removes one registration directory.
 //!
-//! The runner is deleted on GitHub with a remove token, then its files are
-//! deleted. With `--local` only the files are deleted. The official runner
-//! has one registration; `OpenRunner` takes the one `--registration` names,
-//! or the only one there is.
+//! The registration is deleted on GitHub with a remove token, then its files
+//! are deleted. With `--local` only the files are deleted. The removal takes
+//! the registration `--registration` names, or the only one there is.
 
 use std::fs;
 use std::io;
@@ -25,7 +23,7 @@ use crate::registration::{
 };
 use crate::registrations::{Registrations, StoreError, check_name};
 
-/// The `currentAction` of every failure `UnconfigureAsync` reports.
+/// The `currentAction` of every failure the removal reports.
 const SERVER_ACTION: &str = "Removing runner from the server";
 
 #[derive(Debug, thiserror::Error)]
@@ -44,8 +42,8 @@ pub enum RemoveError {
     NoRegistration(PathBuf),
     #[error("there are several registrations ({0}); pass --registration with the one to remove")]
     Several(String),
-    /// A JIT config writes no `gitHubUrl`; the official runner then asks
-    /// for development credentials, which `OpenRunner` does not support.
+    /// A JIT config writes no `gitHubUrl`; a removal without it needs
+    /// development credentials, which `OpenRunner` does not support.
     #[error(
         "{0} has no gitHubUrl, so the runner cannot be removed from the server; pass --local to remove only its files"
     )]
@@ -78,7 +76,7 @@ impl<T: Terminal> Remove<T> {
     ///
     /// # Errors
     ///
-    /// Fails like `config.sh remove` does, after printing
+    /// Fails after printing
     /// `Failed: Removing runner from the server`.
     pub async fn run(mut self) -> Result<(), RemoveError> {
         let dir = self.directory()?;
@@ -107,7 +105,7 @@ impl<T: Terminal> Remove<T> {
         }
     }
 
-    /// `UnconfigureAsync` without the service step.
+    /// The removal, without a service step.
     async fn unconfigure(&mut self, dir: &Path) -> Result<(), RemoveError> {
         let (configured, has_credentials) = presence(dir)?;
         if configured && has_credentials {
@@ -142,7 +140,7 @@ impl<T: Terminal> Remove<T> {
         self.remove_on_pipelines(&url, &token, settings).await
     }
 
-    /// The pipelines path (`ConfigurationManager.cs:579-598`).
+    /// The pipelines path.
     async fn remove_on_pipelines(
         &mut self,
         url: &GitHubUrl,
@@ -156,7 +154,7 @@ impl<T: Terminal> Remove<T> {
         let pipelines = Pipelines::with_pause(&tenant, self.policy, self.pause);
         pipelines.connect(&self.client).await?;
         // The search only decides whether to delete; the delete takes the
-        // id of the settings (`ConfigurationManager.cs:588-598`).
+        // id of the settings.
         if pipelines
             .find_agent(&self.client, &settings.agent_name)
             .await?
@@ -171,7 +169,7 @@ impl<T: Terminal> Remove<T> {
             .await?)
     }
 
-    /// `GetRunnerTokenAsync(..., "remove")`: from `--pat`, else asked.
+    /// The remove token: from `--pat`, else asked.
     async fn remove_token(&mut self, url: &GitHubUrl) -> Result<Secret, RemoveError> {
         let Some(pat) = self.command.get_pat() else {
             return Ok(Secret::new(self.command.get_runner_deletion_token()?));
@@ -211,7 +209,7 @@ impl std::fmt::Display for Step {
     }
 }
 
-/// `DeleteLocalRunnerConfig`, then the directory itself; `report` gets each
+/// Deletes the registration files, then the directory itself; `report` gets each
 /// step as it is done. A file left in the directory, the key file of a
 /// registration without `.credentials` included, keeps the directory.
 ///
@@ -223,8 +221,8 @@ pub fn delete_local_config(
     report: &mut dyn FnMut(Step) -> Result<(), RemoveError>,
 ) -> Result<(), RemoveError> {
     let (configured, has_credentials) = presence(dir)?;
-    // The migrated file goes with the original (`ConfigurationStore.cs:378-393`)
-    // and the key with the credentials (`IRSAKeyManager.DeleteKey`).
+    // The migrated file goes with the original
+    // and the key with the credentials.
     delete(
         has_credentials,
         dir,
@@ -240,8 +238,8 @@ pub fn delete_local_config(
     remove_dir(dir)
 }
 
-/// `IsConfigured` and `HasCredentials`: the original or the migrated file
-/// is there (`ConfigurationStore.cs:229-241`).
+/// Whether the settings and the credentials are there: the original or the
+/// migrated file is there.
 fn presence(dir: &Path) -> Result<(bool, bool), RemoveError> {
     let configured = exists(&dir.join(RUNNER_FILE))? || exists(&dir.join(RUNNER_MIGRATED_FILE))?;
     let has_credentials =
@@ -276,7 +274,7 @@ fn remove_dir(dir: &Path) -> Result<(), RemoveError> {
     }
 }
 
-/// `File.Exists`: a file is there; a directory is not a file.
+/// A file is there; a directory is not a file.
 fn exists(path: &Path) -> Result<bool, RemoveError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(!metadata.is_dir()),
@@ -285,7 +283,7 @@ fn exists(path: &Path) -> Result<bool, RemoveError> {
     }
 }
 
-/// `IOUtil.DeleteFile`: a missing file is not an error.
+/// Deletes a file; a missing file is not an error.
 fn remove_file(path: &Path) -> Result<(), RemoveError> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_error(path, e)),

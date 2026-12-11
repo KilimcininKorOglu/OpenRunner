@@ -39,10 +39,10 @@ pub(crate) const JOB_METADATA: &str =
 pub(crate) const STEP_BLOB: &str = "/blob/step";
 pub(crate) const JOB_BLOB: &str = "/blob/job";
 
-/// The lines of the "Set up job" step (`JobExtension.cs:83-100`, `:719`):
+/// The lines of the "Set up job" step:
 /// the version of `identity()`, the name of `registration()`, the group
 /// variable and machine name of `job_body()` and `settings()`, masked, then
-/// the error of a `PATH` without docker (`WhichUtil.cs:122-124`).
+/// the error of a `PATH` without docker.
 pub(crate) const SETUP_LINES: [&str; 5] = [
     "Current runner version: '3.0.0'",
     "Runner name: 'runner'",
@@ -204,8 +204,8 @@ fn mode(path: &Path) -> u32 {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_readable_job_sends_its_failed_set_up_step_before_it_completes() {
-    // JobRunner.cs:290-295: the queue drains in ShutdownQueue before the
-    // job is completed; JobDispatcher renewed the job before the worker ran.
+    // The queue drains before the job is completed; the job was renewed
+    // before the job work ran.
     let tls = TlsMock::start().await;
     serving(&tls, &job_body(&tls)).await;
     blobs(&tls, 201).await;
@@ -221,7 +221,7 @@ async fn a_readable_job_sends_its_failed_set_up_step_before_it_completes() {
         assert!(at(&format!("POST {call}")) < completed, "{calls:?}");
     }
     assert_eq!(uploaded(&tls, STEP_BLOB).await, SETUP_LINES);
-    // ExecutionContext.Write: every step line goes to the job log too.
+    // Every step line goes to the job log too.
     assert_eq!(uploaded(&tls, JOB_BLOB).await, SETUP_LINES);
     assert_eq!(entries(&root.path().join("pages")), Some(Vec::new()));
     let closings = requests(&tls, "POST", "/job/completejob").await;
@@ -258,9 +258,8 @@ pub(crate) async fn records(tls: &TlsMock) -> Vec<(String, Value)> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_lock_lost_while_the_step_is_sent_completes_the_job_as_canceled() {
-    // JobDispatcher.cs:612-640: a renew that ends sends the worker a cancel,
-    // which completes the job as canceled; the listener writes Abandoned
-    // (:700-702). The steps update is held, so the 404 comes before the
+    // A renew that ends cancels the job work, which completes the job as
+    // canceled; the listener writes Abandoned. The steps update is held, so the 404 comes before the
     // job is completed. These mocks come first, so they answer first.
     let tls = TlsMock::start().await;
     mount(&tls, "POST", "/job/renewjob", renewed(), 1).await;
@@ -316,7 +315,7 @@ async fn a_failed_upload_keeps_its_block_and_a_job_that_comes_again_still_sends(
     let lines = run_job(&tls, host.clone()).await;
     assert!(lines.has("error: A job log queue call failed:"));
     assert_eq!(lines.count(SIGNATURE), 0);
-    // JobServerQueue.cs:979-1007: a block that did not go stays.
+    // A block that did not go stays.
     let kept = entries(&root.path().join("pages")).unwrap();
     assert_eq!(kept.len(), 1);
     assert_eq!(mode(&kept[0]), 0o700);
@@ -371,7 +370,7 @@ async fn closed_without_logs(change: impl FnOnce(&mut Value, &TlsMock)) -> Lines
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_job_without_a_results_endpoint_or_token_sends_no_logs() {
-    // JobServerQueue.cs:121-139: no results client without both.
+    // No results client without both.
     let lines = closed_without_logs(|body, _| {
         body["variables"][ENDPOINT_VARIABLE] = json!({ "value": "" });
     })
@@ -416,7 +415,7 @@ async fn a_pages_directory_that_cannot_be_made_is_reported_and_the_job_completes
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_feed_url_is_found_without_regard_to_case_and_gets_the_lines() {
-    // JobServerQueue.cs:113, :131-135; ServiceEndpoint.Data ignores case.
+    // The endpoint data keys compare without case.
     let tls = TlsMock::start().await;
     let server = WsServer::start(WsAnswer::Upgrade, None).await;
     let mut body = job_body(&tls);
@@ -531,9 +530,8 @@ async fn a_cancel_after_the_first_renew_completes_the_job_as_canceled_after_its_
     let root = TempDir::new().unwrap();
     let host = hosting(settings(root.path()));
     let lines = run_cancelled_after(&tls, host, STEPS_UPDATE, 1).await;
-    // The step is sent to its end and its logs go up (JobRunner.cs:290-295);
-    // the job completes with TaskResult.Canceled, which Json.NET writes in
-    // camel case.
+    // The step is sent to its end and its logs go up; the job completes as
+    // `canceled`.
     for call in [STEP_METADATA, JOB_METADATA] {
         assert_eq!(requests(&tls, "POST", call).await.len(), 1, "{call}");
     }
@@ -542,15 +540,15 @@ async fn a_cancel_after_the_first_renew_completes_the_job_as_canceled_after_its_
     assert_eq!(completes.len(), 1);
     let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
     assert_eq!(sent["conclusion"], "canceled");
-    // JobRunner.cs:332 sends the job annotations, which stay empty without
-    // the SendJobLevelAnnotations feature.
+    // The job annotations stay empty without the job-level annotations
+    // feature.
     assert_eq!(sent["annotations"], json!([]));
     assert!(lines.has("Job basic completed with result: Canceled"));
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_lock_lost_after_a_cancel_leaves_the_job_canceled() {
-    // JobDispatcher.cs:612-619: the task that ends first names the result,
+    // The task that ends first names the result,
     // so a renew that ends after the cancel does not make it Abandoned. The
     // second renew answers late; the cancel comes while it is sent.
     let tls = TlsMock::start().await;
@@ -612,7 +610,7 @@ async fn run_cancelled_after(tls: &TlsMock, host: Host, route: &str, count: usiz
 
 #[test]
 fn a_boolean_variable_reads_as_the_runner_reads_it() {
-    // StringUtil.ConvertToBoolean (StringUtil.cs:46-66), default false.
+    // The value is read as a bool, default false.
     for text in ["1", "true", "TRUE", "$true", "$True"] {
         assert!(to_boolean(Some(text)), "{text}");
     }

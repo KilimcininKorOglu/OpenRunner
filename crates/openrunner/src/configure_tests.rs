@@ -231,7 +231,7 @@ async fn pipelines_with_pools(tls: &TlsMock, pools: Value) {
     mount(tls, "GET", &at, answer(pools)).await;
 }
 
-/// The pipelines path where the name search finds no runner and the add
+/// The pipelines path where the name search finds no registration and the add
 /// answers `added`.
 async fn pipelines_adding(tls: &TlsMock, added: Value) {
     pipelines(tls).await;
@@ -289,8 +289,7 @@ async fn the_pipelines_path_registers_and_writes_the_files_config_sh_writes() {
             ADD_CALL,
         ]
     );
-    // ConfigurationManager.cs:152-156, :250-259, :392, :426-438, :468. The
-    // name is the one given; the server answered another.
+    // The name is the one given; the server answered another.
     let added = body(ADD);
     assert_ne!(added["name"], NAME);
     assert_eq!(
@@ -308,7 +307,6 @@ async fn the_pipelines_path_registers_and_writes_the_files_config_sh_writes() {
             "serverUrlV2": "https://broker.actions.githubusercontent.com/",
         })
     );
-    // ConfigurationManager.cs:399-407.
     assert_eq!(
         read_json(&dir.join(CREDENTIALS_FILE)),
         json!({
@@ -351,7 +349,7 @@ async fn the_runner_admin_path_uses_runner_groups_and_register() {
     let (configure, _) = configure(&tls, data.path(), &ARGS, &["unattended"], &[]);
     let dir = run(configure).await.unwrap();
 
-    // No connection check on this path (ConfigurationManager.cs:181-186).
+    // No connection check on this path.
     assert_eq!(
         calls(&tls).await,
         [
@@ -361,7 +359,6 @@ async fn the_runner_admin_path_uses_runner_groups_and_register() {
             "POST /actions/runners/register",
         ]
     );
-    // ConfigurationManager.cs:156, :348-356.
     let runner = read_json(&dir.join(RUNNER_FILE));
     assert_eq!(runner["agentId"], 1);
     assert_eq!(runner["poolId"], 1);
@@ -407,7 +404,7 @@ async fn an_existing_runner_without_replace_ends_an_unattended_configure() {
     let data = tempfile::tempdir().unwrap();
     let (configure, console) = configure(&tls, data.path(), &ARGS, &["unattended"], &[]);
     let error = run(configure).await.unwrap_err();
-    // TaskAgentExistsException (ConfigurationManager.cs:332-336).
+    // A registration with the name exists already.
     assert_eq!(
         error.to_string(),
         "A runner exists with the same name example-runner."
@@ -620,7 +617,7 @@ async fn a_failed_connection_check_ends_an_unattended_configure() {
 }
 
 // The retry policy of the pipelines calls: GITHUB_ACTIONS_RUNNER_HTTP_RETRY
-// retries plus the first attempt (VssUtil.cs:62-100, VssConnection.cs:62-64).
+// retries plus the first attempt.
 
 /// How often `verb path` was sent.
 async fn sent(tls: &TlsMock, verb: &str, at: &str) -> usize {
@@ -747,7 +744,7 @@ async fn an_existing_registration_directory_stops_before_any_request() {
     let data = tempfile::tempdir().unwrap();
     let existing = data.path().join("registrations/repo-a");
     fs::create_dir_all(&existing).unwrap();
-    // Interactive: a check inside the add loop would ask for a runner name
+    // Interactive: a check inside the add loop would ask for a registration name
     // again and again, while the directory name stays the same.
     let (mut configure, _) = configure(&tls, data.path(), &ARGS, &[], &[]);
     configure.registration = Some("repo-a".to_owned());
@@ -768,7 +765,6 @@ async fn an_unknown_runner_group_ends_the_configure() {
     let args = args_with(&[("runnergroup", "missing")]);
     let (configure, _) = configure(&tls, data.path(), &args, &["unattended"], &[]);
     let error = run(configure).await.unwrap_err();
-    // ConfigurationManager.cs:243-246.
     assert_eq!(
         error.to_string(),
         "could not find any self-hosted runner group named \"missing\""
@@ -788,7 +784,6 @@ async fn the_token_url_migration_reaches_the_credentials() {
     let data = tempfile::tempdir().unwrap();
     let (configure, _) = configure(&tls, data.path(), &ARGS, &["unattended"], &[]);
     let dir = run(configure).await.unwrap();
-    // ConfigurationManager.cs:410-416.
     let data_keys = &read_json(&dir.join(CREDENTIALS_FILE))["data"];
     assert_eq!(data_keys["enableAuthMigrationByDefault"], "true");
     assert_eq!(
@@ -806,7 +801,7 @@ async fn a_false_fips_property_is_written_as_false() {
     let data = tempfile::tempdir().unwrap();
     let (configure, _) = configure(&tls, data.path(), &ARGS, &["unattended"], &[]);
     let dir = run(configure).await.unwrap();
-    // bool.ToString() (ConfigurationManager.cs:406).
+    // A bool is written as `True` or `False`.
     let credentials = read_json(&dir.join(CREDENTIALS_FILE));
     assert_eq!(credentials["data"]["requireFipsCryptography"], "False");
 }
@@ -821,8 +816,6 @@ async fn an_interactive_configure_prints_what_config_sh_prints() {
     let (configure, console) = configure(&tls, data.path(), &[], &[], &input);
     let dir = run(configure).await.unwrap();
     assert_eq!(dir, data.path().join("registrations/example-host"));
-    // ConfigurationManager.cs:134, :188-189, :212, :231, :261, :264, :381,
-    // :465, :474-476; Terminal.cs WriteSection and WriteSuccessMessage.
     let expected = [
         "\n# Authentication\n\n",
         "What is the URL of your repository? ",
@@ -857,7 +850,6 @@ async fn the_runner_admin_path_replaces_the_found_runner() {
     let flags = ["unattended", "replace"];
     let (configure, _) = configure(&tls, data.path(), &ARGS, &flags, &[]);
     run(configure).await.unwrap();
-    // ReplaceRunnerAsync (RunnerDotcomServer.cs:69-104).
     let sent: Value = serde_json::from_slice(&requests(&tls).await[3].body).unwrap();
     assert_eq!(
         (&sent["runner_id"], &sent["replace"]),
@@ -950,7 +942,7 @@ async fn without_a_self_hosted_group_the_group_is_not_asked() {
     mount(&tls, "GET", SEARCH, answer(body(NO_AGENT))).await;
     mount(&tls, "POST", POOL_AGENTS, answer(body(ADD))).await;
     let data = tempfile::tempdir().unwrap();
-    // Name, labels and work folder; no group (ConfigurationManager.cs:227-236).
+    // Name, labels and work folder; no group.
     let input = [NAME, "", ""];
     let (configure, console) = configure(&tls, data.path(), &ARGS[..2], &[], &input);
     let dir = run(configure).await.unwrap();

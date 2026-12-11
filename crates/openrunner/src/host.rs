@@ -10,7 +10,7 @@ use crate::configure::Host;
 
 const HOSTNAME_FILE: &str = "/proc/sys/kernel/hostname";
 const OSRELEASE_FILE: &str = "/proc/sys/kernel/osrelease";
-/// The runner name when the host has none (`CommandSettings.cs:233`).
+/// The registration name when the host has none.
 const DEFAULT_NAME: &str = "myrunner";
 
 #[derive(Debug, thiserror::Error)]
@@ -51,9 +51,8 @@ fn read(path: &'static str) -> Result<Option<String>, HostError> {
     }
 }
 
-/// `Environment.MachineName ?? "myrunner"`: the host name up to its first
-/// dot (`Environment.Unix.cs:17-23` of the .NET runtime), or `myrunner`
-/// when the host has no name.
+/// The host name up to its first dot, or `myrunner` when the host has no
+/// name.
 #[must_use]
 pub fn machine_name(hostname: Option<&str>) -> String {
     let name = hostname

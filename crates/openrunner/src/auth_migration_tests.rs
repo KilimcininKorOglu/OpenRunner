@@ -37,7 +37,7 @@ fn trace(report: Option<String>) -> Option<String> {
 
 #[test]
 fn the_migration_starts_off_and_an_enable_allows_it() {
-    // HostContext.cs:80: new ManualResetEventSlim(false); :252-254 sets it.
+    // The migration starts off; an enable turns it on.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     assert!(!migration.allowed(now));
@@ -47,7 +47,7 @@ fn the_migration_starts_off_and_an_enable_allows_it() {
 
 #[test]
 fn a_deferral_ends_only_after_its_time_has_passed() {
-    // HostContext.cs:234: DateTime.UtcNow > _deferredAuthMigrationTime.
+    // A deferral ends once the current time is past the deferred time.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     migration.enable(now, "a");
@@ -59,8 +59,8 @@ fn a_deferral_ends_only_after_its_time_has_passed() {
 
 #[test]
 fn without_an_enable_a_deferral_never_ends() {
-    // The re-enable timer starts with the first EnableAuthMigration
-    // (HostContext.cs:258-269); the updater may defer before any enable.
+    // The re-enable timer starts with the first enable; the refresh may
+    // defer before any enable.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     migration.defer(now, SECOND, "a");
@@ -69,7 +69,7 @@ fn without_an_enable_a_deferral_never_ends() {
 
 #[test]
 fn a_later_deferral_replaces_the_earlier_one() {
-    // HostContext.cs:283 sets the time anew on each deferral.
+    // Each deferral sets the time anew.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     migration.enable(now, "a");
@@ -80,8 +80,8 @@ fn a_later_deferral_replaces_the_earlier_one() {
 
 #[test]
 fn every_change_is_reported_once() {
-    // AuthMigrationChanged fires on each enable and defer
-    // (HostContext.cs:273, :287), the expired timer included (:237).
+    // The change signal fires on each enable and defer, the expired timer
+    // included.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     assert!(!migration.take_changed(now));
@@ -97,7 +97,7 @@ fn every_change_is_reported_once() {
 
 #[test]
 fn nothing_is_reported_or_checked_before_the_first_change() {
-    // Runner.cs:929-945 starts both tasks on the first change only.
+    // Both duties start on the first change only.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     let later = now + NO_V2_DEFERRAL;
@@ -107,7 +107,7 @@ fn nothing_is_reported_or_checked_before_the_first_change() {
 
 #[test]
 fn reports_go_a_minute_after_the_first_change_and_ten_seconds_apart() {
-    // Runner.cs:1073 waits 60 s, :1105 10 s after each report.
+    // Reports wait 60 s, then 10 s after each report.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     migration.enable(now, "EnableAuthMigrationByDefault");
@@ -134,7 +134,7 @@ fn reports_go_a_minute_after_the_first_change_and_ten_seconds_apart() {
 
 #[test]
 fn a_report_carries_the_round_trip_time_of_its_change() {
-    // Runner.cs:927: $"{DateTime.UtcNow.ToString("O")}: {e.Trace}".
+    // Each line is the UTC time in ISO 8601, `: ` and the trace.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     let before = round_trip_utc(SystemTime::now());
@@ -148,7 +148,7 @@ fn a_report_carries_the_round_trip_time_of_its_change() {
 
 #[test]
 fn a_failed_report_goes_to_the_back_of_the_queue() {
-    // Runner.cs:1097 enqueues it again.
+    // A failed report is queued again.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     migration.enable(now, "a");
@@ -197,7 +197,7 @@ fn the_queue_keeps_only_the_newest_reports() {
 
 #[test]
 fn the_claims_are_checked_every_hundred_minutes_after_the_first_change() {
-    // Runner.cs:967 waits 100 min before each check.
+    // Each check waits 100 min.
     let now = Instant::now();
     let mut migration = AuthMigration::default();
     migration.enable(now, "a");
@@ -211,8 +211,8 @@ fn the_claims_are_checked_every_hundred_minutes_after_the_first_change() {
 
 #[test]
 fn claims_are_read_as_the_text_of_their_values() {
-    // JsonWebTokenUtilities.cs:93: claim.Value.ToString(); a Json.NET bool
-    // gives True or False, a number its digits.
+    // A claim value is read as text: a bool gives True or False, a number
+    // its digits.
     let token = jwt(r#"{"owner_id":7,"is_ephemeral":true,"labels":"x","other":false}"#);
     let mut read = token_claims(&token).unwrap();
     read.sort();
@@ -247,7 +247,7 @@ fn the_same_expected_claims_pass() {
 
 #[test]
 fn the_first_differing_expected_claim_is_named() {
-    // Runner.cs:1030-1044: owner_id comes first, and the check stops at
+    // owner_id comes first, and the check stops at
     // the first mismatch.
     let baseline = claims(&[("runner_id", "7"), ("owner_id", "1")]);
     let v2 = claims(&[("runner_id", "8"), ("owner_id", "2")]);
@@ -268,7 +268,7 @@ fn a_claim_missing_from_the_v2_token_is_empty() {
 
 #[test]
 fn claim_names_are_matched_without_regard_to_case() {
-    // Runner.cs:1033, :1036: c.Type.ToLowerInvariant() == claim.
+    // Claim names compare without case.
     let baseline = claims(&[("Owner_ID", "1")]);
     let v2 = claims(&[("OWNER_id", "2")]);
     assert_eq!(
@@ -279,14 +279,14 @@ fn claim_names_are_matched_without_regard_to_case() {
 
 #[test]
 fn a_claim_the_baseline_lacks_or_leaves_empty_is_not_checked() {
-    // Runner.cs:1033-1034: only a baseline claim with a value counts.
+    // Only a baseline claim with a value counts.
     let v2 = claims(&[("owner_id", "2"), ("runner_id", "8")]);
     assert_eq!(claim_mismatch(&claims(&[("runner_id", "")]), &v2), None);
 }
 
 #[test]
 fn the_v2_url_moves_the_audience_and_a_token_url_that_follows_it() {
-    // OAuthCredential.cs:31-39: authorizationUrl becomes the V2 URL, and
+    // authorizationUrl becomes the V2 URL, and
     // oauthEndpointUrl falls back to it.
     let v2 = "https://token.example.com/v2";
     let moved = credentials_for(credentials(None, Some(v2)), true);

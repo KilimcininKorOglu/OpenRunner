@@ -1,5 +1,4 @@
-//! The broker listener with the auth migration allowed
-//! (`BrokerMessageListener.cs`, `OAuthCredential.cs:25-53`).
+//! The broker listener with the auth migration allowed.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -20,7 +19,7 @@ const DEPROVISIONED: &str = include_str!(
 );
 
 /// A registration whose `.credentials` allows the migration from the
-/// start, with `/token2` as its V2 URL and a runner server.
+/// start, with `/token2` as its V2 URL and a pipelines server.
 pub(crate) fn migrating(tls: &TlsMock) -> Registration {
     let mut registration = registration(tls, false);
     registration.credentials.enable_auth_migration_by_default = true;
@@ -67,8 +66,8 @@ async fn listen(tls: &TlsMock, registration: &Registration) -> (Result<Message, 
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_broker_takes_the_v2_url_and_the_runner_server_the_v1_url() {
-    // BrokerMessageListener.cs:96 loads `_creds` without the V2 URL, :122
-    // `_credsV2` with it; Runner.cs:318-325 allows it from the start.
+    // The server credentials leave out the V2 URL and the broker credentials
+    // take it; the migration is allowed from the start.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -90,7 +89,7 @@ async fn the_broker_takes_the_v2_url_and_the_runner_server_the_v1_url() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_v2_url_waits_for_the_migration() {
-    // OAuthCredential.cs:31-33: the URL alone does not move the token.
+    // The URL alone does not move the token.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -106,8 +105,8 @@ async fn a_v2_url_waits_for_the_migration() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_session_defers_the_migration_and_the_next_one_counts_as_usual() {
-    // BrokerMessageListener.cs:189-227: with the migration allowed a 403
-    // is retried and defers it; the next attempt has the V1 URL, and its
+    // With the migration allowed a 403 is retried and defers it; the next
+    // attempt has the V1 URL, and its
     // 403 stops as without the migration.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
@@ -123,7 +122,7 @@ async fn a_failed_session_defers_the_migration_and_the_next_one_counts_as_usual(
     assert_eq!(token_urls(&tls).await, ["/token2", "/token"]);
     assert_eq!(run.waits, [SESSION_RETRY_WAIT]);
     assert_eq!(run.lines.count("Runner connect error"), 1);
-    // BrokerMessageListener.cs:226 names the failure in the trace.
+    // The trace names the failure.
     assert_eq!(traces.len(), 2, "{traces:?}");
     assert_eq!(traces[0], "EnableAuthMigrationByDefault");
     let failed = "Session creation failed with exception: ";
@@ -132,8 +131,8 @@ async fn a_failed_session_defers_the_migration_and_the_next_one_counts_as_usual(
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_poll_is_retried_with_the_v1_url() {
-    // BrokerMessageListener.cs:338: RunnerNotFound stops only without the
-    // migration; :384-393 defers it and reconnects before the next poll.
+    // RunnerNotFound stops only without the migration; with it the
+    // migration is deferred and the session reopens before the next poll.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -150,7 +149,7 @@ async fn a_failed_poll_is_retried_with_the_v1_url() {
     assert_eq!(run.waits.len(), 1);
     let polls = requests(&tls, "GET", "/message").await;
     assert_eq!(bearer(&polls[1]), "Bearer token-1");
-    // BrokerMessageListener.cs:389.
+    // The trace of the deferred poll.
     assert_eq!(traces.len(), 2, "{traces:?}");
     let failed = "Get next message failed with exception: ";
     assert!(traces[1].starts_with(failed), "{traces:?}");
@@ -158,8 +157,7 @@ async fn a_failed_poll_is_retried_with_the_v1_url() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_poll_loop_sends_a_report_that_is_due() {
-    // Runner.cs:1064-1114 runs beside the message loop; here the loop
-    // sends what is due before each poll.
+    // The message loop sends what is due before each poll.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -190,7 +188,7 @@ async fn the_second_failed_poll_meets_the_usual_rules() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_deprovisioned_runner_stops_with_the_migration_too() {
-    // BrokerMessageListener.cs:329-333 rethrows it whatever the migration.
+    // A deprovision stops the listener whatever the migration.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -203,7 +201,7 @@ async fn a_deprovisioned_runner_stops_with_the_migration_too() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_changed_migration_gets_a_new_broker_token_before_the_next_poll() {
-    // BrokerMessageListener.cs:292-297, :547-551.
+    // A migration change fetches a new broker token.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -222,8 +220,8 @@ async fn a_changed_migration_gets_a_new_broker_token_before_the_next_poll() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_session_opened_again_does_not_see_the_earlier_changes() {
-    // A restart builds a new BrokerMessageListener (Runner.cs:428-486),
-    // whose handler starts with its first session.
+    // A restart builds a new listener, whose handler starts with its first
+    // session.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 2).await;
@@ -245,9 +243,8 @@ async fn a_session_opened_again_does_not_see_the_earlier_changes() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_change_before_the_first_session_asks_for_no_new_token() {
-    // The handler is registered after the first session
-    // (BrokerMessageListener.cs:148-153), so the enable at the start is
-    // not seen.
+    // The handler is registered after the first session, so the enable at
+    // the start is not seen.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -310,8 +307,8 @@ const MINUTE: Duration = Duration::from_mins(1);
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_first_change_is_reported_a_minute_later_to_the_runner_server() {
-    // Runner.cs:324 enables it with "EnableAuthMigrationByDefault",
-    // :927 queues it, :1073-1090 sends it after 60 s.
+    // "EnableAuthMigrationByDefault" enables it; the trace is queued and
+    // sent after 60 s.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -326,7 +323,7 @@ async fn the_first_change_is_reported_a_minute_later_to_the_runner_server() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_report_the_server_refuses_is_sent_again() {
-    // Runner.cs:1093-1098 writes the error and enqueues it again.
+    // A refused report writes the error and is queued again.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -345,7 +342,7 @@ async fn a_report_the_server_refuses_is_sent_again() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn without_a_change_nothing_is_reported_or_checked() {
-    // The tasks start with the first change (Runner.cs:929-945); an idle
+    // The duties start with the first change; an idle
     // registration sends nothing more than its session and polls.
     let tls = TlsMock::start().await;
     both_tokens(&tls).await;
@@ -370,7 +367,7 @@ async fn claim_tokens(tls: &TlsMock, v1: &serde_json::Value, v2: &serde_json::Va
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_claim_the_v2_token_does_not_share_defers_the_migration() {
-    // Runner.cs:1030-1044: runner_id differs, so the migration waits an
+    // The `runner_id` claim differs, so the migration waits an
     // hour, and the change is reported.
     let tls = TlsMock::start().await;
     let v1 = json!({ "owner_id": "1", "runner_id": 7 });
@@ -397,7 +394,7 @@ async fn matching_claims_keep_the_migration() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_claims_check_that_fails_changes_nothing() {
-    // Runner.cs:1050-1054 writes the error and goes on.
+    // A failed check writes the error and goes on.
     let tls = TlsMock::start().await;
     mount(&tls, "POST", "/token", token_answer("not-a-jwt"), 100).await;
     mount(&tls, "POST", "/token2", token_answer("not-a-jwt"), 100).await;
@@ -414,7 +411,7 @@ async fn a_claims_check_that_fails_changes_nothing() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn one_token_url_for_both_skips_the_claims_check() {
-    // Runner.cs:997: with oauthEndpointUrl both credentials ask one URL.
+    // With oauthEndpointUrl both credentials ask one URL.
     let tls = TlsMock::start().await;
     let v1 = json!({ "runner_id": 7 });
     claim_tokens(&tls, &v1, &json!({ "runner_id": 8 })).await;
@@ -427,8 +424,8 @@ async fn one_token_url_for_both_skips_the_claims_check() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_migration_allowed_again_after_its_deferral_is_checked() {
-    // HostContext.cs:234-237 allows it again 60 min after a failure, so
-    // the check at 100 min (Runner.cs:967-983) runs and defers it again.
+    // The migration is allowed again 60 min after a failure, so the check
+    // at 100 min runs and defers it again.
     let tls = TlsMock::start().await;
     let v1 = json!({ "runner_id": 7 });
     claim_tokens(&tls, &v1, &json!({ "runner_id": 8 })).await;
@@ -450,7 +447,7 @@ async fn a_migration_allowed_again_after_its_deferral_is_checked() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_deferred_migration_skips_the_claims_check() {
-    // Runner.cs:979-983.
+    // A deferred migration skips the claims check.
     let tls = TlsMock::start().await;
     let v1 = json!({ "runner_id": 7 });
     claim_tokens(&tls, &v1, &json!({ "runner_id": 8 })).await;

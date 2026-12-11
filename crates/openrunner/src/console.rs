@@ -1,5 +1,5 @@
 //! The real [`Terminal`]: standard input, output and error, and the
-//! terminal device for secrets (`Terminal.cs`).
+//! terminal device for secrets.
 
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 
@@ -32,7 +32,7 @@ impl<R, W, E> Console<R, W, E> {
 }
 
 /// The process console. Secrets are read from the terminal with a `*` for
-/// each character, like `Terminal.ReadSecret`, when standard input is a
+/// each character when standard input is a
 /// terminal; otherwise they are read as lines, so a script can pipe them.
 #[must_use]
 pub fn standard() -> Console<io::StdinLock<'static>, io::Stdout, io::Stderr> {

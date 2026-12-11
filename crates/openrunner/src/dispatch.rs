@@ -1,10 +1,9 @@
-//! The job of one registration (`JobDispatcher`): it runs in a task of its
-//! own while the listener polls. A registration runs one job at a time; a
-//! new job cancels the one still running and waits for it before it starts
-//! (`JobDispatcher.cs:359-371`, `EnsureDispatchFinished`).
+//! The job of one registration: it runs in a task of its own while the
+//! listener polls. A registration runs one job at a time; a new job cancels
+//! the one still running and waits for it before it starts.
 //!
 //! The registration reports `Busy` from the start of a job until the task
-//! ends (`JobDispatcher.cs:357-365, :722-728`).
+//! ends.
 
 use std::io;
 use std::rc::Rc;
@@ -21,8 +20,7 @@ pub struct Dispatcher {
     /// A job acquired and not started yet.
     acquired: Option<AcquiredJob>,
     running: Option<Running>,
-    /// Whether a job has been started (`runOnceJobReceived` of a one-time
-    /// runner, `Runner.cs:672-676`).
+    /// Whether a job has been started, for a one-time registration.
     started: bool,
     /// True while a job runs; the listener reports `Busy` then.
     busy: Rc<watch::Sender<bool>>,
@@ -125,9 +123,8 @@ impl Dispatcher {
         finished(result).map_err(Ended::Job)
     }
 
-    /// `JobDispatcher.Cancel`: cancels the running job when it is `job_id`,
-    /// in the lower-case `D` form, and ignores any other id
-    /// (`JobDispatcher.cs:140-159`). The job registers when it starts, so a
+    /// Cancels the running job when it is `job_id`, in the lower-case
+    /// hyphenated form, and ignores any other id. The job registers when it starts, so a
     /// job still waiting for the one before it can be cancelled too.
     pub fn cancel(&self, job_id: &str) {
         if let Some(running) = self
@@ -139,8 +136,8 @@ impl Dispatcher {
         }
     }
 
-    /// `ShutdownAsync`: tells the running job to stop as `stop` and waits
-    /// for it, without a time limit (`JobDispatcher.cs:205-235`, `:626-640`).
+    /// Tells the running job to stop as `stop` and waits for it, without a
+    /// time limit.
     ///
     /// # Errors
     ///

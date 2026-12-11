@@ -1,5 +1,4 @@
-//! The process: the command line, the environment and the command
-//! (`Program.cs`, `Runner.ExecuteCommand`).
+//! The process: the command line, the environment and the command.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -32,7 +31,7 @@ use crate::serve::{Served, serve_all};
 use crate::setup::JobSettings;
 use crate::{jit, job};
 
-/// `VarUtil.OS` on Linux, the only system `OpenRunner` runs on.
+/// The operating system name on Linux, the only system `OpenRunner` runs on.
 const OS: &str = "Linux";
 
 /// The directory under the data directory where each job writes its log
@@ -40,14 +39,14 @@ const OS: &str = "Linux";
 const PAGES: &str = "pages";
 /// `<data_dir>/work`: the work directory of each registration is under it.
 const WORK: &str = "work";
-/// `<data_dir>/externals`, the runner's `externals` directory.
+/// `<data_dir>/externals`, the `externals` directory.
 const EXTERNALS: &str = "externals";
 
-/// `Constants.Runner.ReturnCode.TerminatedError`.
+/// The exit code of a process that ends with an error.
 pub const TERMINATED_ERROR: u8 = 1;
 
-/// The wait before a failed pull is tried again, in milliseconds
-/// (`ContainerOperationProvider.cs:213`: a random wait of 1 to 10 s).
+/// The wait before a failed pull is tried again, in milliseconds: a random
+/// wait of 1 to 10 s.
 const PULL_BACKOFF_MS: Range<u64> = 1_000..10_000;
 
 /// The prefixes of the environment values `OpenRunner` reads.
@@ -119,7 +118,7 @@ fn dispatch<T: Terminal + 'static>(
     if !unknown.is_empty() {
         terminal.write_error(&cli::unknown_message(&line, &unknown))?;
     }
-    // Runner.ExecuteCommand tests configure before remove.
+    // configure is tested before remove.
     if line.has_command(cli::CONFIGURE) {
         return configure(line, env, config_path, terminal);
     }
@@ -181,7 +180,7 @@ fn load_config(config_path: &Path, env: &[(String, String)]) -> Result<Config, C
     Config::load(config_path, false, &|name: &str| lookup(env, name))
 }
 
-/// The client with the proxy (`RunnerWebProxy`) and the request settings
+/// The client with the proxy and the request settings
 /// of the environment, and the retry policy of its VSS connections. Each
 /// proxy variable that cannot be used is written by name.
 fn client<T: Terminal>(
@@ -263,7 +262,7 @@ fn configure<T: Terminal>(
 }
 
 /// `run`: serves every registration until each one ends or a stop signal
-/// comes (`Runner.cs:276-331`).
+/// comes.
 fn run_registrations<T: Terminal + 'static>(
     jit_config: Option<&str>,
     env: &[(String, String)],
@@ -283,8 +282,7 @@ fn run_registrations<T: Terminal + 'static>(
 }
 
 /// The registrations to serve; `None` once the reason there are none is
-/// written: a JIT config that cannot be read (`Runner.cs:262-266`) or no
-/// registration (`Runner.cs:279-284`).
+/// written: a JIT config that cannot be read or no registration.
 fn checked<T: Terminal>(
     served: Result<Vec<Served>, RegistrationError>,
     terminal: &mut T,
@@ -303,7 +301,7 @@ fn checked<T: Terminal>(
     }
 }
 
-/// What every listener reports about this runner, and what its jobs share:
+/// What every listener reports about this host, and what its jobs share:
 /// the jobs' results calls retry as `policy` says, and their masker starts
 /// with the proxy passwords. Their containers take the image, the work and
 /// externals directories of `config`, and the docker path is looked up in
@@ -392,10 +390,9 @@ fn serve_until_stopped<T: Terminal + 'static>(
 }
 
 /// The registration of `--jitconfig` alone, else every registration of the
-/// store. The official runner writes a JIT config over its registration
-/// files and runs it (`Runner.cs:234-268`); `OpenRunner` serves it from
-/// memory and leaves the store alone. A JIT config that cannot be read is
-/// the inner error, which the runner reports and exits on.
+/// store. A JIT config is served from memory and the store is left alone.
+/// A JIT config that cannot be read is the inner error, which the process
+/// reports and exits on.
 fn to_serve(
     jit_config: Option<&str>,
     store: &Registrations,
@@ -428,8 +425,7 @@ fn load_registrations(store: &Registrations) -> Result<Vec<Served>, AppError> {
     Ok(served)
 }
 
-/// Waits for SIGINT or SIGTERM. Ctrl-C writes what `CtrlCHandler` writes
-/// (`Runner.cs:359-361`).
+/// Waits for SIGINT or SIGTERM. Ctrl-C also writes a line.
 async fn stop_signal<T: Terminal>(terminal: &Rc<RefCell<T>>) -> io::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;

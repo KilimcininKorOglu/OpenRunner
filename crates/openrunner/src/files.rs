@@ -15,7 +15,7 @@ const PRIVATE_MODE: u32 = 0o600;
 /// Permission bits that let a group or other users touch a file.
 const SHARED_BITS: u32 = 0o077;
 
-/// UTF-8 byte order mark. The official runner writes it at the start of its files.
+/// UTF-8 byte order mark.
 const UTF8_BOM: &str = "\u{feff}";
 
 #[derive(Debug, thiserror::Error)]

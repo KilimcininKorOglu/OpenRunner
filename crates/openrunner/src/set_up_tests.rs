@@ -18,7 +18,7 @@ use crate::listener::tests::fixture_body;
 const ACQUIRE: &str =
     include_str!("../../../tests/fixtures/protocol/official/post-acquirejob-200-basic.json");
 
-/// `WhichUtil.cs:122-124`.
+/// The line written when no docker is found.
 const NO_DOCKER: &str = "docker: command not found";
 
 /// Settings whose work and externals directories are under `root` and
@@ -78,9 +78,8 @@ fn prepared(root: &Path, body: &JobBody) -> Result<Prepared, String> {
 
 #[test]
 fn a_job_is_prepared_in_the_workspace_of_its_repository() {
-    // TrackingConfig.cs:57-62: the text after the last '/' names the
-    // directory, and the workspace is {work}/{name}/{name}. WhichUtil
-    // prints the PATH part and "/docker".
+    // The text after the last '/' names the directory, and the workspace is
+    // {work}/{name}/{name}. The docker path is the PATH part and "/docker".
     let root = TempDir::new().unwrap();
     add_docker(root.path());
     let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello-world" }]));
@@ -96,8 +95,8 @@ fn a_job_is_prepared_in_the_workspace_of_its_repository() {
 
 #[test]
 fn the_last_repository_of_the_github_context_wins_without_regard_to_case() {
-    // ExecutionContext.cs:1035-1039 copies each pair through the indexer of
-    // a case-insensitive dictionary, so a later key replaces an earlier one.
+    // Each pair goes into a map whose keys compare without case, so a later
+    // key replaces an earlier one.
     let root = TempDir::new().unwrap();
     add_docker(root.path());
     let body = with_github(&json!([
@@ -161,8 +160,8 @@ fn a_repository_that_is_missing_or_not_one_plain_name_is_refused() {
 
 #[test]
 fn a_job_with_a_container_or_services_is_refused_after_its_directories() {
-    // JobExtension.cs:207-273: the directories are made before the job
-    // container of the message is read.
+    // The directories are made before the job container of the message is
+    // read.
     for member in ["jobContainer", "jobServiceContainers"] {
         let root = TempDir::new().unwrap();
         add_docker(root.path());
@@ -180,9 +179,8 @@ fn a_job_with_a_container_or_services_is_refused_after_its_directories() {
 
 #[test]
 fn docker_is_looked_up_after_the_container_check_and_before_the_label() {
-    // JobExtension.cs:252-331: the container is read, then the container
-    // operation provider runs DockerCommandManager.Initialize, which looks
-    // up docker and then reads .runner (DockerCommandManager.cs:46-52).
+    // The container is read, then docker is looked up, and then .runner is
+    // read.
     let root = TempDir::new().unwrap();
     let repository = json!([{ "k": "repository", "v": "octo-org/hello" }]);
     let unreadable = Err(UNREADABLE_RUNNER.to_owned());

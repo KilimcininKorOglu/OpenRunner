@@ -6,10 +6,10 @@ use crate::files::MAX_FILE_BYTES;
 
 const BOM: &str = "\u{feff}";
 
-/// `.runner` in the shape `config.sh` writes.
+/// `.runner` in the shape a configure writes.
 const ORIGINAL_RUNNER: &str = "{\"agentId\": 9, \"agentName\": \"example-runner\", \"poolId\": 1, \"serverUrl\": \"https://pipelines.actions.githubusercontent.com/example-tenant/\", \"serverUrlV2\": \"https://broker.actions.githubusercontent.com/\"}";
 
-/// A refreshed `.runner`: the same runner with another broker URL, in the
+/// A refreshed `.runner`: the same registration with another broker URL, in the
 /// `PascalCase` the service writes.
 const REFRESHED_RUNNER: &str = "{\"AgentId\": 9, \"AgentName\": \"example-runner\", \"PoolId\": 1, \"ServerUrl\": \"https://pipelines.actions.githubusercontent.com/example-tenant/\", \"ServerUrlV2\": \"https://broker.actions.githubusercontent.com/v2/\"}";
 
@@ -69,8 +69,8 @@ fn broker_url(store: &ConfigStore) -> Option<String> {
 
 #[test]
 fn without_migrated_files_there_is_nothing_to_take() {
-    // GetMigratedCredentials returns null and IsMigratedConfigured is false
-    // when the file does not exist (ConfigurationStore.cs:252-278).
+    // There are no migrated credentials and no migrated settings when the
+    // file does not exist.
     let (_dir, store) = dir_store();
     for store in [store, memory_store()] {
         assert_eq!(store.migrated_settings().unwrap(), None);
@@ -80,7 +80,7 @@ fn without_migrated_files_there_is_nothing_to_take() {
 
 #[test]
 fn the_original_text_is_read_without_the_byte_order_mark() {
-    // File.ReadAllText drops the byte order mark (RunnerConfigUpdater.cs:81-83).
+    // The byte order mark is dropped when the file is read.
     let (_dir, store) = dir_store();
     assert_eq!(
         store.original_text(ConfigType::Runner).unwrap(),
@@ -130,7 +130,7 @@ fn a_saved_runner_file_is_read_back_and_kept_private() {
 #[test]
 fn saved_credentials_keep_every_data_key() {
     // The migration reads authorizationUrlV2 from the saved file
-    // (RunnerConfigUpdater.cs:162-174), so no data key may be lost.
+    // later, so no data key may be lost.
     let (dir, mut store) = dir_store();
     let text = refreshed_credentials();
     store.save_migrated(ConfigType::Credentials, &text).unwrap();
@@ -149,8 +149,8 @@ fn saved_credentials_keep_every_data_key() {
 
 #[test]
 fn only_the_oauth_scheme_replaces_the_credentials() {
-    // `migratedCred.Scheme == Constants.Configuration.OAuth` compares with
-    // case, and a missing or null scheme is null (CredentialManager.cs:53-58).
+    // The scheme is compared with `OAuth` with case, and a missing or null
+    // scheme matches nothing.
     let (dir, store) = dir_store();
     for scheme in ["\"oauth\"", "\"OAUTH\"", "\"Basic\"", "null"] {
         put(
@@ -170,8 +170,8 @@ fn only_the_oauth_scheme_replaces_the_credentials() {
 
 #[test]
 fn a_migrated_credentials_file_that_cannot_be_taken_is_an_error() {
-    // LoadObject throws on a file that does not parse, and an OAuth
-    // credential without clientId fails (OAuthCredential.cs:39-47).
+    // A file that does not parse fails, and an OAuth credential without
+    // clientId fails.
     let (dir, store) = dir_store();
     let bad = [
         "{\"scheme\": \"OAuth\", \"data\": {".to_owned(),

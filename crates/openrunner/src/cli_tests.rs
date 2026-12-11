@@ -19,8 +19,7 @@ fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
 
 #[test]
 fn words_before_the_first_option_are_commands() {
-    // CommandLineParserL0.ParsesCommands: a word after an option value is
-    // no command.
+    // A word after an option value is no command.
     let parsed = line(&["cmd1", "cmd2", "--arg1", "arg1val", "badcmd"]);
     assert_eq!(parsed.commands, owned(&["cmd1", "cmd2"]));
     assert_eq!(parsed.command(), Some("cmd1"));
@@ -29,7 +28,7 @@ fn words_before_the_first_option_are_commands() {
 
 #[test]
 fn an_option_with_a_value_is_an_argument() {
-    // CommandLineParserL0.ParsesArgs.
+    // `--name value` pairs become arguments.
     let parsed = line(&["cmd1", "--arg1", "arg1val", "--arg2", "arg2val"]);
     assert_eq!(
         parsed.args,
@@ -40,7 +39,7 @@ fn an_option_with_a_value_is_an_argument() {
 
 #[test]
 fn an_option_without_a_value_is_a_flag() {
-    // CommandLineParserL0.ParsesFlags.
+    // An option without a value becomes a flag.
     let parsed = line(&["cmd1", "--flag1", "--arg1", "arg1val", "--flag2"]);
     assert_eq!(parsed.flags, owned(&["flag1", "flag2"]));
     assert_eq!(parsed.args, pairs(&[("arg1", "arg1val")]));
@@ -48,8 +47,8 @@ fn an_option_without_a_value_is_a_flag() {
 
 #[test]
 fn the_first_value_of_an_argument_wins_without_regard_to_case() {
-    // Args.ContainsKey with OrdinalIgnoreCase keeps the first value; the
-    // open name then ends as a flag.
+    // A repeated argument name, compared without case, keeps the first
+    // value; the repeated name then ends as a flag.
     let parsed = line(&["configure", "--url", "first", "--URL", "second"]);
     assert_eq!(parsed.args, pairs(&[("url", "first")]));
     assert!(parsed.has_flag("url"));
@@ -87,7 +86,7 @@ fn a_word_that_is_not_text_is_refused() {
 
 #[test]
 fn an_unknown_command_is_reported() {
-    // CommandSettingsL0.ValidateCommands.
+    // An unknown command is reported.
     assert_eq!(line(&["badcommand"]).unknown(), owned(&["badcommand"]));
     assert_eq!(
         line(&["configure", "badcommand"]).unknown(),
@@ -97,7 +96,7 @@ fn an_unknown_command_is_reported() {
 
 #[test]
 fn configure_takes_the_options_of_config_sh() {
-    // CommandSettings.cs:31-54, case ignored, and the generic flags.
+    // The options of configure, compared without case, and the generic flags.
     let parsed = line(&[
         "Configure",
         "--disableupdate",
@@ -141,8 +140,7 @@ fn configure_takes_the_options_of_config_sh() {
 
 #[test]
 fn configure_reports_options_it_does_not_take() {
-    // CommandSettingsL0.ValidateInvalidArgCommandCombination: jitconfig and
-    // startuptype belong to run, local to remove.
+    // jitconfig and startuptype belong to run, local to remove.
     let parsed = line(&[
         "configure",
         "--jitconfig",
@@ -165,7 +163,7 @@ fn configure_reports_options_it_does_not_take() {
 
 #[test]
 fn remove_takes_token_pat_local_and_the_registration() {
-    // CommandSettings.cs:55-62, plus the OpenRunner directory name.
+    // The options of remove, plus the OpenRunner directory name.
     let parsed = line(&[
         "REMOVE",
         "--local",
@@ -189,8 +187,8 @@ fn remove_takes_token_pat_local_and_the_registration() {
 
 #[test]
 fn each_command_reports_the_options_it_does_not_take() {
-    // Validate checks every command in the given order, flags before
-    // arguments; GetCommandName names configure first.
+    // Every command is checked in the given order, flags before arguments;
+    // configure is named first.
     let parsed = line(&["remove", "configure", "--local", "--url", "x"]);
     assert_eq!(parsed.unknown(), owned(&["url", "local"]));
     assert_eq!(parsed.command_name(), Some("configure"));
@@ -198,7 +196,7 @@ fn each_command_reports_the_options_it_does_not_take() {
 
 #[test]
 fn the_unknown_input_message_is_the_one_of_the_runner() {
-    // Program.cs:113 and :117, with the OpenRunner help command.
+    // The lines for unknown input, with the OpenRunner help command.
     let parsed = line(&["configure", "--jitconfig", "x", "--local"]);
     let unknown = parsed.unknown();
     assert_eq!(

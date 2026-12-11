@@ -1,7 +1,5 @@
-//! Expected behavior: `UnconfigureAsync` and `DeleteLocalRunnerConfig`
-//! (`ConfigurationManager.cs:496-618`), the remove token of
-//! `GetRunnerTokenAsync` (`:710-736`), `GetRunnerDeletionToken`
-//! (`CommandSettings.cs:280-287`) and the recorded official removal.
+//! Expected behavior: the registration is deleted on GitHub with a remove
+//! token, then its files are deleted, as in the recorded removal.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -142,7 +140,7 @@ fn write_private(path: &Path, text: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-/// A registration as `config.sh` leaves it: the three files, `.runner`
+/// A registration as a configure leaves it: the three files, `.runner`
 /// with `settings`.
 fn registration(data: &Path, name: &str, settings: &Value) -> PathBuf {
     let dir = data.join("registrations").join(name);
@@ -390,7 +388,7 @@ async fn unattended_without_a_token_ends_with_the_official_message() {
 }
 
 // The retry policy of the pipelines calls: GITHUB_ACTIONS_RUNNER_HTTP_RETRY
-// retries plus the first attempt (VssUtil.cs:62-100, VssConnection.cs:62-64).
+// retries plus the first attempt.
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_connection_check_retries_as_the_policy_says() {
@@ -449,8 +447,8 @@ async fn local_deletes_only_the_files() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_migrated_files_go_with_the_originals() {
-    // DeleteCredential and DeleteSettings delete both files
-    // (ConfigurationStore.cs:378-393); the lines stay the same.
+    // Deleting the credentials and the settings deletes both files; the
+    // lines stay the same.
     let tls = TlsMock::start().await;
     let data = tempfile::tempdir().unwrap();
     let dir = registration(data.path(), "repo-a", &settings(false));
@@ -467,9 +465,8 @@ async fn the_migrated_files_go_with_the_originals() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_migrated_file_alone_counts_as_the_file() {
-    // IsConfigured and HasCredentials accept either file
-    // (ConfigurationStore.cs:229-241), so the key goes with the migrated
-    // credentials too.
+    // Either file counts as settings and as credentials, so the key goes
+    // with the migrated credentials too.
     let tls = TlsMock::start().await;
     let data = tempfile::tempdir().unwrap();
     let dir = registration(data.path(), "repo-a", &settings(false));

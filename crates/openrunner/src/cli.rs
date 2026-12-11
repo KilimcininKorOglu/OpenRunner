@@ -1,12 +1,10 @@
-//! The command line of `config.sh` and `run.sh`: `CommandLineParser`
-//! (`CommandLineParser.cs`) and the option check of `CommandSettings.Validate`
-//! (`CommandSettings.cs:19-73`, `:144-164`).
+//! The command line: the parser and the option check.
 //!
 //! Words before the first `--` are commands. After it, `--name value` is an
 //! argument and a `--name` that no value follows is a flag; names match
 //! without regard to case, the first value of an argument wins, and a word
 //! that starts with a single `-` is ignored. An unknown option does not stop
-//! the runner: it is reported and the command goes on (`Program.cs:107-119`).
+//! the process: it is reported and the command goes on.
 
 use std::ffi::OsString;
 
@@ -14,13 +12,13 @@ pub const CONFIGURE: &str = "configure";
 pub const REMOVE: &str = "remove";
 pub const RUN: &str = "run";
 
-/// Flags every command takes (`CommandSettings.cs:19-25`); `OpenRunner` has
+/// Flags every command takes; `OpenRunner` has
 /// no `--commit` or `--check`.
 const GENERIC_OPTIONS: [&str; 2] = ["help", "version"];
 
-/// The flags and arguments of `configure` (`CommandSettings.cs:31-54`), and
-/// `registration`, the `OpenRunner` directory name. The Windows and service
-/// options are taken and not read, so scripts written for `config.sh` run.
+/// The flags and arguments of `configure`, and `registration`, the
+/// `OpenRunner` directory name. The Windows and service options are taken
+/// and not read, so scripts that pass them still run.
 const CONFIGURE_OPTIONS: [&str; 20] = [
     "disableupdate",
     "ephemeral",
@@ -44,24 +42,23 @@ const CONFIGURE_OPTIONS: [&str; 20] = [
     "registration",
 ];
 
-/// The flags and arguments of `remove` (`CommandSettings.cs:55-62`), and
+/// The flags and arguments of `remove`, and
 /// `registration`.
 const REMOVE_OPTIONS: [&str; 4] = ["token", "pat", "local", "registration"];
 
-/// The options of `run` that `OpenRunner` takes (`CommandSettings.cs:64-70`).
+/// The options of `run` that `OpenRunner` takes.
 /// `startuptype` only tunes service detection and is not read; `once` is
 /// reported, since `OpenRunner` does not do what it asks.
 const RUN_OPTIONS: [&str; 2] = ["jitconfig", "startuptype"];
 
-/// The commands and their options, in the order `GetCommandName` tests them.
+/// The commands and their options, in the order they are tested.
 const COMMANDS: [(&str, &[&str]); 3] = [
     (CONFIGURE, &CONFIGURE_OPTIONS),
     (REMOVE, &REMOVE_OPTIONS),
     (RUN, &RUN_OPTIONS),
 ];
 
-/// The usage of `Runner.PrintUsage` (`Runner.cs:1116-1165`) for the
-/// commands `OpenRunner` has.
+/// The usage text of the commands `OpenRunner` has.
 pub const USAGE: &str = "
 Commands:
  openrunner configure   Configures a registration
@@ -113,7 +110,7 @@ pub struct CommandLine {
 }
 
 impl CommandLine {
-    /// The command, which is the first word (`CommandLineParser.IsCommand`).
+    /// The command, which is the first word.
     #[must_use]
     pub fn command(&self) -> Option<&str> {
         self.commands.first().map(String::as_str)
@@ -139,7 +136,7 @@ impl CommandLine {
             .any(|(arg, _)| arg.eq_ignore_ascii_case(name))
     }
 
-    /// The command word `name` was given (`CommandSettings.TestCommand`).
+    /// The command word `name` was given.
     #[must_use]
     pub fn has_command(&self, name: &str) -> bool {
         self.commands
@@ -148,7 +145,7 @@ impl CommandLine {
     }
 
     /// The unknown commands, or else for each command the options it does
-    /// not take (`CommandSettings.Validate`).
+    /// not take.
     #[must_use]
     pub fn unknown(&self) -> Vec<String> {
         let unknown_commands: Vec<String> = self
@@ -182,7 +179,7 @@ impl CommandLine {
         unknown
     }
 
-    /// `GetCommandName`: the first known command in the order of [`COMMANDS`].
+    /// The command name: the first known command in the order of [`COMMANDS`].
     #[must_use]
     pub fn command_name(&self) -> Option<&'static str> {
         COMMANDS
@@ -199,8 +196,7 @@ fn options_of(command: &str) -> Option<&'static [&'static str]> {
         .map(|(_, options)| *options)
 }
 
-/// The error line for unknown input (`Program.cs:113`, `:117`), pointing at
-/// `openrunner --help` instead of `config.sh --help`.
+/// The error line for unknown input, pointing at `openrunner --help`.
 #[must_use]
 pub fn unknown_message(line: &CommandLine, unknown: &[String]) -> String {
     let list = unknown.join(", ");
@@ -217,7 +213,7 @@ pub fn unknown_message(line: &CommandLine, unknown: &[String]) -> String {
     }
 }
 
-/// `CommandLineParser.Parse`.
+/// Parses the command line.
 ///
 /// # Errors
 ///

@@ -1,13 +1,9 @@
 //! The steps a job runs before `OpenRunner` closes it. Their records, their
-//! logs and the job log go to the results service as the runner's
-//! `JobExtension.InitializeJob` writes them and its queues send them
-//! (`JobRunner.cs:64-84`, `:290-295`). "Set up job" fails with the reason
-//! the job cannot run, as the `catch` of `InitializeJob` fails it
-//! (`JobExtension.cs:710-737`).
+//! logs and the job log go to the results service through the job queues.
+//! "Set up job" fails with the reason the job cannot run.
 //!
-//! The runner starts a results client only for a job message with a results
-//! endpoint and an access token (`JobServerQueue.cs:121-139`); without them
-//! the job closes without logs here too.
+//! A results client starts only for a job message with a results endpoint
+//! and an access token; without them the job closes without logs.
 
 use std::cell::{Cell, RefCell};
 use std::fs::DirBuilder;
@@ -41,7 +37,7 @@ use crate::steps::{self, ContainerJob};
 const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
 const UPLOAD_WITH_SDK: &str = "system.github.results_upload_with_sdk";
 const RUNNER_GROUP_NAME: &str = "system.runnerGroupName";
-/// `WellKnownServiceEndpointNames.SystemVssConnection`.
+/// The name of the `SystemVssConnection` endpoint.
 const SYSTEM_CONNECTION: &str = "SystemVssConnection";
 const FEED_STREAM_URL: &str = "FeedStreamUrl";
 
@@ -63,7 +59,7 @@ pub struct JobSettings {
     pub renew_interval: Duration,
     /// The time of each log line and record, and of a renew's deadline.
     pub clock: fn() -> SystemTime,
-    /// `Environment.MachineName`.
+    /// The machine name.
     pub machine_name: String,
     /// The image of every job container: `default_image`.
     pub image: String,
@@ -104,7 +100,7 @@ impl JobSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reached {
     /// The job message names no results service, and the job is closed
-    /// without running (deviation, not runner behaviour).
+    /// without running.
     NoResults,
     /// "Set up job" failed or could not be sent.
     NotSetUp,
@@ -120,7 +116,7 @@ pub struct Ran {
     pub reached: Reached,
     /// The stop the steps acted on, read when the last step record was
     /// completed; `None` when no container step ran. A stop after the last
-    /// step does not change the job's result (`JobRunner.cs:257-260`).
+    /// step does not change the job's result.
     pub stop: Option<Stop>,
 }
 
@@ -208,8 +204,7 @@ impl StepIds {
 /// The queues serve the steps while they run, then drain; the job's
 /// directory is removed when no block is left in it. `ran` follows how far
 /// the steps came. A shutdown that came before the job log ends writes its
-/// line there, as the runner's job context writes it at any time
-/// (`JobRunner.cs:125-142`).
+/// line there.
 async fn send<O>(
     inputs: &JobInputs<O>,
     job: &AcquiredJob,
@@ -281,11 +276,10 @@ async fn after_set_up<S: Sender>(
     Ok(())
 }
 
-/// "Set up job": the runner lines, then what [`prepare`] prepares; its
-/// failure is written as the step's error and fails the step
-/// (`JobExtension.cs:710-737`). Once prepared, the record of "Initialize
-/// containers" is made before "Set up job" completes, as `InitializeJob`
-/// makes the steps of the job (`JobExtension.cs:316-331`).
+/// "Set up job": the process lines, then what [`prepare`] prepares; its
+/// failure is written as the step's error and fails the step. Once
+/// prepared, the record of "Initialize containers" is made before "Set up
+/// job" completes.
 fn set_up<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     ids: &StepIds,
@@ -357,8 +351,7 @@ fn job_dir(pages: &Path, attempt: &str) -> Result<PathBuf, SetupError> {
     Ok(dir)
 }
 
-/// Blocks whose upload failed stay, as the runner keeps them
-/// (`JobServerQueue.cs:979-1007`), and so does their directory.
+/// Blocks whose upload failed stay, and so does their directory.
 fn remove_if_empty(dir: &Path) -> Result<(), SetupError> {
     match std::fs::remove_dir(dir) {
         Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
@@ -381,8 +374,7 @@ async fn masker(body: &JobBody, host_secrets: &[String]) -> Result<SecretMasker,
 }
 
 /// The live feed of the `FeedStreamUrl` of the `SystemVssConnection`
-/// endpoint, both names compared without case (`JobServerQueue.cs:113`,
-/// `:131-135`; `ServiceEndpoint.Data` ignores case). None without one.
+/// endpoint, both names compared without case. None without one.
 fn feed(
     job: &AcquiredJob,
     body: &JobBody,
@@ -424,8 +416,7 @@ fn variable<'a>(body: &'a JobBody, name: &str) -> Option<&'a str> {
     })
 }
 
-/// `StringUtil.ConvertToBoolean` with a false default
-/// (`StringUtil.cs:46-66`).
+/// The text read as a boolean, with a false default.
 fn to_boolean(value: Option<&str>) -> bool {
     value.is_some_and(|text| ["1", "true", "$true"].contains(&text.to_lowercase().as_str()))
 }

@@ -12,10 +12,9 @@ const CLIENT_ID: &str = "00000000-0000-4000-8000-000000000001";
 const AUTH_URL: &str = "https://tokenghub.actions.githubusercontent.com/_apis/oauth2/token/00000000-0000-4000-8000-000000000002";
 
 /// A `.runner` with the field names the fixture lists (`PascalCase`, as a
-/// generate-jitconfig answer holds them) and the byte order mark the
-/// official runner writes. As in a measured answer, every value is text and
-/// `PoolName` is null. `GitHubUrl` is empty, as `ConfigurationStore.cs:86`
-/// allows for a JIT runner.
+/// generate-jitconfig answer holds them) and a byte order mark. As in a
+/// recorded answer, every value is text and `PoolName` is null. `GitHubUrl`
+/// is empty, which a JIT registration allows.
 fn jit_runner() -> String {
     let fields: Vec<String> = serde_json::from_value(fixture()["runner_fields"].clone()).unwrap();
     let values = [
@@ -164,9 +163,8 @@ fn a_decoded_registration_saves_and_loads_unchanged() {
 
 #[test]
 fn the_decoded_files_stay_in_memory_for_a_config_refresh() {
-    // The updater sends .runner and .credentials as File.ReadAllText reads
-    // them, so without the byte order mark (RunnerConfigUpdater.cs:81-83,
-    // 136-138); a JIT registration has no directory for them.
+    // A config refresh sends .runner and .credentials without the byte
+    // order mark; a JIT registration has no directory for them.
     let (_, store) = decode_with_store(&encode_owned(&valid_files())).unwrap();
     assert_eq!(store.dir(), None);
     let runner = jit_runner();
@@ -198,7 +196,7 @@ fn the_fixture_value_reaches_the_runner_file_checks() {
 
 #[test]
 fn white_space_inside_the_base64_is_ignored() {
-    // Convert.FromBase64String ignores space, tab, carriage return and line feed.
+    // Base64 decoding ignores space, tab, carriage return and line feed.
     let mut files = valid_files();
     let runner = BASE64.encode(&files[0].1);
     let spaced: String = runner
@@ -272,7 +270,7 @@ fn values_that_do_not_decode_are_refused() {
         (path.as_path(), reason.as_str()),
         (Path::new("--jitconfig"), "not base64")
     );
-    // Convert.FromBase64String requires the padding: "e30" is "{}" without it.
+    // Base64 decoding requires the padding: "e30" is "{}" without it.
     assert_eq!(invalid(decode("e30").unwrap_err()).1, "not base64");
     let mut files = valid_files().to_vec();
     files[2].1 = Vec::new();

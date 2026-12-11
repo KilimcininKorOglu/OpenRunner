@@ -1,10 +1,9 @@
-//! The broker listener of one registration (`BrokerMessageListener.cs`):
-//! it opens a session, waits for messages and closes the session.
+//! The broker listener of one registration: it opens a session, waits for
+//! messages and closes the session.
 //!
 //! A new access token is requested for each session attempt and before each
-//! retried poll, as the official runner does when it reconnects. A call the
-//! broker refuses with 401 gets a new token and is sent once more, as
-//! `RawHttpMessageHandler` does; a second 401 is final.
+//! retried poll. A call the broker refuses with 401 gets a new token and is
+//! sent once more; a second 401 is final.
 
 use std::io;
 use std::path::Path;
@@ -37,7 +36,7 @@ use crate::retries::{
 };
 use crate::setup::JobSettings;
 
-/// The lines a listener writes for the user (`Terminal`). A clone writes to
+/// The lines a listener writes for the user. A clone writes to
 /// the same place, so a job can write while the listener polls.
 pub trait Output: Clone {
     /// Writes `text` as one line to standard output.
@@ -55,27 +54,25 @@ pub trait Output: Clone {
     fn error(&mut self, text: &str) -> io::Result<()>;
 }
 
-/// What the listener reports about this runner.
+/// What the listener reports about this registration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
-    /// `{MachineName} (PID: {pid})`, the session owner.
+    /// `{host name} (PID: {pid})`, the session owner.
     pub owner_name: String,
     /// Reported as the agent version and as `runnerVersion`.
     pub version: String,
     pub os_description: String,
-    /// `VarUtil.OS`.
+    /// The operating system name.
     pub os: String,
-    /// `VarUtil.OSArchitecture`.
+    /// The processor architecture name.
     pub architecture: String,
 }
 
 /// "Set up job" fails with this when `.runner` cannot be read for the
-/// instance label. The runner fails with the .NET exception's text
-/// (`DockerCommandManager.cs:50`); this text names no path (deviation, not
-/// runner behaviour).
+/// instance label. The text names no path.
 pub const UNREADABLE_RUNNER: &str = "The .runner file of the registration could not be read.";
 
-/// What every listener of the process shares about this runner.
+/// What every listener of the process shares about this process.
 #[derive(Clone)]
 pub struct Host {
     pub identity: Identity,
@@ -93,9 +90,8 @@ pub enum CallError {
     RunService(#[from] RunServiceError),
     #[error(transparent)]
     Pipelines(#[from] RequestError),
-    /// The runner server connection is opened only for a `ServerUrl` other
-    /// than `ServerUrlV2` (`BrokerMessageListener.cs:126-131`); without it
-    /// every call throws (`RunnerServer.cs:185-194`).
+    /// The pipelines connection is opened only for a `ServerUrl` other
+    /// than `ServerUrlV2`; without it every call fails.
     #[error("the runner has no pipelines connection: ServerUrl is empty or equals ServerUrlV2")]
     NoPipelines,
     #[error("cannot sign the token request: {0}")]
@@ -107,7 +103,7 @@ pub enum CallError {
 /// Why a listener cannot be built.
 #[derive(Debug, thiserror::Error)]
 pub enum SetupError {
-    /// `CreateSessionAsync` throws `InvalidOperationException`.
+    /// No session can be opened without a broker URL.
     #[error("ServerUrlV2 is not set")]
     NoBroker,
     #[error(transparent)]
@@ -131,17 +127,16 @@ pub enum Ended {
     RunnerNotFound,
     #[error("the hosted runner has been deprovisioned")]
     Deprovisioned,
-    /// `RunnerShutdown`: the service stops the runner and keeps the session
-    /// (`Runner.cs:783-790`).
+    /// `RunnerShutdown`: the service stops the process and the session
+    /// stays.
     #[error("the service asked the runner to shut down")]
     Shutdown,
-    /// A one-time runner has taken its job (`Runner.cs:568-602`).
+    /// A one-time registration has taken its job.
     #[error("the one-time runner is done")]
     RunOnceDone,
     #[error("failed to get the next message: {0}")]
     PollFailed(CallError),
-    /// `LoadCredentials` throws out of the message loop
-    /// (`CredentialManager.cs:43-58`).
+    /// The credentials cannot be read; this ends the message loop.
     #[error("cannot read the credentials: {0}")]
     Files(RegistrationError),
     #[error("cannot write the runner output: {0}")]
@@ -152,16 +147,15 @@ pub enum Ended {
 }
 
 impl Ended {
-    /// The official runner deletes the session on every stop but a removed
-    /// runner and a shutdown request (`Runner.cs:783-790`, `:823-829`,
-    /// `:852-866`).
+    /// The session is deleted on every stop but a removed registration and
+    /// a shutdown request.
     #[must_use]
     pub fn deletes_session(&self) -> bool {
         !matches!(self, Self::RunnerNotFound | Self::Shutdown)
     }
 
-    /// The official runner deletes its local configuration after a removed
-    /// runner and after the job of a one-time runner (`Runner.cs:877-880`).
+    /// The local configuration is deleted after a removed registration and
+    /// after the job of a one-time registration.
     #[must_use]
     pub fn deletes_local_config(&self) -> bool {
         matches!(self, Self::RunnerNotFound | Self::RunOnceDone)
@@ -185,9 +179,8 @@ impl Refusal for RunServiceError {
     }
 }
 
-/// A pipelines call refused with 401 gets a new token. `VssHttpMessageHandler`
-/// asks for up to three (`VssHttpMessageHandler.cs:176-310`); one is asked
-/// here, as for every other call of the listener.
+/// A pipelines call refused with 401 gets one new token, as every other
+/// call of the listener.
 impl Refusal for RequestError {
     fn is_unauthorized(&self) -> bool {
         matches!(
@@ -197,7 +190,7 @@ impl Refusal for RequestError {
     }
 }
 
-/// The access token of one `VssCredentials`, requested when first needed.
+/// The access token of one set of credentials, requested when first needed.
 #[derive(Clone)]
 struct Tokens {
     client: Client,
@@ -264,18 +257,17 @@ where
 }
 
 /// The cancellation of one telemetry report and of the claims check's two
-/// token requests (`Runner.cs:1007, :1088`).
+/// token requests.
 const MIGRATION_CALL_LIMIT: Duration = Duration::from_secs(30);
 
-/// `_maxMigratedSettingsRetries` (`BrokerMessageListener.cs:42`).
+/// The failed session attempts with `.runner_migrated` before `.runner`.
 const MIGRATED_RETRIES: u32 = 3;
 
-/// What a session takes from the settings it is opened with
-/// (`BrokerMessageListener` keeps its `RunnerSettings`).
+/// What a session takes from the settings it is opened with.
 #[derive(Clone)]
 struct Connection {
     broker: Broker,
-    /// The runner server (`ServerUrl`), when the settings give one.
+    /// The pipelines service (`ServerUrl`), when the settings give one.
     pipelines_url: Option<Url>,
     agent: Agent,
     disable_update: bool,
@@ -323,19 +315,18 @@ enum Step {
 /// its connections, so every listener of a process takes a clone.
 pub struct Listener<O, P> {
     client: Client,
-    /// The retries of the runner server connection.
+    /// The retries of the pipelines connection.
     policy: vss::Policy,
     /// The settings of the open session.
     connection: Connection,
-    /// The settings of `.runner`, which `LoadSettings` keeps
-    /// (`ConfigurationStore.cs:280-297`).
+    /// The settings of `.runner`, read once.
     original: Connection,
     /// The credentials of `.credentials`.
     credentials: OAuthCredentials,
-    /// `_credsV2`: the broker's, which the auth migration may move to
+    /// The broker's tokens, which the auth migration may move to
     /// `authorizationUrlV2`.
     tokens: Tokens,
-    /// `_creds`: the runner server's, always from `authorizationUrl`.
+    /// The pipelines tokens, always from `authorizationUrl`.
     pipelines_tokens: Tokens,
     migration: AuthMigration,
     /// The pool of `.runner`, which the telemetry reports to.
@@ -347,7 +338,7 @@ pub struct Listener<O, P> {
     session_retries: SessionRetries,
     /// The failed attempts with `.runner_migrated`; `None` with `.runner`.
     migrated: Option<u32>,
-    /// `_handlerInitialized`: the listener of the mode has opened a session
+    /// The listener of the mode has opened a session
     /// and so sees the changes of the migration.
     watching: bool,
     poll_retries: PollRetries,
@@ -366,8 +357,8 @@ where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    /// A listener for `registration`, whose files `store` holds; its runner
-    /// server calls retry as `policy` says.
+    /// A listener for `registration`, whose files `store` holds; its
+    /// pipelines calls retry as `policy` says.
     ///
     /// # Errors
     ///
@@ -392,8 +383,8 @@ where
             credentials: registration.credentials.clone(),
             cached: None,
         };
-        // Runner.cs:318-325: only the key's presence in the original
-        // `.credentials` counts, read once before the first session.
+        // Only the key's presence in the original `.credentials` counts,
+        // read once before the first session.
         let mut migration = AuthMigration::default();
         if registration.credentials.enable_auth_migration_by_default {
             migration.enable(Instant::now(), "EnableAuthMigrationByDefault");
@@ -424,9 +415,9 @@ where
         })
     }
 
-    /// Opens a session as `RunAsync` does: with `.runner_migrated` first
-    /// when there is one, else or after its failure with `.runner`
-    /// (`Runner.cs:428-485`). Each attempt retries like `CreateSessionAsync`.
+    /// Opens a session: with `.runner_migrated` first when there is one,
+    /// else or after its failure with `.runner`. Each opening retries its
+    /// attempts.
     ///
     /// # Errors
     ///
@@ -449,7 +440,7 @@ where
     }
 
     /// The settings of `.runner_migrated`. One that cannot be read or used
-    /// leaves `.runner`; the source traces it, this listener writes it.
+    /// leaves `.runner`, and the listener writes why.
     fn migrated_connection(&mut self) -> io::Result<Option<Connection>> {
         let settings = match self.store.migrated_settings() {
             Ok(Some(settings)) => settings,
@@ -470,8 +461,7 @@ where
         }
     }
 
-    /// A new `BrokerMessageListener` for `connection`: its retry counts
-    /// start anew.
+    /// A new opening with `connection`: its retry counts start anew.
     fn start(&mut self, connection: Connection, migrated: Option<u32>) {
         self.connection = connection;
         self.migrated = migrated;
@@ -479,10 +469,10 @@ where
         self.session_retries = SessionRetries::default();
     }
 
-    /// `CreateSessionAsync` with the settings of the open mode.
+    /// The session attempts with the settings of the open mode.
     async fn open_session(&mut self) -> Result<Opening, Ended> {
-        // `_creds` is loaded once per call, `_credsV2` per attempt
-        // (`BrokerMessageListener.cs:96, :122`).
+        // The pipelines credentials are loaded once per opening, the
+        // broker's per attempt.
         if let Err(error) = self.reload_pipelines_credentials() {
             return self.fall_back(Ended::Files(error));
         }
@@ -506,7 +496,7 @@ where
     }
 
     /// With `.runner_migrated` every result but `Success` leads to
-    /// `.runner` (`Runner.cs:461-470`); a failed output stops either way.
+    /// `.runner`; a failed output stops either way.
     fn fall_back(&self, ended: Ended) -> Result<Opening, Ended> {
         if self.migrated.is_some() && !matches!(ended, Ended::Output(_)) {
             Ok(Opening::FellBack)
@@ -515,7 +505,7 @@ where
         }
     }
 
-    /// `LoadCredentials(allowAuthUrlV2: true)` for the broker; its next call
+    /// Reads the broker's credentials, the V2 URL allowed; its next call
     /// gets a new token.
     fn reload_credentials(&mut self) -> Result<(), RegistrationError> {
         self.tokens.credentials = self.load_credentials(true)?;
@@ -523,15 +513,15 @@ where
         Ok(())
     }
 
-    /// `LoadCredentials(allowAuthUrlV2: false)` for the runner server.
+    /// Reads the pipelines credentials, without the V2 URL.
     fn reload_pipelines_credentials(&mut self) -> Result<(), RegistrationError> {
         self.pipelines_tokens.credentials = self.load_credentials(false)?;
         self.pipelines_tokens.reset();
         Ok(())
     }
 
-    /// `LoadCredentials`: the OAuth `.credentials_migrated` when there is
-    /// one, else `.credentials` (`CredentialManager.cs:43-58`), with
+    /// The OAuth `.credentials_migrated` when there is one, else
+    /// `.credentials`, with
     /// `authorizationUrlV2` when `allow_v2` and the migration allow it.
     fn load_credentials(&mut self, allow_v2: bool) -> Result<OAuthCredentials, RegistrationError> {
         let credentials = self
@@ -578,7 +568,7 @@ where
             return Ok(Step::FallBack);
         }
         // With the migration allowed no failure stops the attempts; each
-        // one defers the migration (`BrokerMessageListener.cs:189-227`).
+        // one defers the migration.
         let trace = format!("Session creation failed with exception: {error}");
         let error = if self.migration.defer_after_failure(Instant::now(), &trace) {
             error
@@ -614,8 +604,7 @@ where
     }
 
     /// With `.runner_migrated` every failure but a conflict counts, and the
-    /// third leads to `.runner` at once, before any line or wait
-    /// (`BrokerMessageListener.cs:177-187`).
+    /// third leads to `.runner` at once, before any line or wait.
     fn migrated_retries_spent(&mut self, failure: SessionFailure) -> bool {
         let Some(count) = self.migrated.as_mut() else {
             return false;
@@ -628,8 +617,7 @@ where
     }
 
     /// `invalid_client` from the token server, at once or when the
-    /// credentials are tried again after another token error
-    /// (`BrokerMessageListener.cs:189-210`).
+    /// credentials are tried again after another token error.
     async fn registration_deleted(&self, error: &CallError) -> bool {
         let CallError::Token(token_error) = error else {
             return false;
@@ -646,7 +634,7 @@ where
         )
     }
 
-    /// The lines `IsSessionCreationExceptionRetriable` writes.
+    /// The lines that explain a failed session attempt.
     fn explain(&mut self, failure: SessionFailure) -> io::Result<()> {
         match failure {
             SessionFailure::Conflict => self
@@ -675,7 +663,7 @@ where
         })
     }
 
-    /// Waits for the next message, retrying like `GetNextMessageAsync`. An
+    /// Waits for the next message and retries a failed poll. An
     /// empty poll is followed by the next one at once. A session is opened
     /// first when none is open.
     ///
@@ -689,7 +677,7 @@ where
         loop {
             self.migration_duties(Instant::now()).await?;
             // A changed migration reloads the broker's credentials before
-            // the next poll (`BrokerMessageListener.cs:292-297`).
+            // the next poll.
             if self.migration.take_changed(Instant::now()) {
                 self.reload_credentials().map_err(Ended::Files)?;
             }
@@ -704,14 +692,13 @@ where
         }
     }
 
-    /// The runner's telemetry and claims check tasks, run between polls
-    /// (`Runner.cs:924-1114`).
+    /// The auth migration telemetry and claims check, run between polls.
     async fn migration_duties(&mut self, now: Instant) -> io::Result<()> {
         self.report_migration(now).await?;
         self.check_claims(now).await
     }
 
-    /// `ReportAuthMigrationTelemetryAsync`: one text when due, within 30 s;
+    /// Reports one auth migration text when due, within 30 s;
     /// a failed one goes back to the queue.
     async fn report_migration(&mut self, now: Instant) -> io::Result<()> {
         let Some(report) = self.migration.take_report(now) else {
@@ -734,7 +721,7 @@ where
         ))
     }
 
-    /// `CheckOAuthTokenClaimsAsync`: every 100 min with the migration
+    /// Compares the token claims every 100 min with the migration
     /// allowed, a claim the V2 token does not share defers it; an error is
     /// written and changes nothing.
     async fn check_claims(&mut self, now: Instant) -> io::Result<()> {
@@ -757,7 +744,7 @@ where
     }
 
     /// The mismatch of the two issuers' tokens; none when both credentials
-    /// get their tokens from one URL (`Runner.cs:985-1044`).
+    /// get their tokens from one URL.
     async fn compare_claims(&mut self) -> Result<Option<String>, String> {
         let baseline = self.load_credentials(false).map_err(|e| e.to_string())?;
         let v2 = self.load_credentials(true).map_err(|e| e.to_string())?;
@@ -770,7 +757,7 @@ where
         Ok(claim_mismatch(&baseline, &token_claims(v2.expose())?))
     }
 
-    /// A token from new credentials, as `GetTokenProvider` gives.
+    /// A token from new credentials.
     async fn new_token(&self, credentials: OAuthCredentials) -> Result<Secret, String> {
         let tokens = Tokens {
             client: self.client.clone(),
@@ -785,9 +772,7 @@ where
     }
 
     /// One poll with the current status. A status change cancels it, and
-    /// the next poll goes out at once with the new status, as `OnJobStatus`
-    /// cancels the poll's token (`BrokerMessageListener.cs:264-276,
-    /// :313-317, :433-446`).
+    /// the next poll goes out at once with the new status.
     async fn poll(&mut self) -> Result<Option<Message>, CallError> {
         let mut changes = self.busy.subscribe();
         let session = self.session.as_deref().unwrap_or_default();
@@ -813,11 +798,10 @@ where
 
     /// Opens a new session, stops, or waits before the next poll. A new
     /// session keeps the settings of the open one; when it fails with
-    /// `.runner_migrated` the poll error stops the listener
-    /// (`BrokerMessageListener.cs:348-357`).
+    /// `.runner_migrated` the poll error stops the listener.
     async fn poll_failed(&mut self, error: CallError) -> Result<(), Ended> {
-        // With the migration allowed only a deprovisioned runner stops;
-        // every other failure is retried (`BrokerMessageListener.cs:326-392`).
+        // With the migration allowed only a deprovisioned registration stops;
+        // every other failure is retried.
         let failure = match poll_failure(&error) {
             PollFailure::Deprovisioned => PollFailure::Deprovisioned,
             _ if self.migration.allowed(Instant::now()) => PollFailure::Retry,
@@ -854,14 +838,13 @@ where
         }
         let trace = format!("Get next message failed with exception: {error}");
         self.migration.defer_after_failure(Instant::now(), &trace);
-        // The connection is created anew before the next poll
-        // (`RefreshBrokerConnectionAsync`).
+        // The connection is created anew before the next poll.
         self.reload_credentials().map_err(Ended::Files)?;
         tokio::time::sleep((self.pause)(wait)).await;
         Ok(())
     }
 
-    /// Deletes the open session, if any (`DeleteSessionAsync`).
+    /// Deletes the open session, if any.
     ///
     /// # Errors
     ///
@@ -877,9 +860,7 @@ where
         .await
     }
 
-    /// Acknowledges the job request with the current status
-    /// (`AcknowledgeMessageAsync`, `BrokerMessageListener.cs:433-446`); no
-    /// retry.
+    /// Acknowledges the job request with the current status; no retry.
     ///
     /// # Errors
     ///
@@ -903,8 +884,7 @@ where
     }
 
     /// Acquires the job with credentials loaded anew and so with a new
-    /// access token (`Runner.cs:724-731`; measured: a token request before
-    /// every `acquirejob`). A 401 renews it like every listener call.
+    /// access token. A 401 renews it like every listener call.
     ///
     /// # Errors
     ///
@@ -929,12 +909,12 @@ where
         .await)
     }
 
-    /// Sends `call` to the runner server with the runner's access token,
+    /// Sends `call` to the pipelines service with the pipelines access token,
     /// which a 401 renews like every listener call.
     ///
     /// # Errors
     ///
-    /// Fails without a runner server, and when the call fails.
+    /// Fails without a pipelines service, and when the call fails.
     pub async fn pipelines<T>(
         &mut self,
         call: impl AsyncFn(&Pipelines, &Client) -> Result<T, RequestError>,
@@ -964,8 +944,8 @@ where
         &mut self.migration
     }
 
-    /// `ForceTokenRefresh`: the credentials are read again and the next call
-    /// gets a new access token (`RefreshListenerTokenAsync`).
+    /// The credentials are read again and the next call gets a new access
+    /// token.
     ///
     /// # Errors
     ///
@@ -974,8 +954,7 @@ where
         self.reload_credentials().map_err(Ended::Files)
     }
 
-    /// `runOnce`: an ephemeral registration takes one job and stops
-    /// (`Runner.cs:331`).
+    /// An ephemeral registration takes one job and stops.
     #[must_use]
     pub fn run_once(&self) -> bool {
         self.run_once
@@ -999,13 +978,13 @@ where
         self.session.as_deref()
     }
 
-    /// The runner version the listener reports.
+    /// The version the listener reports.
     #[must_use]
     pub fn version(&self) -> &str {
         &self.identity.version
     }
 
-    /// The runner name of the registration.
+    /// The name of the registration.
     #[must_use]
     pub fn agent_name(&self) -> &str {
         &self.agent_name
@@ -1051,8 +1030,7 @@ fn status_of(busy: bool) -> Status {
     if busy { Status::Busy } else { Status::Online }
 }
 
-/// `AbsoluteUri` of both URLs compared without regard to case
-/// (`Runner.cs:997`).
+/// Both full URLs compared without regard to case.
 fn same_url(first: &str, second: &str) -> Result<bool, String> {
     let parse = |url: &str| Url::parse(url).map_err(|error| format!("{url} is not a URL: {error}"));
     Ok(parse(first)?
@@ -1061,7 +1039,7 @@ fn same_url(first: &str, second: &str) -> Result<bool, String> {
 }
 
 /// `ServerUrl`, unless it is empty or names `ServerUrlV2` without regard to
-/// case (`BrokerMessageListener.cs:126-131`).
+/// case.
 fn pipelines_url(settings: &RunnerSettings) -> Result<Option<Url>, url::ParseError> {
     let Some(url) = settings.server_url.as_deref().filter(|url| !url.is_empty()) else {
         return Ok(None);
@@ -1073,7 +1051,7 @@ fn pipelines_url(settings: &RunnerSettings) -> Result<Option<Url>, url::ParseErr
     Url::parse(url).map(Some)
 }
 
-/// How a failed session attempt counts (`IsSessionCreationExceptionRetriable`).
+/// How a failed session attempt counts.
 fn session_failure(error: &CallError) -> SessionFailure {
     match error {
         CallError::Token(error) if error.is_clock_skew() => SessionFailure::ClockSkew,
@@ -1088,8 +1066,7 @@ fn session_failure(error: &CallError) -> SessionFailure {
     }
 }
 
-/// What a failed poll leads to (`GetNextMessageAsync`,
-/// `IsGetNextMessageExceptionRetriable`).
+/// What a failed poll leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PollFailure {
     SessionInvalid,

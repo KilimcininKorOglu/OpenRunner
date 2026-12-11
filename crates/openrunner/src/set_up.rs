@@ -1,9 +1,6 @@
-//! What "Set up job" prepares for the job container, in the runner's order:
-//! the work directory and the workspace (`JobRunner.cs:146-175`,
-//! `PipelineDirectoryManager.cs:35-116`), the job container of the message
-//! (`JobExtension.cs:252-273`), then the docker path and the instance label
-//! (`DockerCommandManager.cs:46-52`), which the container steps need
-//! (`JobExtension.cs:316-331`).
+//! What "Set up job" prepares for the job container, in this order: the work
+//! directory and the workspace, the job container of the message, then the
+//! docker path and the instance label, which the container steps need.
 //!
 //! Each failure is the text "Set up job" writes as its error. A text never
 //! quotes a value from the job message or the registration.
@@ -17,8 +14,7 @@ use crate::registrations;
 use crate::setup::JobSettings;
 
 /// The work directory of a registration is named after it; a name that is
-/// not one plain directory name is refused (deviation, not runner
-/// behaviour: the runner's work directory comes from its own `.runner`).
+/// not one plain directory name is refused.
 pub const WORK_NAME: &str = "The registration name is not one plain directory name: it must hold only letters, digits, '-', '_' and '.', and not be '.' or '..'.";
 
 /// A job with `container:` or `services:` (stage 5).
@@ -26,7 +22,7 @@ pub const CONTAINERS: &str = "OpenRunner does not run jobs with a container or s
 
 /// What the container steps of a job that was set up start from.
 pub struct Prepared {
-    /// The docker path the runner prints (`DockerPath`).
+    /// The docker path that is printed.
     pub docker: String,
     pub container: JobContainer,
     pub directories: Directories,
@@ -86,11 +82,10 @@ pub fn prepare(
     })
 }
 
-/// `GetGitHubContext("repository")`: the member `github` of the context
-/// data, its pairs copied in order into the github context, so the last
-/// `repository` wins; both names compare without case
-/// (`ExecutionContext.cs:1035-1039`, `:679-697`). Only a string is taken:
-/// any other value is no repository name (deviation, not runner behaviour).
+/// The `repository` of the github context: the member `github` of the
+/// context data, its pairs copied in order into the github context, so the
+/// last `repository` wins; both names compare without case. Only a string
+/// is taken: any other value is no repository name.
 fn repository(body: &JobBody) -> Option<&str> {
     let github = body
         .context_data

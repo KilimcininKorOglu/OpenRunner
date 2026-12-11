@@ -1,9 +1,7 @@
-//! What the runner does with a broker message (`Runner.cs:606-822`), and
-//! the job close of stage 2: a job request is acknowledged and acquired,
-//! its lock is renewed before the work starts and then every 60 s while the
-//! work runs (`JobDispatcher.RenewJobRequestAsync`), and the job is
-//! completed as failed the way `JobDispatcher.ForceFailJob` completes a job
-//! whose worker cannot start.
+//! What the listener does with a broker message, and the job close: a job
+//! request is acknowledged and acquired, its lock is renewed before the work
+//! starts and then every 60 s while the work runs, and a job whose worker
+//! cannot start is completed as failed.
 //!
 //! Every text from the server is written with control characters escaped,
 //! so a job name cannot forge another line.
@@ -31,8 +29,7 @@ use crate::listener::{CallError, Ended, Listener, Output};
 use crate::retries::AcquireThrottle;
 use crate::setup::{self, JobSettings, Reached};
 
-// The four job messages below are OpenRunner's own failure annotations
-// (deviation, not runner behaviour): the runner sends none of them.
+// The four job messages below are OpenRunner's own failure annotations.
 
 /// The message of a failed job whose message names no results service.
 pub const CANNOT_RUN: &str = "OpenRunner cannot run jobs yet. The job was closed without running.";
@@ -47,27 +44,24 @@ pub const STEPS_CANNOT_RUN: &str = "OpenRunner cannot run the job's steps yet. T
 pub const NOT_STARTED: &str =
     "The job container could not be started. The job's steps did not run.";
 
-/// The issue of a job whose runner got SIGINT or SIGTERM
-/// (`JobRunner.cs:125-142`).
+/// The issue of a job whose process got SIGINT or SIGTERM.
 pub const SHUTDOWN_SIGNAL: &str = "The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.";
 
 /// The start of the message of a job whose steps or data cannot be read; the
 /// reason follows. It names a member path, never a value.
 pub const UNREADABLE: &str = "The job was closed without running: the job message cannot be read:";
 
-/// `firstRenewRetryLimit`: the first renew is tried again five times
-/// (`JobDispatcher.cs:751, :799-806`).
+/// The first renew is tried again five times.
 const FIRST_RENEW_RETRIES: u32 = 5;
-/// `GetRandomBackoff(1 s, 10 s)` before each of those tries.
+/// A random wait between 1 s and 10 s before each of those tries.
 const FIRST_RENEW_WAIT_MS: Range<u64> = 1_000..10_000;
-/// The wait after each renew that succeeded (`JobDispatcher.cs:775`).
+/// The wait after each renew that succeeded.
 pub const RENEW_INTERVAL: Duration = Duration::from_secs(60);
-/// A failed renew is tried again until the last `lockedUntil` plus this
-/// (`JobDispatcher.cs:806-809`).
+/// A failed renew is tried again until the last `lockedUntil` plus this.
 const LOCK_GRACE: Duration = Duration::from_mins(5);
-/// `GetRandomBackoff(5 s, 15 s)` before a renew is tried again, and
-/// `GetRandomBackoff(15 s, 30 s)` once more than [`RENEW_SHORT_ERRORS`]
-/// renews failed in a row (`JobDispatcher.cs:822-830`).
+/// A random wait between 5 s and 15 s before a renew is tried again, and
+/// between 15 s and 30 s once more than [`RENEW_SHORT_ERRORS`] renews failed
+/// in a row.
 const RENEW_WAIT_MS: Range<u64> = 5_000..15_000;
 const RENEW_LONG_WAIT_MS: Range<u64> = 15_000..30_000;
 const RENEW_SHORT_ERRORS: u32 = 5;
@@ -78,15 +72,15 @@ pub enum Next {
     Listen,
     /// `RunnerShutdown`: stop with success and keep the session.
     Shutdown,
-    /// A one-time (ephemeral) runner is done: stop with success.
+    /// A one-time (ephemeral) registration is done: stop with success.
     RunOnceDone,
-    /// The runner settings were refreshed: delete the session and open a
-    /// new one once no job runs (`Runner.cs:518-524`).
+    /// The registration settings were refreshed: delete the session and
+    /// open a new one once no job runs.
     RestartSession,
 }
 
-/// `RunnerJobRequestRef`. Json.NET leaves a missing or null member at its
-/// default.
+/// The job request a broker message names; a missing or null member keeps
+/// its default.
 #[derive(Deserialize)]
 struct JobRef {
     runner_request_id: Option<String>,
@@ -95,24 +89,22 @@ struct JobRef {
     billing_owner_id: Option<String>,
 }
 
-/// What the listener tells a running job: the message `JobDispatcher` sends
-/// its worker when the job is to stop (`JobDispatcher.cs:617-640`).
+/// What the listener tells a running job: the message its worker gets when
+/// the job is to stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stop {
     /// The job runs on.
     #[default]
     Run,
-    /// `CancelRequest`: a `JobCancellation`, a new job, or an end of the
-    /// listener that no signal caused.
+    /// A `JobCancellation`, a new job, or an end of the listener that no
+    /// signal caused.
     Cancel,
-    /// `RunnerShutdown`: the process got SIGINT or SIGTERM
-    /// (`Runner.cs:363-389`); the job fails (`StepsRunner.cs:150-154`,
-    /// `:191-195`).
+    /// The process got SIGINT or SIGTERM; the job fails.
     Shutdown,
 }
 
 /// Tells the job of `sender` to stop as `stop`. Only the first stop counts:
-/// the listener sends its worker one message (`JobDispatcher.cs:617-640`).
+/// the listener sends its worker one message.
 pub fn tell(sender: &watch::Sender<Stop>, stop: Stop) {
     sender.send_if_modified(|now| {
         let first = *now == Stop::Run;
@@ -130,17 +122,15 @@ enum Outcome {
     Completed(Conclusion),
     /// The first renew failed.
     Abandoned,
-    /// Cancelled before the first renew succeeded: `RunAsync` returns
-    /// Canceled and, for a run service job, completes nothing
-    /// (`JobDispatcher.cs:407-417`, `:1124-1128`).
+    /// Cancelled before the first renew succeeded: the job ends as Canceled
+    /// and, for a run service job, nothing is completed.
     Cancelled,
     /// The renew ended before the work and before a cancel: the run service
-    /// no longer knows the job, or the retries ran out
-    /// (`JobDispatcher.cs:612-615`, `:700-702`).
+    /// no longer knows the job, or the retries ran out.
     LockLost,
 }
 
-/// The `TaskResult` name of `conclusion`.
+/// The result name of `conclusion`.
 fn result_name(conclusion: Conclusion) -> &'static str {
     match conclusion {
         Conclusion::Succeeded => "Succeeded",
@@ -159,16 +149,15 @@ pub struct JobInputs<O> {
     pub output: O,
     pub client: Client,
     pub settings: Rc<JobSettings>,
-    /// The runner version the listener reports.
+    /// The version the listener reports.
     pub version: String,
     /// `AgentName` of `.runner`.
     pub agent_name: String,
     /// The name of the registration's work directory: its directory name,
     /// or the agent name of a JIT registration.
     pub work_name: String,
-    /// The instance label of `.runner`, read as each job's
-    /// `DockerCommandManager.Initialize` reads it (`DockerCommandManager.cs:50-52`),
-    /// or why the file could not be read.
+    /// The instance label of `.runner`, read for each job, or why the file
+    /// could not be read.
     pub label: Result<String, String>,
 }
 
@@ -232,7 +221,7 @@ enum Kind {
 }
 
 /// Most types compare without case; `ForceTokenRefresh` and
-/// `RunnerRefreshConfig` compare exactly (`Runner.cs:608-820`).
+/// `RunnerRefreshConfig` compare exactly.
 fn kind_of(name: &str) -> Kind {
     match name {
         "ForceTokenRefresh" => return Kind::TokenRefresh,
@@ -252,9 +241,8 @@ fn kind_of(name: &str) -> Kind {
         .map_or(Kind::Unsupported, |(_, kind)| kind)
 }
 
-/// `JobCancellation` (`Runner.cs:772-782`): cancels the running job when the
-/// message names it. A body the runner cannot read throws and stops the
-/// runner; here it writes an error line and the job goes on.
+/// `JobCancellation`: cancels the running job when the message names it. A
+/// body that cannot be read writes an error line and the job goes on.
 fn cancel_job<O, P>(
     listener: &mut Listener<O, P>,
     body: &str,
@@ -276,7 +264,7 @@ where
 }
 
 /// Acknowledges and acquires the job; the acquired job goes to `dispatcher`,
-/// which the caller starts (`JobDispatcher.Run`).
+/// which the caller starts.
 async fn run_job<O, P>(
     listener: &mut Listener<O, P>,
     body: &str,
@@ -287,7 +275,7 @@ where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    // A one-time runner takes no job after its first (`Runner.cs:682-687`).
+    // A one-time registration takes no job after its first.
     if listener.run_once() && dispatcher.started() {
         return Ok(Next::Listen);
     }
@@ -303,8 +291,8 @@ where
     Ok(Next::Listen)
 }
 
-/// Runs the acquired job, which in stage 2 means closing it, until it ends
-/// or `cancel` tells it to stop (`JobDispatcher.RunAsync`).
+/// Runs the acquired job, which here means closing it, until it ends or
+/// `cancel` tells it to stop.
 ///
 /// # Errors
 ///
@@ -368,7 +356,7 @@ where
 }
 
 /// Acquires the job; `None` after the job was skipped. Credentials that
-/// cannot be read stop the loop (`Runner.cs:726-728` is outside the catch).
+/// cannot be read stop the loop.
 async fn acquire<O, P>(
     listener: &mut Listener<O, P>,
     job: &JobRef,
@@ -414,7 +402,7 @@ where
             Ok(None)
         }
         Err(error) => {
-            // Runner.cs:747-756: any other failure defers the migration.
+            // Any other failure defers the migration.
             let trace = format!("Acquire job failed with exception: {error}");
             listener
                 .migration()
@@ -425,8 +413,8 @@ where
 }
 
 /// Acknowledges the job request when the message asks for it, as a best
-/// effort. Returns false when a one-time runner learns that its job is
-/// gone, which ends it (`Runner.cs:692-709`).
+/// effort. Returns false when a one-time registration learns that its job
+/// is gone, which ends it.
 async fn acknowledged<O, P>(listener: &mut Listener<O, P>, job: &JobRef) -> io::Result<bool>
 where
     O: Output,
@@ -480,7 +468,7 @@ where
 /// renewed, then completes the job: as canceled when `cancel` told it to
 /// stop with [`Stop::Cancel`] or the lock was lost before, else as failed.
 /// Without a first renew the job is abandoned and not completed; a stop
-/// during it ends the job at once (`JobDispatcher.cs:399-417`).
+/// during it ends the job at once.
 async fn close<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
@@ -569,13 +557,10 @@ async fn complete<O: Output>(
 }
 
 /// The conclusion of a job told to `stop`, and its annotation; `failed` is
-/// the annotation of a job that failed on its own. A cancelled job the
-/// runner ran sends its job annotations, which hold nothing without the
-/// `SendJobLevelAnnotations` feature (`JobRunner.cs:332`,
-/// `ExecutionContext.cs:575-607`). A shutdown fails the job and sends no
-/// annotation either; the job log holds the runner's issue
-/// (`JobRunner.cs:125-142`). A job whose message cannot be read keeps its
-/// reason (deviation, not runner behaviour).
+/// the annotation of a job that failed on its own. A cancelled job sends no
+/// annotation. A shutdown fails the job and sends no annotation either; the
+/// job log holds its issue. A job whose message cannot be read keeps its
+/// reason.
 fn verdict(stop: Stop, readable: bool, failed: &str) -> (Conclusion, Option<&str>) {
     match (stop, readable) {
         (Stop::Cancel, true) => (Conclusion::Canceled, None),
@@ -585,9 +570,7 @@ fn verdict(stop: Stop, readable: bool, failed: &str) -> (Conclusion, Option<&str
     }
 }
 
-/// The annotation of a job that came as far as `reached` and failed
-/// (deviation, not runner behaviour: the runner sends none without the
-/// `SendJobLevelAnnotations` feature).
+/// The annotation of a job that came as far as `reached` and failed.
 fn closing(reached: Reached) -> &'static str {
     match reached {
         Reached::NoResults => CANNOT_RUN,
@@ -606,7 +589,7 @@ struct Renewal<'a> {
 }
 
 impl Renewal<'_> {
-    /// One `RenewJobAsync` with the job token: `lockedUntil`, `None` when
+    /// One renew with the job token: `lockedUntil`, `None` when
     /// the answer leaves it out.
     async fn renew(&self) -> Result<Option<SystemTime>, RunServiceError> {
         let (job, connection) = (self.job, &self.job.connection);
@@ -647,7 +630,7 @@ async fn first_renew(renewal: &Renewal<'_>) -> Option<Locked> {
 /// returns. The renew stops with `work`. The first stop of `cancel` goes to
 /// `stop`; when the renew ends first and no stop came before, `lost` turns
 /// true and `stop` gets a cancel, and `work` goes on, as the worker goes on
-/// after its cancel message (`JobDispatcher.cs:612-640`). `work` is polled
+/// after its cancel message. `work` is polled
 /// last, so it never reads a `stop` behind `cancel`.
 async fn while_renewing<T>(
     renewal: &Renewal<'_>,
@@ -684,7 +667,7 @@ async fn while_renewing<T>(
 /// Renews the lock every [`JobSettings::renew_interval`] and returns when
 /// the run service no longer knows the job, or when a renew failed after
 /// the last `lockedUntil` plus [`LOCK_GRACE`]. A success resets the error
-/// count (`JobDispatcher.cs:748-850`).
+/// count.
 async fn keep_renewing(renewal: &Renewal<'_>, mut locked: Locked) {
     let settings = &renewal.settings;
     let mut errors = 0_u32;
@@ -722,7 +705,7 @@ fn renew_wait_ms(errors: u32) -> Range<u64> {
 
 /// Whether a failed renew is tried again at `now`: while `lockedUntil`
 /// plus [`LOCK_GRACE`] is later than `now`. A lock without `lockedUntil` is
-/// already over, as Json.NET leaves `DateTime.MinValue`.
+/// already over.
 fn may_retry(locked: &Locked, now: SystemTime) -> bool {
     let Some(until) = locked.0 else {
         return false;

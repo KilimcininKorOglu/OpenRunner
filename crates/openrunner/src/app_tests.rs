@@ -98,7 +98,6 @@ fn version_prints_the_openrunner_version() {
 
 #[test]
 fn run_without_a_registration_fails_like_an_unconfigured_runner() {
-    // Runner.cs:279-284.
     let (result, terminal) = run_with(&["run"], Vec::new());
     assert_eq!(result.unwrap(), TERMINATED_ERROR);
     assert_eq!(terminal.errors(), ["Runner is not configured."]);
@@ -151,7 +150,7 @@ fn a_proxy_that_cannot_be_used_is_reported_without_its_value() {
 
 #[test]
 fn run_reports_a_jit_config_it_cannot_read_and_fails() {
-    // Runner.cs:262-266: the error message, then TerminatedError. The value
+    // The error message, then the terminated error. The value
     // comes from the command line or ACTIONS_RUNNER_INPUT_JITCONFIG.
     let value = "c2VjcmV0LXRva2Vu!";
     let from_line = run_with(&["run", "--jitconfig", value], Vec::new());
@@ -243,8 +242,8 @@ fn an_environment_value_that_is_read_must_be_text() {
 
 #[test]
 fn the_retry_variable_sets_the_policy_of_the_pipelines_calls() {
-    // VssUtil.CreateConnection reads GITHUB_ACTIONS_RUNNER_HTTP_RETRY for
-    // every VSS connection; 10 retries are 11 attempts.
+    // GITHUB_ACTIONS_RUNNER_HTTP_RETRY is read for every pipelines
+    // connection; 10 retries are 11 attempts.
     let env = [(http::RETRY_VARIABLE.to_owned(), "10".to_owned())];
     let (_, policy) = client(&env, &mut Recorder::default()).unwrap();
     assert_eq!(policy.max_attempts, 11);
@@ -256,7 +255,8 @@ fn the_retry_variable_sets_the_policy_of_the_pipelines_calls() {
 
 #[test]
 fn unattended_without_a_url_ends_with_the_official_message() {
-    // Program.cs:117 for the run option, then PromptManager.cs:76-79.
+    // The line for the run option, then the error for a missing value in
+    // unattended mode.
     let (result, terminal) = run_with(
         &[
             "configure",

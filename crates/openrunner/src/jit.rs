@@ -1,9 +1,8 @@
 //! `--jitconfig`: a registration that GitHub made with `generate-jitconfig`.
 //!
 //! The value is base64 of a JSON object whose keys are file names and whose
-//! values are the base64 file contents (`src/Runner.Listener/Runner.cs:234-256`
-//! at actions/runner d1eb12d4). The official runner writes every key as a file
-//! in its root directory. `OpenRunner` takes only the three registration files,
+//! values are the base64 file contents. `OpenRunner` takes only the three
+//! registration files,
 //! reads each with the parser that reads it from disk, and refuses the whole
 //! value when any other key is present, so a key such as `../x` writes nothing.
 
@@ -82,8 +81,8 @@ pub fn decode_with_store(value: &str) -> Result<(Registration, ConfigStore), Reg
     Ok((registration, ConfigStore::memory(runner, credentials)))
 }
 
-/// The members keyed by file name. Keys match with case, as the file names
-/// of the official runner do on Linux.
+/// The members keyed by file name. Keys match with case, as file names do
+/// on Linux.
 fn file_map(
     label: &Path,
     members: Members<String>,
@@ -115,7 +114,7 @@ fn file_text(
     Ok((path, text))
 }
 
-/// `Convert.FromBase64String`: padding is required and the white space
+/// Base64 decoding: padding is required and the white space
 /// characters space, tab, carriage return and line feed are ignored.
 pub(crate) fn base64_bytes(path: &Path, value: &str) -> Result<Vec<u8>, RegistrationError> {
     let compact: String = value

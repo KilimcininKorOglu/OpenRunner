@@ -1,4 +1,4 @@
-//! The retry rules of the broker listener (`BrokerMessageListener.cs`): how
+//! The retry rules of the broker listener: how
 //! often a failed session is opened again, and how long a failed poll waits.
 //! These hold no I/O; the listener feeds them each failure and acts on the
 //! answer.
@@ -8,19 +8,17 @@ use std::time::Duration;
 
 use openrunner_protocol::retry::random_millis;
 
-/// The wait between session attempts (`_sessionCreationRetryInterval`).
+/// The wait between session attempts.
 pub const SESSION_RETRY_WAIT: Duration = Duration::from_secs(30);
 
-/// Session conflicts stop once they have been retried this long
-/// (`_sessionConflictRetryLimit`).
+/// Session conflicts stop once they have been retried this long.
 const CONFLICT_LIMIT: Duration = Duration::from_mins(4);
 
-/// Clock-skew token errors stop once they have been retried this long
-/// (`_clockSkewRetryLimit`).
+/// Clock-skew token errors stop once they have been retried this long.
 const CLOCK_SKEW_LIMIT: Duration = Duration::from_mins(30);
 
-/// The first poll errors wait 15 to 30 seconds; later ones 30 to 60
-/// (`GetNextMessageAsync`, `GetRandomBackoff` calls `Random.Next(min, max)`).
+/// The first poll errors wait 15 to 30 seconds; later ones 30 to 60. The
+/// wait is random, the upper end excluded.
 const SHORT_WAIT_MS: Range<u64> = 15_000..30_000;
 const LONG_WAIT_MS: Range<u64> = 30_000..60_000;
 
@@ -30,10 +28,10 @@ const SHORT_WAITS: u32 = 5;
 /// The poll error that ends the listener (`maxRetryCount`).
 const POLL_ERROR_LIMIT: u32 = 10;
 
-/// What a failed session attempt was (`IsSessionCreationExceptionRetriable`).
+/// What a failed session attempt was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionFailure {
-    /// `TaskAgentSessionConflictException`: a session for the runner exists.
+    /// A session conflict: a session for the registration exists.
     Conflict,
     /// The token server says the local clock is off.
     ClockSkew,
@@ -51,7 +49,7 @@ pub enum SessionStep {
     GiveUp,
 }
 
-/// The counts of `_sessionCreationExceptionTracker`. They add up across
+/// The failure counts of the session attempts. They add up across
 /// attempts and clear only when a session is opened.
 #[derive(Debug, Default)]
 pub struct SessionRetries {
@@ -69,7 +67,7 @@ impl SessionRetries {
         }
     }
 
-    /// A session was opened (`_sessionCreationExceptionTracker.Clear()`).
+    /// A session was opened; the counts clear.
     pub fn opened(&mut self) {
         *self = Self::default();
     }
@@ -117,23 +115,24 @@ impl PollRetries {
         self.errors = 0;
     }
 
-    /// True while an error has not been followed by a message; the source
-    /// prints the error line only for the first error.
+    /// True while an error has not been followed by a message; the error
+    /// line is printed only for the first error.
     #[must_use]
     pub fn is_failing(&self) -> bool {
         self.errors > 0
     }
 }
 
-/// `ErrorThrottler.MinBackoff`, `MaxBackoff` and `BackoffCoefficient`.
+/// The least wait, the greatest wait and the coefficient of the throttle.
 const THROTTLE_MIN_MS: u64 = 1_000;
 const THROTTLE_MAX_MS: u64 = 60_000;
-/// `Random.Next(0.8 * coefficient, 1.2 * coefficient)`.
+/// A random delta from 0.8 to 1.2 times the coefficient, the upper end
+/// excluded.
 const THROTTLE_DELTA_MS: Range<u64> = 800..1_200;
 
 /// The wait after a job request the run service refused with 404, 409 or
-/// 422 (`ErrorThrottler`, `Runner.cs:735-740`): none after the first
-/// refusal, then `GetExponentialBackoff` with a growing attempt.
+/// 422: none after the first refusal, then an exponential backoff with a
+/// growing attempt.
 #[derive(Debug, Default)]
 pub struct AcquireThrottle {
     refusals: u32,
@@ -152,7 +151,7 @@ impl AcquireThrottle {
         Some(Duration::from_millis(wait.min(THROTTLE_MAX_MS)))
     }
 
-    /// A job was acquired (`_acquireJobThrottler.Reset`).
+    /// A job was acquired; the throttle starts over.
     pub fn acquired(&mut self) {
         self.refusals = 0;
     }

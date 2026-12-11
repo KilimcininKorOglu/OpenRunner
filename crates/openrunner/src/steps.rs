@@ -1,12 +1,10 @@
 //! The container steps of a job that was set up: "Initialize containers"
-//! and its post job step "Stop containers", run as `StepsRunner` runs them
-//! (`StepsRunner.cs:57-286`) with the job's stop.
+//! and its post job step "Stop containers", run with the job's stop.
 //!
 //! A stop before "Initialize containers" skips it, and "Stop containers" is
-//! never registered (`ContainerOperationProvider.cs:56-63` registers it as
-//! the step starts). A stop while it runs cuts it, as the cancelled token
-//! of the step kills its docker command (`ProcessInvoker.cs:369`); the step
-//! writes the exception's message and is canceled (`StepsRunner.cs:322-337`).
+//! never registered: the step registers it as it starts. A stop while it
+//! runs cuts it and ends its docker command; the step writes the message of
+//! the cut and is canceled.
 //! "Stop containers" has the condition `always()`: a cancel lets it run, and
 //! only a shutdown skips or cuts it (`:149-185`, `:205-208`).
 
@@ -28,7 +26,7 @@ use crate::setup::{JobSettings, Reached};
 pub const INITIALIZE: &str = "Initialize containers";
 /// The name of the post job step that removes it.
 pub const STOP: &str = "Stop containers";
-/// `OperationCanceledException.Message`, measured with the probe's .NET.
+/// The message a cut step writes.
 pub const CANCELED: &str = "The operation was canceled.";
 
 /// What the container steps of a job start from.
@@ -70,7 +68,7 @@ pub async fn run<S: Sender>(
     stop: &watch::Receiver<Stop>,
     logged: &mut bool,
 ) -> Result<Steps, LogError> {
-    // StepsRunner.cs:87-90: a step starts before its condition is read.
+    // A step starts before its condition is read.
     timeline.start(&mut initialize);
     let before = *stop.borrow();
     if before != Stop::Run {
@@ -106,7 +104,7 @@ pub async fn run<S: Sender>(
     })
 }
 
-/// Writes the line of a shutdown to the job log, once (`JobRunner.cs:125-142`).
+/// Writes the line of a shutdown to the job log, once.
 ///
 /// # Errors
 ///
@@ -200,9 +198,8 @@ fn complete_initialize<S: Sender>(
     Ok(reached)
 }
 
-/// The lines of a step that the stop `by` cut. The job context's callback
-/// for the shutdown was registered after the job token's link, so its line
-/// comes first (measured with the probe's .NET).
+/// The lines of a step that the stop `by` cut. The job's shutdown line comes
+/// first.
 fn cut<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     record: &mut StepRun,
@@ -215,9 +212,9 @@ fn cut<S: Sender>(
     timeline.error(record, CANCELED).map(drop)
 }
 
-/// "Stop containers" (`StopContainersAsync`): skipped on a shutdown, cut by
-/// a shutdown while it runs. Without an engine nothing was made, and the
-/// step fails as the runner's fails without a network.
+/// "Stop containers": skipped on a shutdown, cut by a shutdown while it
+/// runs. Without an engine nothing was made, and the step fails as it does
+/// without a network.
 async fn remove<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     mut post: StepRun,

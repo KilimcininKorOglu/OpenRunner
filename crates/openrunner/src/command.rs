@@ -1,32 +1,29 @@
-//! The configure arguments as `config.sh` reads them (`CommandSettings.cs`,
-//! `PromptManager.cs`). A value comes from the command line, else from an
+//! The configure arguments. A value comes from the command line, else from an
 //! `ACTIONS_RUNNER_INPUT_<NAME>` environment variable, else from a prompt.
 //! A value from the command line or the environment is used once: when a
-//! step fails and asks again, the user is prompted
-//! (`CommandSettings.cs:404-408`).
+//! step fails and asks again, the user is prompted.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
 
 use openrunner_expr::ordinal_upper;
 
-/// The prefix of the environment variables that carry arguments
-/// (`CommandSettings.cs:112`).
+/// The prefix of the environment variables that carry arguments.
 pub const ENV_PREFIX: &str = "ACTIONS_RUNNER_INPUT_";
 
-/// `Constants.Path.WorkDirectory`, the default work folder.
+/// The default work folder.
 pub const WORK_DIRECTORY: &str = "_work";
 
-/// The arguments whose prompt does not echo the input (`Constants.cs:113-119`).
+/// The arguments whose prompt does not echo the input.
 const SECRETS: [&str; 4] = ["pat", "token", "windowslogonpassword", "jitconfig"];
 
-/// `GetRunnerGroupName` without a default pool (`CommandSettings.cs:242`).
+/// The group name when the server has no default group.
 const DEFAULT_GROUP: &str = "default";
 
-/// The longest label `LabelsValidator` accepts, in UTF-16 code units.
+/// The longest label accepted, in UTF-16 code units.
 const MAX_LABEL_LENGTH: usize = 256;
 
-/// The console of `config.sh` (`Terminal.cs`).
+/// The console of the configure and remove commands.
 pub trait Terminal {
     /// Writes `text` to standard output as it is.
     ///
@@ -61,15 +58,14 @@ pub trait Terminal {
 pub enum PromptError {
     #[error("Invalid configuration provided for {0}. Terminating unattended configuration.")]
     Unattended(&'static str),
-    /// The official runner reads the end of input as an empty answer and
-    /// asks again without end (`PromptManager.cs:99-100`); this stops.
+    /// The input ended before a value was given.
     #[error("the input ended before a value for {0} was given")]
     EndOfInput(&'static str),
     #[error("cannot use the terminal: {0}")]
     Io(#[from] io::Error),
 }
 
-/// One `GetArgOrPrompt` call.
+/// One argument that may be asked for.
 struct Prompt<'a> {
     name: &'static str,
     description: &'a str,
@@ -80,7 +76,7 @@ struct Prompt<'a> {
 
 impl Prompt<'_> {
     /// The answer for an empty input: the default, else an empty optional
-    /// value (`PromptManager.cs:68-76`, `:103-113`).
+    /// value.
     fn fallback(&self) -> Option<String> {
         if !self.default.is_empty() {
             return Some(self.default.to_owned());
@@ -103,7 +99,7 @@ pub struct CommandSettings<T> {
 impl<T: Terminal> CommandSettings<T> {
     /// `args` and `flags` come from the command line; `env` is the process
     /// environment, of which only the `ACTIONS_RUNNER_INPUT_*` values are
-    /// kept, trimmed (`CommandSettings.cs:111-140`). Names match without
+    /// kept, trimmed. Names match without
     /// regard to case.
     pub fn new(
         args: impl IntoIterator<Item = (String, String)>,
@@ -152,7 +148,7 @@ impl<T: Terminal> CommandSettings<T> {
         self.flag("replace")
     }
 
-    /// `GetReplace`.
+    /// Whether a registration with the same name is replaced.
     ///
     /// # Errors
     ///
@@ -165,7 +161,7 @@ impl<T: Terminal> CommandSettings<T> {
         )
     }
 
-    /// `GetUrl`.
+    /// The URL to register with.
     ///
     /// # Errors
     ///
@@ -181,8 +177,7 @@ impl<T: Terminal> CommandSettings<T> {
         })
     }
 
-    /// `GetJitConfig` of `run`: never prompted; empty is none
-    /// (`CommandSettings.cs:222-226`, `Runner.cs:234-235`).
+    /// `--jitconfig` of `run`: never prompted; empty is none.
     pub fn get_jit_config(&self) -> Option<String> {
         self.arg("jitconfig").filter(|value| !value.is_empty())
     }
@@ -192,12 +187,12 @@ impl<T: Terminal> CommandSettings<T> {
         self.terminal
     }
 
-    /// `--pat`, never prompted and never used up (`GetGitHubPersonalAccessToken`).
+    /// `--pat`, never prompted and never used up.
     pub fn get_pat(&self) -> Option<String> {
         self.arg("pat").filter(|pat| !pat.is_empty())
     }
 
-    /// `GetRunnerRegisterToken`.
+    /// The registration token.
     ///
     /// # Errors
     ///
@@ -212,7 +207,7 @@ impl<T: Terminal> CommandSettings<T> {
         })
     }
 
-    /// `GetRunnerDeletionToken`.
+    /// The token for a removal.
     ///
     /// # Errors
     ///
@@ -227,12 +222,12 @@ impl<T: Terminal> CommandSettings<T> {
         })
     }
 
-    /// `RemoveLocalConfig`: `--local`.
+    /// `--local`: remove only the local configuration.
     pub fn remove_local(&self) -> bool {
         self.flag("local")
     }
 
-    /// `GetRunnerGroupName`; `default` is the name of the default group.
+    /// The group name; `default` is the name of the default group.
     ///
     /// # Errors
     ///
@@ -247,7 +242,7 @@ impl<T: Terminal> CommandSettings<T> {
         })
     }
 
-    /// `GetRunnerName`; `default` is the machine name.
+    /// The registration name; `default` is the machine name.
     ///
     /// # Errors
     ///
@@ -262,7 +257,7 @@ impl<T: Terminal> CommandSettings<T> {
         })
     }
 
-    /// `GetLabels`: the labels split on `,`, empty ones dropped and repeats
+    /// The labels split on `,`, empty ones dropped and repeats
     /// dropped without regard to case. `system` names the labels the prompt
     /// lists.
     ///
@@ -285,7 +280,7 @@ impl<T: Terminal> CommandSettings<T> {
         Ok(split_labels(&text))
     }
 
-    /// `GetWork`.
+    /// The work folder.
     ///
     /// # Errors
     ///
@@ -300,7 +295,7 @@ impl<T: Terminal> CommandSettings<T> {
         })
     }
 
-    /// `WriteLine`.
+    /// Writes one line.
     ///
     /// # Errors
     ///
@@ -309,7 +304,7 @@ impl<T: Terminal> CommandSettings<T> {
         Ok(self.terminal.write(&format!("{line}\n"))?)
     }
 
-    /// `WriteSection`.
+    /// Writes a section header.
     ///
     /// # Errors
     ///
@@ -318,7 +313,7 @@ impl<T: Terminal> CommandSettings<T> {
         Ok(self.terminal.write(&format!("\n# {title}\n\n"))?)
     }
 
-    /// `WriteSuccessMessage`.
+    /// Writes a success message.
     ///
     /// # Errors
     ///
@@ -327,7 +322,7 @@ impl<T: Terminal> CommandSettings<T> {
         Ok(self.terminal.write(&format!("\u{221a} {message}\n"))?)
     }
 
-    /// `WriteError`.
+    /// Writes an error message.
     ///
     /// # Errors
     ///
@@ -336,7 +331,7 @@ impl<T: Terminal> CommandSettings<T> {
         Ok(self.terminal.write_error(line)?)
     }
 
-    /// `GetArg`: the command line first, then the environment.
+    /// The command line first, then the environment.
     fn arg(&self, name: &str) -> Option<String> {
         match self.args.get(name) {
             Some(value) => Some(value.clone()),
@@ -344,7 +339,7 @@ impl<T: Terminal> CommandSettings<T> {
         }
     }
 
-    /// `TestFlag`: a command-line flag, or an environment value `bool.TryParse` reads as true.
+    /// A command-line flag, or an environment value that reads as true.
     fn flag(&self, name: &str) -> bool {
         self.flags.contains(name)
             || self
@@ -353,7 +348,7 @@ impl<T: Terminal> CommandSettings<T> {
                 .is_some_and(|value| value.eq_ignore_ascii_case("true"))
     }
 
-    /// `GetArgOrPrompt`: a given value is used up whether or not it is valid.
+    /// A given value is used up whether or not it is valid.
     fn arg_or_prompt(&mut self, prompt: &Prompt<'_>) -> Result<String, PromptError> {
         if let Some(value) = self.arg(prompt.name).filter(|value| !value.is_empty()) {
             self.args.remove(prompt.name);
@@ -365,7 +360,7 @@ impl<T: Terminal> CommandSettings<T> {
         self.read_value(prompt)
     }
 
-    /// `TestFlagOrPrompt` with `ReadBool`.
+    /// A flag, else a yes or no prompt.
     fn flag_or_prompt(
         &mut self,
         name: &'static str,
@@ -385,7 +380,7 @@ impl<T: Terminal> CommandSettings<T> {
         Ok(answer.eq_ignore_ascii_case("true") || answer.eq_ignore_ascii_case("y"))
     }
 
-    /// `ReadValue`: unattended, the fallback or an error; otherwise ask until
+    /// Unattended, the fallback or an error; otherwise ask until
     /// a valid value or a fallback comes.
     fn read_value(&mut self, prompt: &Prompt<'_>) -> Result<String, PromptError> {
         if self.unattended() {
@@ -408,7 +403,7 @@ impl<T: Terminal> CommandSettings<T> {
         } else {
             self.terminal.read_line()?
         };
-        // The source asks again at the end of input, forever; a default
+        // Asking again at the end of input would never end, and a default
         // would not end it either, as a declined replace asks again.
         let Some(line) = line else {
             return Err(PromptError::EndOfInput(prompt.name));
@@ -449,32 +444,31 @@ fn input_variable((key, value): (String, String)) -> Option<(String, String)> {
     Some((name, value.trim().to_owned()))
 }
 
-/// `Validators.ServerUrlValidator`: an absolute http or https URL.
+/// An absolute http or https URL.
 fn is_server_url(value: &str) -> bool {
     url::Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
 }
 
-/// `Validators.NonEmptyValidator`.
+/// Any value that is not empty.
 fn is_not_empty(value: &str) -> bool {
     !value.is_empty()
 }
 
-/// `Validators.BoolValidator`.
+/// A yes or no answer.
 fn is_bool_answer(value: &str) -> bool {
     ["true", "false", "y", "n"]
         .iter()
         .any(|answer| value.eq_ignore_ascii_case(answer))
 }
 
-/// `Validators.LabelsValidator`: no label longer than 256 UTF-16 code units.
+/// No label longer than 256 UTF-16 code units.
 fn are_labels(value: &str) -> bool {
     value
         .split(',')
         .all(|label| label.encode_utf16().count() <= MAX_LABEL_LENGTH)
 }
 
-/// The labels of `GetLabels`: a set with `StringComparer.OrdinalIgnoreCase`,
-/// kept in the order given.
+/// The labels as a set compared without case, kept in the order given.
 fn split_labels(text: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     text.split(',')
@@ -484,8 +478,8 @@ fn split_labels(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `StringComparer.OrdinalIgnoreCase` key: each character in the simple
-/// upper case of the runner's .NET.
+/// The key that compares text without case: each character in its simple
+/// upper case.
 fn ordinal_key(text: &str) -> String {
     text.chars().map(ordinal_upper).collect()
 }

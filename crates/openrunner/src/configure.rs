@@ -1,12 +1,12 @@
-//! `openrunner configure`: the registration flow of `config.sh`
-//! (`ConfigurationManager.cs:124-476`) in its order: the URL and the
-//! registration token, runner-registration and the connection check, the
-//! RSA key, the runner group, the name and labels, the search for a runner
-//! with the same name, adding or replacing it, the work folder and the files.
+//! `openrunner configure`: the registration flow in its order: the URL and
+//! the registration token, runner-registration and the connection check, the
+//! RSA key, the runner group, the name and labels, the search for a
+//! registration with the same name, adding or replacing it, the work folder
+//! and the files.
 //!
-//! The official runner keeps one registration in its root folder; `OpenRunner`
-//! keeps one directory per registration ([`Registrations`]). Every check of
-//! that directory runs before the runner is added on GitHub.
+//! `OpenRunner` keeps one directory per registration ([`Registrations`]).
+//! Every check of that directory runs before the registration is added on
+//! GitHub.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -31,14 +31,14 @@ use crate::registrations::{Registrations, Staging, StoreError};
 /// What this host reports about itself.
 #[derive(Clone, Debug)]
 pub struct Host {
-    /// The default runner name: `Environment.MachineName`, else `myrunner`.
+    /// The default name: the machine name, else `myrunner`.
     pub default_name: String,
-    /// Sent as the runner version.
+    /// The version sent to the server.
     pub version: String,
     pub os_description: String,
-    /// The architecture label (`VarUtil.OSArchitecture`), such as `X64`.
+    /// The architecture label, such as `X64`.
     pub architecture: String,
-    /// The system label that marks an `OpenRunner` runner.
+    /// The system label that marks an `OpenRunner` registration.
     pub label: String,
 }
 
@@ -62,7 +62,7 @@ pub enum ConfigureError {
     KeyTask(#[from] tokio::task::JoinError),
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// `TaskAgentExistsException` (`ConfigurationManager.cs:335`).
+    /// A registration with this name exists on GitHub.
     #[error("A runner exists with the same name {0}.")]
     RunnerExists(String),
     #[error("{error}; {cleanup}")]
@@ -88,7 +88,7 @@ pub struct Configure<T> {
     pub client: Client,
     pub store: Registrations,
     pub host: Host,
-    /// The registration directory name; the runner name when absent.
+    /// The registration directory name; the name on GitHub when absent.
     pub registration: Option<String>,
     /// The retries of the pipelines connection.
     pub policy: vss::Policy,
@@ -103,7 +103,7 @@ struct Connection {
     tenant: Tenant,
 }
 
-/// A runner registered on GitHub whose files wait in `staging`.
+/// A registration added on GitHub whose files wait in `staging`.
 struct Added {
     name: String,
     registered: Registered,
@@ -115,11 +115,11 @@ impl<T: Terminal> Configure<T> {
     ///
     /// # Errors
     ///
-    /// Fails like `config.sh` does. An error after the runner was added on
-    /// GitHub names the runner, which then has to be removed.
+    /// Fails on any configure error. An error after the registration was
+    /// added on GitHub names it, and it then has to be removed.
     pub async fn run(mut self) -> Result<PathBuf, ConfigureError> {
         // A fixed directory name is checked before anything is sent: the add
-        // loop would ask for another runner name, which does not change it.
+        // loop would ask for another name, which does not change it.
         if let Some(name) = &self.registration {
             self.store.check(name, self.command.replace_given())?;
         }
@@ -144,7 +144,7 @@ impl<T: Terminal> Configure<T> {
         }
     }
 
-    /// The authentication section (`ConfigurationManager.cs:134-200`): only
+    /// The authentication section: only
     /// the connection check is asked again; a token or tenant error ends
     /// the configure.
     async fn connect(&mut self) -> Result<Connection, ConfigureError> {
@@ -185,7 +185,7 @@ impl<T: Terminal> Configure<T> {
         Ok(self.command.write_line("")?)
     }
 
-    /// `GetRunnerTokenAsync`: from `--pat` through the API, else asked.
+    /// The registration token: from `--pat` through the API, else asked.
     async fn registration_token(&mut self, url: &GitHubUrl) -> Result<Secret, ConfigureError> {
         let Some(pat) = self.command.get_pat() else {
             return Ok(Secret::new(self.command.get_runner_register_token()?));
@@ -197,8 +197,8 @@ impl<T: Terminal> Configure<T> {
             .await?)
     }
 
-    /// `ConnectAsync` on the pipelines path; the runner-admin path has
-    /// nothing to check (`ConfigurationManager.cs:181-186`).
+    /// The connection check on the pipelines path; the runner-admin path has
+    /// nothing to check.
     async fn check_connection(&self, tenant: &Tenant) -> Result<(), RequestError> {
         if tenant.use_runner_admin_flow {
             return Ok(());
@@ -220,7 +220,7 @@ impl<T: Terminal> Configure<T> {
         self.save(connection, &pool, key, added)
     }
 
-    /// The runner group (`ConfigurationManager.cs:214-252`): asked only when
+    /// The runner group: asked only when
     /// a self-hosted group exists, with the default group as the default.
     fn choose_pool(&mut self, pools: &[Pool]) -> Result<Pool, ConfigureError> {
         let mut group = None;
@@ -235,7 +235,7 @@ impl<T: Terminal> Configure<T> {
         Ok(pipelines::choose_pool(pools, group.as_deref())?.clone())
     }
 
-    /// The add loop (`ConfigurationManager.cs:254-390`): when not
+    /// The add loop: when not
     /// unattended, a failed add or a declined replace asks the name again.
     async fn add_runner<S: Server>(
         &mut self,
@@ -295,7 +295,7 @@ impl<T: Terminal> Configure<T> {
         Ok(None)
     }
 
-    /// `CreateNewAgent` and `UpdateExistingAgent`.
+    /// A new agent, or the existing one updated.
     fn new_agent(
         &self,
         name: String,
@@ -319,7 +319,7 @@ impl<T: Terminal> Configure<T> {
     }
 
     /// Prepares the registration directory, then adds or replaces the
-    /// runner; the directory is removed again when that fails.
+    /// registration; the directory is removed again when that fails.
     async fn submit<S: Server>(
         &self,
         server: &S,
@@ -366,8 +366,7 @@ impl<T: Terminal> Configure<T> {
         }
     }
 
-    /// The runner settings section and the files
-    /// (`ConfigurationManager.cs:391-476`).
+    /// The registration settings and the files.
     fn save(
         &mut self,
         connection: &Connection,
@@ -405,8 +404,8 @@ impl<T: Terminal> Configure<T> {
     }
 }
 
-/// `.runner`, `.credentials` and `.credentials_rsaparams` of a registered
-/// runner (`ConfigurationManager.cs:391-438`, `:468`).
+/// `.runner`, `.credentials` and `.credentials_rsaparams` of a
+/// registration.
 fn registration(
     connection: &Connection,
     pool: &Pool,
@@ -417,7 +416,7 @@ fn registration(
 ) -> Registration {
     let registered = &added.registered;
     let settings = RunnerSettings {
-        // UrlUtil.IsHostedServer: OpenRunner registers on github.com only.
+        // OpenRunner registers on github.com only.
         is_hosted_server: Some(true),
         agent_id: registered.agent_id,
         agent_name: added.name.clone(),
@@ -463,8 +462,8 @@ fn discarded(staging: Staging, error: ConfigureError) -> ConfigureError {
     }
 }
 
-/// A failure after the runner was added: the staging directory is removed
-/// and the error names the runner.
+/// A failure after the registration was added: the staging directory is
+/// removed and the error names the registration.
 fn abandoned(added: Added, error: ConfigureError) -> ConfigureError {
     let Added {
         name,
@@ -485,7 +484,7 @@ fn not_saved(name: String, registered: &Registered, error: ConfigureError) -> Co
 
 /// The calls that differ between the pipelines and the runner-admin path.
 trait Server {
-    /// A runner the name search found.
+    /// A registration the name search found.
     type Existing;
 
     async fn pools(&self, client: &Client) -> Result<Vec<Pool>, RequestError>;
@@ -549,8 +548,7 @@ impl Server for PipelinesServer {
     }
 }
 
-/// The runner-admin calls carry the registration token
-/// (`ConfigurationManager.cs:220`, `:268`, `:289`, `:347`).
+/// The runner-admin calls carry the registration token.
 struct AdminServer {
     api: Api,
     url: GitHubUrl,

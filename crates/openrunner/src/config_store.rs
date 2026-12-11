@@ -1,14 +1,11 @@
-//! The files a config refresh reads and writes for one registration
-//! (`src/Runner.Listener/RunnerConfigUpdater.cs` and
-//! `src/Runner.Common/ConfigurationStore.cs:252-395` at actions/runner d1eb12d4).
+//! The files a config refresh reads and writes for one registration.
 //!
 //! A registration directory holds `.runner_migrated` and
-//! `.credentials_migrated` next to the originals, as the official runner does.
+//! `.credentials_migrated` next to the originals.
 //! A JIT registration lives in memory, so its files and the migrated ones
 //! stay in memory too.
 //!
-//! The official runner writes a migrated file by serializing what it parsed
-//! (`IOUtil.SaveObject`). `OpenRunner` writes the text it gets, after the
+//! A migrated file gets the text that was received, after the
 //! checks that read the file back: the size limit, UTF-8, repeated keys,
 //! required fields and https URLs. A text that fails them writes nothing.
 
@@ -94,9 +91,8 @@ impl ConfigStore {
         }
     }
 
-    /// The text of `.runner` or `.credentials`, which a config refresh sends
-    /// (`RunnerConfigUpdater.cs:81-83, 136-138`); a byte order mark is dropped,
-    /// as `File.ReadAllText` drops it.
+    /// The text of `.runner` or `.credentials`, which a config refresh sends;
+    /// a byte order mark is dropped.
     ///
     /// # Errors
     ///
@@ -109,7 +105,7 @@ impl ConfigStore {
         }
     }
 
-    /// `.runner_migrated`, or `None` when there is none (`GetMigratedSettings`).
+    /// `.runner_migrated`, or `None` when there is none.
     ///
     /// # Errors
     ///
@@ -121,8 +117,7 @@ impl ConfigStore {
             .transpose()
     }
 
-    /// `.credentials_migrated` when its scheme is `OAuth`, else `None`
-    /// (`CredentialManager.cs:53-58`).
+    /// `.credentials_migrated` when its scheme is `OAuth`, else `None`.
     ///
     /// # Errors
     ///
@@ -139,7 +134,7 @@ impl ConfigStore {
 
     /// Keeps `text` as the migrated file of `kind` once it passes the checks
     /// the file is read with; a directory gets it written atomically with
-    /// mode 0600 (`SaveMigratedSettings`, `SaveMigratedCredential`).
+    /// mode 0600.
     ///
     /// # Errors
     ///

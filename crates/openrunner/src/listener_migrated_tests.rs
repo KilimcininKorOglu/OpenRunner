@@ -1,6 +1,5 @@
 //! The session with `.runner_migrated` and the credentials of
-//! `.credentials_migrated` (`Runner.cs:428-485`, `BrokerMessageListener.cs`,
-//! `CredentialManager.cs:43-58`).
+//! `.credentials_migrated`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -21,7 +20,7 @@ const SESSION_INVALID: &str = include_str!(
     "../../../tests/fixtures/protocol/github-act-runner/get-message-400-RunnerSessionInvalid.json"
 );
 
-/// `.runner_migrated` of the same runner with a new broker, runner server
+/// `.runner_migrated` of the same registration with a new broker, pipelines server
 /// and name.
 fn migrated_runner(tls: &TlsMock) -> Value {
     json!({
@@ -85,7 +84,7 @@ async fn the_session_opens_with_the_migrated_settings_first() {
         .unwrap();
     // The agent of the session comes from the settings it opens with.
     assert_eq!(session["agent"]["name"], "renamed");
-    // The runner server follows the settings of the session.
+    // The pipelines server follows the settings of the session.
     assert_eq!(requests(&tls, "PUT", updates).await.len(), 1);
 }
 
@@ -135,7 +134,7 @@ async fn a_conflict_with_migrated_settings_is_not_counted() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_failure_that_stops_with_migrated_settings_falls_back() {
     // A conflict past its limit and a denied session end the attempt with
-    // `.runner_migrated`, and `.runner` is tried (Runner.cs:461-484).
+    // `.runner_migrated`, and `.runner` is tried.
     for (answer, tries) in [(409, 8), (403, 1)] {
         let tls = TlsMock::start().await;
         mount(&tls, "POST", "/token", token_answer("token-1"), 20).await;
@@ -153,7 +152,7 @@ async fn a_failure_that_stops_with_migrated_settings_falls_back() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_original_settings_count_conflicts_anew() {
-    // RunAsync builds a new listener for .runner, with its own counts.
+    // A new listener is built for .runner, with its own counts.
     let tls = TlsMock::start().await;
     mount(&tls, "POST", "/token", token_answer("token-1"), 20).await;
     mount(&tls, "POST", "/v2/session", ResponseTemplate::new(409), 20).await;
@@ -187,7 +186,7 @@ async fn migrated_settings_that_cannot_be_used_leave_runner() {
     let (opened, run) = open_with(&tls, ConfigStore::Dir(dir.path().to_path_buf())).await;
     opened.unwrap();
     assert!(run.lines.has("error: Failed to load migrated settings: "));
-    // Without ServerUrlV2 CreateSessionAsync throws (:85-88).
+    // Without ServerUrlV2 the session cannot be opened.
     let mut no_broker = migrated_runner(&tls);
     no_broker.as_object_mut().unwrap().remove("serverUrlV2");
     let tls = TlsMock::start().await;
@@ -216,8 +215,7 @@ async fn the_token_comes_from_oauth_migrated_credentials() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_runner_server_takes_its_token_from_migrated_credentials_too() {
-    // BrokerMessageListener.cs:96: `_creds` comes from LoadCredentials,
-    // which prefers `.credentials_migrated` (CredentialManager.cs:53-58).
+    // The server credentials prefer `.credentials_migrated`.
     let tls = TlsMock::start().await;
     mount(&tls, "POST", "/token2", token_answer("token-2"), 10).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
@@ -257,7 +255,7 @@ async fn new_migrated_credentials_count_from_a_token_refresh_or_a_failed_poll() 
     mount(&tls, "POST", "/token", token_answer("token-1"), 10).await;
     mount(&tls, "POST", "/token2", token_answer("token-2"), 10).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
-    // Five broker attempts make one failed poll (RetryRequest).
+    // Five broker attempts make one failed poll.
     mount(&tls, "GET", "/message", ResponseTemplate::new(503), 5).await;
     let message = json_answer(
         200,
@@ -276,7 +274,7 @@ async fn new_migrated_credentials_count_from_a_token_refresh_or_a_failed_poll() 
         let after_poll = requests(&tls, "POST", "/token2").await.len();
         // A scheme other than OAuth leaves .credentials.
         put(dir.path(), ".credentials_migrated", &file("oauth"));
-        // ForceTokenRefresh reloads them as well (:423-426).
+        // A forced token refresh reloads them as well.
         listener.refresh_token().unwrap();
         listener.next_message().await.unwrap();
         (after_poll, requests(&tls, "POST", "/token").await.len())

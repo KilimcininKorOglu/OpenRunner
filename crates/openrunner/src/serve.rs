@@ -1,7 +1,6 @@
 //! `openrunner run`: one broker listener for each registration, in one
-//! process (`Runner.RunAsync`). The official runner serves one registration
-//! per process; here each registration ends on its own, and the process
-//! ends when all of them have.
+//! process. Each registration ends on its own, and the process ends when all
+//! of them have.
 
 use std::cell::RefCell;
 use std::io;
@@ -24,21 +23,20 @@ use crate::registration::{Registration, RegistrationError};
 use crate::remove::delete_local_config;
 use crate::retries::AcquireThrottle;
 
-/// `Constants.Runner.ReturnCode.Success`.
+/// The exit code of success.
 pub const SUCCESS: u8 = 0;
-/// `Constants.Runner.ReturnCode.TerminatedError`.
+/// The exit code of a failure that ends the registration.
 pub const TERMINATED_ERROR: u8 = 1;
-/// `Constants.Runner.ReturnCode.SessionConflict`.
+/// The exit code of a session conflict.
 pub const SESSION_CONFLICT: u8 = 5;
 
 /// The longest time a session delete may take at shutdown, token request
-/// included; the delete request alone has the same limit
-/// (`BrokerMessageListener.cs:252`).
+/// included; the delete request alone has the same limit.
 pub const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 
 /// After a stop, a message in hand gets this long to finish: an acknowledge
 /// and an acquire, not the job, which the stop ends and waits for
-/// without a limit (`JobDispatcher.ShutdownAsync`).
+/// without a limit.
 pub const HANDLE_LIMIT: Duration = Duration::from_secs(30);
 
 /// A registration to serve. One that cannot be read is reported and the
@@ -95,7 +93,7 @@ fn one_line(text: &str) -> String {
 
 /// Serves every registration until each one ends or `shutdown` turns true;
 /// returns the exit code of the first registration that failed, else
-/// success. Runner server calls retry as `policy` says.
+/// success. Server calls retry as `policy` says.
 pub async fn serve_all<T, P>(
     served: Vec<Served>,
     client: &Client,
@@ -172,23 +170,20 @@ fn refuse<O: Output>(output: &mut O, reason: &str) -> u8 {
 enum Listened {
     /// `shutdown` turned true.
     Stopped,
-    /// `RunnerConfigurationRefreshed`: the session is deleted and `RunAsync`
-    /// runs again (`Runner.cs:884-918`).
+    /// The configuration was refreshed: the session is deleted and the
+    /// listener runs again.
     Restart,
 }
 
 /// Listens until the listener stops or `shutdown` turns true, then deletes
 /// the session and, when the stop calls for it, the files in the
-/// registration directory, as the `finally` of `Runner.RunAsync` does
-/// (`Runner.cs:852-881`). After a config refresh the session is deleted and
-/// a new one opened; a failed delete stops the runner, as the exception out
-/// of the `finally` does.
+/// registration directory. After a config refresh the session is deleted
+/// and a new one opened; a failed delete stops the registration.
 ///
 /// The job of the registration runs in a task of its own on the current
 /// `LocalSet`. Before the session is deleted, a running job is told to stop
-/// and awaited without a time limit (`JobDispatcher.ShutdownAsync`,
-/// `Runner.cs:855-858`): a signal sends it `RunnerShutdown`, any other end
-/// `CancelRequest`.
+/// and awaited without a time limit: a signal sends it `RunnerShutdown`,
+/// any other end a cancel request.
 pub async fn serve<O, P>(mut listener: Listener<O, P>, mut shutdown: watch::Receiver<bool>) -> u8
 where
     O: Output + 'static,
@@ -197,7 +192,7 @@ where
     let mut dispatcher = Dispatcher::new(listener.busy());
     loop {
         // A signal sends the job `RunnerShutdown`; any other end of the
-        // listener sends it `CancelRequest` (`JobDispatcher.cs:626-640`).
+        // listener sends it a cancel request.
         let (ended, stop) = match listen(&mut listener, &mut shutdown, &mut dispatcher).await {
             Ok(Listened::Restart) if close(&mut listener).await => continue,
             Ok(Listened::Restart) => return TERMINATED_ERROR,
@@ -217,7 +212,7 @@ where
     }
 }
 
-/// The `finally` of `Runner.RunAsync` after `ended`, or after a shutdown.
+/// The clean-up after `ended`, or after a shutdown.
 async fn finish<O, P>(listener: &mut Listener<O, P>, ended: Option<Ended>) -> u8
 where
     O: Output,
@@ -244,7 +239,7 @@ where
     code
 }
 
-/// `DeleteLocalRunnerConfig` on `dir`, with a line for each file.
+/// Deletes the registration files in `dir`, with a line for each file.
 fn clean_up<O: Output>(output: &mut O, dir: &Path) -> bool {
     let mut steps = Vec::new();
     let deleted = delete_local_config(dir, &mut |step| {
@@ -265,9 +260,8 @@ fn clean_up<O: Output>(output: &mut O, dir: &Path) -> bool {
     false
 }
 
-/// Deletes the session within [`CLOSE_LIMIT`]. A one-time runner ignores a
-/// failure, since the server may have deleted the runner already
-/// (`Runner.cs:867-872`).
+/// Deletes the session within [`CLOSE_LIMIT`]. A one-time registration
+/// ignores a failure, since the server may have deleted it already.
 async fn close<O, P>(listener: &mut Listener<O, P>) -> bool
 where
     O: Output,
@@ -359,8 +353,8 @@ where
 }
 
 /// Before each read: a job that ended while a message was handled is
-/// taken, and it ends a one-time runner; a pending restart goes ahead once
-/// no job runs (`Runner.cs:517-524`, `:568-602`).
+/// taken, and it ends a one-time registration; a pending restart goes ahead
+/// once no job runs.
 async fn before_read(
     dispatcher: &mut Dispatcher,
     run_once: bool,
@@ -373,8 +367,8 @@ async fn before_read(
 }
 
 /// Reads the next message; `None` when `shutdown` turned true. The end of
-/// the job is taken while the read goes on; it ends a one-time runner
-/// (`Runner.cs:568-602`).
+/// the job is taken while the read goes on; it ends a one-time
+/// registration.
 async fn receive<O, P>(
     listener: &mut Listener<O, P>,
     shutdown: &mut watch::Receiver<bool>,
@@ -414,10 +408,9 @@ async fn stopped(shutdown: &mut watch::Receiver<bool>) {
     }
 }
 
-/// The exit code of a stop: a removed runner leaves the message loop, and a
-/// deprovisioned runner, a shutdown request and a finished one-time runner
-/// stop it, all with success (`Runner.cs:477-485`, `:602`, `:783-790`,
-/// `:823-829`, `:894-899`).
+/// The exit code of a stop: a removed registration leaves the message loop,
+/// and a deprovisioned registration, a shutdown request and a finished
+/// one-time registration stop it, all with success.
 fn exit_code(ended: &Ended) -> u8 {
     match ended {
         Ended::SessionConflict => SESSION_CONFLICT,

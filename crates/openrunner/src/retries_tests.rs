@@ -8,19 +8,18 @@ fn give_up_attempt(failure: SessionFailure) -> Option<u32> {
 
 #[test]
 fn session_conflicts_stop_on_the_eighth() {
-    // BrokerMessageListener.cs:479-492: count * 30 s >= 240 s.
+    // Retries go on while count * 30 s < 240 s.
     assert_eq!(give_up_attempt(SessionFailure::Conflict), Some(8));
 }
 
 #[test]
 fn clock_skew_stops_on_the_sixtieth() {
-    // BrokerMessageListener.cs:501-514: count * 30 s >= 1800 s.
+    // Retries go on while count * 30 s < 1800 s.
     assert_eq!(give_up_attempt(SessionFailure::ClockSkew), Some(60));
 }
 
 #[test]
 fn fatal_failures_stop_at_once_and_others_never() {
-    // BrokerMessageListener.cs:519-536.
     assert_eq!(give_up_attempt(SessionFailure::Fatal), Some(1));
     assert_eq!(give_up_attempt(SessionFailure::Other), None);
 }
@@ -72,7 +71,6 @@ fn wait_of(step: PollStep) -> Duration {
 
 #[test]
 fn poll_errors_wait_short_then_long_and_the_tenth_stops() {
-    // BrokerMessageListener.cs:361-377.
     let mut retries = PollRetries::default();
     for _ in 0..5 {
         let wait = wait_of(retries.failed());
@@ -106,7 +104,7 @@ fn a_message_clears_the_poll_errors() {
 
 #[test]
 fn the_poll_wait_ranges_exclude_their_upper_bound() {
-    // GetRandomBackoff calls Random.Next(min, max), which never returns max.
+    // A random wait never reaches the upper bound of its range.
     assert_eq!(SHORT_WAIT_MS, 15_000..30_000);
     assert_eq!(LONG_WAIT_MS, 30_000..60_000);
 }

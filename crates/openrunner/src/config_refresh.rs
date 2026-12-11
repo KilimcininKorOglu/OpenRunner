@@ -1,18 +1,15 @@
-//! `RunnerRefreshConfig` (`src/Runner.Listener/RunnerConfigUpdater.cs` at
-//! actions/runner d1eb12d4): the runner sends its `.runner` or
-//! `.credentials` to the runner server and keeps the answer as
-//! `.runner_migrated` or `.credentials_migrated` once it passes the checks of
-//! the source and of the file readers. Every outcome but "no change" is
-//! reported with `UpdateAgentUpdateState` and written as a line; a failed
-//! report is written as an error and the message loop goes on.
+//! `RunnerRefreshConfig`: the registration sends its `.runner` or
+//! `.credentials` to the server and keeps the answer as
+//! `.runner_migrated` or `.credentials_migrated` once it passes the checks
+//! and the file readers. Every outcome but "no change" is reported as the
+//! update state and written as a line; a failed report is written as an
+//! error and the message loop goes on.
 //!
 //! The message's `configRefreshURL` is checked for presence only and never
-//! opened, as in the source. The checks compare with the original files, read
-//! fresh for each message. The traces sent to the service carry neither file
-//! content nor a local path; the source puts the new file into its
-//! conversion traces. The file readers are stricter than Json.NET (https
-//! URLs, required fields), so some answers the source refuses with a "does
-//! not match" trace are refused here with a conversion trace.
+//! opened. The checks compare with the original files, read fresh for each
+//! message. The traces sent to the service carry neither file content nor a
+//! local path. The file readers require https URLs and the required fields,
+//! so an answer without them is refused with a conversion trace.
 
 use std::io;
 use std::path::Path;
@@ -32,18 +29,17 @@ use crate::registration::{
     self, CREDENTIALS_FILE, OAuthCredentials, RUNNER_FILE, RegistrationError, RunnerSettings,
 };
 
-/// How long the exchange with the service may take, and each report
-/// (`RunnerConfigUpdater.cs:51`, `:269`).
+/// How long the exchange with the service may take, and each report.
 pub const REFRESH_LIMIT: Duration = Duration::from_secs(30);
 
-/// `Constants.Configuration.OAuth`, compared with case.
+/// The OAuth scheme name, compared with case.
 const OAUTH: &str = "OAuth";
 
 /// Names the answer of the service in reader errors, in place of a path.
 const REFRESHED_RUNNER: &str = "refreshed .runner";
 const REFRESHED_CREDENTIALS: &str = "refreshed .credentials";
 
-/// `RunnerRefreshConfigMessage` (`RunnerRefreshConfigMessage.cs:11-51`).
+/// The body of a `RunnerRefreshConfig` message.
 #[derive(Default)]
 struct Request {
     qualified_id: String,
@@ -53,8 +49,8 @@ struct Request {
 }
 
 impl Request {
-    /// Json.NET matches the member names without case and leaves a missing
-    /// or null member null.
+    /// The member names match without case; a missing or null member stays
+    /// empty.
     fn parse(body: &str) -> Result<Self, String> {
         let Ok(Value::Object(members)) = serde_json::from_str(body) else {
             return Err("its body is not a JSON object".to_owned());
@@ -75,7 +71,7 @@ impl Request {
         })
     }
 
-    /// The first member that `ArgUtil.NotNullOrEmpty` refuses.
+    /// The first required member that is null or empty.
     fn missing(&self) -> Option<&'static str> {
         [
             ("runnerQualifiedId", &self.qualified_id),
@@ -88,8 +84,7 @@ impl Request {
         .map(|(name, _)| name)
     }
 
-    /// The trace of a failure the source catches at the top
-    /// (`RunnerConfigUpdater.cs:68-73`).
+    /// The trace of a failure caught at the top.
     fn failed(&self, reason: &str) -> String {
         format!(
             "Failed to update runner '{}' config: {reason}",
@@ -110,7 +105,7 @@ enum Exchanged {
 
 /// Handles one `RunnerRefreshConfig` message; `limit` bounds the exchange
 /// and each report. Gives whether the session restarts: after a `runner`
-/// message, whatever the updater did (`Runner.cs:808-816`).
+/// message, whatever the updater did.
 ///
 /// # Errors
 ///
@@ -147,8 +142,8 @@ where
     Ok(restart)
 }
 
-/// The text of `.runner` and its settings, which the updater reads when it
-/// starts (`RunnerConfigUpdater.cs:26-33`); `None` after an error line.
+/// The text of `.runner` and its settings, read when the refresh starts;
+/// `None` after an error line.
 fn original_settings<O, P>(
     listener: &mut Listener<O, P>,
 ) -> io::Result<Option<(String, RunnerSettings)>>
@@ -174,7 +169,7 @@ where
     }
 }
 
-/// `UpdateRunnerConfigAsync`: the trace to report, or `None` when the
+/// The update: the trace to report, or `None` when the
 /// service has no new file.
 async fn update<O, P>(
     listener: &mut Listener<O, P>,
@@ -206,7 +201,7 @@ where
     }
 }
 
-/// `VerifyRunnerQualifiedId`: four parts once empty ones are dropped, the
+/// The qualified id check: four parts once empty ones are dropped, the
 /// last one the agent id as text.
 fn is_this_runner(qualified_id: &str, agent_id: u64) -> bool {
     let parts: Vec<&str> = qualified_id
@@ -216,7 +211,7 @@ fn is_this_runner(qualified_id: &str, agent_id: u64) -> bool {
     parts.len() == 4 && parts[3] == agent_id.to_string()
 }
 
-/// `UpdateRunnerSettingsAsync`.
+/// The update of `.runner`.
 async fn update_settings<O, P>(
     listener: &mut Listener<O, P>,
     request: &Request,
@@ -262,7 +257,7 @@ where
     )
 }
 
-/// The id and name of the refreshed settings must be the runner's own.
+/// The id and name of the refreshed settings must be the registration's own.
 fn settings_mismatch(current: &RunnerSettings, refreshed: &RunnerSettings) -> Option<String> {
     if refreshed.agent_id != current.agent_id {
         return Some(format!(
@@ -279,7 +274,7 @@ fn settings_mismatch(current: &RunnerSettings, refreshed: &RunnerSettings) -> Op
     None
 }
 
-/// `UpdateRunnerCredentialsAsync`.
+/// The update of `.credentials`.
 async fn update_credentials<O, P>(
     listener: &mut Listener<O, P>,
     request: &Request,
@@ -323,7 +318,7 @@ where
     if let Err(trace) = keep(listener, request, ConfigType::Credentials, &text)? {
         return Ok(Some(trace));
     }
-    // RunnerConfigUpdater.cs:213-223, after the file is saved.
+    // After the file is saved.
     let now = Instant::now();
     let success = if migration {
         listener.migration().enable(now, "Credential file updated");
@@ -340,7 +335,7 @@ where
 enum Original {
     /// Its text and OAuth client.
     OAuth(String, OAuthCredentials),
-    /// The trace of a scheme other than `OAuth` (`RunnerConfigUpdater.cs:145-156`).
+    /// The trace of a scheme other than `OAuth`.
     Unsupported(String),
 }
 
@@ -363,8 +358,7 @@ where
 }
 
 /// The checks of the refreshed credentials; whether they turn auth
-/// migration on: `data` holds `authorizationUrlV2`, even empty
-/// (`RunnerConfigUpdater.cs:181-225`).
+/// migration on: `data` holds `authorizationUrlV2`, even empty.
 fn check_credentials(current: &OAuthCredentials, text: &str) -> Result<bool, String> {
     let label = Path::new(REFRESHED_CREDENTIALS);
     let convert = |error: RegistrationError| {
@@ -389,7 +383,7 @@ fn check_credentials(current: &OAuthCredentials, text: &str) -> Result<bool, Str
 }
 
 /// The `clientId` and `authorizationUrl` of the refreshed credentials must
-/// be the runner's own.
+/// be the registration's own.
 fn client_mismatch(current: &OAuthCredentials, refreshed: &OAuthCredentials) -> Option<String> {
     if refreshed.client_id != current.client_id {
         return Some(format!(
@@ -406,7 +400,7 @@ fn client_mismatch(current: &OAuthCredentials, refreshed: &OAuthCredentials) -> 
     None
 }
 
-/// `RefreshRunnerConfigAsync` and the decoding of its answer.
+/// The refresh call and the decoding of its answer.
 async fn exchange<O, P>(
     listener: &mut Listener<O, P>,
     request: &Request,
@@ -456,7 +450,7 @@ where
     }
 }
 
-/// `Convert.FromBase64String`, then the size and UTF-8 checks of a file.
+/// The base64 decode, then the size and UTF-8 checks of a file.
 fn decode(config_type: ConfigType, answer: &str) -> Result<String, RegistrationError> {
     let label = Path::new(match config_type {
         ConfigType::Runner => REFRESHED_RUNNER,
@@ -466,7 +460,7 @@ fn decode(config_type: ConfigType, answer: &str) -> Result<String, RegistrationE
     Ok(files::text_from_bytes(label, bytes)?)
 }
 
-/// `SaveMigratedSettings`, `SaveMigratedCredential`: `success` once the file
+/// Keeps the migrated file: `success` once the file
 /// is kept. A local failure is written in full as an error line; the trace
 /// names only the file.
 fn save<O, P>(
@@ -509,7 +503,7 @@ where
     ))))
 }
 
-/// `ReportTelemetryAsync`: writes `trace` and sends it as the update state.
+/// Writes `trace` and sends it as the update state.
 async fn report<O, P>(
     listener: &mut Listener<O, P>,
     settings: &RunnerSettings,

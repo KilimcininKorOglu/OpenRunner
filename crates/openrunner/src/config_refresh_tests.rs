@@ -23,7 +23,7 @@ const REFRESH_URL: &str = "/refresh-url";
 const QUALIFIED_ID: &str = "/example-org/example-repo/runners/7";
 
 /// The listener's registration: agent 7 named `runner` in pool 3, its
-/// runner server under `/pipelines/`.
+/// server under `/pipelines/`.
 fn served(tls: &TlsMock) -> Registration {
     let mut registration = registration(tls, false);
     registration.settings.server_url = Some(tls.url("/pipelines/"));
@@ -31,7 +31,7 @@ fn served(tls: &TlsMock) -> Registration {
     registration
 }
 
-/// `.runner` of the same registration, as `config.sh` writes it.
+/// `.runner` of the same registration, as registration writes it.
 fn runner_file(tls: &TlsMock) -> Value {
     json!({
         "agentId": 7,
@@ -105,8 +105,8 @@ async fn refresh_dir(tls: &TlsMock, dir: &Path, body: &Value) -> Run {
     run_refresh(tls, &served(tls), ConfigStore::Dir(dir.to_path_buf()), body).await
 }
 
-/// The traces the runner reported, in order; each update carries the
-/// `RefreshConfig` state (`RunnerConfigUpdater.cs:269`).
+/// The traces the registration reported, in order; each update carries the
+/// `RefreshConfig` state.
 async fn traces(tls: &TlsMock) -> Vec<String> {
     requests(tls, "PUT", UPDATES)
         .await
@@ -142,8 +142,7 @@ async fn a_refreshed_runner_file_is_kept_and_reported() {
     .await;
     mount(&tls, "PUT", UPDATES, json_answer(200, &json!({})), 1).await;
     let run = refresh_dir(&tls, dir.path(), &message(&tls, "runner", "pipelines")).await;
-    // The body is the base64 of the file as File.ReadAllText reads it, so
-    // without the byte order mark (RunnerConfigUpdater.cs:81-83).
+    // The body is the base64 of the file text without the byte order mark.
     let sent = requests(&tls, "POST", REFRESH_RUNNER).await;
     let original = runner_file(&tls).to_string();
     assert_eq!(
@@ -175,7 +174,7 @@ async fn a_refreshed_runner_file_is_kept_and_reported() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_unchanged_file_github_hands_back_is_kept() {
-    // Measured on github.com: the answer is the file that was sent.
+    // github.com answers with the file that was sent.
     let (tls, dir) = setup().await;
     mount(
         &tls,
@@ -197,8 +196,8 @@ async fn the_unchanged_file_github_hands_back_is_kept() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn no_new_file_is_neither_kept_nor_reported() {
-    // An empty answer means no change, and the updater returns without a
-    // trace (RunnerConfigUpdater.cs:91-96).
+    // An empty answer means no change, and the refresh ends without a
+    // trace.
     for answer in [
         json!({ "count": 0, "value": "" }),
         json!({ "count": 0, "value": null }),
@@ -212,8 +211,8 @@ async fn no_new_file_is_neither_kept_nor_reported() {
     }
 }
 
-/// Messages the updater refuses before it calls the service, with the
-/// trace of each (`RunnerConfigUpdater.cs:39-62`, `:229-260`).
+/// Messages the refresh refuses before it calls the service, with the
+/// trace of each.
 fn refused_messages(tls: &TlsMock) -> Vec<(Value, String)> {
     let mut no_url = message(tls, "runner", "pipelines");
     no_url["configRefreshURL"] = json!("");
@@ -264,8 +263,8 @@ async fn a_message_for_another_runner_or_service_is_refused_before_any_call() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn types_match_without_case_and_empty_id_parts_are_dropped() {
-    // configType and serviceType go through ToLowerInvariant; Split drops
-    // empty parts (RunnerConfigUpdater.cs:53, :232, :247).
+    // configType and serviceType compare without case; empty parts of the
+    // qualified id are dropped.
     let (tls, dir) = setup().await;
     mount(
         &tls,
@@ -286,7 +285,7 @@ async fn types_match_without_case_and_empty_id_parts_are_dropped() {
     );
 }
 
-/// Refreshed `.runner` files that are not this runner's, with the start of
+/// Refreshed `.runner` files of another registration, with the start of
 /// each trace.
 fn refused_runner_files(tls: &TlsMock) -> Vec<(String, String)> {
     let with = |key: &str, value: Value| {
@@ -330,8 +329,8 @@ async fn a_refreshed_runner_file_that_is_not_this_runners_is_refused() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn refreshed_credentials_are_kept_and_say_whether_migration_starts() {
-    // ContainsKey("authorizationUrlV2") enables the migration, even for an
-    // empty value (RunnerConfigUpdater.cs:213-225).
+    // The presence of authorizationUrlV2 enables the migration, even for an
+    // empty value.
     let cases = [
         (
             json!({ "AuthorizationURLv2": "" }),
@@ -398,7 +397,7 @@ async fn migration_after(
 
 #[tokio::test(flavor = "current_thread")]
 async fn saved_credentials_enable_the_migration_or_defer_it_for_a_year() {
-    // RunnerConfigUpdater.cs:213-223: after the save, authorizationUrlV2
+    // After the save, authorizationUrlV2
     // enables the migration and its absence defers it for 365 days.
     let v2 = json!({ "authorizationUrlV2": "" });
     let enabled = migration_after(&v2, false, true).await;
@@ -421,8 +420,7 @@ async fn saved_credentials_enable_the_migration_or_defer_it_for_a_year() {
     assert_eq!(traces, ["EnableAuthMigrationByDefault"]);
 }
 
-/// Refreshed credentials of another client, with each trace
-/// (`RunnerConfigUpdater.cs:181-209`).
+/// Refreshed credentials of another client, with each trace.
 fn refused_credentials(tls: &TlsMock) -> Vec<(Value, String)> {
     let mut no_scheme = credentials_file(tls, "OAuth", &json!({}));
     no_scheme.as_object_mut().unwrap().remove("scheme");
@@ -471,7 +469,7 @@ async fn refreshed_credentials_of_another_client_are_refused() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn credentials_with_a_scheme_other_than_oauth_are_not_sent() {
-    // The current scheme compares with case (RunnerConfigUpdater.cs:152-156).
+    // The current scheme compares with case.
     let (tls, dir) = setup().await;
     let credentials = credentials_file(&tls, "oauth", &json!({}));
     put(dir.path(), ".credentials", &credentials.to_string());
@@ -546,7 +544,7 @@ async fn a_file_that_cannot_be_saved_is_reported_without_its_path() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_report_is_written_and_nothing_else_stops() {
-    // ReportTelemetryAsync swallows its failure (RunnerConfigUpdater.cs:273-278).
+    // A failed report is written and the refresh goes on.
     let (tls, dir) = setup().await;
     mount(&tls, "PUT", UPDATES, ResponseTemplate::new(400), 1).await;
     let run = refresh_dir(&tls, dir.path(), &message(&tls, "settings", "pipelines")).await;
@@ -559,8 +557,8 @@ async fn a_failed_report_is_written_and_nothing_else_stops() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn without_a_runner_server_no_request_is_sent() {
-    // The runner server connection opens only for a ServerUrl other than
-    // ServerUrlV2, without regard to case (BrokerMessageListener.cs:126-131).
+    // The pipelines connection opens only for a ServerUrl other than
+    // ServerUrlV2, without regard to case.
     for server_url in [None, Some("same")] {
         let (tls, dir) = setup().await;
         let mut registration = served(&tls);
@@ -666,8 +664,8 @@ async fn restarts(tls: &TlsMock, store: ConfigStore, body: &str) -> bool {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_runner_message_restarts_the_session_whatever_the_update_gave() {
-    // Runner.cs:808-816 sets the flag after the updater, comparing the
-    // type without case; the updater's outcome does not count.
+    // The restart flag is set after the refresh, comparing the type without
+    // case; the outcome of the refresh does not count.
     let (tls, dir) = setup().await;
     mount(&tls, "PUT", UPDATES, ResponseTemplate::new(400), 10).await;
     let on_disk = || ConfigStore::Dir(dir.path().to_path_buf());

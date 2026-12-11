@@ -1,19 +1,9 @@
-//! The three files of one registration, in the official runner's format:
-//! `.runner` (settings), `.credentials` (OAuth client) and
-//! `.credentials_rsaparams` (the RSA private key).
+//! The three files of one registration: `.runner` (settings), `.credentials`
+//! (OAuth client) and `.credentials_rsaparams` (the RSA private key).
 //!
-//! Formats follow actions/runner at d1eb12d4: `RunnerSettings` in
-//! `src/Runner.Common/ConfigurationStore.cs`, `CredentialData` in
-//! `src/Runner.Common/CredentialData.cs`, the OAuth data written by
-//! `src/Runner.Listener/Configuration/ConfigurationManager.cs:404-406` and read by
-//! `src/Runner.Listener/Configuration/OAuthCredential.cs:27-47`, and
-//! `RSAParametersSerializable` in `src/Runner.Listener/Configuration/IRSAKeyManager.cs`.
-//!
-//! `config.sh` writes `.runner` and `.credentials` through `IOUtil.SaveObject`,
-//! whose Json.NET settings use `CamelCasePropertyNamesContractResolver`, so the
-//! keys on disk are `camelCase` (`agentId`, `scheme`). A JIT config from GitHub
-//! carries the same files with `PascalCase` keys (`AgentId`). Json.NET matches
-//! property names without regard to case, so both load; this module does the same.
+//! Keys are written in `camelCase` (`agentId`, `scheme`). A JIT config from
+//! GitHub carries the same files with `PascalCase` keys (`AgentId`). Keys are
+//! read without regard to case, so both load.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -34,15 +24,15 @@ use crate::files::{self, Access, FileError};
 pub const RUNNER_FILE: &str = ".runner";
 pub const CREDENTIALS_FILE: &str = ".credentials";
 pub const RSA_PARAMS_FILE: &str = ".credentials_rsaparams";
-/// The settings a config refresh wrote (`HostContext.cs:456-472`).
+/// The settings a config refresh wrote.
 pub const RUNNER_MIGRATED_FILE: &str = ".runner_migrated";
-/// The credentials a config refresh wrote (`HostContext.cs:456-472`).
+/// The credentials a config refresh wrote.
 pub const CREDENTIALS_MIGRATED_FILE: &str = ".credentials_migrated";
 
-/// The credential scheme the official runner writes for a registered runner.
+/// The credential scheme written for a registration.
 const OAUTH_SCHEME: &str = "OAuth";
 
-/// The `.runner` keys `RunnerSettings` reads, as `config.sh` writes them.
+/// The `.runner` keys, as they are written.
 const RUNNER_KEYS: [&str; 14] = [
     "isHostedServer",
     "agentId",
@@ -60,7 +50,7 @@ const RUNNER_KEYS: [&str; 14] = [
     "serverUrlV2",
 ];
 
-/// The `.credentials` keys, as `config.sh` writes them.
+/// The `.credentials` keys, as they are written.
 const CREDENTIAL_KEYS: [&str; 2] = ["scheme", "data"];
 
 #[derive(Debug, thiserror::Error)]
@@ -90,16 +80,15 @@ pub(crate) fn json_error(path: &Path, source: serde_json::Error) -> Registration
     }
 }
 
-/// `.runner`: the settings of one registration. Like `RunnerSettings`
-/// (`ConfigurationStore.cs:17-60`, `EmitDefaultValue = false`), a false,
-/// zero or absent value is not written. A number or a bool may also come as
-/// text: a JIT config from GitHub holds every `.runner` value as a JSON
-/// string (`"AgentId": "38"`, `"Ephemeral": "True"`), and Json.NET converts
-/// such text to the property's type.
+/// `.runner`: the settings of one registration. A false, zero or absent
+/// value is not written. A number or a bool may also come as text: a JIT
+/// config from GitHub holds every `.runner` value as a JSON string
+/// (`"AgentId": "38"`, `"Ephemeral": "True"`), and such text is read as the
+/// field's type.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RunnerSettings {
-    /// `config.sh` writes true for github.com (`ConfigurationManager.cs:166`).
+    /// True for github.com.
     #[serde(
         skip_serializing_if = "Option::is_none",
         deserialize_with = "optional_bool_or_text"
@@ -122,7 +111,7 @@ pub struct RunnerSettings {
     pub options: RunnerOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_url: Option<String>,
-    /// Empty for a runner configured from a JIT config (`ConfigurationStore.cs:86`).
+    /// Empty for a registration configured from a JIT config.
     #[serde(rename = "gitHubUrl", skip_serializing_if = "Option::is_none")]
     pub github_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,7 +128,7 @@ pub struct RunnerSettings {
 pub struct RunnerOptions {
     #[serde(skip_serializing_if = "is_false", deserialize_with = "bool_or_text")]
     pub disable_update: bool,
-    /// The runner takes one job and is then removed.
+    /// The registration takes one job and is then removed.
     #[serde(skip_serializing_if = "is_false", deserialize_with = "bool_or_text")]
     pub ephemeral: bool,
 }
@@ -168,9 +157,8 @@ enum OrText<T> {
     Text(String),
 }
 
-/// A whole number, or text that holds one. `Convert.ChangeType` and
-/// `JsonReader.ReadAsInt32` parse text with `NumberStyles.Integer`: white
-/// space around the digits and one leading sign are allowed, nothing else.
+/// A whole number, or text that holds one: white space around the digits
+/// and one leading sign are allowed, nothing else.
 fn number_or_text<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -185,9 +173,8 @@ where
     }
 }
 
-/// A bool, or text that holds one. `JsonReader.ReadAsBoolean` parses text
-/// with `bool.TryParse`: "true" or "false" in any case, with white space and
-/// null characters around it.
+/// A bool, or text that holds one: "true" or "false" in any case, with white
+/// space and null characters around it.
 fn bool_or_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     match OrText::<bool>::deserialize(deserializer)? {
         OrText::Value(value) => Ok(value),
@@ -196,8 +183,7 @@ fn bool_or_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::E
     }
 }
 
-/// [`bool_or_text`] for a `bool?` property: null and empty text are no value,
-/// as `ReadAsBoolean` reads empty text as null.
+/// [`bool_or_text`] for an optional bool: null and empty text are no value.
 fn optional_bool_or_text<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<bool>, D::Error> {
@@ -244,16 +230,14 @@ pub struct OAuthCredentials {
     pub client_id: String,
     /// Audience of the client assertion JWT.
     pub authorization_url: String,
-    /// Where the token request goes; the official runner falls back to
-    /// `authorization_url` when the file has no `oauthEndpointUrl`.
+    /// Where the token request goes; `authorization_url` when the file has
+    /// no `oauthEndpointUrl`.
     pub oauth_endpoint_url: Option<String>,
     pub require_fips_cryptography: bool,
     /// The file has an `enableAuthMigrationByDefault` key, whatever its
-    /// value; the official runner then allows the token URL migration from
-    /// the start (`Runner.cs:319-325`).
+    /// value; the token URL migration is then allowed from the start.
     pub enable_auth_migration_by_default: bool,
-    /// The token URL used once the migration is allowed
-    /// (`OAuthCredential.cs:29-36`).
+    /// The token URL used once the migration is allowed.
     pub authorization_url_v2: Option<String>,
 }
 
@@ -321,7 +305,7 @@ impl RegistrationDir {
         })
     }
 
-    /// Reads and checks `.runner` alone, as `GetSettings` does for a removal.
+    /// Reads and checks `.runner` alone, for a removal.
     ///
     /// # Errors
     ///
@@ -332,7 +316,7 @@ impl RegistrationDir {
         settings_from_text(&path, &text)
     }
 
-    /// Writes all three files in the shape `config.sh` writes, each atomically
+    /// Writes all three files, each atomically
     /// with mode 0600. `.runner` goes last, so a save that stops half way
     /// leaves no new settings file next to keys it did not write.
     ///
@@ -382,9 +366,9 @@ impl<'de, V: Deserialize<'de>> Visitor<'de> for MembersVisitor<V> {
     }
 }
 
-/// Maps each key to the name in `names` it matches without regard to case, as
-/// Json.NET matches property names. Keys outside `names` are dropped, as
-/// Json.NET ignores them. A key that appears twice, in any case, is refused.
+/// Maps each key to the name in `names` it matches without regard to case.
+/// Keys outside `names` are dropped. A key that appears twice, in any case,
+/// is refused.
 fn fold<V>(
     path: &Path,
     members: Members<V>,
@@ -451,7 +435,7 @@ fn check_https(path: &Path, field: &str, value: Option<&str>) -> Result<(), Regi
 }
 
 /// A member of `.credentials`: `scheme` is text, `data` is an object. A null
-/// member reads as absent, as Json.NET leaves the property null.
+/// member reads as absent.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum CredentialMember {
@@ -460,8 +444,7 @@ enum CredentialMember {
     Object(Members<String>),
 }
 
-/// The `data` map with keys compared without case, as `CredentialData` does
-/// (`StringComparer.OrdinalIgnoreCase`).
+/// The `data` map with keys compared without ASCII case.
 struct CredentialData {
     path: PathBuf,
     entries: BTreeMap<String, String>,
@@ -481,7 +464,7 @@ impl CredentialData {
         })
     }
 
-    /// The key is present, even with an empty value (`ContainsKey`).
+    /// The key is present, even with an empty value.
     fn contains(&self, key: &str) -> bool {
         self.entries.contains_key(&key.to_ascii_lowercase())
     }
@@ -513,10 +496,9 @@ pub(crate) fn credentials_from_text(
     credentials_from_data(path, data)
 }
 
-/// `.credentials_migrated` as `LoadCredentials` takes it
-/// (`CredentialManager.cs:53-58`): only a scheme equal to `OAuth`, case
-/// included, replaces `.credentials`; a file with another scheme, or none, is
-/// passed over. A file that does not parse is an error, as `LoadObject` throws.
+/// `.credentials_migrated`: only a scheme equal to `OAuth`, case included,
+/// replaces `.credentials`; a file with another scheme, or none, is passed
+/// over. A file that does not parse is an error.
 pub(crate) fn migrated_credentials_from_text(
     path: &Path,
     text: &str,
@@ -531,7 +513,7 @@ pub(crate) fn migrated_credentials_from_text(
 }
 
 /// The scheme of a credentials file as written, or `None` when it is
-/// missing or null (`CredentialData.Scheme`).
+/// missing or null.
 pub(crate) fn credential_scheme(
     path: &Path,
     text: &str,
@@ -543,8 +525,7 @@ pub(crate) fn credential_scheme(
     }
 }
 
-/// Whether `data` holds `key` in any case, even with an empty value
-/// (`Data.ContainsKey` on an `OrdinalIgnoreCase` dictionary).
+/// Whether `data` holds `key` in any case, even with an empty value.
 pub(crate) fn credential_data_has(
     path: &Path,
     text: &str,
@@ -576,7 +557,7 @@ fn credentials_from_data(
     oauth_credentials(path, &CredentialData::new(path, data)?)
 }
 
-/// The OAuth fields `OAuthCredential.cs:39-47` reads: `clientId` and
+/// The OAuth fields of `data`: `clientId` and
 /// `authorizationUrl` must not be empty.
 fn oauth_credentials(
     path: &Path,
@@ -610,8 +591,8 @@ fn oauth_credentials(
     Ok(credentials)
 }
 
-/// `StringUtil.ConvertToBoolean` with a false default: "1", "true" and "$true"
-/// are true, in any case; every other value is false.
+/// "1", "true" and "$true" are true, in any case; every other value, and no
+/// value, is false.
 fn parse_bool(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "$true"))
 }
@@ -626,14 +607,14 @@ fn credentials_json(credentials: &OAuthCredentials) -> serde_json::Value {
     if let Some(url) = &credentials.oauth_endpoint_url {
         data.insert("oauthEndpointUrl".into(), url.clone().into());
     }
-    // `bool.ToString()` in .NET: "True" or "False".
+    // Written as "True" or "False".
     let fips = if credentials.require_fips_cryptography {
         "True"
     } else {
         "False"
     };
     data.insert("requireFipsCryptography".into(), fips.into());
-    // ConfigurationManager.cs:410-416 writes "true" and the URL.
+    // Written as "true", with the URL.
     if credentials.enable_auth_migration_by_default {
         data.insert("enableAuthMigrationByDefault".into(), "true".into());
     }
@@ -643,9 +624,8 @@ fn credentials_json(credentials: &OAuthCredentials) -> serde_json::Value {
     serde_json::json!({ "scheme": OAUTH_SCHEME, "data": data })
 }
 
-/// The key names `RSAParametersSerializable.GetObjectData` writes; the values
-/// are base64, as Json.NET writes a byte array. The official runner reads them
-/// back through `SerializationInfo`, which matches names with case.
+/// The key names of `.credentials_rsaparams`, matched with case; the values
+/// are base64.
 const RSA_FIELDS: [&str; 8] = ["modulus", "exponent", "d", "p", "q", "dp", "dq", "inverseQ"];
 
 fn rsa_from_text(path: &Path, text: &str) -> Result<RsaParameters, RegistrationError> {

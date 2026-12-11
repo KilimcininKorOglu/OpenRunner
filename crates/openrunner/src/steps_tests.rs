@@ -25,7 +25,7 @@ use crate::setup::{JobSettings, Ran, run_steps};
 
 const EXCHANGES: &str = include_str!("../../../tests/fixtures/docker/exchanges.jsonl");
 
-/// The exchanges of `exchanges.jsonl` the CLI made for "Initialize
+/// The recorded exchanges of `exchanges.jsonl` for "Initialize
 /// containers", without the pings after the first: `OpenRunner` pings once.
 const START: [usize; 11] = [0, 1, 3, 5, 7, 9, 11, 14, 16, 18, 20];
 /// How many exchanges of `START` come before the pull; the last of them is
@@ -228,9 +228,9 @@ async fn steps_after(tls: &TlsMock, host: Host, stop: Stop) -> Ran {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_job_whose_container_starts_runs_both_container_steps_and_fails() {
-    // JobExtension.cs:316-331 adds "Initialize containers";
-    // ContainerOperationProvider.cs:56-63 registers "Stop containers". The
-    // engine gets the requests the CLI sent for them, in the same order.
+    // "Set up job" adds "Initialize containers", which registers "Stop
+    // containers". The engine gets the recorded requests for them, in the
+    // same order.
     let tls = TlsMock::start().await;
     serve(&tls).await;
     let script = UnixScript::start_with(answers(&[&START[..], &REMOVE[..]].concat()));
@@ -300,7 +300,7 @@ async fn a_docker_host_that_cannot_be_used_fails_the_step_without_an_engine_call
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_pull_still_removes_the_network_the_step_made() {
-    // ContainerOperationProvider.cs:213: the pull is tried three times; the
+    // The pull is tried three times; the
     // post step removes what the failed step made.
     let tls = TlsMock::start().await;
     serve(&tls).await;
@@ -323,7 +323,7 @@ async fn a_failed_pull_still_removes_the_network_the_step_made() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancel_while_the_engine_is_reached_cancels_the_step_and_fails_the_post_step() {
-    // StepsRunner.cs:322-337: the cut step writes the exception's message
+    // The cut step writes the exception's message
     // and is canceled; nothing was made, so "Stop containers" has no network.
     let tls = TlsMock::start().await;
     serve(&tls).await;
@@ -377,8 +377,7 @@ async fn a_cancel_during_the_pull_lets_the_post_step_remove_the_network() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancel_during_the_create_removes_the_network_and_no_container() {
-    // ContainerOperationProvider.cs StopContainerAsync: a container without
-    // an id is not removed; the network is (StopContainersAsync). The next
+    // A container without an id is not removed; the network is. The next
     // job's label cleanup removes a container the engine made anyway.
     let tls = TlsMock::start().await;
     serve(&tls).await;
@@ -405,9 +404,9 @@ async fn a_cancel_during_the_create_removes_the_network_and_no_container() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_shutdown_during_the_pull_skips_the_post_step_and_logs_its_line_once() {
-    // StepsRunner.cs:190-208: a shutdown is not checked against always(),
+    // A shutdown is not checked against always(),
     // so the post step is skipped. The job context's line comes before the
-    // step's error (measured with the probe's .NET), and only once.
+    // step's error, and only once.
     let tls = TlsMock::start().await;
     serve(&tls).await;
     let mut script_answers = answers(&START[..NETWORK_MADE]);
@@ -442,7 +441,7 @@ async fn a_shutdown_during_the_pull_skips_the_post_step_and_logs_its_line_once()
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancel_during_the_post_step_lets_it_end_and_cancels_the_job() {
-    // StepsRunner.cs:149-185: a cancel while a step runs marks the job
+    // A cancel while a step runs marks the job
     // canceled; the step of always() goes on.
     let tls = TlsMock::start().await;
     serve(&tls).await;
@@ -489,7 +488,7 @@ async fn a_shutdown_during_the_post_step_cuts_it() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_after_the_last_step_leaves_the_job_failed() {
-    // JobRunner.cs:257-260: Complete(null) keeps the result the steps gave.
+    // Completing the job keeps the result the steps gave.
     // The job log metadata answers late, so the cancel comes while the
     // queues drain.
     let tls = TlsMock::start().await;
@@ -508,7 +507,7 @@ async fn a_stop_after_the_last_step_leaves_the_job_failed() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_stop_before_the_container_step_skips_it_and_registers_no_post_step() {
-    // StepsRunner.cs:87-90 starts the step, then :190-195 reads the stop;
+    // The step starts first, then the stop is read;
     // the post step is registered only by the step's own work.
     for stop in [Stop::Cancel, Stop::Shutdown] {
         let tls = TlsMock::start().await;

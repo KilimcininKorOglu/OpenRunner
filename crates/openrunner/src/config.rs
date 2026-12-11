@@ -13,14 +13,13 @@ use crate::files::{self, Access, FileError};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/openrunner/config.toml";
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/openrunner";
-/// The runner version sent to GitHub. GitHub refuses runners it considers too old.
+/// The version sent to GitHub. GitHub refuses versions it considers too old.
 pub const DEFAULT_REPORTED_VERSION: &str = "3.0.0";
-/// The system label that marks an `OpenRunner` runner.
+/// The system label that marks an `OpenRunner` registration.
 pub const DEFAULT_LABEL: &str = "openrunner";
 /// The image of a job that names no container.
 pub const DEFAULT_IMAGE: &str = "ubuntu:24.04";
-/// The longest label `config.sh` takes, in UTF-16 code units
-/// (`Validators.LabelsValidator`, `Validators.cs:56`).
+/// The longest label a configure takes, in UTF-16 code units.
 const MAX_LABEL_LENGTH: usize = 256;
 
 const ENV_PREFIX: &str = "OPENRUNNER_";
@@ -200,7 +199,7 @@ fn parse_log_level((key, raw): (&'static str, Raw)) -> Result<LogLevel, ConfigEr
     }
 }
 
-/// One label as `config.sh --labels` would keep it: the list is split at
+/// One label as a configure with `--labels` keeps it: the list is split at
 /// commas and each part trimmed, and a label has at most 256 UTF-16 units.
 fn parse_label((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
     let Some(value) = &raw.value else {
@@ -220,7 +219,7 @@ fn parse_label((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
 }
 
 /// An image `docker pull` takes, since the job container's image is pulled
-/// first; the reason is the docker CLI's own text for one it refuses.
+/// first; the reason is the text `docker pull` prints for one it refuses.
 fn parse_image((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
     let Some(value) = &raw.value else {
         return Ok(DEFAULT_IMAGE.to_owned());
@@ -322,7 +321,7 @@ mod tests {
     #[test]
     fn a_label_that_is_not_one_label_is_refused() {
         // A comma would split it into two labels; GitHub takes 256 UTF-16
-        // units; an empty or padded value is not what config.sh keeps.
+        // units; an empty or padded value is not what a configure keeps.
         let long = "\u{1F600}".repeat(129);
         for bad in ["", "a,b", " a", "a ", ",", long.as_str()] {
             let env = env_of(&[("OPENRUNNER_LABEL", bad)]);

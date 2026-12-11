@@ -1,8 +1,6 @@
 //! Whether a registration may take its broker tokens from
-//! `authorizationUrlV2` (`HostContext.cs:80-287`, `OAuthCredential.cs:25-53`),
-//! with the telemetry and the token claims check of `Runner.cs:924-1114`.
-//! The official runner keeps one state per process, which is one runner;
-//! here each registration keeps its own.
+//! `authorizationUrlV2`, with the telemetry and the token claims check.
+//! Each registration keeps its own state.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime};
@@ -14,35 +12,30 @@ use serde_json::Value;
 
 use crate::registration::OAuthCredentials;
 
-/// `DeferAuthMigration` after a failed session, poll, acquire or claims
-/// check (`BrokerMessageListener.cs:223-227, :384-390`, `Runner.cs:751-755,
-/// :1040`).
+/// The deferral after a failed session, poll, acquire or claims check.
 pub const FAILURE_DEFERRAL: Duration = Duration::from_mins(60);
 
-/// `DeferAuthMigration` after a refreshed `.credentials` without
-/// `authorizationUrlV2` (`RunnerConfigUpdater.cs:220-223`).
+/// The deferral after a refreshed `.credentials` without
+/// `authorizationUrlV2`.
 pub const NO_V2_DEFERRAL: Duration = Duration::from_hours(365 * 24);
 
-/// The telemetry task waits this long before it reports the queue
-/// (`Runner.cs:1073`).
+/// The telemetry task waits this long before it reports the queue.
 pub const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The telemetry task waits this long after each report (`Runner.cs:1105`).
+/// The telemetry task waits this long after each report.
 pub const REPORT_GAP: Duration = Duration::from_secs(10);
 
-/// The claims check runs this long after the first change and then again
-/// (`Runner.cs:967`).
+/// The claims check runs this long after the first change and then again.
 pub const CLAIMS_INTERVAL: Duration = Duration::from_mins(100);
 
-/// The longest telemetry text kept. The source sends `ex.ToString()`
-/// whatever its length and puts a failed text back forever; a server error
-/// text must not grow the queue without end.
+/// The longest telemetry text kept, so that a server error text cannot
+/// grow the queue without end.
 pub const REPORT_LIMIT: usize = 2048;
 
 /// The most telemetry texts kept; the oldest go first.
 pub const REPORTS_KEPT: usize = 100;
 
-/// The claims both issuers must agree on (`Runner.cs:950-958`).
+/// The claims both issuers must agree on.
 const EXPECTED_CLAIMS: [&str; 6] = [
     "owner_id",
     "runner_id",
@@ -52,19 +45,19 @@ const EXPECTED_CLAIMS: [&str; 6] = [
     "labels",
 ];
 
-/// `AllowAuthMigration`, the deferral that ends it, and the telemetry of
-/// its changes.
+/// Whether the migration is allowed, the deferral that ends it, and the
+/// telemetry of its changes.
 #[derive(Debug, Default)]
 pub struct AuthMigration {
     allowed: bool,
-    /// The first `EnableAuthMigration` starts the timer that allows the
-    /// migration again after a deferral (`HostContext.cs:258-269`).
+    /// The first enable starts the timer that allows the migration again
+    /// after a deferral.
     reenables: bool,
-    /// `_deferredAuthMigrationTime`; `None` is `DateTime.MaxValue`.
+    /// The end of the deferral; `None` never ends.
     deferred_until: Option<Instant>,
-    /// `AuthMigrationChanged` fired since it was last taken.
+    /// Whether the state changed since this was last taken.
     changed: bool,
-    /// `_authMigrationTelemetries`.
+    /// The telemetry texts not yet reported.
     reports: VecDeque<String>,
     /// When the telemetry is next reported; the first change starts it.
     report_at: Option<Instant>,
@@ -73,23 +66,23 @@ pub struct AuthMigration {
 }
 
 impl AuthMigration {
-    /// `EnableAuthMigration`.
+    /// Allows the migration.
     pub fn enable(&mut self, now: Instant, trace: &str) {
         self.allowed = true;
         self.reenables = true;
         self.changed(now, trace);
     }
 
-    /// `DeferAuthMigration`: no migration until `now + deferral`.
+    /// Defers the migration: no migration until `now + deferral`.
     pub fn defer(&mut self, now: Instant, deferral: Duration, trace: &str) {
         self.allowed = false;
         self.deferred_until = now.checked_add(deferral);
         self.changed(now, trace);
     }
 
-    /// `AuthMigrationChanged`: the listener reconnects, and the runner
-    /// queues `"{DateTime.UtcNow:O}: {trace}"` and starts its telemetry and
-    /// claims tasks once (`Runner.cs:924-946`).
+    /// A change of the state: the listener reconnects, the current UTC time
+    /// and the trace are queued, and the telemetry and claims tasks start
+    /// once.
     fn changed(&mut self, now: Instant, trace: &str) {
         self.changed = true;
         let mut report = format!("{}: {trace}", round_trip_utc(SystemTime::now()));
@@ -102,9 +95,8 @@ impl AuthMigration {
         self.claims_at.get_or_insert(now + CLAIMS_INTERVAL);
     }
 
-    /// `AllowAuthMigration`. The source's timer allows the migration again
-    /// within 60 s after the deferral ends; here that happens when the state
-    /// is read after the deferral ends.
+    /// Whether the migration is allowed. A read after the deferral ends
+    /// allows it again.
     pub fn allowed(&mut self, now: Instant) -> bool {
         let expired = self.deferred_until.is_some_and(|until| now > until);
         if !self.allowed && self.reenables && expired {
@@ -124,22 +116,20 @@ impl AuthMigration {
     }
 
     /// Forgets the changes so far: the listener registers its handler only
-    /// after its first session (`BrokerMessageListener.cs:148-153`). The
-    /// telemetry keeps them.
+    /// after its first session. The telemetry keeps them.
     pub fn forget_changes(&mut self) {
         self.changed = false;
     }
 
     /// Whether the state changed since the last call; a change makes the
-    /// broker connection reload its credentials before the next poll
-    /// (`BrokerMessageListener.cs:292-297, :547-551`).
+    /// broker connection reload its credentials before the next poll.
     pub fn take_changed(&mut self, now: Instant) -> bool {
         self.allowed(now);
         std::mem::take(&mut self.changed)
     }
 
     /// The next telemetry text when one is due: each report is followed by
-    /// a 10 s wait, an empty queue by a 60 s one (`Runner.cs:1064-1114`).
+    /// a 10 s wait, an empty queue by a 60 s one.
     pub fn take_report(&mut self, now: Instant) -> Option<String> {
         if self.report_at.is_none_or(|at| now < at) {
             return None;
@@ -154,8 +144,7 @@ impl AuthMigration {
         report
     }
 
-    /// A report that failed goes back to the end of the queue
-    /// (`Runner.cs:1097`).
+    /// A report that failed goes back to the end of the queue.
     pub fn report_failed(&mut self, report: String) {
         if self.reports.len() < REPORTS_KEPT {
             self.reports.push_back(report);
@@ -170,7 +159,7 @@ impl AuthMigration {
     }
 
     /// Whether the claims check is due; it then waits 100 min again,
-    /// whatever it finds (`Runner.cs:960-983`).
+    /// whatever it finds.
     pub fn take_claims_check(&mut self, now: Instant) -> bool {
         if self.claims_at.is_none_or(|at| now < at) {
             return false;
@@ -180,7 +169,7 @@ impl AuthMigration {
     }
 }
 
-/// `OAuthCredential.GetVssCredentials`: with `use_v2`, a non-empty
+/// The token credentials: with `use_v2`, a non-empty
 /// `authorizationUrlV2` replaces `authorizationUrl`, which is the JWT
 /// audience and, without `oauthEndpointUrl`, the token URL.
 #[must_use]
@@ -191,14 +180,14 @@ pub fn credentials_for(mut credentials: OAuthCredentials, use_v2: bool) -> OAuth
     credentials
 }
 
-/// The claims of an access token as `ExtractClaims` gives them: each name
-/// with the `ToString()` of its value. The signature is not checked; the
-/// source only compares the claims of two tokens it has just received.
+/// The claims of an access token: each name with the text of its value.
+/// The signature is not checked; only the claims of two tokens just
+/// received are compared.
 ///
 /// # Errors
 ///
 /// Fails when the token is not a JWT with a JSON object payload, or a claim
-/// is null, whose `ToString()` throws in the source.
+/// is null.
 pub fn token_claims(token: &str) -> Result<Vec<(String, String)>, String> {
     let payload = token.split('.').nth(1).ok_or("the token is not a JWT")?;
     let bytes = URL_SAFE_NO_PAD
@@ -216,7 +205,7 @@ pub fn token_claims(token: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
-/// `object.ToString()` of a Json.NET value: text as is, `True`/`False`.
+/// The text of a JSON claim value: text as is, `True`/`False`.
 fn claim_text(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
@@ -228,8 +217,7 @@ fn claim_text(value: &Value) -> Option<String> {
 }
 
 /// The trace of the first expected claim the baseline token has with a
-/// value and the V2 token does not have with the same value
-/// (`Runner.cs:1030-1044`).
+/// value and the V2 token does not have with the same value.
 #[must_use]
 pub fn claim_mismatch(baseline: &[(String, String)], v2: &[(String, String)]) -> Option<String> {
     EXPECTED_CLAIMS.iter().find_map(|claim| {
