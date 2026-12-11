@@ -1,9 +1,9 @@
 name: Runner release watch
 
-# The protocol document and the source fixtures cite actions/runner at the commit
-# in .github/upstream-runner.sha. This workflow compares the latest actions/runner
-# release with that commit and opens an issue when the listener, the SDK or the
-# worker changed, because those directories hold the protocol code.
+# The protocol document and the source fixtures cite the upstream repository at
+# the commit in .github/upstream-runner.sha. This workflow compares its latest
+# release with that commit and opens an issue when the directories that hold the
+# protocol code changed.
 
 on:
   schedule:
