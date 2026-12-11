@@ -137,6 +137,9 @@
 {"generated":"env-negative-zero-token","method":"env","result":[["A","-0"]]}
 {"generated":"env-negative-zero-json","method":"env","result":[["A","0"]]}
 {"generated":"env-negative-zero-job","method":"env","result":[["A","0"]]}
+{"generated":"env-negative-zero-bare-job","method":"env","result":[["A","-0"]]}
+{"generated":"env-negative-zero-context-job","method":"env","result":[["A","-0"],["B","0"]]}
+{"generated":"env-negative-zero-context-json","method":"env","result":[["A","-0"],["B","0"]]}
 {"search":"if-null-items","method":"if","most":333331}
 {"search":"env-pairs","method":"env","most":249997}
 {"search":"env-expression-pairs","method":"env","most":166665}

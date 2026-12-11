@@ -51,6 +51,7 @@ public static class TemplateProbe
             Evaluate(context, input, 10 * 1024 * 1024, output, build());
             Console.WriteLine(output.ToString(Formatting.None));
         }
+        ContextCases();
 
         foreach (var (name, method, limit, build) in Searches())
         {
@@ -180,9 +181,34 @@ public static class TemplateProbe
         yield return ("env-negative-zero-token", "env", () => NegativeZero());
         yield return ("env-negative-zero-json", "env", () => JsonUtility.FromString<TemplateToken>(NegativeZeroJson));
         yield return ("env-negative-zero-job", "env", () => GitHub.Runner.Sdk.StringUtil.ConvertFromJson<TemplateToken>(NegativeZeroJson));
+        // A bare JSON number is read as a NumberToken by its own converter path.
+        yield return ("env-negative-zero-bare-job", "env", () => GitHub.Runner.Sdk.StringUtil.ConvertFromJson<TemplateToken>(NegativeZeroBareJson));
     }
 
     private const string NegativeZeroJson = "{\"type\":2,\"map\":[{\"key\":{\"type\":0,\"lit\":\"A\"},\"value\":{\"type\":6,\"num\":-0.0}}]}";
+    private const string NegativeZeroBareJson = "{\"type\":2,\"map\":[{\"key\":\"A\",\"value\":-0.0}]}";
+
+    // Negative zero as a context value: the context is read by StringUtil
+    // (the job message path) and by JsonUtility, and an env expression
+    // reads it, so the text of a context number is known.
+    private const string NegativeZeroContextJson = "{\"t\":2,\"d\":[{\"k\":\"github\",\"v\":{\"t\":2,\"d\":[{\"k\":\"nz\",\"v\":-0.0},{\"k\":\"nt\",\"v\":{\"t\":4,\"n\":-0.0}}]}}]}";
+
+    private static void ContextCases()
+    {
+        var token = JsonUtility.FromString<TemplateToken>("{\"type\":2,\"map\":[{\"key\":\"A\",\"value\":{\"type\":3,\"expr\":\"github.nz\"}},{\"key\":\"B\",\"value\":{\"type\":3,\"expr\":\"github.nt\"}}]}");
+        var readers = new (string, Func<DictionaryContextData>)[]
+        {
+            ("env-negative-zero-context-job", () => GitHub.Runner.Sdk.StringUtil.ConvertFromJson<PipelineContextData>(NegativeZeroContextJson) as DictionaryContextData),
+            ("env-negative-zero-context-json", () => JsonUtility.FromString<PipelineContextData>(NegativeZeroContextJson) as DictionaryContextData),
+        };
+        foreach (var (name, read) in readers)
+        {
+            var output = new JObject { ["generated"] = name, ["method"] = "env" };
+            var input = new JObject { ["method"] = "env" };
+            Evaluate(read(), input, 10 * 1024 * 1024, output, token);
+            Console.WriteLine(output.ToString(Formatting.None));
+        }
+    }
 
     private static TemplateToken NegativeZero()
     {
