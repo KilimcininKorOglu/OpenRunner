@@ -1,9 +1,8 @@
-//! The secret masker of the runner (`Sdk/DTLogging/Logging/SecretMasker.cs`,
-//! `ValueSecret.cs`, `RegexSecret.cs`): every match of a secret value, of an
-//! encoding of one, or of a regex mask hint becomes `***`.
+//! The secret masker: every match of a secret value, of an encoding of one,
+//! or of a regex mask hint becomes `***`.
 //!
 //! Positions are byte offsets in UTF-8 text. For well-formed text they mark
-//! the same characters as the UTF-16 positions of the runner.
+//! the same characters as UTF-16 positions.
 
 pub(crate) mod encode;
 mod pattern;
@@ -33,12 +32,11 @@ pub enum Error {
 /// fields hold the secrets.
 #[derive(Default)]
 pub struct SecretMasker {
-    /// Values added with `add_value`, before encoding
-    /// (`m_originalValueSecrets`).
+    /// Values added with `add_value`, before encoding.
     originals: HashSet<String>,
-    /// The values and their encodings (`m_valueSecrets`).
+    /// The values and their encodings.
     values: HashSet<String>,
-    /// The regex mask hints (`m_regexSecrets`), by pattern text.
+    /// The regex mask hints, by pattern text.
     patterns: HashSet<String>,
     regexes: Vec<regex::Regex>,
 }
@@ -49,8 +47,7 @@ impl SecretMasker {
         Self::default()
     }
 
-    /// Adds a value and its eleven encodings (`SecretMasker.AddValue` with
-    /// the encoders of `HostContext.cs:103-113`). An empty value, an empty
+    /// Adds a value and its eleven encodings. An empty value, an empty
     /// encoding and a value added before are skipped.
     ///
     /// # Errors
@@ -72,13 +69,13 @@ impl SecretMasker {
         Ok(())
     }
 
-    /// Adds a regex mask hint (`SecretMasker.AddRegex`). An empty pattern
+    /// Adds a regex mask hint. An empty pattern
     /// and a pattern added before are skipped.
     ///
     /// # Errors
     ///
     /// Refuses a pattern that does not compile, that compiles larger than
-    /// the size limit, or that uses a construct whose .NET meaning the
+    /// the size limit, or that uses a construct whose recorded meaning the
     /// masker does not reproduce; nothing is added then.
     pub fn add_regex(&mut self, pattern: &str) -> Result<(), Error> {
         if pattern.is_empty() || self.patterns.contains(pattern) {
@@ -90,8 +87,8 @@ impl SecretMasker {
         Ok(())
     }
 
-    /// The input with every secret replaced by `***`
-    /// (`SecretMasker.MaskSecrets`). Overlapping and touching matches
+    /// The input with every secret replaced by `***`. Overlapping and
+    /// touching matches
     /// become one `***`; a zero-length regex match inserts one.
     #[must_use]
     pub fn mask<'a>(&self, input: &'a str) -> Cow<'a, str> {
@@ -119,7 +116,7 @@ impl SecretMasker {
 }
 
 /// The offset of the character after the one at `at`, or `at + 1` at the
-/// end: the runner restarts each search one unit after the last match.
+/// end: each search restarts one unit after the last match start.
 fn next_start(text: &str, at: usize) -> usize {
     at + text
         .get(at..)
@@ -127,10 +124,9 @@ fn next_start(text: &str, at: usize) -> usize {
         .map_or(1, char::len_utf8)
 }
 
-/// `RegexSecret.GetPositions`: a search of the stand-in copy from every match
-/// start plus one, as long as the start is inside the input. A match edge
-/// inside a character of the input, which the runner would cut in half,
-/// moves out to the edge of the character.
+/// A search of the stand-in copy from every match start plus one, as long
+/// as the start is inside the input. A match edge inside a character of the
+/// input moves out to the edge of the character.
 fn regex_positions(
     regex: &regex::Regex,
     haystack: &str,
@@ -150,8 +146,8 @@ fn regex_positions(
     }
 }
 
-/// `ValueSecret.GetPositions`: an ordinal search from every match start plus
-/// one, so matches may overlap.
+/// An ordinal search from every match start plus one, so matches may
+/// overlap.
 fn value_positions(value: &str, input: &str, found: &mut Vec<(usize, usize)>) {
     let mut start = 0;
     while let Some(offset) = input.get(start..).and_then(|rest| rest.find(value)) {
@@ -161,7 +157,7 @@ fn value_positions(value: &str, input: &str, found: &mut Vec<(usize, usize)>) {
     }
 }
 
-/// Orders the matches by start (a stable sort, as `OrderBy`) and joins a
+/// Orders the matches by start (a stable sort) and joins a
 /// match that starts at or before the end of the previous one to it.
 fn merge(mut found: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     found.sort_by_key(|&(start, _)| start);

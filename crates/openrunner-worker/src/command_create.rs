@@ -1,13 +1,9 @@
-//! `docker create` (`DockerCommandManager.cs:110-191`): the body the CLI
-//! sends, its pull of a missing image, and what it prints.
+//! `docker create`: the request body, the pull of a missing image, and the
+//! printed text.
 //!
-//! The CLI builds `Env` and `Binds` from Go maps, so their order changes
-//! from run to run (measured). `OpenRunner` sends them in the runner's
-//! order, a repeated entry at its first place (deviation, not runner
-//! behaviour). The CLI also adds the proxies of its docker config to `Env`
-//! (`ParseProxyConfig`) and checks each `-v` with `volumespec.Parse`;
-//! `OpenRunner` reads no docker config and sends the binds as they are
-//! (deviation, not runner behaviour).
+//! `Env` and `Binds` keep the order they are given in, a repeated entry at
+//! its first place. No docker config is read, so no proxies are added to
+//! `Env`, and the binds are sent as they are.
 
 use reqwest::Method;
 
@@ -19,12 +15,11 @@ use crate::jsonmessage::{
 };
 use crate::reference::{self, Missing};
 
-/// The entry point and its arguments the runner gives the job container
-/// (`ContainerOperationProvider.cs:324-325`).
+/// The entry point and its arguments of the job container.
 const JOB_ENTRYPOINT: &str = "tail";
 const JOB_ARGS: [&str; 2] = ["-f", "/dev/null"];
 
-/// What the runner passes to `docker create`. Its `Debug` shows the
+/// The arguments of `docker create`. Its `Debug` shows the
 /// variable names only: the values hold proxy credentials.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Create {
@@ -65,7 +60,7 @@ impl std::fmt::Debug for Create {
 }
 
 impl Create {
-    /// The job container as the runner creates it, its binds relabelled
+    /// The job container, its binds relabelled
     /// for `SELinux` when `selinux` is set.
     #[must_use]
     pub fn job(container: &JobContainer, selinux: bool) -> Self {
@@ -86,7 +81,7 @@ impl Create {
         }
     }
 
-    /// The `container.CreateRequest` body, as Go marshals it.
+    /// The container create body.
     fn body(&self, lookup: &dyn Fn(&str) -> Option<String>) -> Vec<u8> {
         let env = docker_env(&self.env, lookup);
         let binds = unique(&self.binds);
@@ -119,12 +114,11 @@ impl Create {
 }
 
 /// The `HostConfig` fields after `NetworkMode` and the networking config,
-/// none of which the runner sets.
+/// all left at their empty values.
 const HOST_CONFIG_REST: &str = r#","PortBindings":{},"RestartPolicy":{"Name":"no","MaximumRetryCount":0},"AutoRemove":false,"VolumeDriver":"","VolumesFrom":null,"ConsoleSize":[0,0],"CapAdd":null,"CapDrop":null,"CgroupnsMode":"","Dns":null,"DnsOptions":[],"DnsSearch":[],"ExtraHosts":null,"GroupAdd":null,"IpcMode":"","Cgroup":"","Links":null,"OomScoreAdj":0,"PidMode":"","Privileged":false,"PublishAllPorts":false,"ReadonlyRootfs":false,"SecurityOpt":null,"UTSMode":"","UsernsMode":"","ShmSize":0,"Isolation":"","CpuShares":0,"Memory":0,"NanoCpus":0,"CgroupParent":"","BlkioWeight":0,"BlkioWeightDevice":[],"BlkioDeviceReadBps":[],"BlkioDeviceWriteBps":[],"BlkioDeviceReadIOps":[],"BlkioDeviceWriteIOps":[],"CpuPeriod":0,"CpuQuota":0,"CpuRealtimePeriod":0,"CpuRealtimeRuntime":0,"CpusetCpus":"","CpusetMems":"","Devices":[],"DeviceCgroupRules":null,"DeviceRequests":null,"MemoryReservation":0,"MemorySwap":0,"MemorySwappiness":-1,"OomKillDisable":false,"PidsLimit":0,"Ulimits":null,"CpuCount":0,"CpuPercent":0,"IOMaximumIOps":0,"IOMaximumBandwidth":0,"MaskedPaths":null,"ReadonlyPaths":null},"NetworkingConfig":{"EndpointsConfig":{}}}"#;
 
-/// The `Env` the CLI makes of the `-e` values (`opts.ValidateEnv`, then
-/// `ParseProxyConfig`'s map): a bare name takes the value `lookup` gives
-/// and stays bare without one, and the last value of a name wins.
+/// The `Env` of the `-e` values: a bare name takes the value `lookup`
+/// gives and stays bare without one, and the last value of a name wins.
 pub fn docker_env(values: &[String], lookup: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
     let mut env: Vec<String> = Vec::new();
     for value in values {
@@ -140,7 +134,7 @@ pub fn docker_env(values: &[String], lookup: &dyn Fn(&str) -> Option<String>) ->
     env
 }
 
-/// A `-e` value as `opts.ValidateEnv` reads it: a bare name takes the
+/// A `-e` value: a bare name takes the
 /// value `lookup` gives and stays bare without one.
 pub(super) fn looked_up(value: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
     if value.contains('=') {
@@ -164,7 +158,7 @@ fn unique(values: &[String]) -> Vec<String> {
     seen
 }
 
-/// A Go `[]string`: `null` when empty, as the CLI's nil slices are.
+/// A JSON list of texts: `null` when empty.
 pub(super) fn go_list(out: &mut String, values: &[String]) {
     if values.is_empty() {
         out.push_str("null");
@@ -180,7 +174,7 @@ pub(super) fn go_list(out: &mut String, values: &[String]) {
     out.push(']');
 }
 
-/// A Go `encoding/json` string with HTML escaping (measured): `"` and `\`
+/// A JSON string with HTML escaping: `"` and `\`
 /// get a backslash, `\b`, `\f`, `\n`, `\r` and `\t` their short form, the
 /// other control characters, `<`, `>`, `&`, U+2028 and U+2029 a `\u`
 /// escape; everything else, DEL included, stays as it is.
@@ -214,14 +208,13 @@ fn short_escape(ch: char) -> Option<&'static str> {
     })
 }
 
-/// What the CLI prints after a flag error, and its exit code then
-/// (measured: `docker create -e =x busybox:1`).
+/// The text printed after a flag error, such as for
+/// `docker create -e =x busybox:1`, and the exit code then.
 const USAGE: &str = "\n\nUsage:  docker create [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nRun 'docker create --help' for more information\n";
 pub(super) const FLAG_ERROR: i32 = 125;
 
-/// The flag error for the first `-e` value with an empty name
-/// (`opts.ValidateEnv`, pflag's `invalid argument %q for %q flag: %v`),
-/// followed by the command's `usage`.
+/// The flag error for the first `-e` value with an empty name, followed by
+/// the command's `usage`.
 pub(super) fn env_error(values: &[String], usage: &str) -> Option<String> {
     let value = values.iter().find(|value| env_name(value).is_empty())?;
     Some(format!(
@@ -230,13 +223,12 @@ pub(super) fn env_error(values: &[String], usage: &str) -> Option<String> {
     ))
 }
 
-/// `docker create` for `spec` (`create.go` `runCreate`).
+/// `docker create` for `spec`.
 ///
-/// The runner logs each line of the CLI's output as it comes, so stderr
-/// goes to `stderr` part by part: the missing image line, the pull, the
-/// warnings and the error. The returned [`Output`] holds the id line and
-/// the exit code; its stderr stays empty. `lookup` gives the value of a
-/// bare `-e NAME`, as the CLI's environment does.
+/// Stderr goes to `stderr` part by part as it is made: the missing image
+/// line, the pull, the warnings and the error. The returned [`Output`]
+/// holds the id line and the exit code; its stderr stays empty. `lookup`
+/// gives the value of a bare `-e NAME`.
 pub async fn create(
     daemon: &Daemon,
     spec: &Create,
@@ -308,7 +300,7 @@ fn printed(id: &str, warnings: &[String], stderr: &mut dyn FnMut(&[u8])) -> Outp
     }
 }
 
-/// The CLI's exit for an error text: the text and a line break on stderr,
+/// The exit for an error text: the text and a line break on stderr,
 /// nothing for an empty text, and exit code 1.
 fn failed(error: &[u8], stderr: &mut dyn FnMut(&[u8])) -> Output {
     if !error.is_empty() {
@@ -322,7 +314,7 @@ fn failed(error: &[u8], stderr: &mut dyn FnMut(&[u8])) -> Output {
     }
 }
 
-/// `Id` and `Warnings` of `container.CreateResponse`.
+/// The `Id` and `Warnings` of the container create answer.
 fn created(body: &[u8]) -> Result<(String, Vec<String>), PullError> {
     let mut reader = Reader::new(first_value(body)?);
     let mut id = String::new();

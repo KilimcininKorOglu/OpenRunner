@@ -14,8 +14,8 @@ const STREAMS: &str = include_str!("../../../tests/fixtures/docker/pull-streams.
 /// `docker pull` for each reference against a stand-in engine that answered
 /// the pull with an empty stream (`tools/capture/docker_refprobe.py`).
 const REFERENCES: &str = include_str!("../../../tests/fixtures/docker/references.jsonl");
-/// The runner's commands and the engine exchanges behind them, with real
-/// pulls from Docker Hub (`tools/capture/docker_sequence.sh`).
+/// The recorded docker commands of a job and the engine exchanges behind
+/// them, with real pulls from Docker Hub (`tools/capture/docker_sequence.sh`).
 const COMMANDS: &str = include_str!("../../../tests/fixtures/docker/commands.jsonl");
 const EXCHANGES: &str = include_str!("../../../tests/fixtures/docker/exchanges.jsonl");
 
@@ -95,8 +95,8 @@ fn printed(case: &Value) -> Output {
     }
 }
 
-/// Every crafted answer, the 200s and the refusals: the CLI's stdout,
-/// stderr and exit code, and the one pull request it sent.
+/// Every crafted answer, the 200s and the refusals: the recorded stdout,
+/// stderr and exit code, and the one pull request.
 #[tokio::test]
 async fn every_crafted_answer_pulls_as_the_cli_printed_it() {
     let cases = json_lines(STREAMS);
@@ -127,9 +127,9 @@ fn recorded_line(request: &Value) -> String {
     )
 }
 
-/// Every reference the CLI read: the lines it printed and the pull it sent,
-/// or the error it printed without a pull. A reference that starts with
-/// `-` is a flag to the CLI (exit 125) and is not read.
+/// Every recorded reference: the printed lines and the pull, or the printed
+/// error without a pull. A reference that starts with `-` is a flag of
+/// `docker pull` (exit 125) and is not read.
 #[tokio::test]
 async fn every_reference_pulls_as_the_cli_printed_it() {
     let cases = json_lines(REFERENCES);
@@ -172,8 +172,8 @@ fn recorded_answer(response: &Value) -> Vec<u8> {
     json_answer(code, &bytes)
 }
 
-/// The runner's pulls of the recorded sequence, two refused by Docker Hub:
-/// the output of the CLI and the request it sent.
+/// The pulls of the recorded sequence, two refused by Docker Hub: the
+/// recorded output and request.
 #[tokio::test]
 async fn the_recorded_pulls_print_what_the_cli_printed() {
     let commands = json_lines(COMMANDS);
@@ -199,9 +199,8 @@ async fn the_recorded_pulls_print_what_the_cli_printed() {
     assert_eq!(count, 7);
 }
 
-/// The CLI with no stored credentials sends `X-Registry-Auth: e30=` and,
-/// for the empty body, `Content-Length: 0` (measured against a stand-in
-/// engine).
+/// A pull without stored credentials sends `X-Registry-Auth: e30=` and,
+/// for the empty body, `Content-Length: 0`.
 #[tokio::test]
 async fn the_pull_carries_the_headers_the_cli_sends() {
     let pulled = run("busybox:1", json_answer(200, b"")).await;
@@ -233,8 +232,8 @@ async fn a_message_split_across_chunks_prints_once() {
     );
 }
 
-/// A message that never ends is refused past the answer limit (deviation,
-/// not runner behaviour), and nothing of it is printed.
+/// A message that never ends is refused past the answer limit, and nothing
+/// of it is printed.
 #[tokio::test]
 async fn a_message_past_the_limit_is_refused() {
     let mut body = br#"{"status":"done"}

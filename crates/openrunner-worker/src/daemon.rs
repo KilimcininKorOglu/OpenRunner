@@ -1,11 +1,9 @@
-//! The Docker engine client: HTTP/1.1 over the engine's Unix socket, as
-//! the docker CLI's moby client talks to it (`client.go`, `ping.go`,
-//! `request.go`), with the CLI's texts for a refused request and an
-//! unreachable socket (see [`crate::api`]).
+//! The Docker engine client: HTTP/1.1 over the engine's Unix socket, with
+//! the texts for a refused request and an unreachable socket (see
+//! [`crate::api`]).
 //!
-//! One `Daemon` serves one job and pings once. The CLI pings in every
-//! command it runs; `OpenRunner` keeps the version of the first ping for
-//! the job.
+//! One `Daemon` serves one job and pings once; the version of that ping
+//! holds for the whole job.
 
 use std::error::Error as _;
 use std::io;
@@ -21,18 +19,17 @@ use crate::container::DOCKER_SOCKET;
 /// The scheme of a socket address in `DOCKER_HOST`.
 const UNIX_SCHEME: &str = "unix://";
 
-/// A `DOCKER_HOST` that names no Unix socket. The docker CLI also reaches
-/// an engine over TCP, SSH or a file descriptor; `OpenRunner` reaches it
-/// only over a Unix socket (deviation, not runner behaviour). The value is
-/// not repeated, as an address may carry a user name or a password.
+/// A `DOCKER_HOST` that names no Unix socket. The engine is reached only
+/// over a Unix socket. The value is not repeated, as an address may carry
+/// a user name or a password.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
     "DOCKER_HOST does not name a unix:// socket; OpenRunner reaches the Docker engine only over a unix socket"
 )]
 pub struct HostError;
 
-/// The engine socket `DOCKER_HOST` names, read as the docker CLI reads it
-/// (measured): surrounding white space is dropped; no value, an empty one
+/// The engine socket `DOCKER_HOST` names: surrounding white space is
+/// dropped; no value, an empty one
 /// and a bare `unix://` name the default socket; `unix://` followed by a
 /// path names that path, a relative one included. The scheme compares
 /// with case, and a second `://` after it is refused.
@@ -56,34 +53,30 @@ pub fn socket_path(host: Option<&str>) -> Result<PathBuf, HostError> {
     }))
 }
 
-/// The host name the moby client names for a socket connection
-/// (`DummyHost`).
+/// The host name of every request over the socket.
 const HOST: &str = "api.moby.localhost";
 
-/// The largest success body `OpenRunner` reads. The CLI reads any size;
-/// `OpenRunner` bounds the memory a hostile engine can take (deviation, not
-/// runner behaviour).
+/// The largest success body that is read; it bounds the memory a hostile
+/// engine can take.
 pub const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
 
 /// A failed engine request.
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
-    /// The engine answered with a status outside 200-399. `text` is what
-    /// the docker CLI prints for it, without its line break; the CLI
-    /// commands branch on `code` (a 404 is `errdefs.IsNotFound`).
+    /// The engine answered with a status outside 200-399. `text` is the
+    /// printed text for it, without its line break; the commands branch on
+    /// `code` (a 404 is a missing object).
     #[error("{}", String::from_utf8_lossy(.text))]
     Refused { code: u16, text: Vec<u8> },
-    /// The socket could not be reached: the text the docker CLI prints for
-    /// it, without its line break.
+    /// The socket could not be reached: the printed text for it, without
+    /// its line break.
     #[error("{}", String::from_utf8_lossy(.0))]
     Unreachable(Vec<u8>),
-    /// The connection failed after the connect. The CLI prints Go's
-    /// `error during connect: ...` text here; `OpenRunner` prints
-    /// reqwest's (deviation, not runner behaviour).
+    /// The connection failed after the connect; the text is the HTTP
+    /// client's error.
     #[error("docker engine request failed: {0}")]
     Transport(#[source] reqwest::Error),
-    /// A success body went past [`ANSWER_LIMIT`] (deviation, not runner
-    /// behaviour).
+    /// A success body went past [`ANSWER_LIMIT`].
     #[error("the docker engine answer is larger than {ANSWER_LIMIT} bytes")]
     TooLarge,
     #[error("cannot build the docker engine client: {0}")]
@@ -92,9 +85,8 @@ pub enum DaemonError {
     /// does for `.` and `..` segments.
     #[error("the engine request target {0:?} does not survive URL parsing")]
     Target(String),
-    /// The engine answered a switch request with another status than 101:
-    /// the moby client's text for it (`hijack.go:106-108`), which names the
-    /// status alone and reads no body.
+    /// The engine answered a switch request with another status than 101.
+    /// The text names the status alone; the body is not read.
     #[error("unable to upgrade to tcp, received {0}")]
     NotSwitched(u16),
 }
@@ -108,9 +100,8 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Builds the client and pings the engine. A failed ping leaves the
-    /// CLI's own API version, as the CLI ignores it; the next request
-    /// then reports the failure.
+    /// Builds the client and pings the engine. A failed ping leaves
+    /// [`ApiVersion::MAX`]; the next request then reports the failure.
     ///
     /// # Errors
     ///
@@ -121,8 +112,8 @@ impl Daemon {
             .no_proxy()
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())
-            // A new connection for each request, as each CLI command
-            // makes; a kept one may be stale after an engine restart.
+            // A new connection for each request; a kept one may be stale
+            // after an engine restart.
             .pool_max_idle_per_host(0)
             // The socket carries no TLS: an empty trust store keeps the
             // client from loading the system certificates for every job,
@@ -179,8 +170,7 @@ impl Daemon {
         json: Option<Vec<u8>>,
     ) -> Result<Response, DaemonError> {
         let target = api::request_target(&format!("/v{}{path}", self.version), query);
-        // Go's client sends a zero length for these methods without a body
-        // (`net/http/transfer.go`, `shouldSendContentLength`).
+        // These methods carry a zero length when they have no body.
         let zero_length = [Method::POST, Method::PUT, Method::PATCH].contains(&method);
         let mut request = self.client.request(method, url(&target)?);
         for &(name, value) in headers {
@@ -233,15 +223,11 @@ impl Daemon {
         Ok(body)
     }
 
-    /// Sends `POST /v{version}{path}` with a JSON body and the moby
-    /// client's switch headers (`postHijacked`: `Connection: Upgrade`,
-    /// `Upgrade: tcp`) and returns the switched connection, with the bytes
-    /// the engine sent after the switch head still to read.
-    ///
-    /// For a socket that cannot be reached the CLI prints `cannot connect
-    /// to the Docker daemon. Is 'docker daemon' running on this host?:`
-    /// and the dial error (`hijack.go:51-54`); `OpenRunner` prints the text
-    /// of every other request (deviation, not runner behaviour).
+    /// Sends `POST /v{version}{path}` with a JSON body and the switch
+    /// headers `Connection: Upgrade` and `Upgrade: tcp`, and returns the
+    /// switched connection, with the bytes the engine sent after the switch
+    /// head still to read. A socket that cannot be reached gives the same
+    /// text as for every other request.
     ///
     /// # Errors
     ///
@@ -265,7 +251,7 @@ impl Daemon {
         response.upgrade().await.map_err(DaemonError::Transport)
     }
 
-    /// A connect failure as the CLI names it; any other failure as it is.
+    /// A connect failure with its printed text; any other failure as it is.
     fn failure(&self, error: reqwest::Error) -> DaemonError {
         if !error.is_connect() {
             return DaemonError::Transport(error);
@@ -278,7 +264,7 @@ impl Daemon {
         DaemonError::Unreachable(api::unreachable_text(why, &self.socket))
     }
 
-    /// The CLI's text for a status outside 200-399 (`checkResponseErr`).
+    /// The printed text for a status outside 200-399.
     async fn refusal(&self, mut response: Response, target: &[u8]) -> DaemonError {
         let status = status_line(&response);
         let code = response.status().as_u16();
@@ -319,8 +305,8 @@ fn url(target: &[u8]) -> Result<Url, DaemonError> {
 }
 
 /// `HEAD /_ping`, and `GET /_ping` when the HEAD fails or does not answer
-/// 200 (`ping.go`). The `Api-Version` of an answer the CLI accepts: a 200
-/// to the HEAD, or a GET answer from 200 to 399.
+/// 200. The `Api-Version` of an accepted answer: a 200 to the HEAD, or a
+/// GET answer from 200 to 399.
 async fn ping(client: &Client) -> Option<Vec<u8>> {
     let target = format!("http://{HOST}/_ping");
     if let Ok(answer) = client.head(&target).send().await
@@ -343,8 +329,8 @@ fn api_version(answer: &Response) -> Option<Vec<u8>> {
         .map(|value| value.as_bytes().to_vec())
 }
 
-/// Go `Response.Status`: the code, a space and the reason phrase as the
-/// engine sent it. hyper keeps the phrase only when it differs from the
+/// The status line: the code, a space and the reason phrase as the engine
+/// sent it. hyper keeps the phrase only when it differs from the
 /// `http` crate's own text for the code.
 fn status_line(response: &Response) -> Vec<u8> {
     let status = response.status();

@@ -1,8 +1,6 @@
-//! `docker exec` (`DockerCommandManager.cs:303-308`, `StepHost.cs:189`,
-//! `:236-288`) as the docker CLI runs it (`cli/command/container/exec.go`):
-//! a dummy inspect of the container, the exec create, the start request
-//! that switches the connection to the exec's stream, and the exec inspect
-//! that gives the exit code.
+//! `docker exec` for a step: a dummy inspect of the container, the exec
+//! create, the start request that switches the connection to the exec's
+//! stream, and the exec inspect that gives the exit code.
 
 use reqwest::{Method, Upgraded};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -14,27 +12,25 @@ use super::{ContainerId, Output, Place, error_text, mismatch, text};
 use crate::daemon::{Daemon, DaemonError};
 use crate::jsonmessage::{Kind, PullError, Reader, field, first_value, object};
 
-/// What the CLI prints after a flag error (measured: `docker exec -i -e B=2
-/// -e =x {id} sh`).
+/// The text printed after a flag error, such as for
+/// `docker exec -i -e B=2 -e =x {id} sh`.
 const USAGE: &str = "\n\nUsage:  docker exec [OPTIONS] CONTAINER COMMAND [ARG...]\n\nRun 'docker exec --help' for more information\n";
 
-/// The start request body (`ExecAttach`: no detach, no TTY, no console
-/// size), measured.
+/// The start request body: no detach, no TTY, no console size.
 const START_BODY: &[u8] = br#"{"Detach":false,"Tty":false}"#;
 
-/// The CLI's exit code when the exec inspect cannot reach the engine
-/// (`exec.go:207-211`: `StatusError{StatusCode: -1}`, as Linux keeps it).
+/// The exit code when the exec inspect cannot reach the engine: -1, as
+/// Linux keeps it.
 const DAEMON_GONE: i32 = 255;
 
-/// The size of each read of the stream, the buffer of Go's `io.Copy`.
+/// The size of each read of the stream.
 const READ_SIZE: usize = 32 * 1024;
 
-/// What the runner passes to `docker exec`. Its `Debug` shows the variable
+/// The arguments of `docker exec`. Its `Debug` shows the variable
 /// names only: the values may hold secrets.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Exec {
-    /// `-i`: the exec's stdin is attached. The runner's steps pass it; its
-    /// release check does not.
+    /// `-i`: the exec's stdin is attached. Steps pass it.
     pub interactive: bool,
     /// `--workdir`, empty when not given.
     pub workdir: String,
@@ -62,10 +58,8 @@ impl std::fmt::Debug for Exec {
 }
 
 impl Exec {
-    /// The `container.ExecCreateRequest` body, as Go marshals it. `Env`
-    /// keeps the `-e` values in their order, repeats included
-    /// (`opts.ReadKVEnvStrings`), each bare name with the value `lookup`
-    /// gives.
+    /// The exec create body. `Env` keeps the `-e` values in their order,
+    /// repeats included, each bare name with the value `lookup` gives.
     fn body(&self, lookup: &dyn Fn(&str) -> Option<String>) -> Vec<u8> {
         let env: Vec<String> = self
             .env
@@ -88,16 +82,12 @@ impl Exec {
     }
 }
 
-/// `docker exec` for `spec`. The runner logs each line of both output
-/// streams as it comes (`StepHost.cs:262-269`), so each part of the exec's
-/// output goes to `out` with its stream as the CLI writes it; the returned
-/// [`Output`] holds the CLI's own error text and the exit code, and its
-/// stdout stays empty. `lookup` gives the value of a bare `-e NAME`, as the
-/// CLI's environment does.
+/// `docker exec` for `spec`. Each part of the exec's output goes to `out`
+/// with its stream as it arrives; the returned [`Output`] holds the error
+/// text and the exit code, and its stdout stays empty. `lookup` gives the
+/// value of a bare `-e NAME`.
 ///
-/// The CLI sends any exec id the engine names; `OpenRunner` refuses one
-/// outside the characters of a [`ContainerId`] (deviation, not runner
-/// behaviour).
+/// An exec id outside the characters of a [`ContainerId`] is refused.
 pub async fn exec(
     daemon: &Daemon,
     spec: &Exec,
@@ -129,9 +119,9 @@ pub async fn exec(
     exit_status(daemon, &id).await
 }
 
-/// The dummy `ContainerInspect` that puts "no such container" first
-/// (`exec.go:96-102`). Its answer is decoded and dropped; the exec create
-/// names the container as the runner passed it.
+/// The dummy container inspect that puts "no such container" first. Its
+/// answer is decoded and dropped; the exec create names the container as
+/// it was given.
 async fn inspect(daemon: &Daemon, id: &ContainerId) -> Result<(), Output> {
     let fail = |text: &[u8]| Output::failed(Vec::new(), text);
     let body = daemon
@@ -142,7 +132,7 @@ async fn inspect(daemon: &Daemon, id: &ContainerId) -> Result<(), Output> {
     Ok(())
 }
 
-/// `ExecCreate`, and the exec id it names.
+/// The exec create, and the exec id it names.
 async fn create(
     daemon: &Daemon,
     spec: &Exec,
@@ -161,7 +151,7 @@ async fn create(
     ContainerId::new(&id).map_err(|error| fail(error.to_string().as_bytes()))
 }
 
-/// `Id` of `common.IDResponse`.
+/// The `Id` of the exec create answer.
 fn exec_id(body: &[u8]) -> Result<String, PullError> {
     let mut reader = Reader::new(first_value(body)?);
     let mut id = String::new();
@@ -179,15 +169,13 @@ fn exec_id(body: &[u8]) -> Result<String, PullError> {
     Ok(id)
 }
 
-/// The exec's output: the CLI's input side closes at once, as the runner
-/// gives the CLI no input, then the frames are split until the engine
-/// closes.
+/// The exec's output: the input side closes at once, as no input is given,
+/// then the frames are split until the engine closes.
 async fn stream(
     mut connection: Upgraded,
     out: &mut dyn FnMut(Stream, &[u8]),
 ) -> Result<(), Vec<u8>> {
-    // The CLI only logs a failed close at debug level and goes on reading
-    // (`hijack.go:194-196`).
+    // A failed close is dropped; the reading goes on.
     if let Err(error) = connection.shutdown().await {
         drop(error);
     }
@@ -205,8 +193,7 @@ async fn stream(
     }
 }
 
-/// `getExecExitStatus`: the exit code of the exec inspect, as the CLI
-/// exits with it.
+/// The exit code the exec inspect names, as the command exits with it.
 async fn exit_status(daemon: &Daemon, id: &ContainerId) -> Output {
     let body = match daemon.get(&format!("/exec/{id}/json"), &[]).await {
         Ok(body) => body,
@@ -228,13 +215,13 @@ async fn exit_status(daemon: &Daemon, id: &ContainerId) -> Output {
 }
 
 /// The code a process that exits with `code` leaves on Linux: its low byte
-/// (measured: 256 gives 0, -1 gives 255).
+/// (256 gives 0, -1 gives 255).
 fn process_code(code: i64) -> i32 {
     i32::from(code.to_le_bytes()[0])
 }
 
-/// The `ExitCode` pointer of `container.ExecInspectResponse`: `null` drops
-/// it, a later key replaces it.
+/// The `ExitCode` of the exec inspect answer: `null` drops it, a later key
+/// replaces it.
 fn exit_code(body: &[u8]) -> Result<Option<i64>, PullError> {
     let mut reader = Reader::new(first_value(body)?);
     let mut code = None;
@@ -258,7 +245,7 @@ fn exit_code(body: &[u8]) -> Result<Option<i64>, PullError> {
     Ok(code)
 }
 
-/// A Go `*int` field; a number it cannot hold names its text.
+/// An optional integer field; a number out of range names its text.
 fn exit_field(reader: &mut Reader<'_>, code: &mut Option<i64>) -> Result<(), PullError> {
     let path = "ExecInspectResponse.ExitCode";
     match reader.kind()? {

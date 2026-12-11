@@ -1,13 +1,9 @@
-//! The lines of a step process's output as the runner reads them.
+//! The lines of a step process's output.
 //!
-//! `ProcessInvoker.StartReadStream` (`Runner.Sdk/ProcessInvoker.cs:507-519`)
-//! calls `ReadLine` on a .NET `StreamReader` over each output stream of
-//! `docker exec`, one reader for stdout and one for stderr. On Linux the step
-//! host gives no output encoding (`Runner.Worker/Handlers/StepHost.cs:276-279`),
-//! so the reader decodes UTF-8 with no preamble check and looks for a byte
-//! order mark at the start of each read until one read holds three bytes or
-//! more. The rules below are measured through a real process
-//! (`tests/fixtures/output/`, `tools/expr-probe/OutputProbe.cs`).
+//! Each output stream of `docker exec` gets its own reader, one for stdout
+//! and one for stderr. A reader decodes UTF-8 and looks for a byte order
+//! mark at the start of each read until one read holds three bytes or more.
+//! The expected lines are in `tests/fixtures/output/`.
 
 use std::mem;
 
@@ -86,7 +82,7 @@ impl LineReader {
         }
     }
 
-    /// `StreamReader.DetectEncoding`: a read of two bytes or more is checked
+    /// The byte order mark check: a read of two bytes or more is checked
     /// once, except that two bytes with no mark leave the check for the next
     /// read. A mark starts a new decoder, which drops any held bytes.
     fn detect<'a>(&mut self, bytes: &'a [u8]) -> &'a [u8] {
@@ -166,7 +162,7 @@ impl LineReader {
             .collect()
     }
 
-    /// `StreamReader.ReadLine` over the decoded text.
+    /// Splits the decoded text into lines.
     fn split(&mut self, mut text: &str, lines: &mut Vec<String>) {
         if text.is_empty() {
             return;

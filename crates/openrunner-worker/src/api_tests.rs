@@ -25,15 +25,15 @@ pub(crate) fn decode(value: &serde_json::Value) -> Vec<u8> {
         .expect("base64")
 }
 
-/// The stderr the CLI printed, without its line break.
+/// The recorded stderr without its line break.
 pub(crate) fn stderr(case: &serde_json::Value) -> Vec<u8> {
     let mut error = decode(&case["stderr"]);
     assert_eq!(error.pop(), Some(b'\n'), "line break of {}", case["case"]);
     error
 }
 
-/// The status line the probe's Python server wrote: the code and the
-/// `http.HTTPStatus` phrase, empty for a code Python does not know.
+/// The status line the probe server wrote: the code and its standard
+/// reason phrase, empty for a code without one.
 pub(crate) fn probe_status(code: u16) -> Vec<u8> {
     let phrase = match code {
         200 => "OK",
@@ -46,7 +46,7 @@ pub(crate) fn probe_status(code: u16) -> Vec<u8> {
     format!("{code} {phrase}").into_bytes()
 }
 
-/// The pull request the CLI sent, as `exchanges.jsonl` records it; the
+/// The pull request as `exchanges.jsonl` records it; the
 /// query is given out of order.
 fn pull_target() -> Vec<u8> {
     request_target(
@@ -97,8 +97,7 @@ fn refusals_read_as_the_cli_printed_them() {
 
 #[test]
 fn a_body_one_byte_short_of_the_limit_is_the_message() {
-    // `LimitedReader` leaves N at 1, so `checkResponseErr` reads the body
-    // as the message.
+    // One byte of the limit is left, so the whole body is the message.
     let body = vec![b'x'; BODY_LIMIT - 1];
     let refusal = Refusal {
         status: b"500 Internal Server Error",
@@ -113,7 +112,7 @@ fn a_body_one_byte_short_of_the_limit_is_the_message() {
 
 #[test]
 fn a_deep_json_body_stops_at_the_depth_limit() {
-    // The recorded CLI stops at the 10001st open array ("past depth
+    // The recording stops at the 10001st open array ("past depth
     // limit"), so a deeper body that closes again stops there too.
     let mut body = vec![b'['; 100_000];
     body.extend(vec![b']'; 100_000]);
@@ -157,7 +156,7 @@ fn the_version_follows_the_ping_as_the_cli_chose_it() {
 
 #[test]
 fn hostile_versions_leave_the_clients_own() {
-    // `strconv.Atoi` refuses a number beyond 64 bits, an empty part and
+    // A version part refuses a number beyond 64 bits, an empty part and
     // anything but an optional sign and decimal digits.
     for header in [
         "1.99999999999999999999",
@@ -176,7 +175,7 @@ fn hostile_versions_leave_the_clients_own() {
         );
     }
     assert_eq!(ApiVersion::negotiate(Some(b"1.\xff")), ApiVersion::MAX);
-    // `strconv.Atoi` takes a plus sign.
+    // A version part takes a plus sign.
     assert_eq!(ApiVersion::negotiate(Some(b"+1.+41")).to_string(), "1.41");
 }
 
@@ -204,7 +203,7 @@ fn unreachable_sockets_read_as_the_cli_printed_them() {
 
 #[test]
 fn urls_escape_as_go_escapes_them() {
-    // `shouldEscape`: a host keeps the sub-delimiters, `:`, `[`, `]`, `<`,
+    // A host keeps the sub-delimiters, `:`, `[`, `]`, `<`,
     // `>` and `"`, and escapes `/`, `?`, `@`, spaces and bytes from 0x80.
     assert_eq!(
         request_url(b"/run/a b@c[d]!<\"x\">?\xc3", b"/"),

@@ -1,6 +1,6 @@
 use super::*;
 
-/// The docker CLI's output for the runner's commands and the engine API
+/// The output of the recorded docker commands of a job and the engine API
 /// exchanges behind them, recorded on the test machine.
 const COMMANDS: &str = include_str!("../../../tests/fixtures/docker/commands.jsonl");
 const EXCHANGES: &str = include_str!("../../../tests/fixtures/docker/exchanges.jsonl");
@@ -38,8 +38,7 @@ fn lines(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| (*text).to_owned()).collect()
 }
 
-// The version check (DockerCommandManager.cs:55-89,
-// ContainerOperationProvider.cs:584-603).
+// The version check.
 
 #[test]
 fn the_version_output_is_what_the_cli_printed_for_the_runner() {
@@ -51,8 +50,8 @@ fn the_version_output_is_what_the_cli_printed_for_the_runner() {
 
 #[test]
 fn the_log_lines_are_the_official_runner_lines() {
-    // Measured in the official runner's job log: the output line, then the
-    // daemon line, for server and client.
+    // The recorded job log holds the output line, then the daemon line, for
+    // server and client.
     let kept = kept_lines(&version_output("1.57"));
     assert_eq!(kept, ["'1.57'"]);
     let server = server_line(&kept).expect("a line");
@@ -146,7 +145,7 @@ fn a_part_above_int32_is_unreadable() {
 
 #[test]
 fn other_decimal_digits_match_but_do_not_parse() {
-    // `\d` matches the Arabic-Indic digits; `Version.TryParse` reads ASCII
+    // `\d` matches the Arabic-Indic digits; the version parse reads ASCII
     // digits only.
     assert_eq!(
         check_version("'\u{661}.\u{664}\u{660}' 1.40", "docker"),
@@ -156,12 +155,12 @@ fn other_decimal_digits_match_but_do_not_parse() {
 
 #[test]
 fn digits_outside_the_basic_plane_are_no_digits() {
-    // .NET sees a surrogate pair, which `\d` does not match, so the search
-    // goes on to 1.40.
+    // The search sees a UTF-16 surrogate pair, which `\d` does not match,
+    // so it goes on to 1.40.
     assert!(check_version("\u{1D7CF}.\u{1D7D2}\u{1D7CE} 1.40", "docker").is_ok());
 }
 
-// The container check (ContainerOperationProvider.cs:552-556).
+// The container check.
 
 #[test]
 fn a_docker_cgroup_line_means_the_runner_is_in_a_container() {
@@ -175,13 +174,14 @@ fn a_docker_cgroup_line_means_the_runner_is_in_a_container() {
 
 #[test]
 fn the_kelvin_sign_is_no_k() {
-    // OrdinalIgnoreCase compares invariant upper cases; U+212A stays U+212A.
+    // The case-blind match compares invariant upper cases; U+212A stays
+    // U+212A.
     assert!(!runs_in_container("1:x:/doc\u{212A}er/\n".as_bytes()));
 }
 
 #[test]
 fn a_utf16_cgroup_file_is_decoded_first() {
-    // File.ReadLines detects the byte order mark as the output reader does.
+    // A byte order mark sets the encoding of the file.
     let mut bytes = vec![0xFF, 0xFE];
     for unit in "1:x:/docker/a\n".encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
@@ -193,7 +193,7 @@ fn a_utf16_cgroup_file_is_decoded_first() {
     );
 }
 
-// The container's PATH (DockerUtil.cs:39-51).
+// The container's PATH.
 
 #[test]
 fn the_env_output_is_what_the_cli_printed_and_gives_the_path() {

@@ -12,14 +12,14 @@ pub(super) const ANSWERS: &str =
 /// The container id the probe used.
 const ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// The cases where the CLI looked for the name among six kinds of objects;
-/// `OpenRunner` sends the container request alone.
+/// The recorded cases that looked for the name among six kinds of objects;
+/// only the container request is sent.
 const WALK: [&str; 2] = ["inspect missing", "inspect missing as the engine answers"];
 
-/// The recorded cases `OpenRunner` answers otherwise (deviation, not runner
-/// behaviour) and what it prints for them. The CLI checked the type of a
-/// field it does not print in all but the first; in the first it also
-/// printed the failed object lookup of its walk.
+/// The recorded cases with another expected output, and that output. In all
+/// but the first, the recorded output comes from a type check of a field
+/// that is not printed; in the first, it also holds a failed lookup of
+/// another kind of object.
 const DEVIATIONS: [(&str, &[u8], &[u8], i32); 6] = [
     ("version shape 2", b"'1.57'\n", b"", 0),
     ("ps label shape 5", b"x\n", b"", 0),
@@ -70,7 +70,7 @@ pub(super) fn raw_answer(recorded: &Value, api_version: Option<&str>) -> Vec<u8>
     out
 }
 
-/// The recorded requests `OpenRunner` sends for the case.
+/// The recorded requests that are sent for the case.
 fn sent(case: &Value) -> &[Value] {
     let requests = case["requests"].as_array().expect("requests");
     if WALK.contains(&text(&case["case"])) {
@@ -153,7 +153,7 @@ pub(super) fn content(raw: &[u8]) -> (Option<String>, Vec<u8>) {
     (content_type, raw[end + 4..].to_vec())
 }
 
-/// The Content-Type and the body the CLI sent.
+/// The Content-Type and the body of a recorded request.
 pub(super) fn recorded_content(request: &Value) -> (Option<String>, Vec<u8>) {
     (
         request["content_type"].as_str().map(str::to_owned),
@@ -161,7 +161,7 @@ pub(super) fn recorded_content(request: &Value) -> (Option<String>, Vec<u8>) {
     )
 }
 
-/// What `OpenRunner` printed and sent for a recorded case.
+/// What the command printed and sent for a recorded case.
 async fn replay(case: &Value) -> (Output, Vec<String>, Vec<Vec<u8>>) {
     let api_version = text(&case["api_version"]);
     let answers = sent(case)
@@ -176,7 +176,7 @@ async fn replay(case: &Value) -> (Output, Vec<String>, Vec<Vec<u8>>) {
 }
 
 /// The output with the parts of the container's output put before the
-/// CLI's own text, as the CLI printed them.
+/// command's own text, in the recorded order.
 pub(super) fn joined(mut output: Output, parts: &[(Stream, Vec<u8>)]) -> Output {
     assert_eq!(output.stdout, b"", "only the callback gets the output");
     let mut stderr = Vec::new();
@@ -199,8 +199,8 @@ pub(super) fn recorded(case: &Value) -> Output {
     }
 }
 
-/// What `OpenRunner` must print for the case: the CLI's output, or the
-/// deviation's.
+/// What the command must print for the case: the recorded output, or the
+/// one `DEVIATIONS` gives.
 fn expected(case: &Value) -> Output {
     let name = text(&case["case"]);
     DEVIATIONS
@@ -217,7 +217,7 @@ fn expected(case: &Value) -> Output {
 }
 
 /// Replays every case of `command` against what it must print and send,
-/// and returns the names of the cases that kept a deviation.
+/// and returns the names of the cases with another expected output.
 async fn replay_all(command: &str, count: usize) -> Vec<String> {
     let cases = cases(command);
     assert_eq!(cases.len(), count, "{command}");
@@ -298,8 +298,8 @@ async fn network_rm_with(lookup: &[u8]) -> (Output, Vec<String>) {
 
 #[tokio::test]
 async fn a_lookup_that_fails_to_decode_does_not_stop_the_removal() {
-    // `remove.go`: the CLI asks only when the lookup returned no error
-    // and the network is ingress; a type error in `Ingress` is an error.
+    // The removal asks only when the lookup decodes and the network is
+    // ingress; a type error in `Ingress` is a failed lookup.
     for lookup in [&br#"{"Ingress":"yes"}"#[..], br#"{"Ingress":1}"#, b"[true]"] {
         let (output, lines) = network_rm_with(lookup).await;
         assert_eq!(output, Output::printed(b"net\n".to_vec()), "{lookup:?}");
@@ -309,7 +309,7 @@ async fn a_lookup_that_fails_to_decode_does_not_stop_the_removal() {
 
 #[tokio::test]
 async fn an_ingress_key_in_any_case_asks_and_the_last_one_counts() {
-    // Go matches keys without regard to case and keeps the last value.
+    // Keys match without regard to case, and the last value counts.
     let (asked, lines) = network_rm_with(br#"{"Ingress":false,"INGRESS":true}"#).await;
     assert_eq!(asked.stdout, INGRESS_WARNING.as_bytes());
     assert_eq!(lines.len(), 2);
@@ -319,7 +319,7 @@ async fn an_ingress_key_in_any_case_asks_and_the_last_one_counts() {
 
 #[tokio::test]
 async fn a_later_null_ingress_keeps_the_earlier_value() {
-    // Go's encoding/json leaves a bool field as it was for `null`.
+    // A `null` leaves a bool field as it was.
     let (asked, lines) = network_rm_with(br#"{"Ingress":true,"ingress":null}"#).await;
     assert_eq!(asked.stdout, INGRESS_WARNING.as_bytes());
     assert_eq!(lines.len(), 2);
@@ -356,8 +356,8 @@ async fn inspect_with(body: &[u8]) -> Output {
 
 #[tokio::test]
 async fn a_typed_config_a_later_null_dropped_is_not_read_from_the_raw_answer() {
-    // Go drops the pointer at the later null; the raw map still holds an
-    // object under the exact key, which the CLI would run the template on.
+    // The later null drops the typed `Config`; the raw answer still holds
+    // an object under the exact key, and the template does not run on it.
     let output = inspect_with(br#"{"Config":{"Env":["A=1"]},"config":null}"#).await;
     assert_eq!(output.stdout, b"\n");
     assert_eq!(output.code, 1);
@@ -370,16 +370,16 @@ async fn a_typed_config_a_later_null_dropped_is_not_read_from_the_raw_answer() {
 
 #[tokio::test]
 async fn a_second_config_object_fills_the_first() {
-    // Go decodes a repeated object into the struct already there: the Env
-    // of the first stays when the second has none.
+    // A repeated object fills the one already there: the Env of the first
+    // stays when the second has none.
     let output = inspect_with(br#"{"Config":{"Env":["A=1"]},"config":{"Image":"x"}}"#).await;
     assert_eq!(output, Output::printed(b"A=1\n\n".to_vec()));
 }
 
 #[tokio::test]
 async fn a_refusal_is_printed_with_its_bytes_as_the_cli_printed_them() {
-    // `engine-answers.jsonl`: the CLI prints an invalid UTF-8 byte of a
-    // plain text refusal unchanged.
+    // `engine-answers.jsonl`: an invalid UTF-8 byte of a plain text refusal
+    // is printed unchanged.
     let case = lines()
         .into_iter()
         .find(|line| line["case"] == "plain invalid utf8")
@@ -400,10 +400,10 @@ async fn a_refusal_is_printed_with_its_bytes_as_the_cli_printed_them() {
 
 #[tokio::test]
 async fn the_client_version_is_the_one_settled_at_the_ping() {
-    // The CLI fills `Client.APIVersion` from the version it settled at the
-    // ping, not from the engine's answer: it prints it when the answer
-    // fails ("client version failure") and follows an older engine's
-    // ping ("client version older engine").
+    // `Client.APIVersion` is the version settled at the ping, not the one
+    // in the engine's answer: it is printed when the answer fails ("client
+    // version failure") and follows an older engine's ping ("client version
+    // older engine").
     let ping = b"HTTP/1.1 200 OK\r\nApi-Version: 1.41\r\nContent-Length: 0\r\n\r\n".to_vec();
     let script = UnixScript::start(vec![ping, ok_answer(br#"{"ApiVersion":"1.57"}"#)]);
     let daemon = Daemon::connect(script.path()).await.expect("a client");
@@ -413,8 +413,7 @@ async fn the_client_version_is_the_one_settled_at_the_ping() {
 
 #[tokio::test]
 async fn a_later_env_replaces_the_earlier_one() {
-    // Go's encoding/json: null sets a slice to nil; an array resets the
-    // slice to length zero before it appends.
+    // A `null` empties the list; an array replaces it.
     let dropped = inspect_with(br#"{"Config":{"Env":["A=1"],"env":null}}"#).await;
     assert_eq!(dropped, Output::printed(b"\n".to_vec()));
     let replaced = inspect_with(br#"{"Config":{"Env":["A=1","B=2"],"ENV":["C=3"]}}"#).await;
@@ -428,9 +427,9 @@ async fn a_deep_answer_fails_without_a_stack_overflow() {
     let script = UnixScript::start(vec![ping(), ok_answer(&body)]);
     let daemon = Daemon::connect(script.path()).await.expect("a client");
     let output = ps(&daemon, &Ps::Any(ContainerId::new(ID).expect("an id"))).await;
-    // Go's JSON scanner stops past 10000 levels with this text; the CLI
-    // printed it for the same depth in `engine-answers.jsonl`
-    // (`past depth limit`, there after its `error reading JSON: ` prefix).
+    // The parse stops past 10000 levels with this text, as recorded for the
+    // same depth in `engine-answers.jsonl` (`past depth limit`, there after
+    // the `error reading JSON: ` prefix).
     assert_eq!(output, Output::failed(Vec::new(), b"exceeded max depth"));
 }
 

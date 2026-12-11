@@ -8,7 +8,7 @@ use super::*;
 use crate::api::request_target;
 use crate::api::tests::{decode, lines, probe_status, socket, stderr, text};
 
-/// The pull the probe made the CLI send (`exchanges.jsonl`).
+/// The recorded pull request (`exchanges.jsonl`).
 const PULL_PATH: &str = "/images/create";
 const PULL_QUERY: [(&str, &str); 2] = [("tag", "1"), ("fromImage", "docker.io/library/busybox")];
 
@@ -61,7 +61,7 @@ async fn pull(socket: &Path) -> Result<Response, DaemonError> {
         .await
 }
 
-/// The status code and CLI text of a refusal.
+/// The status code and the printed text of a refusal.
 fn refused(result: Result<Response, DaemonError>) -> (u16, Vec<u8>) {
     match result {
         Err(DaemonError::Refused { code, text }) => (code, text),
@@ -119,7 +119,7 @@ async fn refusals_come_back_as_the_cli_printed_them() {
         ]);
         let (refused_code, printed) = refused(pull(script.path()).await);
         assert_eq!(refused_code, code, "{}", case["case"]);
-        // The URL in the text names the socket escaped as a Go host.
+        // The URL in the text names the socket path escaped as a host.
         let expected = replace(
             &stderr(&case),
             &escaped(&socket()),
@@ -152,8 +152,8 @@ fn ping_answers(case: &serde_json::Value) -> Vec<Vec<u8>> {
     answers
 }
 
-/// The requests the CLI sent, without the second ping round it makes after
-/// a failed negotiation: `OpenRunner` pings once (plan.md decision).
+/// The recorded requests without the second ping round after a failed
+/// negotiation: the client pings once.
 fn one_ping_round(case: &serde_json::Value) -> Vec<String> {
     let requests: Vec<&str> = case["requests"]
         .as_array()
@@ -261,9 +261,8 @@ fn empty_body_text(status: &str, socket: &Path) -> String {
 
 #[tokio::test]
 async fn the_status_names_the_reason_the_engine_sent() {
-    // Go `http.ReadResponse` keeps the reason from the wire as
-    // `Response.Status`. For 413 the `http` crate names "Payload Too
-    // Large" and Go's own table "Request Entity Too Large".
+    // The printed status keeps the reason phrase from the wire, not one
+    // from a table: for 413 the `http` crate names "Payload Too Large".
     for status in [
         "413 Payload Too Large",
         "413 Request Entity Too Large",
@@ -287,7 +286,7 @@ async fn the_status_names_the_reason_the_engine_sent() {
 #[tokio::test]
 async fn an_endless_error_body_is_read_to_the_limit_only() {
     // The engine announces far more than it sends; reading past the limit
-    // would end in a broken body instead of the CLI's text.
+    // would end in a broken body instead of the refusal text.
     let mut refusal = b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 1000000000\r\n\r\n".to_vec();
     refusal.extend(std::iter::repeat_n(b'x', 2 * BODY_LIMIT));
     let script = UnixScript::start(vec![ping_ok(), refusal]);
@@ -357,10 +356,9 @@ pub(crate) fn header(request: &[u8], name: &str) -> Option<String> {
     })
 }
 
-/// Go's client announces a zero length for `POST`, `PUT` and `PATCH`
-/// without a body and none for other methods (`net/http/transfer.go`,
-/// `shouldSendContentLength`); the CLI's pull carried `Content-Length: 0`
-/// (measured against a stand-in engine).
+/// A `POST`, `PUT` or `PATCH` without a body announces a zero length, and
+/// other methods announce none; the recorded pull carried
+/// `Content-Length: 0`.
 #[tokio::test]
 async fn a_request_without_a_body_announces_the_length_go_sends() {
     let cases = [
@@ -396,8 +394,8 @@ async fn a_connection_closed_without_an_answer_is_a_transport_failure() {
     );
 }
 
-/// The socket the docker CLI reached for each `DOCKER_HOST`, measured with
-/// `docker version` on the test machine (plan.md 2.8-4, 88-2).
+/// The socket `docker version` reached for each `DOCKER_HOST` on the test
+/// machine.
 #[test]
 fn docker_host_names_the_socket_the_cli_reaches() {
     let reached = [
@@ -414,10 +412,11 @@ fn docker_host_names_the_socket_the_cli_reaches() {
             Some("\tunix:///var/run/docker.sock"),
             "/var/run/docker.sock",
         ),
-        // The CLI dialed `var/run/docker.sock` and `/nonexistent.sock`.
+        // `docker version` dialed `var/run/docker.sock` and
+        // `/nonexistent.sock`.
         (Some("unix://var/run/docker.sock"), "var/run/docker.sock"),
         (Some("unix:///nonexistent.sock"), "/nonexistent.sock"),
-        // The CLI dialed the query as part of the path.
+        // `docker version` dialed the query as part of the path.
         (
             Some("unix:///var/run/docker.sock?x=1"),
             "/var/run/docker.sock?x=1",
@@ -428,9 +427,9 @@ fn docker_host_names_the_socket_the_cli_reaches() {
     }
 }
 
-/// The values the CLI did not read as a Unix socket: TCP, SSH and file
-/// descriptor addresses, a bare path (the CLI read it as TCP), an upper
-/// case scheme and a second scheme after `unix://`.
+/// The values `docker version` did not read as a Unix socket: TCP, SSH and
+/// file descriptor addresses, a bare path (read as TCP), an upper case
+/// scheme and a second scheme after `unix://`.
 #[test]
 fn a_docker_host_that_names_no_unix_socket_is_refused() {
     for host in [

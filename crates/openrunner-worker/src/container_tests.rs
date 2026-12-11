@@ -2,9 +2,8 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
-// The label (DockerCommandManager.cs:50-52, IOUtil.cs:60-75). Each expected
-// value is the first six hex digits `shasum -a 256` gives for the text
-// lower-cased the way the runner's .NET does it.
+// The label. Each expected value is the first six hex digits
+// `shasum -a 256` gives for the lower-cased text.
 
 #[test]
 fn the_label_is_the_start_of_the_hash_of_the_lower_cased_runner_file() {
@@ -15,8 +14,8 @@ fn the_label_is_the_start_of_the_hash_of_the_lower_cased_runner_file() {
 
 #[test]
 fn two_registrations_get_two_labels() {
-    // A job's clean-up removes every container with its label
-    // (ContainerOperationProvider.cs:74-91); a shared label would remove
+    // A job's clean-up removes every container with its label; a shared
+    // label would remove
     // the other registration's running job container.
     let a = instance_label(r#"{"AgentId":1,"AgentName":"Runner-A","PoolId":1}"#);
     let b = instance_label(r#"{"AgentId":2,"AgentName":"Runner-B","PoolId":1}"#);
@@ -25,8 +24,8 @@ fn two_registrations_get_two_labels() {
 
 #[test]
 fn the_label_lower_cases_like_the_runner_and_keeps_the_dotted_capital_i() {
-    // Measured with the runner's .NET in its SDK image: ToLowerInvariant
-    // keeps U+0130 and maps both sigmas of "ΣΑΣ" to U+03C3.
+    // The recorded lower case keeps U+0130 and maps both sigmas of "ΣΑΣ"
+    // to U+03C3.
     // printf '{"agentname":"\xc4\xb0stanbul-\xcf\x83\xce\xb1\xcf\x83"}' | shasum -a 256
     assert_eq!(
         instance_label("{\"AgentName\":\"\u{130}STANBUL-\u{3A3}\u{391}\u{3A3}\"}"),
@@ -34,8 +33,8 @@ fn the_label_lower_cases_like_the_runner_and_keeps_the_dotted_capital_i() {
     );
 }
 
-/// What the runner's `ToLowerInvariant` changes, recorded by the probe
-/// (`tools/expr-probe`, `Test lower`).
+/// The characters the recorded lower case changes (`tools/expr-probe`,
+/// `Test lower`).
 const LOWER_INVARIANT: &str = include_str!("../../../tests/fixtures/unicode/lower-invariant.txt");
 
 fn lowered_by_the_runner() -> std::collections::HashMap<char, String> {
@@ -68,12 +67,11 @@ fn every_character_lower_cases_as_the_runner_lower_cases_it() {
     );
 }
 
-// Sanitize (NameValidation.cs:35-57) and the names (ContainerInfo.cs:37,
-// ContainerOperationProvider.cs:96).
+// The sanitized image name and the names.
 
 #[test]
 fn sanitize_keeps_letters_underscores_and_digits_after_the_first_kept_character() {
-    // The measured official container name holds "ubuntu2404" for ubuntu:24.04.
+    // The recorded container name holds "ubuntu2404" for ubuntu:24.04.
     assert_eq!(sanitize("ubuntu:24.04"), "ubuntu2404");
     assert_eq!(sanitize("24.04-ubuntu/x"), "ubuntux");
     assert_eq!(
@@ -133,7 +131,7 @@ fn new_names_are_random_and_valid_for_docker_whatever_the_image() {
     }
 }
 
-// The directories (HostContext.cs:375-425).
+// The directories.
 
 fn variables<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
     move |name| {
@@ -170,8 +168,8 @@ fn the_tool_cache_is_under_the_work_directory_unless_a_variable_names_it() {
 
 #[test]
 fn an_empty_tool_cache_variable_stops_the_search_and_gives_the_default() {
-    // `??` takes the first variable that is set, empty or not; an empty
-    // one then gives work/_tool (HostContext.cs:411-418).
+    // The first variable that is set counts, empty or not; an empty one
+    // then gives work/_tool.
     let tools = dirs(&[("RUNNER_TOOL_CACHE", ""), ("RUNNER_TOOLSDIRECTORY", "/b")]).tools;
     assert_eq!(tools, Path::new("/srv/openrunner/work/r1/_tool"));
 }
@@ -193,8 +191,8 @@ fn the_mounted_directories_are_the_seven_the_container_binds() {
     );
 }
 
-// The job container: the measured `docker create` line of the official
-// container job, with the user's options and variables left out.
+// The job container: the recorded `docker create` line of a container
+// job, with the user's options and variables left out.
 
 fn container(directories: &Directories, proxies: &Proxies) -> JobContainer {
     let names = Names::from_ids("ubuntu:24.04", &"a".repeat(32), "bbbbbb", &"c".repeat(32));
@@ -309,8 +307,7 @@ fn without_a_proxy_the_job_container_gets_home_and_the_watermark() {
 
 #[test]
 fn translate_maps_whole_path_components_only() {
-    // `path.StartsWith(mapping.HostPath + '/')` or an equal path
-    // (ContainerInfo.cs:182-190).
+    // A path equal to the host path or under it with a `/` after it.
     let job = container(&dirs(&[]), &Proxies::default());
     assert_eq!(job.translate(Path::new("/srv/openrunner/work/r1")), "/__w");
     assert_eq!(
@@ -330,7 +327,7 @@ fn translate_maps_whole_path_components_only() {
 
 #[test]
 fn the_home_mapping_comes_before_the_work_mapping() {
-    // AddPathTranslateMapping inserts at the front (ContainerInfo.cs:248-251).
+    // An added mapping goes to the front.
     let job = container(&dirs(&[]), &Proxies::default());
     let home = Path::new("/srv/openrunner/work/r1/_temp/_github_home/.config");
     assert_eq!(job.translate(home), "/github/home/.config");
@@ -340,8 +337,7 @@ fn the_home_mapping_comes_before_the_work_mapping() {
 
 #[test]
 fn a_bind_is_source_target_then_ro_and_z() {
-    // `-v "src":"target"` and `:ro` (DockerCommandManager.cs:155-174); `z`
-    // only with SELinux enforcing (OpenRunner deviation).
+    // `-v "src":"target"` and `:ro`; `z` only with SELinux enforcing.
     let rw = mount("/h/a", "/__w", false);
     let ro = mount("/h/e", "/__e", true);
     assert_eq!(rw.bind(false), "/h/a:/__w");

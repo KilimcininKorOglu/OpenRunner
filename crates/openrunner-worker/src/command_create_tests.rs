@@ -13,7 +13,7 @@ use super::*;
 use crate::api::tests::text;
 use crate::container::{Directories, Names, Spec};
 
-/// The value of a variable in the probe CLI's environment
+/// The value of a variable in the environment of the recording
 /// (`command-answers.jsonl`, first line).
 fn cli_lookup(name: &str) -> Option<String> {
     let first: Value =
@@ -22,7 +22,7 @@ fn cli_lookup(name: &str) -> Option<String> {
 }
 
 /// The options of a recorded `docker create` command line. A repeated
-/// single-value option keeps its last value, as the CLI's flags do.
+/// single-value option keeps its last value.
 fn spec(args: &[&str]) -> Create {
     let mut spec = Create {
         name: String::new(),
@@ -64,9 +64,7 @@ fn single<'a>(spec: &'a mut Create, flag: &str) -> &'a mut String {
     }
 }
 
-/// The recorded requests `OpenRunner` sends: the CLI pinged the engine a
-/// second time, `OpenRunner` pings once per client (deviation, not runner
-/// behaviour).
+/// The recorded requests without the second ping: the client pings once.
 fn sent(case: &Value) -> Vec<&Value> {
     let requests = case["requests"].as_array().expect("requests");
     assert_eq!(requests[1]["path"], "/_ping", "{}", case["case"]);
@@ -136,8 +134,7 @@ fn elements(array: &[u8]) -> Option<Vec<Vec<u8>>> {
 }
 
 /// A request's content with `Env` and `Binds` cut out of the body and kept
-/// sorted beside it: the CLI sends both in Go map order, which changes from
-/// run to run. A JSON string holds no raw `"`, so the markers cannot come
+/// sorted beside it: the recorded order of both changes from run to run. A JSON string holds no raw `"`, so the markers cannot come
 /// from a value.
 type Unordered = (Option<String>, Vec<u8>, Vec<Option<Vec<Vec<u8>>>>);
 
@@ -191,7 +188,7 @@ fn plain_spec(env: &[&str]) -> Create {
 
 #[tokio::test]
 async fn an_env_value_with_an_empty_name_stops_before_any_request() {
-    // Measured: `docker create -e =x busybox:1` printed this on stderr,
+    // `docker create -e =x busybox:1` printed this on stderr,
     // nothing on stdout, and exited with 125.
     let (output, script) = run(&plain_spec(&["A=1", "=x", "=y"]), vec![ping()]).await;
     let stderr = "invalid argument \"=x\" for \"-e, --env\" flag: invalid environment variable: =x\n\nUsage:  docker create [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nRun 'docker create --help' for more information\n";
@@ -208,7 +205,7 @@ async fn an_env_value_with_an_empty_name_stops_before_any_request() {
 
 #[tokio::test]
 async fn an_empty_name_is_quoted_as_go_quotes_it() {
-    // `strconv.Quote`: `"` and `\` get a backslash, a newline its short
+    // The quoted name: `"` and `\` get a backslash, a newline its short
     // form, an unprintable character `\x`, `\u` or `\U`; the text after
     // `variable:` stays raw. `-e ""` has an empty name too.
     let cases = [
@@ -229,7 +226,7 @@ async fn an_empty_name_is_quoted_as_go_quotes_it() {
     }
 }
 
-/// The body `OpenRunner` sends for `spec` to an engine that creates it.
+/// The body sent for `spec` to an engine that creates it.
 async fn sent_body(spec: &Create) -> Vec<u8> {
     let (_, script) = run(spec, vec![ping(), answer("201 Created", br#"{"Id":"x"}"#)]).await;
     content(&script.requests()[1]).1
@@ -237,9 +234,9 @@ async fn sent_body(spec: &Create) -> Vec<u8> {
 
 #[tokio::test]
 async fn env_and_binds_keep_the_runner_order_without_repeats() {
-    // The CLI's maps keep one entry per name and per bind, the last value
-    // of a name winning (`command-answers.jsonl` "create environment
-    // shapes"); `OpenRunner` keeps each at its first place.
+    // One entry per name and per bind, the last value of a name winning
+    // (`command-answers.jsonl` "create environment shapes"), each at its
+    // first place.
     let mut spec = plain_spec(&["B=1", "A=1", "B=2", "OPENRUNNER_PROBE_SET", "UNSET", "E="]);
     spec.binds = ["/b:/b", "/a:/a", "/b:/b"].map(str::to_owned).to_vec();
     let body = String::from_utf8(sent_body(&spec).await).expect("text");
@@ -252,8 +249,8 @@ async fn env_and_binds_keep_the_runner_order_without_repeats() {
 
 #[tokio::test]
 async fn hostile_values_stay_inside_their_json_strings() {
-    // A value that tries to close its string and add a field is escaped as
-    // Go escapes it (`command-answers.jsonl` "create escaped values").
+    // A value that tries to close its string and add a field is escaped
+    // (`command-answers.jsonl` "create escaped values").
     let mut spec = plain_spec(&[r#"A=","Privileged":true,"x":""#]);
     spec.workdir = "/w\"}],\"HostConfig\":{\"Privileged\":true}}".to_owned();
     spec.binds = vec!["/var/run/docker.sock:/s\",\"/:/host".to_owned()];
@@ -295,8 +292,7 @@ fn job_container() -> JobContainer {
 
 #[test]
 fn the_job_container_is_created_with_tail_and_its_binds() {
-    // `ContainerOperationProvider.cs:324-325`: entry point `tail`, arguments
-    // `-f /dev/null`; each mount a `-v` bind (`DockerCommandManager.cs`).
+    // Entry point `tail`, arguments `-f /dev/null`; each mount a `-v` bind.
     let container = job_container();
     let job = Create::job(&container, false);
     assert_eq!(

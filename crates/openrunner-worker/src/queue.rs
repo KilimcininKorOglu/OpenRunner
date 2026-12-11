@@ -1,20 +1,17 @@
-//! The results half of the runner's `JobServerQueue` as a run service job
-//! starts it (`resultsServiceOnly: true`, `JobRunner.cs:85`): one queue of
-//! live console lines, one FIFO of log blocks for every record and one queue
-//! of timeline records, each emptied by its own loop
-//! (`JobServerQueue.cs:336-449`, `:522-612`, `:627-777`).
+//! The queues of a run service job that reports to the results service
+//! only: one queue of live console lines, one
+//! FIFO of log blocks for every record and one queue of timeline records,
+//! each emptied by its own loop.
 //!
 //! In that mode no timeline goes to the pipelines service, no detail timeline
-//! is ever created (`:674`), so only the job timeline is read, and the results
-//! client is never switched off after failures (`:585`, `:714`). Every queue
+//! is ever created, so only the job timeline is read, and the results client
+//! is never switched off after failures. Every queue
 //! is best effort: a failure is reported and the next item goes on.
 //!
 //! The live feed connects before the line loop takes its first pass, and
 //! only that connect, with its own limits, may hold the loop longer than a
-//! batch's [`FEED_TIMEOUT`]. The runner starts the connect at the start of
-//! the queue and lets the first send wait for it, so a batch it took is
-//! held instead; here those lines wait in the queue, under
-//! [`feed::QUEUE_LIMIT`].
+//! batch's [`FEED_TIMEOUT`]. While it connects, lines wait in the queue,
+//! under [`feed::QUEUE_LIMIT`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -28,41 +25,39 @@ use crate::feed;
 use crate::log::Block;
 
 /// Live lines one pass of the line loop takes: it stops once it holds more
-/// than 500 (`JobServerQueue.cs:362-366`).
+/// than 500.
 pub const FEED_LINES: usize = 501;
 
-/// Lines in one feed message (`JobServerQueue.cs:372-390`).
+/// Lines in one feed message.
 pub const FEED_BATCH: usize = 100;
 
-/// The batches of each step the drain still sends: the last ones
-/// (`JobServerQueue.cs:394-402`).
+/// The batches of each step the drain still sends: the last ones.
 pub const FEED_DRAIN_BATCHES: usize = 2;
 
-/// The limit on each feed message (`JobServerQueue.cs:409-410`).
+/// The limit on each feed message.
 pub const FEED_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Passes of the line loop that wait [`FEED_FAST_DELAY`]; later ones wait
-/// [`FEED_DELAY`] (`JobServerQueue.cs:92`, `:340-344`).
+/// [`FEED_DELAY`].
 pub const FEED_FAST_PASSES: u32 = 240;
 
-/// `_aggressiveDelayForWebConsoleLineDequeue` (`JobServerQueue.cs:32`).
+/// The wait of the line loop in its first passes.
 pub const FEED_FAST_DELAY: Duration = Duration::from_millis(250);
 
-/// `_delayForWebConsoleLineDequeue` (`JobServerQueue.cs:33`).
+/// The wait of the line loop after its first passes.
 pub const FEED_DELAY: Duration = Duration::from_millis(500);
 
 /// Log blocks one pass of the loop takes: it stops once it holds more than
-/// 10 (`JobServerQueue.cs:533-537`).
+/// 10.
 pub const UPLOAD_BATCH: usize = 11;
 
-/// Records one pass of the loop takes: it stops once it holds more than 25
-/// (`JobServerQueue.cs:642-646`).
+/// Records one pass of the loop takes: it stops once it holds more than 25.
 pub const RECORD_BATCH: usize = 26;
 
-/// `_delayForResultsUploadDequeue` (`JobServerQueue.cs:36`).
+/// The wait of the log block loop.
 pub const UPLOAD_DELAY: Duration = Duration::from_millis(1000);
 
-/// `_delayForTimelineUpdateDequeue` (`JobServerQueue.cs:34`).
+/// The wait of the record loop.
 pub const RECORD_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Debug, thiserror::Error)]
@@ -81,7 +76,7 @@ pub enum QueueError {
     FeedTimeout(Duration),
 }
 
-/// A line of a step's output for the live feed (`ConsoleLineInfo`).
+/// A line of a step's output for the live feed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsoleLine {
     pub step_id: String,
@@ -90,15 +85,15 @@ pub struct ConsoleLine {
     pub number: i64,
 }
 
-/// A closed block of the log of `record_id` (`QueueResultsUpload` of
-/// `PagingLogger.EndBlock`, `Logging.cs:164`).
+/// A closed block of the log of `record_id`, queued when the paging log
+/// ends a block.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Upload {
     pub record_id: String,
     pub block: Block,
 }
 
-/// `TimelineRecordState`.
+/// The state of a timeline record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordState {
     Pending,
@@ -106,7 +101,7 @@ pub enum RecordState {
     Completed,
 }
 
-/// `TaskResult`.
+/// The result of a timeline record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskResult {
     Succeeded,
@@ -117,17 +112,17 @@ pub enum TaskResult {
     Abandoned,
 }
 
-/// `RecordType`: only `Task` records reach the results service
-/// (`ResultsHttpClient.cs:587`).
+/// The type of a timeline record: only `Task` records reach the results
+/// service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordType {
     Job,
     Task,
 }
 
-/// The fields of a `TimelineRecord` the step update reads. The runner queues
-/// a copy of the whole record each time it changes (`ExecutionContext.cs:509`,
-/// `:543`), so the fields that are set once a record exists are not optional.
+/// The fields of a timeline record the step update reads. A copy of the
+/// whole record is queued each time it changes, so the fields that are set
+/// once a record exists are not optional.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub id: String,
@@ -153,11 +148,11 @@ pub trait Sender {
         steps: &[Step<'_>],
     ) -> impl Future<Output = Result<(), QueueError>>;
 
-    /// Connects the live feed of a job that has one
-    /// (`InitializeWebsocketClient`); the failures it went past.
+    /// Connects the live feed of a job that has one; the failures it went
+    /// past.
     fn start_feed(&self) -> impl Future<Output = Vec<QueueError>>;
 
-    /// `AppendLiveConsoleFeedAsync` for one batch of the lines of `step_id`,
+    /// Sends one batch of the lines of `step_id` over the live feed,
     /// the first of them numbered `start_line`; the failures it went past.
     fn feed(
         &self,
@@ -166,10 +161,10 @@ pub trait Sender {
         start_line: i64,
     ) -> impl Future<Output = Vec<QueueError>>;
 
-    /// Closes the live feed (`DisposeAsync`); it takes nothing after this.
+    /// Closes the live feed; it takes nothing after this.
     fn close_feed(&self) -> Option<QueueError>;
 
-    /// A failure the queue went past (`Trace.Error`).
+    /// A failure the queue went past; it is only reported.
     fn failed(&self, error: &QueueError);
 }
 
@@ -198,9 +193,8 @@ impl<S: Sender> Queues<S> {
         &self.sender
     }
 
-    /// `QueueWebConsoleLine`: an empty line, or any line while
-    /// [`feed::QUEUE_LIMIT`] wait, is dropped; a long one is cut
-    /// (`JobServerQueue.cs:237-253`).
+    /// Queues a live console line: an empty line, or any line while
+    /// [`feed::QUEUE_LIMIT`] wait, is dropped; a long one is cut.
     pub fn queue_line(&self, step_id: &str, line: &str, number: i64) {
         let mut lines = self.lines.borrow_mut();
         if lines.len() >= feed::QUEUE_LIMIT {
@@ -215,12 +209,12 @@ impl<S: Sender> Queues<S> {
         }
     }
 
-    /// `QueueResultsUpload`.
+    /// Queues a log block for the results service.
     pub fn queue_upload(&self, upload: Upload) {
         self.uploads.borrow_mut().push_back(upload);
     }
 
-    /// `QueueTimelineRecordUpdate` on the job timeline.
+    /// Queues a record update on the job timeline.
     pub fn queue_record(&self, record: Record) {
         self.records.borrow_mut().push_back(record);
     }
@@ -231,9 +225,8 @@ impl<S: Sender> Queues<S> {
         tokio::join!(self.feed_loop(), self.upload_loop(), self.record_loop());
     }
 
-    /// The queues of a job from `Start` to `ShutdownQueue`: the loops run
-    /// while `work` runs, stop once it is done, and the queues are drained
-    /// (`JobRunner.cs:83-84`, `:290-295`).
+    /// The queues of a job from their start to their shutdown: the loops run
+    /// while `work` runs, stop once it is done, and the queues are drained.
     pub async fn serve<T>(&self, work: impl Future<Output = T>) -> T {
         let ((), value) = tokio::join!(self.run(), async {
             let value = work.await;
@@ -244,14 +237,13 @@ impl<S: Sender> Queues<S> {
         value
     }
 
-    /// `_jobCompletionSource.TrySetResult`: the loops end after their delay.
+    /// Marks the job as done: the loops end after their delay.
     pub fn stop(&self) {
         self.stopping.set(true);
     }
 
-    /// The drain of `ShutdownAsync` once `run` has ended
-    /// (`JobServerQueue.cs:201-226`): the live lines, every log block, every
-    /// record, and last the close of the live feed.
+    /// The drain once `run` has ended: the live lines, every log block,
+    /// every record, and last the close of the live feed.
     pub async fn drain(&self) {
         self.feed_pass(true).await;
         self.upload_pass(None).await;
@@ -287,7 +279,7 @@ impl<S: Sender> Queues<S> {
         }
     }
 
-    /// One pass of `ProcessWebConsoleLinesQueueAsync`: [`FEED_LINES`] lines,
+    /// One pass of the live line loop: [`FEED_LINES`] lines,
     /// or all of them on the drain, grouped by step in the order each step
     /// first appears, each step's lines in batches of [`FEED_BATCH`]; the
     /// drain sends only the last [`FEED_DRAIN_BATCHES`] of each step.
@@ -321,7 +313,7 @@ impl<S: Sender> Queues<S> {
         }
     }
 
-    /// One pass of `ProcessResultsUploadQueueAsync`: `limit` blocks, or all
+    /// One pass of the log block loop: `limit` blocks, or all
     /// of them on the drain, each sent even when one before it failed.
     async fn upload_pass(&self, limit: Option<usize>) {
         for upload in take(&self.uploads, limit) {
@@ -331,9 +323,7 @@ impl<S: Sender> Queues<S> {
         }
     }
 
-    /// One pass of `ProcessTimelinesUpdateQueueAsync`: a failed update is
-    /// reported and dropped, as `UpdateResultsWorkflowStepsAsync` failures are
-    /// caught apart from the buffered retry (`JobServerQueue.cs:701-719`).
+    /// One pass of the record loop: a failed update is reported and dropped.
     async fn record_pass(&self, limit: Option<usize>) {
         let records = merge(take(&self.records, limit));
         for (parent_id, steps) in step_updates(&records) {
@@ -375,10 +365,9 @@ fn take<T>(queue: &RefCell<VecDeque<T>>, limit: Option<usize>) -> Vec<T> {
     queue.drain(..count).collect()
 }
 
-/// `MergeTimelineRecords` (`JobServerQueue.cs:779-882`): the records of one
-/// id become the first of them, where each later value that is set replaces
-/// the earlier one. `Order` and `ParentId` are not merged, so the first
-/// record keeps its own.
+/// The records of one id become the first of them, where each later value
+/// that is set replaces the earlier one. The order and the parent are not
+/// merged, so the first record keeps its own.
 #[must_use]
 pub fn merge(records: Vec<Record>) -> Vec<Record> {
     let mut merged: Vec<Record> = Vec::with_capacity(records.len());
@@ -398,7 +387,7 @@ pub fn merge(records: Vec<Record>) -> Vec<Record> {
     merged
 }
 
-/// `UpdateWorkflowStepsAsync` (`ResultsHttpClient.cs:584-601`): the `Task`
+/// The step updates of a batch: the `Task`
 /// records grouped by their parent, in the order each parent first appears.
 /// A batch without a `Task` record gives no update.
 #[must_use]
@@ -420,7 +409,7 @@ pub fn step_updates(records: &[Record]) -> Vec<(&str, Vec<Step<'_>>)> {
     updates
 }
 
-/// `ConvertTimelineRecordToStep` (`ResultsHttpClient.cs:515-544`).
+/// The step the results service gets for a record.
 fn step_of(record: &Record) -> Step<'_> {
     Step {
         external_id: &record.id,
@@ -433,7 +422,7 @@ fn step_of(record: &Record) -> Step<'_> {
     }
 }
 
-/// `ConvertStateToStatus` (`ResultsHttpClient.cs:546-559`).
+/// The step status for a record state.
 fn status_of(state: RecordState) -> StepStatus {
     match state {
         RecordState::Pending => StepStatus::Pending,
@@ -442,7 +431,7 @@ fn status_of(state: RecordState) -> StepStatus {
     }
 }
 
-/// `ConvertResultToConclusion` (`ResultsHttpClient.cs:561-582`).
+/// The step conclusion for a record result.
 fn conclusion_of(result: TaskResult) -> StepConclusion {
     match result {
         TaskResult::Succeeded | TaskResult::SucceededWithIssues => StepConclusion::Success,

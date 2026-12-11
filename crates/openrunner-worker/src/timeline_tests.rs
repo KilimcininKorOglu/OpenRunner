@@ -14,7 +14,7 @@ const SETUP: &str = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f";
 const SECOND: &str = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
 const SECRET: &str = "hunter2-value";
 
-/// The time of the first line of the official run log the plan measured.
+/// A fixed time with sub-second digits, for the line time format.
 fn clock() -> SystemTime {
     UNIX_EPOCH + Duration::new(1_796_667_413, 614_763_600)
 }
@@ -189,10 +189,9 @@ const LINES: [&str; 5] = [
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_setup_sends_one_failed_task_record_under_the_job() {
-    // JobExtension.cs:70 creates "Set up job" as the first child, so
-    // InitializeTimelineRecord gives it order 1 and the job id as parent;
-    // Start, then Complete with Result Failed (JobExtension.cs:714-736). The
-    // three queued copies merge into one step of the job.
+    // "Set up job" is the first child, so the record gets
+    // order 1 and the job id as parent; it starts, then completes with the
+    // result Failed. The three queued copies merge into one step of the job.
     let sent = failed_setup("record", Some("group-a"), "The job cannot run.").await;
     let updates: Vec<&Sent> = sent
         .iter()
@@ -212,9 +211,9 @@ async fn a_failed_setup_sends_one_failed_task_record_under_the_job() {
 
 #[tokio::test(start_paused = true)]
 async fn the_step_log_ends_before_the_job_log_and_both_hold_every_line() {
-    // ExecutionContext.Write writes each line to the step log and to the job
-    // log (:1099-1117); the step completes, then CompleteJobAsync completes
-    // the job context, so the step's last block is queued first.
+    // Each line goes to the step log and to the job log; the
+    // step completes before the job context does, so the step's last block
+    // is queued first.
     let sent = failed_setup("logs", Some("group-a"), "The job cannot run.").await;
     let text = block(&LINES);
     assert_eq!(
@@ -225,8 +224,8 @@ async fn the_step_log_ends_before_the_job_log_and_both_hold_every_line() {
 
 #[tokio::test(start_paused = true)]
 async fn the_feed_numbers_the_lines_from_the_first_line_of_the_step_log() {
-    // QueueWebConsoleLine(_record.Id, msg, TotalLines + 1) for each line
-    // (ExecutionContext.cs:1105, :1118): the batch starts at line 1.
+    // Each live line is queued with the record id and the step log's
+    // line count plus one: the batch starts at line 1.
     let sent = failed_setup("feed", Some("group-a"), "The job cannot run.").await;
     let lines = LINES.iter().map(|line| (*line).to_owned()).collect();
     assert_eq!(feeds(&sent), [(SETUP, lines, 1)]);
@@ -234,8 +233,8 @@ async fn the_feed_numbers_the_lines_from_the_first_line_of_the_step_log() {
 
 #[tokio::test(start_paused = true)]
 async fn the_feed_starts_first_and_closes_last() {
-    // JobServerQueue.ShutdownAsync drains the lines, the uploads and the
-    // records, then disposes the results server (:201-226).
+    // The queue drain sends the lines, the uploads and the records, then
+    // closes the live feed.
     let sent = failed_setup("order", None, "The job cannot run.").await;
     assert_eq!(sent.first(), Some(&Sent::StartFeed));
     assert_eq!(sent.last(), Some(&Sent::CloseFeed));
@@ -253,7 +252,7 @@ async fn the_feed_starts_first_and_closes_last() {
 
 #[tokio::test(start_paused = true)]
 async fn without_a_group_variable_no_group_line_is_written() {
-    // JobExtension.cs:94-97: the line needs `system.runnerGroupName`.
+    // The group line is written only with `system.runnerGroupName`.
     let sent = failed_setup("group", None, "The job cannot run.").await;
     let lines = [LINES[0], LINES[1], LINES[3], LINES[4]];
     assert_eq!(uploads(&sent)[0], (SETUP, block(&lines).as_str()));
@@ -261,8 +260,8 @@ async fn without_a_group_variable_no_group_line_is_written() {
 
 #[tokio::test(start_paused = true)]
 async fn a_secret_in_a_server_value_is_masked_in_both_logs_and_the_feed() {
-    // Write masks `{tag}{message}` once and sends that text everywhere
-    // (ExecutionContext.cs:1101); the group name comes from the server.
+    // `{tag}{message}` is masked once and that text goes everywhere;
+    // the group name comes from the server.
     let group = "group-hunter2-value";
     let sent = failed_setup("mask", Some(group), "The job cannot run.").await;
     let masked = "Runner group name: 'group-***'";
@@ -279,8 +278,8 @@ async fn a_secret_in_a_server_value_is_masked_in_both_logs_and_the_feed() {
 
 #[tokio::test(start_paused = true)]
 async fn an_error_is_masked_before_it_is_cut() {
-    // AddIssue masks the message, then keeps its first 4096 units
-    // (ExecutionContext.cs:801-805). A secret across the cut is masked
+    // An issue message is masked, then its first 4096 units are kept.
+    // A secret across the cut is masked
     // whole; cutting first would leave its start in the log.
     let message = format!("{}{SECRET}", "a".repeat(4094));
     let sent = failed_setup("cut", None, &message).await;
@@ -291,8 +290,7 @@ async fn an_error_is_masked_before_it_is_cut() {
 
 #[tokio::test(start_paused = true)]
 async fn an_empty_error_writes_no_line() {
-    // AddIssue writes the message only when it is not empty
-    // (ExecutionContext.cs:846-857).
+    // An issue message is written only when it is not empty.
     let sent = failed_setup("empty", None, "").await;
     let lines = [LINES[0], LINES[1], LINES[3]];
     assert_eq!(uploads(&sent)[0], (SETUP, block(&lines).as_str()));
@@ -325,9 +323,8 @@ async fn container_step(
 
 #[tokio::test(start_paused = true)]
 async fn a_step_log_writes_each_kind_of_line_with_its_tag() {
-    // Command writes `##[command]` (ExecutionContext.cs:1512-1515), Output
-    // no tag (:1506-1509), Warning `##[warning]` through AddIssue
-    // (:1499-1503, :824-828); WellKnownTags at :1684-1692.
+    // A command line is written with `##[command]`, an output line
+    // with no tag, and a warning with `##[warning]` as an issue.
     let sent = container_step("kinds", masker(), |timeline, step| {
         let mut log = StepLog::new(timeline, step);
         log.command("/usr/bin/docker ps");
@@ -350,8 +347,8 @@ async fn a_step_log_writes_each_kind_of_line_with_its_tag() {
 
 #[tokio::test(start_paused = true)]
 async fn a_warning_is_masked_before_it_is_cut_and_an_empty_one_is_not_written() {
-    // AddIssue masks, keeps 4096 units, and writes only a message that is
-    // not empty (ExecutionContext.cs:801-805, :846-857).
+    // An issue is masked and cut to 4096 units; only a message that is not
+    // empty is written.
     let message = format!("{}{SECRET}", "a".repeat(4094));
     let sent = container_step("warning-cut", masker(), |timeline, step| {
         let mut log = StepLog::new(timeline, step);
@@ -366,9 +363,9 @@ async fn a_warning_is_masked_before_it_is_cut_and_an_empty_one_is_not_written() 
 
 #[tokio::test(start_paused = true)]
 async fn a_job_error_goes_to_the_job_log_and_the_job_feed_alone() {
-    // The job context's Write has no parent: the line goes to its own log,
+    // A line the job context writes has no parent: it goes to its own log,
     // the job log, and to the feed of its record, the job, numbered by the
-    // job log's TotalLines + 1 (ExecutionContext.cs:1099-1120).
+    // job log's line count plus one.
     let sent = container_step("job-error", masker(), |timeline, step| {
         timeline.output(step, "before")?;
         assert_eq!(timeline.job_error("The runner stopped.")?, Some(2));
@@ -398,8 +395,8 @@ async fn a_job_error_goes_to_the_job_log_and_the_job_feed_alone() {
 
 #[tokio::test(start_paused = true)]
 async fn a_job_error_is_masked_before_it_is_cut_and_an_empty_one_is_not_written() {
-    // AddIssue masks, keeps 4096 units, and writes only a message that is
-    // not empty (ExecutionContext.cs:801-805, :846-857).
+    // An issue is masked and cut to 4096 units; only a message that is not
+    // empty is written.
     let message = format!("{}{SECRET}", "a".repeat(4094));
     let sent = container_step("job-error-cut", masker(), |timeline, _| {
         assert_eq!(timeline.job_error("")?, None);
@@ -438,7 +435,7 @@ async fn after_a_failed_write_the_step_log_writes_nothing_and_finish_returns_it(
 }
 
 /// A proxy password with a quote, a backslash, a space and `@`, written
-/// percent-encoded in the proxy URL as `Uri.EscapeDataString` writes it.
+/// percent-encoded in the proxy URL with upper-case hex.
 const PROXY_URL: &str = "http://u:p%22a%5Cs%20s%40x@proxy.example:3128";
 const PROXY_PASSWORD: &str = "p\"a\\s s@x";
 
@@ -471,9 +468,9 @@ fn proxy_job(url: &str) -> (crate::container::JobContainer, SecretMasker) {
 
 #[tokio::test(start_paused = true)]
 async fn a_proxy_password_in_the_create_command_and_its_error_is_masked_everywhere() {
-    // The create arguments carry the proxy URL as the environment holds it
-    // (ContainerInfo.cs:253-271); the masker's UriDataEscape encoding of the
-    // password (HostContext.cs:109) is that URL's user info.
+    // The create arguments carry the proxy URL as the environment holds it;
+    // the masker's percent-encoded form of the password is that URL's user
+    // info.
     let (job, masker) = proxy_job(PROXY_URL);
     let arguments = format!(
         "create {}",
@@ -513,13 +510,10 @@ async fn a_proxy_password_in_the_create_command_and_its_error_is_masked_everywhe
 
 #[test]
 fn a_proxy_password_written_with_other_escapes_is_masked_in_the_create_command() {
-    // The owner's decision (deviation, not runner behaviour): the runner's
-    // encoders give only the Uri.EscapeDataString form of the password
-    // (upper-case hex, unreserved characters left as they are), so these
-    // URLs kept their password visible; the written form now joins the
-    // masker. The fourth URL's quote reaches the line escaped by
-    // DockerUtil.EscapeString; the fifth URL's escaped colon belongs to the
-    // password after unescaping (RunnerWebProxy.cs:85-94).
+    // The password of each URL is masked in the form the URL writes it.
+    // The fourth URL's quote reaches the line escaped as a docker argument;
+    // the fifth URL's escaped colon belongs to the password after
+    // unescaping.
     for (url, written, hidden) in [
         (
             "http://u:pa%20ss!word@proxy.example:3128",
@@ -555,15 +549,15 @@ fn a_proxy_password_written_with_other_escapes_is_masked_in_the_create_command()
         assert!(line.contains(written), "{url}: {line}");
         let shown = masker.mask(&line);
         assert!(!shown.contains(written), "{url}: {shown}");
-        // HTTPS_PROXY and https_proxy (ContainerInfo.cs:253-271).
+        // Both HTTPS_PROXY and https_proxy are set.
         assert_eq!(shown.matches(hidden).count(), 2, "{url}: {shown}");
     }
 }
 
 #[test]
 fn a_cut_counts_utf16_units_and_drops_a_split_pair() {
-    // `issue.Message[..4096]` counts UTF-16 units; a character of two units
-    // across the limit cannot be kept as one half.
+    // The cut of an issue message counts UTF-16 units; a character of two
+    // units across the limit cannot be kept as one half.
     let message = format!("{}é😀z", "a".repeat(4094));
     assert_eq!(
         utf16_prefix(&message, 4096),
@@ -577,7 +571,7 @@ fn a_cut_counts_utf16_units_and_drops_a_split_pair() {
 
 #[tokio::test(start_paused = true)]
 async fn each_step_takes_the_next_order() {
-    // `++_childTimelineRecordOrder` for each child (ExecutionContext.cs:479).
+    // The child order goes up by one for each child.
     let dir = Dir::new("order-two");
     let queues = Queues::new(Fake::default());
     let mut timeline = Timeline::new(&queues, masker(), &dir.0, JOB, clock).expect("job");
@@ -624,9 +618,8 @@ async fn a_job_id_that_is_not_a_guid_is_refused() {
 
 #[tokio::test(start_paused = true)]
 async fn serve_returns_the_work_value_after_the_drain() {
-    // ShutdownQueue runs once the job is done and before the job is
-    // completed (JobRunner.cs:293-295): whatever the work queued has gone
-    // out when serve returns.
+    // The queues stop once the job is done and before the job is completed:
+    // whatever the work queued has gone out when serve returns.
     let queues = Queues::new(Fake::default());
     let value = queues
         .serve(async {
@@ -644,9 +637,8 @@ async fn serve_returns_the_work_value_after_the_drain() {
 
 #[tokio::test(start_paused = true)]
 async fn a_set_up_job_that_succeeds_holds_the_runner_lines_alone() {
-    // InitializeJob writes the runner lines, and its `finally` completes the
-    // step without a result, which is Succeeded (JobExtension.cs:76-100,
-    // :756).
+    // The job set-up writes the version, name and machine lines, and at its
+    // end the step completes without a result, which is Succeeded.
     let dir = Dir::new("succeeded");
     let queues = Queues::new(Fake::default());
     let runner = runner(Some("group-a"));
@@ -695,10 +687,9 @@ fn orders(sent: &[Sent]) -> Vec<(String, i32)> {
 
 #[tokio::test(start_paused = true)]
 async fn post_job_steps_take_the_orders_after_the_doubled_child_count() {
-    // CreatePostChild (ExecutionContext.cs:1384-1395): with two children,
-    // the first post job step doubles the order to 4 and takes 4 - 0, the
-    // second 4 - 1; a later child without an order takes ++order, 5
-    // (:463-470).
+    // A post child: with two children, the first post job step
+    // doubles the order to 4 and takes 4 - 0, the second 4 - 1; a later
+    // child without an order takes the next order, 5.
     let dir = Dir::new("post");
     let queues = Queues::new(Fake::default());
     queues

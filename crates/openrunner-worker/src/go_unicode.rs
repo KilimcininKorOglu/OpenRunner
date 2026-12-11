@@ -1,10 +1,8 @@
-//! Go's Unicode functions with the tables of the Go that built the recorded
-//! docker CLI (go1.27.4, Unicode 17.0.0). The tables are generated from that
-//! Go's sources; Rust's own Unicode tables are a newer version.
+//! Unicode functions with the Unicode 17.0.0 tables. Rust's own Unicode
+//! tables are a newer version.
 
-/// Go `strconv.IsPrint` (`src/strconv/quote.go`), the same set as
-/// `unicode.IsPrint`: letters, marks, numbers, punctuation, symbols and the
-/// ASCII space.
+/// Whether `c` is printable: letters, marks, numbers, punctuation, symbols
+/// and the ASCII space.
 pub(crate) fn is_print(c: char) -> bool {
     let code = u32::from(c);
     if code <= 0xff {
@@ -32,8 +30,8 @@ fn in_ranges<T: Ord + Copy>(table: &[T], value: T) -> bool {
     index < table.len() && table[index & !1] <= value && value <= table[index | 1]
 }
 
-/// Go `unicode.ToLower` (`src/unicode/letter.go`): ASCII directly, else
-/// the range of `CaseRanges` that holds `c` gives its lower-case delta; a
+/// The lower case of `c`: ASCII directly, else the range of
+/// `CASE_RANGES` that holds `c` gives its lower-case delta; a
 /// character outside every range stays.
 pub(crate) fn to_lower(c: char) -> char {
     if c.is_ascii() {
@@ -45,7 +43,7 @@ pub(crate) fn to_lower(c: char) -> char {
         return c;
     };
     let lower = if delta == UPPER_LOWER {
-        // `convertCase`: upper and lower case alternate from `lo`, and the
+        // Upper and lower case alternate from `lo`, and the
         // lower case has the odd offset.
         Some(lo + ((code - lo) | 1))
     } else {
@@ -54,14 +52,14 @@ pub(crate) fn to_lower(c: char) -> char {
     lower.and_then(char::from_u32).unwrap_or(c)
 }
 
-/// Go's `UpperLower` delta: a range where upper and lower case alternate.
+/// The delta of a range where upper and lower case alternate.
 const UPPER_LOWER: i32 = 0x11_0000;
 
 #[cfg(test)]
 #[path = "go_unicode_tests.rs"]
 mod tests;
 
-// The tables of `src/strconv/isprint.go`, with Go's names and order.
+// The printable ranges and the exceptions inside them, 16-bit and 32-bit.
 const IS_PRINT16: [u16; 412] = [
     0x0020, 0x007e, 0x00a1, 0x0377, 0x037a, 0x037f, 0x0384, 0x0556, 0x0559, 0x058a, 0x058d, 0x05c7,
     0x05d0, 0x05ea, 0x05ef, 0x05f4, 0x0606, 0x070d, 0x0710, 0x074a, 0x074d, 0x07b1, 0x07c0, 0x07fa,
@@ -184,8 +182,8 @@ const IS_NOT_PRINT32: [u16; 120] = [
     0xee3a, 0xee48, 0xee4a, 0xee4c, 0xee50, 0xee53, 0xee58, 0xee5a, 0xee5c, 0xee5e, 0xee60, 0xee63,
     0xee6b, 0xee73, 0xee78, 0xee7d, 0xee7f, 0xee8a, 0xeea4, 0xeeaa, 0xf0c0, 0xf0d0, 0xfac7, 0xfb93,
 ];
-// `_CaseRanges` of `src/unicode/tables.go`: the first and last character
-// of each range and its lower-case delta.
+// The case ranges: the first and last character of each range and its
+// lower-case delta.
 const CASE_RANGES: [(u32, u32, i32); 336] = [
     (0x0041, 0x005a, 32),
     (0x0061, 0x007a, 0),

@@ -1,4 +1,4 @@
-//! Runs the steps of a job as the actions/runner worker does.
+//! Runs the steps of a job.
 
 pub mod api;
 pub mod command;

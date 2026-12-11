@@ -1,5 +1,5 @@
-//! Expected values come from the probe's recordings of the runner's own
-//! masker (`tests/fixtures/masking/`) and from the runner source.
+//! Expected values come from the probe recordings in
+//! `tests/fixtures/masking/`.
 
 use std::path::PathBuf;
 
@@ -9,7 +9,7 @@ use openrunner_protocol::job_message::{Endpoint, JobBody, MaskHint, VariableValu
 use super::json16::Json;
 use super::{Error, Refusal, SecretMasker, encode, pattern, words};
 
-/// Rows of `results.jsonl` (1-based) the runner accepts and the masker
+/// Rows of `results.jsonl` (1-based) with a recorded result that the masker
 /// refuses, because the regex crate reads the construct differently or not
 /// at all: `$` (41), `\<` (42), `a{` (43), `{,2}` (44), class subtraction
 /// (45), lookahead (46), backreference (47), `\Z` (48), a surrogate escape
@@ -20,7 +20,7 @@ const REFUSED_HERE: [usize; 21] = [
     41, 42, 43, 44, 45, 46, 47, 48, 54, 56, 59, 73, 74, 81, 83, 84, 90, 96, 97, 100, 114,
 ];
 
-/// Rows where the masker hides more than the runner: `\w` holds U+200C in
+/// Rows where the masker hides more than the recording: `\w` holds U+200C in
 /// the regex crate (49), `(?i)` folds U+017F to `s` with Unicode simple case
 /// folding (68, 75), and a match that starts or ends between the two halves
 /// of a surrogate pair covers the whole character (52, 112, 113).
@@ -41,8 +41,8 @@ fn text(units: &[u16]) -> String {
     String::from_utf16(units).expect("well-formed UTF-16")
 }
 
-/// The runner's result with a half character completed from the value, as
-/// the masker keeps the whole character where the runner cuts a pair.
+/// The recorded result with a half character completed from the value, as
+/// the masker keeps the whole character where the recording cuts a pair.
 fn whole_characters(theirs: &[u16], value: &[u16]) -> Vec<u16> {
     let mut expected = theirs.to_vec();
     let low = |unit: u16| (0xDC00..=0xDFFF).contains(&unit);
@@ -224,7 +224,7 @@ fn the_word_table_is_the_probe_recording() {
 }
 
 /// `\d`, `\D`, `\s` and `\S` are accepted on their own and in classes, so
-/// on the stand-in copy each must match exactly the units .NET's matches:
+/// on the stand-in copy each must match exactly the recorded units:
 /// a smaller set masks less through the class, a larger one through its
 /// complement.
 #[test]
@@ -257,8 +257,8 @@ fn every_dotnet_word_character_is_a_word_character_of_the_regex_crate() {
     }
 }
 
-/// A stand-in is, like a surrogate in .NET, no word, digit or space
-/// character, and a character outside the BMP becomes two, one per UTF-16
+/// A stand-in is, like a surrogate in the recorded sets, no word, digit or
+/// space character, and a character outside the BMP becomes two, one per UTF-16
 /// unit.
 #[test]
 fn a_stand_in_keeps_the_length_and_is_no_word_digit_or_space() {
@@ -292,8 +292,8 @@ fn refusal(pattern: &str) -> Refusal {
     refusal
 }
 
-/// The runner hides one half of the pair (rows 112 and 113); the owner's
-/// decision is to hide the whole character, and nothing past it.
+/// The recording hides one half of the pair (rows 112 and 113); the masker
+/// hides the whole character, and nothing past it.
 #[test]
 fn a_match_edge_inside_a_pair_hides_the_whole_character() {
     for (pattern, input, expected) in [
@@ -424,23 +424,23 @@ fn job() -> JobBody {
 fn a_job_masks_the_secrets_the_runner_adds() {
     let masker = SecretMasker::for_job(&job(), &["proxy-password"]).expect("builds");
     let cases = [
-        // Worker.cs:160-171: the trimmed value and each trimmed line.
+        // A secret variable: the trimmed value and each trimmed line.
         ("[top secret value \n second line]", "[***]"),
         ("[second line]", "[***]"),
-        // Worker.cs:27-31 leaves the debug variables unmasked.
+        // The debug variables stay unmasked.
         (
             "stepdebugvalue runnerdebugvalue",
             "stepdebugvalue runnerdebugvalue",
         ),
         // A plain variable is no secret, and a Variable hint is skipped.
         ("plain-value", "plain-value"),
-        // Worker.cs:180-184: the regex and its text.
+        // A regex mask hint: the regex and its text.
         ("tok-42 tok-[0-9]+", "*** ***"),
-        // Worker.cs:195-204: each endpoint parameter.
+        // Each endpoint parameter.
         ("endpoint-value", "***"),
-        // ExecutionContext.cs:1025-1027: base64("x-access-token:token-value").
+        // The access token as base64("x-access-token:token-value").
         ("eC1hY2Nlc3MtdG9rZW46dG9rZW4tdmFsdWU=", "***"),
-        // HostContext.cs:192-210: the proxy password.
+        // The proxy password of the host.
         ("proxy-password", "***"),
     ];
     for (input, expected) in cases {

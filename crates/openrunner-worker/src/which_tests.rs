@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::{WhichError, find_docker};
 
-// The cases and what the runner's own `WhichUtil.Which` returned for them
-// (`tools/expr-probe`, `which` mode, run as a user other than root).
+// The cases and the recorded results for them (`tools/expr-probe`, `which`
+// mode, run as a user other than root).
 const CASES: &str = include_str!("../../../tests/fixtures/docker/which-cases.jsonl");
 const RESULTS: &str = include_str!("../../../tests/fixtures/docker/which-results.jsonl");
 const ROOT: &str = "<root>";

@@ -1,5 +1,5 @@
-//! Expected bytes come from the runner's own serializer
-//! (`tests/fixtures/feed/`, `tools/expr-probe/FeedProbe.cs`).
+//! Expected bytes come from the probe recordings (`tests/fixtures/feed/`,
+//! `tools/expr-probe/FeedProbe.cs`).
 
 use std::path::PathBuf;
 
@@ -61,8 +61,8 @@ fn message_of(case: &Value) -> String {
         .filter_map(|line| kept(&line_of(line)))
         .collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    // Step ids reach the worker in the lower-case D form of
-    // `job_message::guid`, as `Guid` reaches the runner's serializer.
+    // Step ids reach the worker in the lower-case hyphenated form of
+    // `job_message::guid`.
     let step_id = case["stepId"]
         .as_str()
         .expect("a step id")
@@ -88,8 +88,8 @@ fn every_case_gives_the_bytes_the_runner_sends() {
     }
 }
 
-// A step id reaches the text through the same Json.NET string rules as a
-// line (`JsonTextWriter.WriteValue(string)`), so a quote cannot end it.
+// A step id reaches the text through the same string escapes as a line,
+// so a quote cannot end it.
 #[test]
 fn a_step_id_is_escaped_like_any_string() {
     let text = message("a\"b", &["x"], 1);
@@ -102,7 +102,7 @@ fn an_empty_line_is_not_kept() {
     assert_eq!(kept(" ").as_deref(), Some(" "));
 }
 
-// `line.Length > 1024` counts UTF-16 units: 512 astral characters fill the
+// The 1024 limit counts UTF-16 units: 512 astral characters fill the
 // limit exactly and stay whole; one more unit cuts the line.
 #[test]
 fn the_limit_counts_utf16_units() {

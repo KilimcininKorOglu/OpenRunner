@@ -1,18 +1,14 @@
-//! What the docker CLI makes of the engine's answers: the API version it
-//! settles on after the ping, the URL it names in an error, the text of a
-//! refused request, and the text of a socket it cannot reach.
+//! What the engine's answers turn into: the API version settled after the
+//! ping, the URL named in an error, the text of a refused request, and the
+//! text of a socket that cannot be reached.
 //!
-//! The source is the moby client the recorded CLI vendors (`ping.go`,
-//! `client.go`, `utils.go`, `request.go`) and the Go that built the CLI
-//! (`net/url`, `net/http/status.go`, `strings.TrimSpace`). Every rule is
-//! measured: a stand-in engine answered the CLI
-//! (`tests/fixtures/docker/engine-answers.jsonl`).
+//! The expected values are in `tests/fixtures/docker/engine-answers.jsonl`.
 
 use std::fmt;
 
 use crate::jsonmessage;
 
-/// The most the CLI's reader takes of an error body (`checkResponseErr`).
+/// The most that is read of an error body.
 pub const BODY_LIMIT: usize = 1024 * 1024;
 
 /// An engine API version.
@@ -23,22 +19,21 @@ pub struct ApiVersion {
 }
 
 impl ApiVersion {
-    /// The newest version the CLI speaks (moby client `MaxAPIVersion`).
+    /// The newest version requests use.
     pub const MAX: Self = Self {
         major: 1,
         minor: 57,
     };
-    /// The oldest version the CLI accepts (`MinAPIVersion`).
+    /// The oldest version a ping answer may set.
     pub const MIN: Self = Self {
         major: 1,
         minor: 40,
     };
 
-    /// The version the CLI uses after a ping whose answer carried
-    /// `header` as `Api-Version`: the engine's when it is not newer than
-    /// the CLI's, else the CLI's. An absent, empty, unreadable or too old
-    /// version leaves the CLI's own; the CLI then pings again before the
-    /// next request, which `OpenRunner` does not.
+    /// The version used after a ping whose answer carried `header` as
+    /// `Api-Version`: the engine's when it is not newer than [`Self::MAX`],
+    /// else [`Self::MAX`]. An absent, empty, unreadable or too old version
+    /// leaves [`Self::MAX`].
     #[must_use]
     pub fn negotiate(header: Option<&[u8]>) -> Self {
         header
@@ -47,9 +42,8 @@ impl ApiVersion {
             .map_or(Self::MAX, |version| version.min(Self::MAX))
     }
 
-    /// `parseAPIVersion`: two decimal integers around the first `.`, each
-    /// as Go `strconv.Atoi` reads it. The HTTP reader has already dropped
-    /// the spaces and tabs around a header value.
+    /// Two decimal integers around the first `.`, each with an optional
+    /// sign. The spaces and tabs around the header value are dropped.
     fn parse(header: &[u8]) -> Option<Self> {
         let text = std::str::from_utf8(header).ok()?.trim_matches([' ', '\t']);
         let (major, minor) = text.split_once('.')?;
@@ -66,7 +60,7 @@ impl fmt::Display for ApiVersion {
     }
 }
 
-/// The section of a URL Go escapes a byte for (`net/url` `encoding`).
+/// The section of a URL a byte is escaped for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Host,
@@ -74,7 +68,7 @@ enum Section {
     QueryComponent,
 }
 
-/// Go `shouldEscape`.
+/// Whether `byte` is escaped in `section`.
 fn should_escape(byte: u8, section: Section) -> bool {
     if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
         return false;
@@ -88,7 +82,7 @@ fn should_escape(byte: u8, section: Section) -> bool {
     }
 }
 
-/// Go `url.escape`: `%` and two upper-case hex digits for each byte the
+/// `%` and two upper-case hex digits for each byte the
 /// section does not allow; a space in a query component is `+`.
 fn escape(bytes: &[u8], section: Section, out: &mut Vec<u8>) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -107,9 +101,8 @@ fn escape(bytes: &[u8], section: Section, out: &mut Vec<u8>) {
     }
 }
 
-/// The request target the CLI sends: the path as Go escapes a URL path,
-/// and the query as Go `url.Values.Encode` writes it, sorted by key (a
-/// stable sort, so the values of one key keep their order).
+/// The request target: the escaped path, then the escaped query sorted by
+/// key (a stable sort, so the values of one key keep their order).
 #[must_use]
 pub fn request_target(path: &str, query: &[(&str, &str)]) -> Vec<u8> {
     let mut out = Vec::with_capacity(path.len());
@@ -125,8 +118,8 @@ pub fn request_target(path: &str, query: &[(&str, &str)]) -> Vec<u8> {
     out
 }
 
-/// The request URL the CLI names in an error: `http://`, the socket path
-/// escaped as Go escapes a host, then the request target.
+/// The request URL an error names: `http://`, the socket path escaped as a
+/// host, then the request target.
 #[must_use]
 pub fn request_url(socket: &[u8], target: &[u8]) -> Vec<u8> {
     let mut out = b"http://".to_vec();
@@ -135,8 +128,8 @@ pub fn request_url(socket: &[u8], target: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Go `http.StatusText`: the classic names, an empty text for a code it
-/// does not know.
+/// The reason phrase of each known status code; an unknown code has an
+/// empty text.
 const STATUS_TEXTS: [(u16, &str); 62] = [
     (100, "Continue"),
     (101, "Switching Protocols"),
@@ -208,7 +201,7 @@ fn status_text(code: u16) -> &'static str {
         .map_or("", |index| STATUS_TEXTS[index].1)
 }
 
-/// Go `unicode.IsSpace`.
+/// Whether `c` is a Unicode space character.
 fn is_space(c: char) -> bool {
     matches!(
         c,
@@ -241,7 +234,7 @@ fn trailing_space(bytes: &[u8]) -> Option<usize> {
     })
 }
 
-/// Go `strings.TrimSpace` on bytes: the space characters at both ends go;
+/// The bytes without the space characters at both ends;
 /// a byte that is not part of a valid character stops the trimming.
 fn trim_space(mut bytes: &[u8]) -> &[u8] {
     while let Some(length) = leading_space(bytes) {
@@ -256,7 +249,7 @@ fn trim_space(mut bytes: &[u8]) -> &[u8] {
 /// What the engine answered to a request with a status from 400 up.
 pub struct Refusal<'a> {
     /// The status line after the version: the code, a space and the
-    /// reason as the engine sent it (Go `Response.Status`).
+    /// reason as the engine sent it.
     pub status: &'a [u8],
     pub code: u16,
     /// The first `Content-Type` value.
@@ -265,9 +258,8 @@ pub struct Refusal<'a> {
     pub body: &'a [u8],
 }
 
-/// The error text the CLI prints for a refused request
-/// (`checkResponseErr`), without its line break; `url` from
-/// [`request_url`].
+/// The error text printed for a refused request, without its line break;
+/// `url` from [`request_url`].
 #[must_use]
 pub fn refusal_text(refusal: &Refusal<'_>, url: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -305,7 +297,7 @@ pub fn refusal_text(refusal: &Refusal<'_>, url: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Why the CLI could not reach the engine's socket.
+/// Why the engine's socket could not be reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unreachable {
     /// The connect failed with `EACCES` or `EPERM`.
@@ -317,8 +309,8 @@ pub enum Unreachable {
     Other,
 }
 
-/// The error text the CLI prints when the connect to the socket fails
-/// (`doRequest`), without its line break.
+/// The error text printed when the connect to the socket fails, without
+/// its line break.
 #[must_use]
 pub fn unreachable_text(why: Unreachable, socket: &[u8]) -> Vec<u8> {
     let (before, after): (&[u8], &[u8]) = match why {

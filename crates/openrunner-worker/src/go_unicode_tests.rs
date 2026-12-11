@@ -1,9 +1,8 @@
 use super::*;
 
-/// Lower cases from the `_CaseRanges` lines of go1.27.4
-/// `src/unicode/tables.go`: a delta range, an `UpperLower` range at both
-/// offsets, a lower case with delta 0, and the characters whose deltas take
-/// them out of their script.
+/// Lower cases from the Unicode 17.0.0 case ranges: a delta range, an
+/// upper-lower range at both offsets, a lower case with delta 0, and the
+/// characters whose deltas take them out of their script.
 #[test]
 fn lower_case_follows_go_case_ranges() {
     let cases = [
@@ -24,8 +23,8 @@ fn lower_case_follows_go_case_ranges() {
     }
 }
 
-/// Unicode 18 gives these characters lower cases; the Unicode 17 tables of
-/// go1.27.4 hold no range for them, so Go leaves them as they are.
+/// Unicode 18 gives these characters lower cases; the Unicode 17 tables
+/// hold no range for them, so they stay as they are.
 #[test]
 fn characters_newer_than_go_tables_stay() {
     for character in [

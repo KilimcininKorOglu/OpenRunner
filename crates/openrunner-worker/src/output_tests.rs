@@ -1,4 +1,4 @@
-//! Expected lines come from the runner's own reading of a real process
+//! Expected lines come from the probe recordings of a real process
 //! (`tests/fixtures/output/`, `tools/expr-probe/OutputProbe.cs`).
 
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ fn lines_of<'a>(reads: impl IntoIterator<Item = &'a [u8]>) -> Vec<String> {
     lines
 }
 
-/// The measured lines of each case and stream.
+/// The recorded lines of each case and stream.
 fn measured() -> HashMap<(String, String), Vec<String>> {
     fixture("lines.jsonl")
         .iter()
@@ -86,8 +86,8 @@ fn measured() -> HashMap<(String, String), Vec<String>> {
         .collect()
 }
 
-/// The cases with the lines both streams gave; the runner reads stdout and
-/// stderr the same way, so a difference would break this test's premise.
+/// The cases with the lines both streams gave; stdout and stderr are read
+/// the same way, so a difference would break this test's premise.
 fn cases() -> Vec<(String, Vec<Vec<u8>>, Vec<String>)> {
     let measured = measured();
     fixture("cases.jsonl")
@@ -158,7 +158,7 @@ fn byte_by_byte_reads_after_the_first_four_bytes_read_alike() {
 
 /// A pipe read never returns zero bytes before the end, so a read with no
 /// bytes is no read: byte-by-byte reads with an empty read after each give
-/// the measured lines too.
+/// the recorded lines too.
 #[test]
 fn a_read_with_no_bytes_changes_nothing() {
     let wrong: Vec<_> = single_writes()
@@ -174,8 +174,8 @@ fn a_read_with_no_bytes_changes_nothing() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
-/// `ReadLine` has no length limit, and the owner chose to keep it: a line
-/// longer than a log block stays one line.
+/// A line has no length limit: a line longer than a log block stays one
+/// line.
 #[test]
 fn a_line_has_no_length_limit() {
     let bytes = vec![b'x'; 5 * 1024 * 1024];
@@ -185,7 +185,7 @@ fn a_line_has_no_length_limit() {
 }
 
 /// Hostile output of invalid UTF-8 in one-byte reads: each byte is one
-/// U+FFFD (as `stray-continuation` measures) and nothing waits for more.
+/// U+FFFD (as `stray-continuation` records) and nothing waits for more.
 #[test]
 fn invalid_bytes_read_one_by_one_are_each_a_replacement() {
     let bytes = vec![0xFF; 100_000];
@@ -194,7 +194,7 @@ fn invalid_bytes_read_one_by_one_are_each_a_replacement() {
 }
 
 /// Hostile UTF-16 output of high surrogates only: each is one U+FFFD (as
-/// `utf16le-lone-high` and `utf16le-high-at-end` measure).
+/// `utf16le-lone-high` and `utf16le-high-at-end` record).
 #[test]
 fn high_surrogates_alone_are_each_a_replacement() {
     let mut bytes = vec![0xFF, 0xFE];

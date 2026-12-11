@@ -1,6 +1,6 @@
-//! The UTF-16 code units the .NET regex engine counts as word characters
-//! for `\b` (`RegexCharClass.IsBoundaryWordChar`), as the probe recorded
-//! them in `tests/fixtures/masking/word-characters.txt`. Units outside the
+//! The UTF-16 code units that count as word characters for `\b`, as the
+//! probe recorded them in `tests/fixtures/masking/word-characters.txt`.
+//! Units outside the
 //! BMP are surrogates, which are no word characters.
 
 use std::cmp::Ordering;

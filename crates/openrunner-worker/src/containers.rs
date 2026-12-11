@@ -1,18 +1,13 @@
 //! The "Initialize containers" and "Stop containers" steps of a job with a
-//! job container and no services (`ContainerOperationProvider.cs:46-164`,
-//! `:166-291`, `:329-356`, `:417-430`, `:550-603`): the docker commands
-//! the runner runs, in its order, and the lines it writes for them.
+//! job container and no services: the docker commands they run, in order,
+//! and the lines they write for them.
 //!
 //! Every command first writes its `##[command]` line with the docker path
-//! and the runner's argument text (`DockerCommandManager.cs:393-394`,
-//! `:418-419`, `:450-451`). The runner reads the commands of
-//! `ExecuteDockerCommandAsync` that return an exit code by writing every
-//! line of both streams; the ones that return lines write and keep the
-//! lines that are not empty and throw on an exit code other than 0. The
-//! runner gets each line as the process writes it; `OpenRunner` gets the
-//! output of a command whose output does not stream at its end and writes
-//! its stdout lines before its stderr lines (deviation, not runner
-//! behaviour).
+//! and the argument text. A command that returns an exit code writes every
+//! line of both streams; a command that returns lines writes and keeps the
+//! lines that are not empty and fails on an exit code other than 0. A
+//! command whose output does not stream gives its output at its end, and
+//! its stdout lines are written before its stderr lines.
 
 use std::fmt;
 use std::time::Duration;
@@ -28,17 +23,16 @@ mod args;
 
 pub use args::create_arguments;
 
-/// How many times the runner pulls the image (`:197-214`).
+/// How many times the image is pulled before the step fails.
 const PULL_TRIES: u32 = 3;
 
 /// The writer of the step's log lines.
 pub trait Log {
-    /// `IExecutionContext.Command`: the caller writes `##[command]` and
-    /// `text`.
+    /// A command line: the caller writes `##[command]` and `text`.
     fn command(&mut self, text: &str);
-    /// `IExecutionContext.Output`: a plain line.
+    /// A plain line.
     fn output(&mut self, line: &str);
-    /// `IExecutionContext.Warning`: a warning line and its annotation.
+    /// A warning line and its annotation.
     fn warning(&mut self, text: &str);
 }
 
@@ -46,27 +40,24 @@ pub trait Log {
 /// reads what "Initialize containers" wrote, however far it came.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct State {
-    /// The job network, once `docker network create` succeeded
-    /// (`ContainerInfo.ContainerNetwork`, set at `:103`).
+    /// The job network, once `docker network create` succeeded.
     pub network: Option<Name>,
-    /// The job container, once `docker create` named it
-    /// (`ContainerInfo.ContainerId`, set at `:233`).
+    /// The job container, once `docker create` named it.
     pub id: Option<ContainerId>,
-    /// The container's `PATH`, once read (`ContainerRuntimePath`, `:287`).
+    /// The container's `PATH`, once read.
     pub path: Option<String>,
 }
 
-/// What the runner's exception messages say when a step fails. The text
-/// is the message the runner writes as the step's error.
+/// Why a step failed. The text is written as the step's error.
 #[derive(PartialEq, Eq, thiserror::Error)]
 pub enum ContainerError {
-    /// `/proc/1/cgroup` shows a runner inside a docker container (`:553-556`).
+    /// `/proc/1/cgroup` shows that this process runs inside a docker
+    /// container.
     #[error("{}", engine::IN_CONTAINER)]
     InContainer,
     #[error(transparent)]
     Version(#[from] VersionError),
-    /// `ProcessExitCodeException` (`ProcessInvoker.cs:907`): a command that
-    /// returns lines exited with another code than 0.
+    /// A command that returns lines exited with another code than 0.
     #[error(
         "Exit code {code} returned from process: file name '{docker}', arguments '{arguments}'."
     )]
@@ -75,28 +66,26 @@ pub enum ContainerError {
         docker: String,
         arguments: String,
     },
-    /// `:410-413`.
+    /// `docker network create` exited with another code than 0.
     #[error("Docker network create failed with exit code {0}")]
     NetworkCreate(i32),
-    /// `:219-222`.
+    /// The last pull exited with another code than 0.
     #[error("Docker pull failed with exit code {0}")]
     Pull(i32),
-    /// `ArgUtil.NotNullOrEmpty(container.ContainerId)` (`:234`).
+    /// `docker create` printed no container id.
     #[error("Value cannot be null. (Parameter 'ContainerId')")]
     NoContainerId,
-    /// `:238-241`.
+    /// `docker start` exited with another code than 0.
     #[error("Docker start fail with exit code {0}")]
     Start(i32),
-    /// `ArgUtil.NotNull(network)` (`:421`): the network was never created.
+    /// The network was never created.
     #[error("Value cannot be null. (Parameter 'network')")]
     NoNetwork,
-    /// The engine named a container `OpenRunner` does not send back to it
-    /// (deviation, not runner behaviour).
+    /// The engine gave a container name that is not sent back to it.
     #[error(transparent)]
     BadName(#[from] BadName),
-    /// The host directories the container mounts could not be made. The
-    /// runner writes the .NET exception text; `OpenRunner` writes its own
-    /// (deviation, not runner behaviour).
+    /// The host directories the job container mounts could not be made;
+    /// the text says why.
     #[error("{0}")]
     Mount(String),
 }
@@ -120,7 +109,7 @@ impl fmt::Debug for ContainerError {
 
 /// What "Initialize containers" needs besides the engine.
 pub struct Start<'a> {
-    /// The docker path the runner found (`DockerPath`).
+    /// The docker path found in `PATH`.
     pub docker: &'a str,
     /// The contents of `/proc/1/cgroup`.
     pub cgroup: &'a [u8],
@@ -130,20 +119,20 @@ pub struct Start<'a> {
     /// The value of a bare `-e NAME` from the environment.
     pub lookup: &'a dyn Fn(&str) -> Option<String>,
     /// The wait before the next pull, in milliseconds from 1000 up to but
-    /// not including 10000 (`GetRandomBackoff(1 s, 10 s)`).
+    /// not including 10000.
     pub backoff: &'a mut dyn FnMut() -> u64,
-    /// Makes the host directories the job container mounts; it runs after
-    /// the pull and before the create, where `MountWellKnownDirectories`
-    /// makes `_github_home` and `_github_workflow` (`:230`, `:311`, `:317`).
+    /// Makes the host directories the job container mounts, such as
+    /// `_github_home` and `_github_workflow`; it runs after the pull and
+    /// before the create.
     pub mount: &'a mut dyn FnMut() -> Result<(), String>,
 }
 
-/// "Initialize containers" (`StartContainersAsync`).
+/// "Initialize containers".
 ///
 /// # Errors
 ///
-/// The [`ContainerError`] whose text the runner writes as the step's error.
-/// The open group stays open, as the runner leaves it.
+/// The [`ContainerError`] whose text is written as the step's error. The
+/// open group stays open.
 pub async fn start(
     daemon: &Daemon,
     start: &mut Start<'_>,
@@ -153,7 +142,7 @@ pub async fn start(
     run_start(daemon, start, state, log).await
 }
 
-/// "Stop containers" (`StopContainersAsync`).
+/// "Stop containers".
 ///
 /// # Errors
 ///
@@ -168,8 +157,8 @@ pub async fn stop(
     run_stop(daemon, docker, container, state, log).await
 }
 
-/// The docker commands the steps run. [`Daemon`] runs them as the CLI
-/// does; the tests script them.
+/// The docker commands the steps run. [`Daemon`] runs them on the engine;
+/// the tests script them.
 pub(crate) trait Engine {
     async fn version(&self, part: VersionPart) -> Output;
     async fn ps(&self, query: &Ps) -> Output;
@@ -310,7 +299,7 @@ impl<E: Engine> Docker<'_, E> {
     }
 }
 
-/// The lines `StreamReader.ReadLine` gives for `bytes`.
+/// The lines of `bytes`.
 fn lines(bytes: &[u8]) -> Vec<String> {
     let mut reader = LineReader::default();
     let mut lines = Vec::new();
@@ -395,7 +384,8 @@ pub(crate) async fn run_start<E: Engine>(
     Ok(())
 }
 
-/// `AssertCompatibleOS` (`:550-603`).
+/// The check that a job container can run: this process is not inside a
+/// container and the engine is new enough.
 async fn assert_compatible<E: Engine>(
     docker: &mut Docker<'_, E>,
     cgroup: &[u8],
@@ -426,8 +416,7 @@ async fn version<E: Engine>(
     docker.listed(&output, &arguments)
 }
 
-/// The containers and networks earlier jobs of the registration left
-/// (`:73-90`).
+/// The containers and networks earlier jobs of the registration left.
 async fn clean_up<E: Engine>(
     docker: &mut Docker<'_, E>,
     label: &Name,
@@ -456,7 +445,8 @@ async fn clean_up<E: Engine>(
     Ok(())
 }
 
-/// `StartContainerAsync` for the job container (`:166-291`).
+/// The start of the job container: pull, create, start, check and the
+/// read of its `PATH`.
 async fn start_container<E: Engine>(
     docker: &mut Docker<'_, E>,
     start: &mut Start<'_>,
@@ -484,7 +474,7 @@ async fn start_container<E: Engine>(
     Ok(())
 }
 
-/// The pull with its retries (`:196-223`).
+/// The pull with its retries.
 async fn pull<E: Engine>(
     docker: &mut Docker<'_, E>,
     image: &str,
@@ -509,11 +499,9 @@ async fn pull<E: Engine>(
     }
 }
 
-/// `TimeSpan.TotalSeconds` of `ms` milliseconds as .NET writes a double:
-/// the shortest text that reads back as the same value. For a whole number
-/// of milliseconds that is the exact decimal with its trailing zeros cut, so
-/// it is built from integers. The runner writes it with the host's culture;
-/// `OpenRunner` always writes a `.` (deviation, not runner behaviour).
+/// The seconds of `ms` milliseconds as the shortest text that reads back as
+/// the same value: the exact decimal with its trailing zeros cut, built from
+/// integers, with `.` as the decimal point.
 fn total_seconds(ms: u64) -> String {
     let (whole, fraction) = (ms / 1000, ms % 1000);
     if fraction == 0 {
@@ -534,7 +522,7 @@ async fn pull_once<E: Engine>(docker: &mut Docker<'_, E>, image: &str) -> i32 {
     docker.code(&output)
 }
 
-/// `DockerCreate` and the id check after it (`:231-234`).
+/// `docker create` and the id check after it.
 async fn create<E: Engine>(
     docker: &mut Docker<'_, E>,
     start: &Start<'_>,
@@ -556,8 +544,8 @@ async fn create<E: Engine>(
     Ok(ContainerId::new(first)?)
 }
 
-/// The best effort check that the container runs (`:243-265`). A failed
-/// listing ends the check without a warning, as the runner's catch does.
+/// The best effort check that the container runs. A failed
+/// listing ends the check without a warning.
 async fn check_running<E: Engine>(docker: &mut Docker<'_, E>, id: &ContainerId) {
     let Ok(running) = docker.ps(&Ps::Running(id.clone())).await else {
         return;

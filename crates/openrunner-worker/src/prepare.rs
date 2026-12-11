@@ -1,5 +1,5 @@
 //! The host side of a job before its container: the workspace name, the
-//! directories the runner makes during "Set up job", and the files read in
+//! directories made during "Set up job", and the files read in
 //! "Initialize containers".
 
 use std::fs;
@@ -8,20 +8,17 @@ use std::path::{Path, PathBuf};
 
 use crate::container::Directories;
 
-/// The longest repository name `OpenRunner` takes as a directory name
-/// (deviation, not runner behaviour): GitHub allows 100 characters.
+/// The longest repository name taken as a directory name: GitHub allows
+/// 100 characters.
 pub const NAME_LIMIT: usize = 100;
 
-/// The levels `IOUtil.ValidateExecutePermission` checks at most
-/// (`IOUtil.cs:436-440`, the failsafe default).
+/// The directory levels the read permission check walks at most.
 const PERMISSION_LEVELS: usize = 100;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PrepareError {
-    /// The repository name is not one plain directory name. The runner takes
-    /// the text after the last `/` as it is (`TrackingConfig.cs:51-62`);
-    /// `OpenRunner` refuses what would leave the work directory or forge a
-    /// log line (deviation, not runner behaviour). The value is not printed.
+    /// The repository name is not one plain directory name: it would leave
+    /// the work directory or forge a log line. The value is not printed.
     #[error(
         "The repository name of the job is not one plain directory name: it must be 1 to 100 letters, digits, '.', '_' or '-', and not '.' or '..'."
     )]
@@ -30,19 +27,16 @@ pub enum PrepareError {
     #[error("{0}")]
     Directory(String),
     /// `/sys/fs/selinux/enforce` holds something other than `0` or `1`, or
-    /// could not be read (deviation, not runner behaviour).
+    /// could not be read.
     #[error("{0}")]
     Enforce(String),
-    /// `/proc/1/cgroup` could not be read. The runner throws the .NET
-    /// exception; `OpenRunner` writes its own text (deviation, not runner
-    /// behaviour).
+    /// `/proc/1/cgroup` could not be read.
     #[error("{0}")]
     Cgroup(String),
 }
 
-/// The contents of `/proc/1/cgroup` from its read. The runner reads it with
-/// `File.ReadLines` (`ContainerOperationProvider.cs:552`), so every read
-/// error, a missing file included, fails "Initialize containers".
+/// The contents of `/proc/1/cgroup` from its read. Every read error, a
+/// missing file included, fails "Initialize containers".
 ///
 /// # Errors
 ///
@@ -52,8 +46,7 @@ pub fn cgroup(read: io::Result<Vec<u8>>) -> Result<Vec<u8>, PrepareError> {
 }
 
 /// The directory name of the repository `owner/name`: the text after the
-/// last `/`, as the runner takes it (`TrackingConfig.cs:57`), when it is a
-/// name GitHub gives a repository.
+/// last `/`, when it is a name GitHub gives a repository.
 ///
 /// # Errors
 ///
@@ -71,22 +64,18 @@ pub fn workspace_name(repository: &str) -> Result<&str, PrepareError> {
     Ok(name)
 }
 
-/// The workspace of a job, `{work}/{name}/{name}` (`TrackingConfig.cs:61-62`).
+/// The workspace of a job, `{work}/{name}/{name}`.
 #[must_use]
 pub fn workspace(work: &Path, name: &str) -> PathBuf {
     work.join(name).join(name)
 }
 
-/// The directories "Set up job" makes, in the runner's order: the work
-/// directory with its read check (`JobRunner.cs:146-158`), the tool cache
-/// (`:175`), `_temp` (`TempDirectoryManager`), the pipeline directory and
-/// the workspace (`PipelineDirectoryManager.cs:106-116`), and
-/// `_temp/_github_workflow` (`ExecutionContext.cs:1325`).
+/// The directories "Set up job" makes, in this order: the work directory
+/// with its read check, the tool cache, `_temp`, the externals, `_actions`,
+/// the pipeline directory, the workspace, and `_temp/_github_workflow`.
 ///
-/// `OpenRunner` deviation (not runner behaviour): the externals and
-/// `_actions` are made here too, because the container mounts them and
-/// nothing else makes them before stage 4. `_temp` keeps its contents; its
-/// cleaning comes with stage 2.11.
+/// The externals and `_actions` are made here because the container mounts
+/// them. `_temp` keeps its contents.
 ///
 /// # Errors
 ///
@@ -109,8 +98,8 @@ pub fn set_up(directories: &Directories, name: &str) -> Result<PathBuf, PrepareE
     Ok(workspace)
 }
 
-/// The directories `MountWellKnownDirectories` makes after the pull and
-/// before the create (`ContainerOperationProvider.cs:311`, `:317`).
+/// The directories made for the container mounts after the pull and before
+/// the create.
 ///
 /// # Errors
 ///
@@ -121,7 +110,7 @@ pub fn mount(directories: &Directories) -> Result<(), PrepareError> {
 }
 
 /// Whether `SELinux` enforces, from the read of `/sys/fs/selinux/enforce`:
-/// a missing file means it does not (deviation, not runner behaviour).
+/// a missing file means it does not.
 ///
 /// # Errors
 ///
@@ -146,8 +135,7 @@ pub fn enforces(read: io::Result<Vec<u8>>) -> Result<bool, PrepareError> {
     }
 }
 
-/// `Directory.CreateDirectory`: the directory and its parents, kept when
-/// they are there.
+/// Makes the directory and its parents, kept when they are there.
 fn make(path: &Path) -> Result<(), PrepareError> {
     fs::create_dir_all(path).map_err(|error| {
         PrepareError::Directory(format!(
@@ -157,9 +145,8 @@ fn make(path: &Path) -> Result<(), PrepareError> {
     })
 }
 
-/// `IOUtil.ValidateExecutePermission` (`IOUtil.cs:431-462`): the directory
-/// and each one above it must list. The runner adds the .NET text of the
-/// exception; `OpenRunner` adds the system's.
+/// The directory and each one above it must list; the error text ends with
+/// the system's.
 fn check_read(directory: &Path) -> Result<(), PrepareError> {
     for dir in directory.ancestors().take(PERMISSION_LEVELS) {
         if let Err(error) = fs::read_dir(dir) {

@@ -14,8 +14,7 @@ use crate::daemon::tests::header;
 const WITH_HEAD: &str = "exec stream with head";
 
 /// The cases where the engine named an exec id outside the characters of
-/// a [`ContainerId`]; the CLI sent it in the start path, `OpenRunner`
-/// refuses it before the request (deviation, not runner behaviour).
+/// a [`ContainerId`]; the id is refused before the start request.
 const REFUSED_IDS: [&str; 3] = ["exec id blank", "exec id padded", "exec id slash"];
 
 /// The exec id the create answer of `case` named.
@@ -25,7 +24,7 @@ fn named_id(case: &Value) -> String {
     text(&named["Id"]).to_owned()
 }
 
-/// The recorded requests `OpenRunner` sends for the case.
+/// The recorded requests that are sent for the case.
 fn sent(case: &Value) -> &[Value] {
     let requests = case["requests"].as_array().expect("requests");
     if REFUSED_IDS.contains(&text(&case["case"])) {
@@ -35,14 +34,14 @@ fn sent(case: &Value) -> &[Value] {
     }
 }
 
-/// The CLI's environment during the recording, for a bare `-e NAME`.
+/// The environment of the recording, for a bare `-e NAME`.
 fn cli_env(name: &str) -> Option<String> {
     let first = ANSWERS.lines().next().expect("a header line");
     let header: Value = serde_json::from_str(first).expect("a JSON header");
     header["cli_env"][name].as_str().map(str::to_owned)
 }
 
-/// The [`Exec`] the runner passes for the arguments of a case.
+/// The [`Exec`] for the arguments of a case.
 fn spec(args: &[&str]) -> Exec {
     let mut exec = Exec {
         interactive: false,
@@ -92,7 +91,7 @@ fn scripted(case: &Value, index: usize, request: &Value) -> UnixAnswer {
     UnixAnswer::Raw(raw_answer(answer, (index == 0).then_some(api_version)))
 }
 
-/// What the CLI did on each switched connection of the case.
+/// What the recording did on each switched connection of the case.
 fn recorded_switches(case: &Value) -> Vec<Switched> {
     sent(case)
         .iter()
@@ -126,8 +125,8 @@ async fn replay(case: &Value) -> (Output, UnixScript) {
     run(&args(case), answers).await
 }
 
-/// What `OpenRunner` must print for the case: the CLI's output, or the
-/// deviation's.
+/// What the command must print for the case: the recorded output, or the
+/// refusal of the id.
 fn expected(case: &Value) -> Output {
     if REFUSED_IDS.contains(&text(&case["case"])) {
         let refusal = ContainerId::new(&named_id(case)).expect_err("a refused id");
@@ -164,8 +163,8 @@ async fn exec_prints_and_sends_what_the_cli_did() {
 
 #[tokio::test]
 async fn an_exec_inspect_that_cannot_reach_the_engine_exits_255_silently() {
-    // `exec.go:207-211`: a failed `ContainerExecInspect` leaves the status
-    // at -1, which the process leaves as 255, and prints nothing.
+    // A failed exec inspect leaves the status at -1, which exits as 255,
+    // and prints nothing.
     let script = UnixScript::start(vec![ping()]);
     let daemon = Daemon::connect(script.path()).await.expect("a client");
     drop(script);
@@ -209,8 +208,7 @@ fn a_body_value_that_could_leave_its_string_is_escaped() {
 
 #[tokio::test]
 async fn the_start_request_asks_for_the_switch() {
-    // moby `hijack.go:47-48` (`setupHijackConn`): `Connection: Upgrade`
-    // and `Upgrade: tcp`; without them the engine answers without a switch.
+    // `Connection: Upgrade` and `Upgrade: tcp`; without them the engine answers without a switch.
     let case = cases("exec")
         .into_iter()
         .find(|case| case["case"] == "exec");
@@ -224,9 +222,7 @@ async fn the_start_request_asks_for_the_switch() {
 
 #[tokio::test]
 async fn a_start_on_an_unreachable_socket_is_the_unreachable_error() {
-    // The CLI prints its own hijack dial text here (`hijack.go:51-54`);
-    // `OpenRunner` reports the same unreachable error as every other request
-    // (deviation, not runner behaviour).
+    // The start reports the same unreachable error as every other request.
     let script = UnixScript::start(vec![ping()]);
     let daemon = Daemon::connect(script.path()).await.expect("a client");
     drop(script);

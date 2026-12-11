@@ -1,6 +1,5 @@
-//! The eleven value encoders the runner adds to its masker
-//! (`HostContext.cs:103-113`, `Sdk/DTLogging/Logging/ValueEncoders.cs`).
-//! Lengths and indexes of the runner are UTF-16 units.
+//! The eleven value encoders of the masker. Lengths and indexes are UTF-16
+//! units.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -32,7 +31,7 @@ pub(crate) fn all(value: &str) -> Result<[String; 11], openrunner_icu::Error> {
         shifted(value, 1),
         shifted(value, 2),
         value.replace('"', "\\\""),
-        // ExpressionUtility.StringEscape.
+        // The expression string form: single quotes doubled.
         value.replace('\'', "''"),
         json(value),
         uri(value),
@@ -43,8 +42,8 @@ pub(crate) fn all(value: &str) -> Result<[String; 11], openrunner_icu::Error> {
     ])
 }
 
-/// `Base64StringEscapeShift`: the UTF-8 bytes without the first `shift`
-/// bytes, or all of them when there are no more than `shift`.
+/// The base64 of the UTF-8 bytes without the first `shift` bytes, or of all
+/// of them when there are no more than `shift`.
 fn shifted(value: &str, shift: usize) -> String {
     let bytes = value.as_bytes();
     STANDARD.encode(
@@ -55,15 +54,15 @@ fn shifted(value: &str, shift: usize) -> String {
     )
 }
 
-/// `JsonConvert.ToString` without the quotes (`JavaScriptUtils` of
-/// Newtonsoft.Json 13.0.3 with `StringEscapeHandling.Default`).
+/// The JSON string form without the quotes: the short escapes, `\u` with
+/// four lowercase hex digits for control characters, U+0085, U+2028 and
+/// U+2029, and every other character as it is.
 pub(crate) fn json(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     for c in value.chars() {
         if let Some(escaped) = json_short(c) {
             output.push_str(escaped);
         } else if c < ' ' || matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}') {
-            // StringUtils.ToCharAsUnicode writes lowercase hex digits.
             output.push_str("\\u");
             push_hex(&mut output, u32::from(c), 4, LOWER_HEX);
         } else {
@@ -86,9 +85,7 @@ fn json_short(c: char) -> Option<&'static str> {
     })
 }
 
-/// `Uri.EscapeDataString`: every UTF-8 byte except the RFC 3986 unreserved
-/// characters as `%XX`. The runner's split into 65519-unit segments only
-/// works around a length limit and gives the same text.
+/// Every UTF-8 byte except the RFC 3986 unreserved characters as `%XX`.
 fn uri(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     for &byte in value.as_bytes() {
@@ -112,7 +109,7 @@ fn push_hex(output: &mut String, value: u32, digits: u32, table: &[u8; 16]) {
     }
 }
 
-/// `SecurityElement.Escape`.
+/// The five XML special characters as entities.
 fn xml(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     for c in value.chars() {
@@ -128,7 +125,7 @@ fn xml(value: &str) -> String {
     output
 }
 
-/// `TrimDoubleQuotes`: the value without its quotes when it is longer than
+/// The value without its quotes when it is longer than
 /// eight units and starts and ends with a double quote.
 fn trim_double_quotes(value: &str, units: usize) -> String {
     match value
@@ -140,9 +137,9 @@ fn trim_double_quotes(value: &str, units: usize) -> String {
     }
 }
 
-/// `PowerShellPreAmpersandEscape`. `Contains` is ordinal; `IndexOf` and
-/// `LastIndexOf` are culture-sensitive and return -1 on a miss, which the
-/// runner adds to without a check.
+/// The text before the `&+` or the last `&`, when it holds six units or
+/// more. The presence checks are ordinal; the position searches are
+/// culture-sensitive, and a miss counts as position -1.
 fn powershell_pre(value: &str, units: &[u16]) -> Result<String, openrunner_icu::Error> {
     if !value.contains('&') {
         return Ok(String::new());
@@ -160,7 +157,8 @@ fn powershell_pre(value: &str, units: &[u16]) -> Result<String, openrunner_icu::
     })
 }
 
-/// `PowerShellPostAmpersandEscape`; the unit after `&+` is skipped.
+/// The text after the `&+` or the last `&`, when it holds six units or
+/// more; the unit after `&+` is skipped.
 fn powershell_post(value: &str, units: &[u16]) -> Result<String, openrunner_icu::Error> {
     if !value.contains('&') {
         return Ok(String::new());
@@ -179,13 +177,13 @@ fn powershell_post(value: &str, units: &[u16]) -> Result<String, openrunner_icu:
 }
 
 /// The first `units` UTF-16 units. A cut inside a surrogate pair keeps the
-/// whole character, where the runner keeps half of it.
+/// whole character.
 fn prefix(value: &str, units: usize) -> &str {
     &value[..byte_offset(value, units, true)]
 }
 
 /// The text after the first `units` UTF-16 units. A cut inside a surrogate
-/// pair keeps the whole character, where the runner keeps half of it.
+/// pair keeps the whole character.
 fn suffix(value: &str, units: usize) -> &str {
     &value[byte_offset(value, units, false)..]
 }

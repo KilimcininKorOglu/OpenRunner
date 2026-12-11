@@ -1,9 +1,9 @@
-//! The results half of the runner's `PagingLogger` (`Logging.cs`): each line
-//! gets the round-trip UTC time and goes to a block file that the results
-//! queue uploads. A block ends once it holds `BLOCK_SIZE` bytes of lines.
+//! The paging log of the results service: each line gets the round-trip UTC
+//! time and goes to a block file that the results queue uploads. A block
+//! ends once it holds `BLOCK_SIZE` bytes of lines.
 //!
 //! The caller masks every message first and writes a step's lines to the job
-//! log too (`ExecutionContext.Write`).
+//! log too.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
@@ -13,11 +13,11 @@ use std::time::SystemTime;
 
 use openrunner_protocol::timestamp::round_trip_utc;
 
-/// `PagingLogger.BlockSize`: 2 MB of line bytes, new lines not counted.
+/// The block size: 2 MB of line bytes, new lines not counted.
 pub const BLOCK_SIZE: usize = 2 * 1024 * 1024;
 
-/// The preamble a `StreamWriter` over `Encoding.UTF8` writes at the start of
-/// each block file, even one that gets no line.
+/// The UTF-8 preamble at the start of each block file, even one that gets
+/// no line.
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 #[derive(Debug, thiserror::Error)]
@@ -28,20 +28,20 @@ pub enum LogError {
     Io(#[from] io::Error),
 }
 
-/// A closed block file, as `EndBlock` queues it for upload.
+/// A closed block file, queued for upload.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Block {
     pub path: PathBuf,
-    /// `firstBlock`: the log's first block file.
+    /// The log's first block file.
     pub first: bool,
-    /// `finalize`: the block `end` closed.
+    /// The block `end` closed.
     pub last: bool,
-    /// `totalLines` of the log when the block closed.
+    /// The line count of the log when the block closed.
     pub total_lines: u64,
 }
 
 /// What a write gave: the line number the live feed shows for it
-/// (`TotalLines + 1` before the write) and a block it closed.
+/// (the line count plus one before the write) and a block it closed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Written {
     pub line: u64,
@@ -68,8 +68,8 @@ impl PagingLog {
     ///
     /// # Errors
     ///
-    /// `RecordId` when `record_id` is not the lower-case `D` form of a GUID;
-    /// it names the block files.
+    /// `RecordId` when `record_id` is not the lower-case hyphenated form of
+    /// a GUID; it names the block files.
     pub fn new(dir: &Path, record_id: &str) -> Result<Self, LogError> {
         if !is_guid(record_id) {
             return Err(LogError::RecordId);
@@ -108,7 +108,7 @@ impl PagingLog {
         self.total_lines += 1 + breaks as u64;
         self.block_bytes = self.block_bytes.saturating_add(line.len());
         let block = if self.block_bytes >= BLOCK_SIZE {
-            // `NewBlock` opens the next file at once, so a log that ends here
+            // The next file opens at once, so a log that ends here
             // still uploads a last block holding only the preamble.
             let block = self.close(false)?;
             self.current = Some(self.create()?);
@@ -131,7 +131,7 @@ impl PagingLog {
         self.close(true)
     }
 
-    /// `NewBlock`: the next block file, `{record id}.{number}`, holding the
+    /// The next block file, `{record id}.{number}`, holding the
     /// preamble.
     fn create(&mut self) -> Result<(PathBuf, BufWriter<File>), LogError> {
         self.blocks += 1;

@@ -1,12 +1,12 @@
-//! Regex mask hints. The runner compiles them with the .NET engine
-//! (`RegexSecret.cs`); the masker accepts only the constructs whose .NET
-//! results the probe recorded (`tests/fixtures/masking/results.jsonl`) and
-//! the regex crate reproduces, and refuses every other construct.
+//! Regex mask hints. The masker accepts only the constructs whose results
+//! the probe recorded (`tests/fixtures/masking/results.jsonl`) and the regex
+//! crate reproduces, and refuses every other construct.
 //!
-//! The regex crate counts more characters as word characters than .NET
-//! does, which changes `\b`, `\B` and `\w`, and .NET sees a character outside
-//! the BMP as two UTF-16 units that `.`, `\S`, `\D` and negated classes match
-//! one at a time. A regex therefore searches a copy of the line in which each
+//! The regex crate counts more characters as word characters than the
+//! recorded set (`words`), which changes `\b`, `\B` and `\w`, and a mask
+//! regex sees a character outside the BMP as two UTF-16 units that `.`,
+//! `\S`, `\D` and negated classes match one at a time. A regex therefore
+//! searches a copy of the line in which each
 //! such word character is replaced with a stand-in of the same UTF-8 length,
 //! and each character outside the BMP with two 2-byte stand-ins, one per
 //! unit. The copy keeps every offset of the line; a match edge between the
@@ -25,12 +25,13 @@ use super::words;
 const SIZE_LIMIT: usize = 1 << 20;
 const DFA_SIZE_LIMIT: usize = 1 << 20;
 
-/// Escaped punctuation without meaning in either engine, as the probe
-/// recorded it (`\_` is an error in .NET).
+/// Escaped punctuation without meaning, as the probe recorded it (`\_` is
+/// refused).
 const RECORDED_SUPERFLUOUS: &str = "!\"%',/:;=@`";
 
 /// Stand-ins of two and three UTF-8 bytes that are no word, digit or space
-/// character in the regex crate and in .NET, as a surrogate is not.
+/// character in the regex crate or in the recorded sets, as a surrogate is
+/// not.
 const STAND_IN_2: char = '\u{D7}';
 const STAND_IN_3: char = '\u{E000}';
 
@@ -62,7 +63,8 @@ pub(crate) fn compile(pattern: &str) -> Result<regex::Regex, Refusal> {
 }
 
 /// The line to search with a regex, with stand-ins for each character the
-/// regex crate counts as a word character and .NET does not, and for each
+/// regex crate counts as a word character and the recorded set does not,
+/// and for each
 /// character outside the BMP.
 pub(crate) fn stand_in(line: &str) -> Cow<'_, str> {
     if line.is_ascii() || !line.chars().any(needs_stand_in) {
@@ -160,8 +162,8 @@ fn check_literal(literal: &ast::Literal) -> Result<(), Refusal> {
     }
 }
 
-/// `^` means the start of the text, because the `m` flag is refused. `$`
-/// also matches before a final line feed in .NET, so it is refused.
+/// `^` means the start of the text, because the `m` flag is refused. `$` is
+/// refused, because the expected `$` also matches before a final line feed.
 fn check_assertion(kind: &AssertionKind) -> Result<(), Refusal> {
     match kind {
         AssertionKind::StartLine
@@ -182,8 +184,8 @@ fn check_perl(class: &ClassPerl) -> Result<(), Refusal> {
 }
 
 /// A negated class that holds `\w` is refused as `\W` is: the regex crate's
-/// `\w` holds characters .NET's does not (U+200C), so the complement would
-/// leave them unmasked.
+/// `\w` holds characters the recorded set does not (U+200C), so the
+/// complement would leave them unmasked.
 fn check_bracketed(class: &ClassBracketed) -> Result<(), Refusal> {
     match &class.kind {
         ClassSet::Item(item) if class.negated && holds_word(item) => {

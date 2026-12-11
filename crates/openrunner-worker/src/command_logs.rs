@@ -1,8 +1,6 @@
-//! `docker logs --details {id}` (`DockerCommandManager.cs:274-277`) as the
-//! docker CLI runs it (`cli/command/container/logs.go`): an inspect of the
-//! container, the logs request for the id the engine named, and the answer
-//! copied as it is for a container with a TTY, split into its streams as
-//! moby's `stdcopy.StdCopy` splits it otherwise.
+//! `docker logs --details {id}`: an inspect of the container, the logs
+//! request for the id the engine named, and the answer copied as it is for a
+//! container with a TTY, else split into its streams.
 
 use reqwest::{Method, Response};
 
@@ -11,24 +9,19 @@ use super::{ContainerId, Output, Place, boolean, error_text, mismatch, text};
 use crate::daemon::{Daemon, DaemonError};
 use crate::jsonmessage::{Kind, PullError, Reader, field, first_value, object};
 
-/// The first line of the panic the CLI ends with when the inspect answer
-/// has no `Config` (`logs.go:77` dereferences it), measured. The CLI also
-/// prints the goroutine trace, which changes from run to run; `OpenRunner`
-/// prints the first line alone (deviation, not runner behaviour).
+/// The printed line when the inspect answer has no `Config`.
 const NIL_CONFIG_PANIC: &[u8] =
     b"panic: runtime error: invalid memory address or nil pointer dereference";
 
-/// The exit code of a Go program that ends with a panic.
+/// The exit code that goes with [`NIL_CONFIG_PANIC`].
 const PANIC_CODE: i32 = 2;
 
-/// `docker logs --details {id}`. The runner logs each line of both output
-/// streams as it comes (`ContainerOperationProvider.cs:135`, `:251`,
-/// `:341`), so each part of the container's log goes to `out` with its
-/// stream as the CLI writes it; the returned [`Output`] holds the CLI's own
-/// error text and the exit code, and its stdout stays empty.
+/// `docker logs --details {id}`. Each part of the container's log goes to
+/// `out` with its stream as it comes; the returned [`Output`] holds the
+/// command's own error text and the exit code, and its stdout stays empty.
 ///
-/// The CLI sends any id the engine names; `OpenRunner` refuses one outside
-/// the characters of a [`ContainerId`] (deviation, not runner behaviour).
+/// An id the engine names outside the characters of a [`ContainerId`] is
+/// refused.
 pub async fn logs(daemon: &Daemon, id: &ContainerId, out: &mut dyn FnMut(Stream, &[u8])) -> Output {
     let target = match inspect(daemon, id).await {
         Ok(target) => target,
@@ -58,7 +51,7 @@ struct Target {
     tty: Option<bool>,
 }
 
-/// `ContainerInspect`, then the moby client's `trimID` on the id it names.
+/// The container inspect, then the trimmed id it names.
 async fn inspect(daemon: &Daemon, id: &ContainerId) -> Result<Target, Output> {
     let fail = |text: &[u8]| Output::failed(Vec::new(), text);
     let body = daemon
@@ -66,8 +59,7 @@ async fn inspect(daemon: &Daemon, id: &ContainerId) -> Result<Target, Output> {
         .await
         .map_err(|error| fail(&error_text(&error)))?;
     let inspected = inspected(&body).map_err(|error| fail(error.to_string().as_bytes()))?;
-    // Go's `strings.TrimSpace` trims the characters of Unicode's
-    // White_Space, as Rust's `trim` does.
+    // The trim drops the characters of Unicode's White_Space.
     let named = inspected.id.trim();
     if named.is_empty() {
         return Err(fail(b"invalid container name or ID: value is empty"));
@@ -84,7 +76,7 @@ pub(super) struct Inspected {
     tty: Option<bool>,
 }
 
-/// `Id` and `Config.Tty` of `container.InspectResponse`.
+/// `Id` and `Config.Tty` of the inspect answer.
 pub(super) fn inspected(body: &[u8]) -> Result<Inspected, PullError> {
     let mut reader = Reader::new(first_value(body)?);
     let mut found = Inspected {
@@ -138,8 +130,7 @@ fn panicked() -> Output {
     }
 }
 
-/// `io.Copy` of the answer to stdout, part by part. The answer has no
-/// limit, as in the CLI.
+/// The answer copied to stdout, part by part, with no size limit.
 async fn copy(mut response: Response, out: &mut dyn FnMut(Stream, &[u8])) -> Result<(), Vec<u8>> {
     while let Some(chunk) = response.chunk().await.map_err(transport)? {
         out(Stream::Stdout, &chunk);
@@ -147,7 +138,7 @@ async fn copy(mut response: Response, out: &mut dyn FnMut(Stream, &[u8])) -> Res
     Ok(())
 }
 
-/// `stdcopy.StdCopy` of the answer.
+/// The answer split into its streams.
 async fn demux(mut response: Response, out: &mut dyn FnMut(Stream, &[u8])) -> Result<(), Vec<u8>> {
     let mut frames = Frames::default();
     while let Some(chunk) = response.chunk().await.map_err(transport)? {

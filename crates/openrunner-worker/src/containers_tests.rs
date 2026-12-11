@@ -1,9 +1,6 @@
-// Every expected line comes from the runner's source at the commit in
-// `.github/upstream-runner.sha`: `ContainerOperationProvider.cs`,
-// `DockerCommandManager.cs`, `DockerUtil.cs` and `ProcessInvoker.cs:907`.
-// The fixed texts of the happy path also match the "Initialize containers"
-// and "Stop containers" logs the official runner wrote in the recorded run.
-// The docker output the engine stands in for is synthetic.
+// The fixed texts of the happy path match the "Initialize containers" and
+// "Stop containers" logs of the recorded run. The docker output the engine
+// stands in for is synthetic.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -138,7 +135,7 @@ impl Engine for Script {
     }
 }
 
-/// The step's log as the runner writes it.
+/// The step's log lines with their `##[command]` and `##[warning]` tags.
 #[derive(Default)]
 struct Lines(Vec<String>);
 
@@ -171,8 +168,7 @@ fn job(proxies: &Proxies) -> JobContainer {
     })
 }
 
-/// The `docker create` line of [`job`] without proxies, written from
-/// `DockerCommandManager.cs:110-188`.
+/// The `docker create` line of [`job`] without proxies.
 fn create_line() -> String {
     [
         "##[command]/usr/bin/docker create --name ",
@@ -382,8 +378,8 @@ async fn a_job_container_starts_with_the_runners_commands_and_lines() {
     );
 }
 
-/// `MountWellKnownDirectories` throws between the pull and the create: the
-/// step fails with that text, and the network stays for "Stop containers".
+/// The directory mounts fail between the pull and the create: the step
+/// fails with that text, and the network stays for "Stop containers".
 #[tokio::test]
 async fn a_failed_mount_ends_the_start_before_the_create() {
     let mut answers = to_network();
@@ -603,9 +599,9 @@ async fn a_pull_that_succeeds_on_the_second_try_goes_on_to_create() {
     );
 }
 
-// `DockerPull` returns its exit code, so the runner writes every line of
-// its output, the empty ones too; a final `\r` ends an empty line at the
-// end of the stream (`StreamReader.ReadLine`).
+// The pull returns its exit code, so every line of its output is written,
+// the empty ones too; a final `\r` ends an empty line at the end of the
+// stream.
 #[tokio::test]
 async fn the_pull_writes_its_empty_lines() {
     let mut answers = to_network();
@@ -853,9 +849,8 @@ async fn a_stop_without_a_container_removes_the_network_alone() {
     assert_eq!(script.calls(), [format!("network rm {NETWORK}")]);
 }
 
-// The runner writes the lines of both streams as they come; OpenRunner gets
-// the output of these commands at their end and writes stdout first
-// (deviation, not runner behaviour, `containers.rs` module text).
+// The output of these commands comes at their end, and stdout is written
+// first.
 #[tokio::test]
 async fn a_command_that_returns_its_code_writes_stdout_before_stderr() {
     let state = State {
@@ -920,8 +915,8 @@ fn with_selinux_each_mount_shows_its_relabel_option() {
 
 #[test]
 fn escape_follows_the_runners_two_regexes() {
-    // `(\\*)"` -> `$1$1\"`, then `(\\+)$` -> `$1$1`, where .NET's `$` also
-    // matches before a final line feed (DockerUtil.cs:110-113).
+    // `(\\*)"` -> `$1$1\"`, then `(\\+)$` -> `$1$1`, where `$` also
+    // matches before a final line feed.
     let cases = [
         ("a", "\"a\""),
         ("a\"b", "\"a\\\"b\""),

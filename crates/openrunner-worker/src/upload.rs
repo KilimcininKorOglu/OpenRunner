@@ -1,8 +1,6 @@
-//! The sender of the results queues: a log block goes through
-//! `UploadResultsStepLogAsync` or `UploadResultsJobLogAsync`
-//! (`ResultsHttpClient.cs:453-501`), a step update through
-//! `UpdateWorkflowStepsAsync`, and a batch of live lines over the feed
-//! socket (`ResultsServer.AppendLiveConsoleFeedAsync`).
+//! The sender of the results queues: a log block goes up as a step log or
+//! a job log, a step update as a steps update call, and a batch of live
+//! lines over the feed socket.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -20,10 +18,9 @@ use crate::queue::{QueueError, Sender, Upload};
 pub struct ResultsSender {
     pub client: Client,
     pub results: Results,
-    /// `PlanId` in the lower-case `D` form.
+    /// The plan id in the lower-case `D` form.
     pub plan_id: String,
-    /// `JobId`: a block of this record is the job log
-    /// (`JobServerQueue.cs:566-575`).
+    /// The job id: a block of this record is the job log.
     pub job_id: String,
     /// The job variable `system.github.results_upload_with_sdk`.
     pub use_sdk: bool,
@@ -32,8 +29,7 @@ pub struct ResultsSender {
     pub pause: fn(Duration) -> Duration,
     /// The time each metadata call reports as `uploaded_at`.
     pub clock: fn() -> SystemTime,
-    /// The live feed, when the job message gives a `FeedStreamUrl`
-    /// (`JobServerQueue.cs:118-126`).
+    /// The live feed, when the job message gives a `FeedStreamUrl`.
     pub feed: Option<Feed<Wss>>,
     /// Where a failure goes.
     pub report: Box<dyn Fn(&QueueError)>,
@@ -62,8 +58,7 @@ impl ResultsSender {
         Ok(target)
     }
 
-    /// `StepLogUploadCompleteAsync` or `JobLogUploadCompleteAsync` with the
-    /// lines of the whole log.
+    /// The step or job log metadata with the lines of the whole log.
     async fn complete(&self, upload: &Upload) -> Result<(), QueueError> {
         let lines = i64::try_from(upload.block.total_lines).unwrap_or(i64::MAX);
         let now = (self.clock)();
@@ -82,8 +77,7 @@ impl ResultsSender {
 
 impl Sender for ResultsSender {
     /// The upload URL, the block, and after the last block the metadata. The
-    /// block file is removed only when all of that succeeded
-    /// (`UploadResultsFile`, `JobServerQueue.cs:979-1007`); a failed removal
+    /// block file is removed only when all of that succeeded; a failed removal
     /// is reported apart and the upload still counts.
     async fn upload(&self, upload: &Upload) -> Result<(), QueueError> {
         let target = self.log_url(upload).await?;
@@ -152,8 +146,8 @@ impl Sender for ResultsSender {
     }
 }
 
-/// `UploadLogFile` (`ResultsHttpClient.cs:424-451`): the only block is a
-/// block blob, every other block goes to one append blob.
+/// The only block is a block blob, every other block goes to one append
+/// blob.
 fn place_of(first: bool, last: bool) -> Place {
     match (first, last) {
         (true, true) => Place::Only,

@@ -170,8 +170,8 @@ fn header<'a>(request: &'a wiremock::Request, name: &str) -> Option<&'a str> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_single_block_step_log_gets_its_url_blob_and_metadata_then_goes() {
-    // UploadResultsStepLogAsync (ResultsHttpClient.cs:453-476): URL, the
-    // one block as a block blob with text/plain, metadata with the lines.
+    // A step log: URL, the one block as a block blob with text/plain,
+    // metadata with the lines.
     let tls = serving(201, 200).await;
     let dir = Dir::new("single");
     let upload = dir.block(STEP, true, true);
@@ -210,7 +210,7 @@ async fn a_single_block_step_log_gets_its_url_blob_and_metadata_then_goes() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_block_of_the_job_record_goes_to_the_job_log_calls() {
-    // JobServerQueue.cs:566-575: the job's own record id is the job log.
+    // The job's own record id is the job log.
     let tls = serving(201, 200).await;
     let dir = Dir::new("job");
     let upload = dir.block(JOB, true, true);
@@ -238,7 +238,8 @@ async fn a_block_of_the_job_record_goes_to_the_job_log_calls() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_first_block_that_is_not_the_last_starts_an_append_blob_without_metadata() {
-    // UploadLogFile (ResultsHttpClient.cs:437-449) and `if (finalize)` (:471).
+    // The first block starts an append blob; metadata comes only after the
+    // last block.
     let tls = serving(201, 200).await;
     let dir = Dir::new("first");
     let upload = dir.block(STEP, true, false);
@@ -258,8 +259,7 @@ async fn a_first_block_that_is_not_the_last_starts_an_append_blob_without_metada
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_blob_upload_keeps_the_block_file_and_sends_no_metadata() {
-    // UploadResultsFile deletes only after the handler succeeded
-    // (JobServerQueue.cs:986-1006).
+    // The block file is deleted only after a successful upload.
     let tls = serving(403, 200).await;
     let dir = Dir::new("failed-blob");
     let upload = dir.block(STEP, true, true);
@@ -289,8 +289,7 @@ async fn a_failed_metadata_call_keeps_the_block_file() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_block_file_that_cannot_be_removed_is_reported_and_the_upload_stands() {
-    // The delete sits in its own try after a successful upload
-    // (JobServerQueue.cs:994-1005).
+    // A failed delete after a successful upload is only reported.
     let tls = serving(201, 200).await;
     let dir = Dir::new("kept");
     let upload = dir.block(STEP, true, true);
@@ -307,7 +306,7 @@ async fn a_block_file_that_cannot_be_removed_is_reported_and_the_upload_stands()
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_step_update_names_the_parent_as_the_job() {
-    // WorkflowJobRunBackendId = the ParentId group key (ResultsHttpClient.cs:588-593).
+    // `workflow_job_run_backend_id` is the parent record of the steps.
     let tls = serving(201, 200).await;
     let reports = Rc::new(RefCell::new(0));
     let step = Step {
@@ -329,7 +328,7 @@ async fn a_step_update_names_the_parent_as_the_job() {
     assert_eq!(body["steps"][0]["external_id"], STEP);
 }
 
-/// The message of one line, in the layout of the runner's serializer
+/// The message of one line, in the recorded layout
 /// (`tests/fixtures/feed/frames.jsonl`).
 const ONE_LINE: &str = "{\n  \"value\": [\n    \"line\"\n  ],\n  \"stepId\": \"7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f\",\n  \"startLine\": 4,\n  \"count\": 1\n}";
 
@@ -366,8 +365,8 @@ fn is_refused_upgrade(error: &QueueError) -> bool {
     matches!(error, QueueError::Feed(FeedError::Status(_)))
 }
 
-// InitializeWebsocketClient tries three times (ResultsServer.cs:173-220);
-// the call that met the failures hands them to the queue.
+// The feed connection is tried three times; the call that met the failures
+// hands them to the queue.
 #[tokio::test(flavor = "current_thread")]
 async fn a_refused_feed_upgrade_goes_back_to_the_queue() {
     let tls = TlsMock::start().await;

@@ -1,12 +1,8 @@
-//! The job container as the runner builds it (actions/runner d1eb12d4,
-//! `ContainerInfo.cs`, `ContainerOperationProvider.cs:293-327`,
-//! `DockerCommandManager.cs:110-192`): its name, label, network, mounts,
-//! environment and entry point. The measured `docker create` line of the
-//! official container job gives the order of the mounts and variables.
+//! The job container: its name, label, network, mounts, environment and
+//! entry point, with the mounts and variables in a fixed order.
 //!
-//! `OpenRunner` deviation (not runner behaviour): the runner uses a container
-//! only for a job with `container:`; `OpenRunner` runs every job in one, and a
-//! job without `container:` gets the configured default image.
+//! Every job runs in a container; a job without `container:` gets the
+//! configured default image.
 
 use std::path::{Path, PathBuf};
 
@@ -14,10 +10,9 @@ use aws_lc_rs::digest::{SHA256, digest};
 use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::proxy::Proxies;
 
-/// The Docker socket every job container gets (`ContainerInfo.cs:57-60`).
+/// The Docker socket every job container gets.
 pub const DOCKER_SOCKET: &str = "/var/run/docker.sock";
-/// The entry point that keeps a job container running
-/// (`ContainerOperationProvider.cs:322-326`).
+/// The entry point that keeps a job container running.
 pub const ENTRY_POINT: &str = "tail";
 /// The arguments of [`ENTRY_POINT`].
 pub const ENTRY_POINT_ARGS: [&str; 2] = ["-f", "/dev/null"];
@@ -25,12 +20,11 @@ pub const ENTRY_POINT_ARGS: [&str; 2] = ["-f", "/dev/null"];
 /// Lower-case hex digits.
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-/// The directory names under the work directory (`Constants.cs:285-295`).
+/// The directory names under the work directory.
 const TEMP: &str = "_temp";
 const ACTIONS: &str = "_actions";
 const TOOLS: &str = "_tool";
-/// The variables that name the tool cache, in the order the runner reads
-/// them (`HostContext.cs:409-419`).
+/// The variables that name the tool cache, in the order they are read.
 const TOOL_CACHE_VARIABLES: [&str; 4] = [
     "RUNNER_TOOL_CACHE",
     "RUNNER_TOOLSDIRECTORY",
@@ -40,7 +34,7 @@ const TOOL_CACHE_VARIABLES: [&str; 4] = [
 
 /// The label that marks the containers and networks of one registration:
 /// the first six hex digits of the SHA-256 of its `.runner` text, lower-cased
-/// first (`DockerCommandManager.cs:50-52`, `IOUtil.cs:60-75`). Each
+/// first. Each
 /// registration has its own `.runner`, so a job's clean-up of stale
 /// containers never touches another registration's job.
 #[must_use]
@@ -55,8 +49,8 @@ pub fn instance_label(runner_file: &str) -> String {
         })
 }
 
-/// The characters Rust lower-cases and the runner's .NET does not: its ICU
-/// has older Unicode data (`tests/fixtures/unicode/lower-invariant.txt`).
+/// The characters Rust lower-cases and [`lower_invariant`] keeps
+/// (`tests/fixtures/unicode/lower-invariant.txt`).
 const KEPT_BY_THE_RUNNER: [(char, char); 27] = [
     ('\u{1C89}', '\u{1C89}'),
     ('\u{A7CB}', '\u{A7CC}'),
@@ -87,7 +81,7 @@ const KEPT_BY_THE_RUNNER: [(char, char); 27] = [
     ('\u{1DF7E}', '\u{1DF7E}'),
 ];
 
-/// `string.ToLowerInvariant` as the runner's .NET gives it
+/// Invariant lower-casing
 /// (`tests/fixtures/unicode/lower-invariant.txt`): each character maps to one,
 /// a final sigma to `σ`, and `İ` (U+0130) stays, where Rust alone lower-cases
 /// it to two characters.
@@ -107,8 +101,8 @@ fn lower_invariant(text: &str) -> String {
     lowered
 }
 
-/// `NameValidation.Sanitize` without hyphens: ASCII letters and `_`, and
-/// digits after the first kept character (`NameValidation.cs:35-57`).
+/// Name sanitizing without hyphens: ASCII letters and `_`, and
+/// digits after the first kept character.
 #[must_use]
 pub fn sanitize(name: &str) -> String {
     let mut kept = String::new();
@@ -129,10 +123,10 @@ fn guid_n() -> Result<String, RandomError> {
 /// The container and network names of one job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Names {
-    /// `{alias}_{sanitized image}_{six hex digits}` (`ContainerInfo.cs:37`);
-    /// the alias is a new GUID (`JobContainer.cs:13`).
+    /// `{alias}_{sanitized image}_{six hex digits}`; the alias is a new
+    /// GUID.
     pub container: String,
-    /// `github_network_{GUID}` (`ContainerOperationProvider.cs:96`).
+    /// `github_network_{GUID}`.
     pub network: String,
 }
 
@@ -155,13 +149,12 @@ impl Names {
     }
 }
 
-/// The host directories of a registration the runner knows by name
-/// (`HostContext.cs:375-425`).
+/// The named host directories of a registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directories {
     /// The work directory, `/__w` in the container.
     pub work: PathBuf,
-    /// The runner's externals, `/__e` in the container, read only.
+    /// The externals, `/__e` in the container, read only.
     pub externals: PathBuf,
     /// The tool cache.
     pub tools: PathBuf,
@@ -170,7 +163,7 @@ pub struct Directories {
 impl Directories {
     /// The directories of `work` and `externals`, with the tool cache from
     /// the first tool cache variable that is set, or `work/_tool` when that
-    /// one is empty or none is set (`HostContext.cs:409-419`).
+    /// one is empty or none is set.
     pub fn new(
         work: PathBuf,
         externals: PathBuf,
@@ -239,11 +232,10 @@ pub struct Mount {
 
 impl Mount {
     /// The `HostConfig.Binds` entry `docker create -v` makes of this mount:
-    /// `source:target`, then `ro` when it is read only
-    /// (`DockerCommandManager.cs:155-174`).
+    /// `source:target`, then `ro` when it is read only.
     ///
-    /// `OpenRunner` deviation (not runner behaviour): when `SELinux` enforces,
-    /// `z` relabels the host path so the container can use it.
+    /// When `SELinux` enforces, `z` relabels the host path so the container
+    /// can use it.
     #[must_use]
     pub fn bind(&self, selinux: bool) -> String {
         let options: Vec<&str> = [(self.read_only, "ro"), (selinux, "z")]
@@ -273,7 +265,7 @@ pub struct JobContainer {
     pub env: Vec<String>,
     pub mounts: Vec<Mount>,
     /// Host paths and the container paths they map to, the first match
-    /// winning (`ContainerInfo.cs:54-56`, `:248-251`).
+    /// winning.
     translations: Vec<(PathBuf, String)>,
     /// How many entries at the start of `env` come from the container's
     /// variables; the watermark follows them.
@@ -316,8 +308,7 @@ pub struct Spec<'a> {
 
 impl JobContainer {
     /// The job container `spec` describes, with the mounts, variables and
-    /// working directory `MountWellKnownDirectories` gives it
-    /// (`ContainerOperationProvider.cs:293-327`).
+    /// working directory of its well-known directories.
     #[must_use]
     pub fn new(spec: &Spec<'_>) -> Self {
         let dirs = spec.directories;
@@ -347,17 +338,16 @@ impl JobContainer {
         container
     }
 
-    /// The `env` entries from `ContainerEnvironmentVariables`, which
+    /// The `env` entries from the container's variables, which
     /// `docker create` gets quoted, and the watermark after them, which it
-    /// gets as it is (`DockerCommandManager.cs:133-153`).
+    /// gets as it is.
     #[must_use]
     pub fn split_env(&self) -> (&[String], &[String]) {
         self.env.split_at(self.variables.min(self.env.len()))
     }
 
-    /// `TranslateToContainerPath` (`ContainerInfo.cs:164-196`): the path in
-    /// the container of a host path under a mapped directory, else the path
-    /// itself.
+    /// Path translation: the path in the container of a host
+    /// path under a mapped directory, else the path itself.
     #[must_use]
     pub fn translate(&self, path: &Path) -> String {
         for (host, container) in &self.translations {
@@ -370,8 +360,7 @@ impl JobContainer {
 
     /// The Docker socket, then the work, externals, temp, actions and tool
     /// directories, then `HOME` and the workflow directory, each at its
-    /// translated path (`ContainerInfo.cs:57-60`,
-    /// `ContainerOperationProvider.cs:300-319`).
+    /// translated path.
     fn well_known_mounts(&self, dirs: &Directories) -> Vec<Mount> {
         let host = |path: &Path| path.to_string_lossy().into_owned();
         let mut mounts = vec![Mount {
@@ -410,11 +399,10 @@ impl JobContainer {
 
 /// The watermark `docker create` adds after the container's variables. `CI`
 /// comes only when the variables lack it, and the job container's never
-/// hold it (`DockerCommandManager.cs:142-150`).
+/// hold it.
 const WATERMARK: [&str; 2] = ["GITHUB_ACTIONS=true", "CI=true"];
 
-/// The proxy variables, then `HOME` (`ContainerInfo.cs:253-271`,
-/// `ContainerOperationProvider.cs:314`).
+/// The proxy variables, then `HOME`.
 fn variables(proxies: &Proxies) -> Vec<String> {
     let mut env: Vec<String> = proxies
         .container_env()
@@ -425,7 +413,8 @@ fn variables(proxies: &Proxies) -> Vec<String> {
     env
 }
 
-/// `mapping.ContainerPath + path.Remove(0, mapping.HostPath.Length)`.
+/// The mapped container path followed by the rest of the host path after
+/// the mapped host directory.
 fn join_container(container: &str, rest: &Path) -> String {
     let rest = rest.to_string_lossy();
     if rest.is_empty() {

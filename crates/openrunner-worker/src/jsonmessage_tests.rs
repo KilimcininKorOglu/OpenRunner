@@ -7,12 +7,12 @@ use crate::reference::{DEFAULT_TAG_LINE, pull};
 /// crafted status and body for each case
 /// (`tools/capture/docker_pullprobe.py`); the first line names the client.
 const STREAMS: &str = include_str!("../../../tests/fixtures/docker/pull-streams.jsonl");
-/// The runner's commands and the engine API exchanges behind them, with
-/// real pulls from Docker Hub (`tools/capture/docker_sequence.sh`).
+/// The recorded docker commands of a job and the engine API exchanges
+/// behind them, with real pulls from Docker Hub (`tools/capture/docker_sequence.sh`).
 const COMMANDS: &str = include_str!("../../../tests/fixtures/docker/commands.jsonl");
 const EXCHANGES: &str = include_str!("../../../tests/fixtures/docker/exchanges.jsonl");
 
-/// The line the CLI prints after a whole answer to the pull of `busybox:1`.
+/// The line `docker pull` prints after a whole answer to the pull of `busybox:1`.
 const PROBE_REFERENCE: &str = "docker.io/library/busybox:1\n";
 
 fn json_lines(text: &str) -> Vec<serde_json::Value> {
@@ -25,7 +25,7 @@ fn text(value: &serde_json::Value) -> &str {
     value.as_str().expect("a string")
 }
 
-/// The stdout, stderr and exit code of the CLI for `body` when the answer
+/// The stdout, stderr and exit code of `docker pull` for `body` when the answer
 /// arrives in parts of `size` bytes; `reference` is the last stdout line
 /// of a whole answer.
 fn print(body: &[u8], size: usize, reference: &str) -> (String, String, i64) {
@@ -70,7 +70,7 @@ fn check_case(case: &serde_json::Value, size: usize) {
     );
 }
 
-/// Every answer with status 200: what the CLI printed on stdout and
+/// Every answer with status 200: the recorded stdout and
 /// stderr, and its exit code, for the whole body at once and for the body
 /// one byte at a time. The answers with an error status are read by the
 /// engine client before any display.
@@ -88,7 +88,7 @@ fn every_crafted_answer_prints_as_the_docker_cli_printed_it() {
     assert_eq!(errors.len(), 8);
 }
 
-/// The successful pulls of the runner's sequence went to Docker Hub. The
+/// The successful pulls of the recorded sequence went to Docker Hub. The
 /// recorder kept each answer as its parsed messages, so they are written
 /// back one per line, as the engine sends them.
 #[test]
@@ -131,7 +131,7 @@ fn the_recorded_hub_pulls_print_the_recorded_stdout() {
 }
 
 /// The answer can stop at any byte: every crafted answer of up to 256
-/// bytes, split in two at each byte, prints what the CLI printed.
+/// bytes, split in two at each byte, prints the recorded output.
 #[test]
 fn a_split_anywhere_prints_the_same() {
     let cases = json_lines(STREAMS);

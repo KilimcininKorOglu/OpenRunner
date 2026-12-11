@@ -3,8 +3,8 @@ use super::*;
 /// `docker pull` for each case against a stand-in daemon
 /// (`tools/capture/docker_refprobe.py`); the first line names the client.
 const REFERENCES: &str = include_str!("../../../tests/fixtures/docker/references.jsonl");
-/// The runner's commands and the engine API exchanges behind them, with
-/// real pulls from Docker Hub (`tools/capture/docker_sequence.sh`).
+/// The recorded docker commands of a job and the engine API exchanges
+/// behind them, with real pulls from Docker Hub (`tools/capture/docker_sequence.sh`).
 const COMMANDS: &str = include_str!("../../../tests/fixtures/docker/commands.jsonl");
 const EXCHANGES: &str = include_str!("../../../tests/fixtures/docker/exchanges.jsonl");
 
@@ -74,9 +74,9 @@ fn check_refused(case: &serde_json::Value, image: &str) {
     );
 }
 
-/// Every reference the CLI read: the lines it printed, the query it sent,
-/// or the error it printed without asking the engine. A reference that
-/// starts with `-` is a flag to the CLI (exit 125) and is not read.
+/// Every recorded reference: the printed lines and the query sent, or the
+/// error printed without asking the engine. A reference that starts with
+/// `-` is a flag of `docker pull` (exit 125) and is not read.
 #[test]
 fn every_reference_reads_as_the_docker_cli_reads_it() {
     let cases = json_lines(REFERENCES);
@@ -100,8 +100,8 @@ fn every_reference_reads_as_the_docker_cli_reads_it() {
     assert_eq!(read, 203);
 }
 
-/// The pulls of the runner's sequence went to Docker Hub: the query each
-/// sent, and for a found image the first and last lines the CLI printed.
+/// The pulls of the recorded sequence went to Docker Hub: the query each
+/// sent, and for a found image the first and last printed lines.
 #[test]
 fn the_recorded_hub_pulls_send_the_recorded_queries() {
     let commands = json_lines(COMMANDS);
@@ -134,7 +134,7 @@ fn the_recorded_hub_pulls_send_the_recorded_queries() {
 }
 
 /// A job message can carry bytes no command line can: the patterns hold no
-/// control character, so the reference is refused (`regexp.go`).
+/// control character, so the reference is refused.
 #[test]
 fn a_control_character_is_an_invalid_format() {
     for image in ["busy\0box", "busybox:1\0", "\0", "busybox\r"] {
@@ -142,9 +142,8 @@ fn a_control_character_is_an_invalid_format() {
     }
 }
 
-/// U+A7DD has a lower case only from Unicode 18; the CLI's Go (Unicode 17)
-/// leaves the name as it is, so the name is not uppercase but invalid
-/// (`ParseNormalizedNamed`, then `Parse`).
+/// U+A7DD has a lower case only from Unicode 18; the Unicode 17 tables
+/// leave the name as it is, so the name is not uppercase but invalid.
 #[test]
 fn a_character_newer_than_go_tables_is_an_invalid_format() {
     assert_eq!(pull("a\u{a7dd}"), Err(ReferenceError::InvalidFormat));

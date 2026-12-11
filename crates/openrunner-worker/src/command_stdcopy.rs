@@ -1,5 +1,5 @@
-//! moby's `stdcopy.StdCopy`: the frames of a multiplexed answer, split into
-//! the container's output streams as their parts come. `logs` and `exec`
+//! The frames of a multiplexed answer, split into the container's output
+//! streams as their parts come. `logs` and `exec`
 //! read their answers through it.
 
 use super::error_text;
@@ -26,8 +26,8 @@ pub(super) struct Frames {
 }
 
 impl Frames {
-    /// Writes each frame `chunk` completes to `out`. The error is the text
-    /// the CLI prints.
+    /// Writes each frame `chunk` completes to `out`. The error is the
+    /// printed text.
     pub(super) fn push(
         &mut self,
         chunk: &[u8],
@@ -61,7 +61,7 @@ fn next_frame(bytes: &[u8], out: &mut dyn FnMut(Stream, &[u8])) -> Result<Option
     };
     match frame {
         Frame::Output(stream) => {
-            // `StdCopy` writes an empty payload too.
+            // An empty payload is written too.
             out(stream, payload);
             Ok(Some(size))
         }
@@ -73,12 +73,11 @@ fn next_frame(bytes: &[u8], out: &mut dyn FnMut(Stream, &[u8])) -> Result<Option
     }
 }
 
-/// The stream and the payload size of a complete header. `StdCopy` checks
-/// the stream as soon as the header is in, before the payload.
+/// The stream and the payload size of a complete header. The stream is
+/// checked as soon as the header is in, before the payload.
 ///
-/// The CLI holds a frame of any size; `OpenRunner` refuses one past
-/// [`ANSWER_LIMIT`] as soon as its header names the size (deviation, not
-/// runner behaviour).
+/// A frame past [`ANSWER_LIMIT`] is refused as soon as its header names the
+/// size.
 fn header(bytes: &[u8]) -> Result<Option<(Frame, usize)>, Vec<u8>> {
     let Some(&[kind, _, _, _, a, b, c, d]) = bytes.get(..HEADER) else {
         return Ok(None);

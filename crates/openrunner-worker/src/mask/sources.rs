@@ -1,4 +1,4 @@
-//! The secrets of a job, as the runner adds them to its masker.
+//! The secrets of a job and the order in which the masker gets them.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -6,15 +6,13 @@ use openrunner_protocol::job_message::{JobBody, MaskHint, VariableValue};
 
 use super::{Error, SecretMasker};
 
-/// Secret variables the runner leaves unmasked, without regard to case
-/// (`Worker.cs:27-31`, `SecretVariableMaskWhitelist`).
+/// Secret variables that stay unmasked, without regard to case.
 const UNMASKED_VARIABLES: [&str; 2] = ["ACTIONS_STEP_DEBUG", "ACTIONS_RUNNER_DEBUG"];
 
 impl SecretMasker {
-    /// The masker of a job: the values of the host (the proxy passwords of
-    /// `HostContext.cs:192-210`), then the job message as
-    /// `Worker.InitializeSecretMasker` (`Worker.cs:148-205`) and
-    /// `ExecutionContext.cs:1025-1027` add it.
+    /// The masker of a job: the values of the host (the proxy passwords),
+    /// then the secret variables, the regex mask hints, the endpoint
+    /// parameters and the access token in base64.
     ///
     /// # Errors
     ///
@@ -35,8 +33,7 @@ impl SecretMasker {
         Ok(masker)
     }
 
-    /// A secret variable: the trimmed value and each of its trimmed lines
-    /// (`Worker.cs:160-171`).
+    /// A secret variable: the trimmed value and each of its trimmed lines.
     ///
     /// # Errors
     ///
@@ -48,9 +45,8 @@ impl SecretMasker {
     }
 
     /// The data of an `add-mask` command: the value as it is and each of
-    /// its trimmed lines (`ActionCommandManager.cs:429-448`). Returns false,
-    /// and adds nothing, for blank data, which the runner answers with a
-    /// warning.
+    /// its trimmed lines. Returns false, and adds nothing, for blank data,
+    /// which the caller answers with a warning.
     ///
     /// # Errors
     ///
@@ -78,9 +74,8 @@ impl SecretMasker {
         Ok(())
     }
 
-    /// A regex hint is also added as a value, because the runner writes the
-    /// job message to its diagnostic log (`Worker.cs:177-184`). Other hint
-    /// types are skipped.
+    /// A regex hint is also added as a value, so the pattern text itself is
+    /// masked too. Other hint types are skipped.
     fn add_mask_hints(&mut self, body: &JobBody) -> Result<(), Error> {
         for hint in &body.mask {
             if let MaskHint::Regex(pattern) = hint {
@@ -91,7 +86,7 @@ impl SecretMasker {
         Ok(())
     }
 
-    /// `Split(new[] { '\r', '\n' }, RemoveEmptyEntries | TrimEntries)`.
+    /// Each line split at `\r` or `\n`, trimmed, with empty lines dropped.
     fn add_lines(&mut self, value: &str) -> Result<(), Error> {
         value
             .split(['\r', '\n'])

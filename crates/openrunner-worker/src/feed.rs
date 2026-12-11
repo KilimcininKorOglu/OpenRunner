@@ -1,27 +1,23 @@
-//! The live console feed text: each line as `QueueWebConsoleLine` keeps it
-//! (`JobServerQueue.cs:237-253`) and the message
-//! `AppendLiveConsoleFeedAsync` sends for a batch of them, the JSON text of
-//! `TimelineRecordFeedLinesWrapper` (`ResultsServer.cs:237-241`).
+//! The live console feed text: each line as the feed queue keeps it, and the
+//! JSON message sent for a batch of them.
 
 use crate::mask::encode::json;
 
-/// `_webConsoleLineQueueSizeLimit` (`JobServerQueue.cs:93`): a line queued
-/// while this many wait is dropped.
+/// A line queued while this many wait is dropped.
 pub const QUEUE_LIMIT: usize = 1024;
 
-/// A longer line keeps this many UTF-16 units and gets `...`
-/// (`JobServerQueue.cs:245-249`).
+/// A longer line keeps this many UTF-16 units and gets `...`.
 pub const LINE_UNITS: usize = 1024;
 
-/// The line the queue keeps, or `None` for an empty one (`:242`).
+/// The line the queue keeps, or `None` for an empty one.
 #[must_use]
 pub fn kept(line: &str) -> Option<String> {
     (!line.is_empty()).then(|| truncated(line))
 }
 
-/// `line.Substring(0, 1024) + "..."` for a line longer than
-/// [`LINE_UNITS`]. A cut inside a surrogate pair keeps its high half, which
-/// the UTF-8 encoder of the message writes as U+FFFD.
+/// The first [`LINE_UNITS`] UTF-16 units and `...` for a longer line. A cut
+/// inside a surrogate pair keeps its high half, which the message writes as
+/// U+FFFD.
 fn truncated(line: &str) -> String {
     if line.encode_utf16().count() <= LINE_UNITS {
         return line.to_owned();
@@ -43,11 +39,10 @@ fn truncated(line: &str) -> String {
     kept
 }
 
-/// `StringUtil.ConvertToJson` (indented by two spaces) of
-/// `TimelineRecordFeedLinesWrapper(stepId, lines, startLine)`, in the member
-/// order the runner's serializer writes. `lines` is a batch of the queue,
-/// never empty; `step_id` is in the lower-case `D` form the job message
-/// gives (`job_message::guid`).
+/// The feed message, JSON indented by two spaces with the members `value`,
+/// `stepId`, `startLine` and `count` in this order. `lines` is a batch of the
+/// queue, never empty; `step_id` is in the lower-case `D` form the job
+/// message gives (`job_message::guid`).
 pub(crate) fn message(step_id: &str, lines: &[&str], start_line: i64) -> String {
     let mut text = String::from("{\n  \"value\": [");
     for (index, line) in lines.iter().enumerate() {

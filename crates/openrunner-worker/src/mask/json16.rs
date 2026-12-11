@@ -1,5 +1,5 @@
 //! Reads the probe's JSON lines with strings as UTF-16 units, so a lone
-//! surrogate the .NET engine produced stays readable. The probe escapes
+//! surrogate in a recorded result stays readable. The probe escapes
 //! every non-ASCII character, so a line is ASCII.
 
 pub(crate) enum Json {

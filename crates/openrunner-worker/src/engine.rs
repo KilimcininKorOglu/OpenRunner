@@ -1,13 +1,10 @@
-//! The checks and readings the runner makes around the docker engine before
-//! the job container runs a step.
+//! The checks and readings around the docker engine before the job
+//! container runs a step.
 //!
-//! `ContainerOperationProvider.cs:552-603` refuses a runner inside a docker
-//! container and an engine whose API version is older than 1.35.
-//! `DockerCommandManager.cs:55-89` reads that version from
-//! `docker version`, and `DockerUtil.ParsePathFromConfigEnv`
-//! (`DockerUtil.cs:39-51`) reads the container's `PATH` from
-//! `docker inspect`. This crate asks the engine API for the same values and
-//! hands them to these functions in the form the docker CLI prints them.
+//! A job is refused inside a docker container and on an engine whose API
+//! version is older than 1.35. The version comes from `docker version`, the
+//! container's `PATH` from `docker inspect`; these functions read the
+//! printed text of those commands.
 
 use std::fmt;
 use std::sync::LazyLock;
@@ -16,21 +13,19 @@ use regex::Regex;
 
 use crate::output::LineReader;
 
-/// The oldest engine API version the runner accepts on Linux
-/// (`ContainerOperationProvider.cs:593`).
+/// The oldest engine API version accepted on Linux.
 pub const MINIMUM_API_VERSION: ApiVersion = ApiVersion {
     major: 1,
     minor: 35,
     build: -1,
 };
 
-/// The message of the runner's refusal when it runs inside a container
-/// (`ContainerOperationProvider.cs:555`).
+/// The refusal message when this process runs inside a container.
 pub const IN_CONTAINER: &str =
     "Container feature is not supported when runner is already running inside container.";
 
-/// A .NET `System.Version` of two or three parts. A missing build part is -1
-/// and sorts before every build, as .NET compares versions.
+/// A version of two or three parts. A missing build part is -1 and sorts
+/// before every build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ApiVersion {
     major: i32,
@@ -39,7 +34,7 @@ pub struct ApiVersion {
 }
 
 impl fmt::Display for ApiVersion {
-    /// `Version.ToString`: the parts as numbers, so leading zeros go.
+    /// The version text: the parts as numbers, so leading zeros go.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}", self.major, self.minor)?;
         if self.build >= 0 {
@@ -49,32 +44,29 @@ impl fmt::Display for ApiVersion {
     }
 }
 
-/// Why the runner refuses the docker engine. Each text is the message of the
-/// exception the runner throws.
+/// Why the docker engine is refused. Each text is the step's error
+/// message.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum VersionError {
-    /// `docker version` printed no line (`ArgUtil.NotNullOrEmpty`,
-    /// `DockerCommandManager.cs:58`).
+    /// `docker version` printed no line.
     #[error("Value cannot be null. (Parameter 'Docker.Server.Version')")]
     NoServerVersion,
-    /// The line holds no version that `Version.TryParse` reads
-    /// (`ArgUtil.NotNull`, `ContainerOperationProvider.cs:587`).
+    /// The line holds no version that can be read.
     #[error("Value cannot be null. (Parameter 'ServerVersion')")]
     Unreadable,
-    /// `ContainerOperationProvider.cs:596-599`; `docker` is the program the
-    /// message names.
+    /// The refusal of an old engine; `docker` is the program the message
+    /// names.
     #[error(
         "Min required docker engine API server version is '{MINIMUM_API_VERSION}', your docker ('{docker}') server version is '{found}'"
     )]
     TooOld { found: ApiVersion, docker: String },
-    /// The version pattern did not compile; no runner text exists for it.
+    /// The version pattern did not compile.
     #[error("the docker version pattern does not compile: {0}")]
     Pattern(String),
 }
 
-/// The lines the runner keeps from one output stream of a docker command
-/// whose output it reads (`DockerCommandManager.cs:451-466`): the stream
-/// reader's lines without the empty ones. The runner writes each of them to
+/// The lines kept from one output stream of a docker command whose output
+/// is read: the stream's lines without the empty ones. Each of them goes to
 /// the step log.
 #[must_use]
 pub fn kept_lines(output: &str) -> Vec<String> {
@@ -86,16 +78,16 @@ pub fn kept_lines(output: &str) -> Vec<String> {
     lines
 }
 
-/// What `docker version --format '{{.Server.APIVersion}}'` prints for the
-/// runner. .NET passes the single quotes on to docker, so docker prints the
-/// version between them (measured, `tests/fixtures/docker/commands.jsonl`).
+/// What `docker version --format '{{.Server.APIVersion}}'` prints. The
+/// single quotes are part of the template, so the version is printed
+/// between them (`tests/fixtures/docker/commands.jsonl`).
 #[must_use]
 pub fn version_output(api_version: &str) -> String {
     format!("'{api_version}'\n")
 }
 
-/// The first kept line of `docker version`, which the runner requires before
-/// it asks for the client version (`DockerCommandManager.cs:57-58`).
+/// The first kept line of `docker version`, which is required before the
+/// client version is asked for.
 ///
 /// # Errors
 ///
@@ -107,13 +99,13 @@ pub fn server_line(lines: &[String]) -> Result<&str, VersionError> {
         .ok_or(VersionError::NoServerVersion)
 }
 
-/// The log line for the engine's version (`DockerCommandManager.cs:59`).
+/// The log line for the engine's version.
 #[must_use]
 pub fn daemon_line(server: &str) -> String {
     format!("Docker daemon API version: {server}")
 }
 
-/// The log line for the client's version (`DockerCommandManager.cs:63`); a
+/// The log line for the client's version; a
 /// missing line prints as empty text.
 #[must_use]
 pub fn client_line(client: Option<&str>) -> String {
@@ -121,9 +113,9 @@ pub fn client_line(client: Option<&str>) -> String {
 }
 
 /// Reads the server version line and refuses an engine older than
-/// [`MINIMUM_API_VERSION`]. The runner also checks a client version, but it
-/// reads that one from the server line too (`DockerCommandManager.cs:79`),
-/// so that check can never fail on its own.
+/// [`MINIMUM_API_VERSION`]. The client version is read from the server
+/// line too, so a separate client check could never fail on its own and is
+/// left out.
 ///
 /// # Errors
 ///
@@ -139,13 +131,12 @@ pub fn check_version(server: &str, docker: &str) -> Result<ApiVersion, VersionEr
     Ok(found)
 }
 
-/// The first match of the runner's `\d+\.\d+(\.\d+)?`, read by
-/// `Version.TryParse`. .NET matches UTF-16 units, so a digit outside the
-/// basic plane is no `\d`; in the basic plane the two `\d` classes are the
-/// same (measured, `tests/fixtures/masking/digit-characters.txt`).
-/// `Version.TryParse` reads ASCII digits into an `Int32` only, so any other
-/// digit or a part above `Int32::MAX` gives no version; `str::parse` reads
-/// the same, and the pattern lets no sign through.
+/// The first match of `\d+\.\d+(\.\d+)?`, read as a version. The match
+/// runs on UTF-16 units, so a digit outside the basic plane is no `\d`
+/// (`tests/fixtures/masking/digit-characters.txt`). A part is read as a
+/// 32-bit signed integer of ASCII digits only, so any other digit or a
+/// part above `i32::MAX` gives no version; the pattern lets no sign
+/// through.
 fn parse_version(text: &str) -> Result<Option<ApiVersion>, VersionError> {
     static PATTERN: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
         Regex::new(r"[\d&&\x{0}-\x{FFFF}]+\.[\d&&\x{0}-\x{FFFF}]+(?:\.[\d&&\x{0}-\x{FFFF}]+)?")
@@ -167,11 +158,10 @@ fn parse_version(text: &str) -> Result<Option<ApiVersion>, VersionError> {
 }
 
 /// Whether the cgroup file of the init process (`/proc/1/cgroup`) shows a
-/// runner inside a docker container: a line holds `:/docker/` in any case
-/// (`ContainerOperationProvider.cs:552-553`). `File.ReadLines` decodes the
-/// file as the step output reader does. The text has no letter whose .NET
-/// ordinal upper case comes from outside ASCII, so an ASCII case-blind
-/// search is the same search.
+/// process inside a docker container: a line holds `:/docker/` in any
+/// case. The file is decoded as step output is. The text has no letter
+/// whose ordinal upper case comes from outside ASCII, so an ASCII
+/// case-blind search is enough.
 #[must_use]
 pub fn runs_in_container(cgroup: &[u8]) -> bool {
     let mut reader = LineReader::default();
@@ -185,7 +175,7 @@ pub fn runs_in_container(cgroup: &[u8]) -> bool {
 
 /// What `docker inspect --format "{{range .Config.Env}}{{println .}}{{end}}"`
 /// prints for the container's environment: each entry and a line end, then
-/// the line end the CLI adds (measured).
+/// one more line end.
 #[must_use]
 pub fn env_output(env: &[String]) -> String {
     let mut output = String::new();
@@ -197,9 +187,9 @@ pub fn env_output(env: &[String]) -> String {
     output
 }
 
-/// `ParsePathFromConfigEnv`: the value of the first kept line whose text
+/// The container's `PATH`: the value of the first kept line whose text
 /// before its first `=` is `PATH`, else empty text. A line end inside an
-/// environment value splits it here as it does in the runner.
+/// environment value splits it into two lines.
 #[must_use]
 pub fn path_from_env(lines: &[String]) -> &str {
     lines

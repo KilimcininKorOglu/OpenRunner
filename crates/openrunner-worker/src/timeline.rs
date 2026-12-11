@@ -1,11 +1,10 @@
-//! The timeline records and logs of one job as the runner's
-//! `ExecutionContext` keeps them: each step is a `Task` record under the job
-//! record with its own paging log, and every line of a step goes to the job
-//! log and the live feed too (`ExecutionContext.cs:385-480`, `:503-630`,
-//! `:1099-1120`).
+//! The timeline records and logs of one job: each step is a `Task` record
+//! under the job record
+//! with its own paging log, and every line of a step goes to the job log and
+//! the live feed too.
 //!
-//! A run service job sends only `Task` records to the results service
-//! (`ResultsHttpClient.cs:587`), so the job record is not queued.
+//! A run service job sends only `Task` records to the results service, so
+//! the job record is not queued.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -15,19 +14,19 @@ use crate::log::{Block, LogError, PagingLog};
 use crate::mask::SecretMasker;
 use crate::queue::{Queues, Record, RecordState, RecordType, Sender, TaskResult, Upload};
 
-/// `WellKnownTags.Command` (`ExecutionContext.cs:1687`).
+/// The tag before a command line in a log.
 pub const COMMAND_TAG: &str = "##[command]";
 
-/// `WellKnownTags.Error` (`ExecutionContext.cs:1688`).
+/// The tag before an error line.
 pub const ERROR_TAG: &str = "##[error]";
 
-/// `WellKnownTags.Warning` (`ExecutionContext.cs:1689`).
+/// The tag before a warning line.
 pub const WARNING_TAG: &str = "##[warning]";
 
-/// `_maxIssueMessageLength` (`ExecutionContext.cs:146`), in UTF-16 units.
+/// The longest issue message kept, in UTF-16 units.
 pub const MAX_ISSUE_LENGTH: usize = 4096;
 
-/// The name of the first record of every job (`JobExtension.cs:70`).
+/// The name of the first record of every job.
 pub const SET_UP_JOB: &str = "Set up job";
 
 /// The records and logs of one job; the job log is the log of the job id.
@@ -38,11 +37,11 @@ pub struct Timeline<'q, S> {
     job_id: String,
     job_log: PagingLog,
     clock: fn() -> SystemTime,
-    /// `_childTimelineRecordOrder`.
+    /// The order of the last child record.
     order: i32,
-    /// `_expandedForPostJob`.
+    /// Whether the child order was already doubled for post job steps.
     expanded: bool,
-    /// `PostJobSteps.Count`.
+    /// The number of post job steps registered.
     posts: i32,
 }
 
@@ -59,9 +58,7 @@ impl StepRun {
     }
 }
 
-/// What the "Set up job" record of a self-hosted runner writes first
-/// (`JobExtension.cs:83-100`): an OAuth registration takes the `clientId`
-/// branch.
+/// The registration values the "Set up job" record writes first.
 pub struct RunnerLines<'a> {
     pub version: &'a str,
     pub name: &'a str,
@@ -96,9 +93,8 @@ impl<'q, S: Sender> Timeline<'q, S> {
         })
     }
 
-    /// `CreateChild`: a `Pending` record `id` under the job, ordered after
-    /// the steps before it (`InitializeTimelineRecord`,
-    /// `ExecutionContext.cs:1338-1370`).
+    /// A new child: a `Pending` record `id` under the job, ordered after the
+    /// steps before it.
     ///
     /// # Errors
     ///
@@ -109,11 +105,10 @@ impl<'q, S: Sender> Timeline<'q, S> {
         Ok(self.child(id, name, self.order, log))
     }
 
-    /// `RegisterPostJobStep`: the record of a post job step. The first one
+    /// The record of a post job step. The first one
     /// doubles the child order, which keeps the orders after the children
     /// made so far for post job steps; each one takes the highest order
-    /// still free, so the last registered runs first and comes first
-    /// (`CreatePostChild`, `ExecutionContext.cs:1384-1395`).
+    /// still free, so the last registered runs first and comes first.
     ///
     /// # Errors
     ///
@@ -146,15 +141,15 @@ impl<'q, S: Sender> Timeline<'q, S> {
         StepRun { record, log }
     }
 
-    /// `Start`: the record is in progress from now.
+    /// The record is in progress from now.
     pub fn start(&self, step: &mut StepRun) {
         step.record.start_time = Some((self.clock)());
         step.record.state = RecordState::InProgress;
         self.queues.queue_record(step.record.clone());
     }
 
-    /// `Write(tag, message)`: the masked text goes to the step log, the job
-    /// log and the live feed; returns its line number in the step log.
+    /// `tag` and `message`, masked, go to the step log, the job log and the
+    /// live feed; returns the line number in the step log.
     ///
     /// # Errors
     ///
@@ -172,7 +167,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
         Ok(written.line)
     }
 
-    /// `Output`: a line without a tag.
+    /// An output line: a line without a tag.
     ///
     /// # Errors
     ///
@@ -181,9 +176,9 @@ impl<'q, S: Sender> Timeline<'q, S> {
         self.write(step, "", message)
     }
 
-    /// `Error(message)`: `AddIssue` masks the message and cuts it to
-    /// [`MAX_ISSUE_LENGTH`], then writes it with [`ERROR_TAG`]; an empty
-    /// message writes no line (`ExecutionContext.cs:796-860`).
+    /// An error issue: the message is masked and cut to
+    /// [`MAX_ISSUE_LENGTH`], then written with [`ERROR_TAG`]; an empty
+    /// message writes no line.
     ///
     /// # Errors
     ///
@@ -192,8 +187,8 @@ impl<'q, S: Sender> Timeline<'q, S> {
         self.issue(step, ERROR_TAG, message)
     }
 
-    /// `Warning(message)`: as [`Timeline::error`] with [`WARNING_TAG`]
-    /// (`ExecutionContext.cs:1499-1503`, `:824-828`). The issue itself goes
+    /// A warning issue: as [`Timeline::error`] with [`WARNING_TAG`]. The
+    /// issue itself goes
     /// to the step's annotations, which come with the step results.
     ///
     /// # Errors
@@ -203,8 +198,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
         self.issue(step, WARNING_TAG, message)
     }
 
-    /// `Command(message)`: a line with [`COMMAND_TAG`]
-    /// (`ExecutionContext.cs:1512-1515`).
+    /// A command line: a line with [`COMMAND_TAG`].
     ///
     /// # Errors
     ///
@@ -213,11 +207,10 @@ impl<'q, S: Sender> Timeline<'q, S> {
         self.write(step, COMMAND_TAG, message)
     }
 
-    /// `Error(message)` on the job context, as the issue of a runner
-    /// shutdown is written (`JobRunner.cs:125-142`): `AddIssue` as in
-    /// [`Timeline::error`], then the job context's `Write`, which has no
-    /// parent: the line goes to the job log alone and to the feed of the job
-    /// record, numbered by the job log (`ExecutionContext.cs:1099-1120`).
+    /// An error issue on the job context, such as the issue of a shutdown:
+    /// the message as in [`Timeline::error`], then a write on
+    /// the job context, which has no parent: the line goes to the job log
+    /// alone and to the feed of the job record, numbered by the job log.
     /// Returns its line number in the job log.
     ///
     /// # Errors
@@ -236,8 +229,8 @@ impl<'q, S: Sender> Timeline<'q, S> {
         Ok(Some(written.line))
     }
 
-    /// `AddIssue`: the message is masked, then cut, then written with `tag`
-    /// unless it is empty (`ExecutionContext.cs:796-860`).
+    /// An issue: the message is masked, then cut, then written with `tag`
+    /// unless it is empty.
     fn issue(
         &mut self,
         step: &mut StepRun,
@@ -260,8 +253,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
         Some(utf16_prefix(&masked, MAX_ISSUE_LENGTH).to_owned())
     }
 
-    /// `Complete(result)`: the record is completed now with `result`, then
-    /// the step log ends.
+    /// The record is completed now with `result`, then the step log ends.
     ///
     /// # Errors
     ///
@@ -276,7 +268,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
         Ok(step.record)
     }
 
-    /// The job context's `Complete`: the job log ends.
+    /// The job context completes: the job log ends.
     ///
     /// # Errors
     ///
@@ -300,12 +292,10 @@ impl<'q, S: Sender> Timeline<'q, S> {
 /// The log of a container step: "Initialize containers" and "Stop
 /// containers" write their lines through it into the step's timeline.
 ///
-/// The runner's `Write` lets a failed block write throw, and the step fails
-/// at that line (`Logging.cs:73-115`). The lines of a streaming docker
-/// command arrive in a callback that cannot stop the command, so `StepLog`
-/// keeps the first failure, writes nothing after it, and
-/// [`StepLog::finish`] returns it when the commands are done; the caller
-/// then fails the step (deviation, not runner behaviour).
+/// The lines of a streaming docker command arrive in a callback that cannot
+/// stop the command, so `StepLog` keeps the first failed block write,
+/// writes nothing after it, and [`StepLog::finish`] returns it when the
+/// commands are done; the caller then fails the step.
 pub struct StepLog<'t, 'q, S> {
     timeline: &'t mut Timeline<'q, S>,
     step: &'t mut StepRun,
@@ -357,7 +347,7 @@ impl<S: Sender> Log for StepLog<'_, '_, S> {
 }
 
 /// The start of "Set up job": its record `step_id`, the first child of the
-/// job, starts and writes the runner lines (`JobExtension.cs:63-100`).
+/// job, starts and writes the version, name, group and machine lines.
 ///
 /// # Errors
 ///
@@ -381,9 +371,8 @@ pub fn start_setup<S: Sender>(
 }
 
 /// A job that fails while it is set up: "Set up job" starts as
-/// [`start_setup`] starts it, writes `error`, and completes as failed
-/// (`JobExtension.cs:710-737`); then the job log ends, as
-/// `CompleteJobAsync` completes the job context (`JobRunner.cs:290-293`).
+/// [`start_setup`] starts it, writes `error`, and completes as failed; then
+/// the job log ends.
 ///
 /// # Errors
 ///
@@ -402,8 +391,8 @@ pub fn fail_setup<S: Sender>(
 }
 
 /// The longest start of `text` that holds at most `units` UTF-16 units.
-/// .NET cuts a string by units and may split a surrogate pair; a Rust
-/// string cannot hold half a pair, so that character is left out.
+/// A character whose surrogate pair would be split by the limit is left
+/// out, since a Rust string cannot hold half a pair.
 fn utf16_prefix(text: &str, units: usize) -> &str {
     let mut count = 0;
     for (index, c) in text.char_indices() {

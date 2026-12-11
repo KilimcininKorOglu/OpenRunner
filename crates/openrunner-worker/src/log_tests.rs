@@ -7,13 +7,13 @@ use super::{BLOCK_SIZE, Block, LogError, PagingLog, Written};
 
 const RECORD: &str = "6f3b2a10-8c4d-4e5f-9a0b-1c2d3e4f5a6b";
 
-/// The time of the first line of the official run log the plan measured:
+/// The time of the first line of the recorded run log:
 /// `2026-12-07T18:16:53.6147636Z`.
 fn measured_time() -> SystemTime {
     UNIX_EPOCH + Duration::new(1_796_667_413, 614_763_600)
 }
 
-/// `{time:O} ` of `measured_time`: 28 characters and a space.
+/// The round-trip UTC time of `measured_time`: 28 characters and a space.
 const PREFIX: &str = "2026-12-07T18:16:53.6147636Z ";
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -71,8 +71,8 @@ fn contents(lines: &[&str]) -> Vec<u8> {
 
 #[test]
 fn a_line_is_the_round_trip_time_and_the_message() {
-    // Logging.cs:86-88: `{DateTime.UtcNow:O} {message}` through WriteLine on
-    // a StreamWriter over Encoding.UTF8; the official log starts with a BOM.
+    // The round-trip UTC time, a space, the message and a line break in
+    // UTF-8; the recorded log starts with a BOM.
     let dir = Dir::new("line");
     let mut log = log(&dir);
     let written = write(&mut log, "Current runner version: 'x'");
@@ -100,8 +100,8 @@ fn a_line_is_the_round_trip_time_and_the_message() {
 
 #[test]
 fn line_numbers_count_the_breaks_inside_a_message() {
-    // Logging.cs:90-100 counts one line plus each '\n';
-    // ExecutionContext.cs:1105 gives the feed TotalLines + 1.
+    // The log counts one line plus each '\n'; the feed gets the
+    // total line count plus one.
     let dir = Dir::new("numbers");
     let mut log = log(&dir);
     assert_eq!(write(&mut log, "a").line, 1);
@@ -115,8 +115,8 @@ fn line_numbers_count_the_breaks_inside_a_message() {
 
 #[test]
 fn a_log_without_lines_uploads_nothing() {
-    // Logging.cs:75-84: the block file is made on the first write, and
-    // EndBlock queues nothing without one.
+    // The block file is made on the first write, and the end queues nothing
+    // without one.
     let dir = Dir::new("empty");
     let mut log = log(&dir);
     assert_eq!(log.end().expect("end the log"), None);
@@ -126,10 +126,10 @@ fn a_log_without_lines_uploads_nothing() {
 
 #[test]
 fn a_block_ends_once_its_lines_reach_the_block_size() {
-    // Logging.cs:102-113: the count is the line's UTF-8 bytes without the new
-    // line, and the block ends after the write that reaches 2 MB. NewBlock
-    // opens the next file at once; StreamWriter writes its preamble on
-    // dispose even without text, so the last block is the BOM alone.
+    // The count is the line's UTF-8 bytes without the new line, and the
+    // block ends after the write that reaches 2 MB. The next file opens at
+    // once and gets its BOM even without text, so the last block is the BOM
+    // alone.
     let dir = Dir::new("roll");
     let mut log = log(&dir);
     let filler = "x".repeat(BLOCK_SIZE - 1 - PREFIX.len());
@@ -162,7 +162,7 @@ fn a_block_ends_once_its_lines_reach_the_block_size() {
 
 #[test]
 fn a_line_of_the_block_size_ends_the_block() {
-    // Logging.cs:110: `>= BlockSize`.
+    // A count equal to the block size ends the block.
     let dir = Dir::new("exact");
     let mut log = log(&dir);
     let filler = "x".repeat(BLOCK_SIZE - PREFIX.len());
@@ -174,7 +174,7 @@ fn a_line_of_the_block_size_ends_the_block() {
 
 #[test]
 fn the_block_size_counts_utf8_bytes() {
-    // Logging.cs:104: Encoding.UTF8.GetByteCount(line). 'é' is two bytes, so
+    // The count is in UTF-8 bytes. 'é' is two bytes, so
     // this line reaches 2 MB in bytes with about half as many characters.
     let dir = Dir::new("utf8");
     let mut log = log(&dir);
@@ -208,7 +208,7 @@ fn a_record_id_that_is_not_a_guid_is_refused() {
 
 #[test]
 fn an_existing_block_file_is_kept() {
-    // Logging.cs:151: FileMode.CreateNew.
+    // A block file is only created new; an existing one is not written.
     let dir = Dir::new("existing");
     fs::write(dir.block(1), b"kept").expect("write a block file");
     let mut log = log(&dir);

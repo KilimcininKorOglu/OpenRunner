@@ -1,20 +1,14 @@
-//! The job image reference, read as the docker CLI reads it in
-//! `docker pull {image}` (the runner's `DockerPull`,
-//! `DockerCommandManager.cs:96-100`).
+//! The job image reference of `docker pull {image}`.
 //!
-//! The CLI (`cli/command/image/pull.go`) parses the reference with
-//! distribution/reference `ParseNormalizedNamed`, adds the tag `latest` to a
-//! name alone and prints `Using default tag: latest`, asks the engine for the
-//! image, and prints the reference in full. The engine client
-//! (`client/image_pull.go`) parses the familiar form of the reference again
-//! and sends that name as `fromImage`, and the digest, else the tag, as
-//! `tag`. Digests are checked as go-digest `Validate` checks them.
+//! The reference is normalized, a name alone gets the tag `latest` and the
+//! line `Using default tag: latest`, the engine is asked for the image, and
+//! the reference is printed in full. The query parses the familiar form of
+//! the reference again and sends that name as `fromImage`, and the digest,
+//! else the tag, as `tag`. Digests are checked against their algorithm.
 //!
-//! Go's `\w` and `[[:xdigit:]]` are ASCII, so the patterns spell their
-//! classes out. Go's `strings.ToLower` maps each rune on its own; see
-//! [`go_lower`]. The recorded CLI is built with a Go whose Unicode tables
-//! are version 17.0.0; the pinned Rust toolchain has newer ones, so the
-//! case mapping comes from that Go's tables.
+//! The patterns spell their character classes out in ASCII. Lower-casing
+//! maps each character on its own with the Unicode 17.0.0 case tables; see
+//! `go_lower`. The pinned Rust toolchain has newer tables.
 
 use std::fmt;
 use std::sync::LazyLock;
@@ -23,7 +17,7 @@ use regex::Regex;
 
 use crate::go_unicode::to_lower;
 
-/// The line the CLI prints before the pull of a name without tag or digest.
+/// The line printed before the pull of a name without tag or digest.
 pub const DEFAULT_TAG_LINE: &str = "Using default tag: latest";
 
 const DEFAULT_TAG: &str = "latest";
@@ -33,7 +27,7 @@ const LOCALHOST: &str = "localhost";
 const OFFICIAL_REPO_PREFIX: &str = "library/";
 const NAME_TOTAL_LENGTH_MAX: usize = 255;
 
-// distribution/reference regexp.go.
+// The parts of the reference patterns.
 const ALPHANUMERIC: &str = "[a-z0-9]+";
 const SEPARATOR: &str = "(?:[._]|__|[-]+)";
 const DOMAIN_NAME_COMPONENT: &str = "(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])";
@@ -42,39 +36,38 @@ const TAG: &str = "[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}";
 const DIGEST: &str = "[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*[:][0-9A-Fa-f]{32,}";
 const IPV6_ADDRESS: &str = r"\[(?:[a-fA-F0-9:]+)\]";
 const ANCHORED_IDENTIFIER: &str = "^[a-f0-9]{64}$";
-// go-digest digest.go `DigestRegexpAnchored`.
+// The general form of a digest.
 const ANCHORED_DIGEST: &str = "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[a-zA-Z0-9=_-]+$";
 
-/// Why the CLI refuses an image reference. Each text is the error the CLI
-/// prints, followed by a line break, on stderr; it then exits with 1.
+/// Why an image reference is refused. Each text is the printed error,
+/// followed by a line break, on stderr; the exit code is then 1.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ReferenceError {
-    /// The whole reference is 64 lowercase hex digits (`normalize.go`).
+    /// The whole reference is 64 lowercase hex digits.
     #[error("invalid repository name ({0}), cannot specify 64-byte hexadecimal strings")]
     Identifier(String),
-    /// The repository part before the first `:` has uppercase letters
-    /// (`normalize.go`).
+    /// The repository part before the first `:` has uppercase letters.
     #[error("invalid reference format: repository name ({0}) must be lowercase")]
     RemoteUppercase(String),
-    /// `ErrReferenceInvalidFormat`.
+    /// The reference does not match the reference pattern.
     #[error("invalid reference format")]
     InvalidFormat,
-    /// `ErrNameContainsUppercase`: the reference matches once lowercased.
+    /// The reference matches only once lowercased.
     #[error("repository name must be lowercase")]
     ContainsUppercase,
-    /// `ErrNameTooLong`: the path after the domain is longer than 255 bytes.
+    /// The path after the domain is longer than 255 bytes.
     #[error("repository name must not be more than 255 characters")]
     NameTooLong,
-    /// go-digest `ErrDigestInvalidFormat`.
+    /// The digest does not have the form of its algorithm.
     #[error("invalid checksum digest format")]
     DigestFormat,
-    /// go-digest `ErrDigestInvalidLength`.
+    /// The digest has the wrong number of hex digits for its algorithm.
     #[error("invalid checksum digest length")]
     DigestLength,
-    /// go-digest `ErrDigestUnsupported`.
+    /// The digest has the general form but an unknown algorithm.
     #[error("unsupported digest algorithm")]
     DigestUnsupported,
-    /// The reference patterns did not compile; the CLI has no text for it.
+    /// The reference patterns did not compile.
     #[error("the image reference patterns do not compile: {0}")]
     Pattern(String),
 }
@@ -83,21 +76,21 @@ pub enum ReferenceError {
 /// asks the engine.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Pull {
-    /// The CLI printed [`DEFAULT_TAG_LINE`] first.
+    /// [`DEFAULT_TAG_LINE`] is printed first.
     pub default_tag: bool,
     /// The `fromImage` query value of `POST /images/create`.
     pub from_image: String,
     /// The `tag` query value: the digest when there is one, else the tag.
     pub tag: String,
-    /// The last line the CLI prints: the reference in full.
+    /// The last printed line: the reference in full.
     pub reference: String,
 }
 
-/// Reads `image` as `docker pull {image}` reads it (`pull.go` `runPull`).
+/// Reads `image` as `docker pull {image}` reads it.
 ///
 /// # Errors
 ///
-/// The error the CLI prints for a reference it refuses.
+/// The printed error for a refused reference.
 pub fn pull(image: &str) -> Result<Pull, ReferenceError> {
     let parsed = Reference::parse_normalized_named(image)?;
     let default_tag = parsed.is_name_only();
@@ -111,15 +104,14 @@ pub fn pull(image: &str) -> Result<Pull, ReferenceError> {
     })
 }
 
-/// What `docker create {image}` does when the engine has no such image
-/// (`create.go` `createContainer`).
+/// What `docker create {image}` does when the engine has no such image.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Missing {
-    /// An image id or a digest: the CLI prints the engine's error and pulls
-    /// nothing.
+    /// An image id or a digest: the engine's error is printed and nothing
+    /// is pulled.
     Unnamed,
-    /// A name: the CLI prints `Unable to find image '{familiar}' locally`
-    /// on stderr and pulls `from_image` with `tag`.
+    /// A name: `Unable to find image '{familiar}' locally` is printed on
+    /// stderr and `from_image` is pulled with `tag`.
     Named {
         familiar: String,
         from_image: String,
@@ -127,14 +119,14 @@ pub enum Missing {
     },
 }
 
-/// Reads `image` as `docker create` reads it, with distribution/reference
-/// `ParseAnyReference`: 64 lowercase hex digits or a valid digest name no
-/// repository; anything else is parsed as `docker pull` parses it.
+/// Reads `image` as `docker create` reads it: 64 lowercase hex digits or a
+/// valid digest name no repository; anything else is parsed as
+/// `docker pull` parses it.
 ///
 /// # Errors
 ///
-/// The error the CLI prints for a reference it refuses; it then sends no
-/// create request.
+/// The printed error for a refused reference; no create request is then
+/// sent.
 pub fn create(image: &str) -> Result<Missing, ReferenceError> {
     let patterns = patterns()?;
     if patterns.identifier.is_match(image) || validate_digest(image, patterns).is_ok() {
@@ -159,8 +151,8 @@ struct Reference {
 }
 
 impl Reference {
-    /// `ParseNormalizedNamed`: the domain and the `library/` prefix of
-    /// Docker Hub are added, then the whole reference is parsed.
+    /// The domain and the `library/` prefix of Docker Hub are added, then
+    /// the whole reference is parsed.
     fn parse_normalized_named(text: &str) -> Result<Self, ReferenceError> {
         let patterns = patterns()?;
         if patterns.identifier.is_match(text) {
@@ -176,12 +168,12 @@ impl Reference {
         parse(&format!("{domain}/{remainder}"), patterns)
     }
 
-    /// `IsNameOnly`: neither a tag nor a digest.
+    /// Neither a tag nor a digest.
     fn is_name_only(&self) -> bool {
         self.tag.is_none() && self.digest.is_none()
     }
 
-    /// `TagNameOnly`: a name alone gets the tag `latest`.
+    /// A name alone gets the tag `latest`.
     fn tag_name_only(mut self) -> Self {
         if self.is_name_only() {
             self.tag = Some(DEFAULT_TAG.to_owned());
@@ -189,7 +181,7 @@ impl Reference {
         self
     }
 
-    /// `FamiliarString`: Docker Hub's domain goes, and so does its
+    /// The familiar form: Docker Hub's domain goes, and so does its
     /// `library/` prefix when no other `/` follows it.
     fn familiar_string(&self) -> String {
         let mut familiar = self.clone();
@@ -204,16 +196,15 @@ impl Reference {
         familiar.to_string()
     }
 
-    /// The engine client's query (`image_pull.go`): it parses the familiar
-    /// form again and sends that name, and the digest, else the tag after
-    /// `TagNameOnly` (`getAPITagFromNamedRef`).
+    /// The pull query: the familiar form is parsed again and its name is
+    /// sent, with the digest, else the tag after [`Self::tag_name_only`].
     fn pull_query(&self) -> Result<(String, String), ReferenceError> {
         let again = Self::parse_normalized_named(&self.familiar_string())?.tag_name_only();
         let name = again.name();
         Ok((name, again.digest.or(again.tag).unwrap_or_default()))
     }
 
-    /// `Name`: the domain and the path, or the path when there is no domain.
+    /// The domain and the path, or the path when there is no domain.
     fn name(&self) -> String {
         if self.domain.is_empty() {
             self.path.clone()
@@ -224,7 +215,7 @@ impl Reference {
 }
 
 impl fmt::Display for Reference {
-    /// `String`: the name, then `:tag`, then `@digest`.
+    /// The name, then `:tag`, then `@digest`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.name())?;
         if let Some(tag) = &self.tag {
@@ -268,7 +259,7 @@ fn patterns() -> Result<&'static Patterns, ReferenceError> {
         .map_err(|error| ReferenceError::Pattern(error.to_string()))
 }
 
-/// `splitDockerDomain`: the part before the first `/` is the domain when it
+/// The domain and the rest: the part before the first `/` is the domain when it
 /// is `localhost`, holds a `.` or a `:`, or has uppercase letters;
 /// `index.docker.io` becomes `docker.io`; otherwise the domain is
 /// `docker.io`. A Docker Hub path without `/` gets the `library/` prefix.
@@ -292,8 +283,7 @@ fn split_docker_domain(name: &str) -> (&str, String) {
     (domain, remote.to_owned())
 }
 
-/// `Parse` for a reference that has a domain, as `ParseNormalizedNamed`
-/// always passes one.
+/// Parses a reference that has a domain, as a normalized one always has.
 fn parse(text: &str, patterns: &Patterns) -> Result<Reference, ReferenceError> {
     let Some(captures) = patterns.reference.captures(text) else {
         if patterns.reference.is_match(&go_lower(text)) {
@@ -323,8 +313,8 @@ fn parse(text: &str, patterns: &Patterns) -> Result<Reference, ReferenceError> {
     })
 }
 
-/// go-digest `Digest.Validate` with the algorithms the CLI links: sha256,
-/// sha384 and sha512 take that many lowercase hex digits; any other
+/// Checks a digest: sha256, sha384 and sha512 take that many lowercase hex
+/// digits; any other
 /// algorithm is unsupported when the digest has the general form.
 fn validate_digest(digest: &str, patterns: &Patterns) -> Result<(), ReferenceError> {
     let (algorithm, encoded) = digest.split_once(':').ok_or(ReferenceError::DigestFormat)?;
@@ -348,8 +338,7 @@ fn validate_digest(digest: &str, patterns: &Patterns) -> Result<(), ReferenceErr
     }
 }
 
-/// Go's `strings.ToLower`: each rune through `unicode.ToLower`, with the
-/// case tables of the Go that built the recorded CLI.
+/// Each character lowered on its own with the Unicode 17.0.0 case tables.
 fn go_lower(text: &str) -> String {
     text.chars().map(to_lower).collect()
 }

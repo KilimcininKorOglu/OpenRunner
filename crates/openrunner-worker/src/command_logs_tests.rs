@@ -8,20 +8,18 @@ use super::super::tests::{
 use super::*;
 use crate::api::tests::text;
 
-/// The cases where the CLI panicked on the nil `Config` after the logs
-/// request; `OpenRunner` prints the panic's first line (deviation, not
-/// runner behaviour).
+/// The cases where the inspect answer has no `Config`; the command prints
+/// [`NIL_CONFIG_PANIC`] after the logs request.
 const PANICKED: [&str; 2] = ["logs inspect config null", "logs inspect no config"];
 
-/// The case where the inspect answer names the id `a/b`; the CLI sent it in
-/// the logs path, `OpenRunner` refuses it before the request (deviation,
-/// not runner behaviour).
+/// The case where the inspect answer names the id `a/b`; the id is refused
+/// before the logs request.
 const SLASH_ID: &str = "logs inspect slash id";
 
 /// The id the probe's inspect answer named in [`SLASH_ID`].
 const SLASHED: &str = "a/b";
 
-/// The recorded requests `OpenRunner` sends for the case.
+/// The recorded requests that are sent for the case.
 fn sent(case: &Value) -> &[Value] {
     let requests = case["requests"].as_array().expect("requests");
     if case["case"] == SLASH_ID {
@@ -55,8 +53,8 @@ async fn replay(case: &Value) -> (Output, UnixScript) {
     run(args[args.len() - 1], answers).await
 }
 
-/// What `OpenRunner` must print for the case: the CLI's output, or the
-/// deviation's.
+/// What the command must print for the case: the recorded output, or the
+/// one of [`PANICKED`] and [`SLASH_ID`].
 fn expected(case: &Value) -> Output {
     let recorded = recorded(case);
     let name = text(&case["case"]);
@@ -106,8 +104,8 @@ fn case(name: &str) -> Value {
 
 #[tokio::test]
 async fn a_failed_logs_request_comes_before_the_missing_config() {
-    // `logs.go`: the logs request error returns before the `Config.Tty`
-    // read that panics on a nil `Config`. The engine's text and exit are
+    // The logs request error returns before the `Config.Tty` read, so a
+    // missing `Config` does not count. The engine's text and exit are
     // those of the recorded failure.
     let failure = case("logs failure");
     let logs_answer = &failure["requests"][2]["answer"];

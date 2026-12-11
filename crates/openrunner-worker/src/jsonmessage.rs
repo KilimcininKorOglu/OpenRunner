@@ -1,26 +1,19 @@
-//! The engine's answer to the image pull, read and printed as the docker
-//! CLI prints it when its stdout is not a terminal (the runner reads the
-//! output of `docker pull` through pipes, `DockerCommandManager.cs`).
+//! The engine's answer to the image pull, read and printed as plain text
+//! for an output that is not a terminal.
 //!
-//! The CLI (`cli/command/image/pull.go`, `internal/jsonstream/display.go`)
-//! hands the answer body to the jsonmessage package
-//! (`client/pkg/jsonmessage/jsonmessage.go` `displayJSONMessagesStream`):
-//! a Go `json.Decoder` reads one `jsonstream.Message` after another, and
-//! each message is printed before the next is read. A message with `aux` is
-//! skipped. An `errorDetail` ends the stream with its message as the error.
-//! A progress with a count above zero prints nothing. Otherwise the CLI
-//! prints the id and `: `, then the stream text as it is, or else the
-//! status and a line break.
+//! The answer body is read as a stream of JSON values, one message after
+//! another, and each message is printed before the next is read. A message
+//! with `aux` is skipped. An `errorDetail` ends the stream with its message
+//! as the error. A progress with a count above zero prints nothing.
+//! Otherwise the id and `: ` are printed, then the stream text as it is,
+//! or else the status and a line break.
 //!
-//! The recorded CLI is built with a Go whose `encoding/json` runs on its v2
-//! implementation, so the reading rules and error texts differ from the
-//! classic scanner. Every rule here is measured: a stand-in engine
-//! answered the pull with crafted bodies
-//! (`tests/fixtures/docker/pull-streams.jsonl`).
+//! The expected texts for crafted bodies are in
+//! `tests/fixtures/docker/pull-streams.jsonl`.
 
 use crate::go_unicode::is_print;
 
-/// The deepest nesting of objects and arrays the CLI's reader accepts.
+/// The deepest nesting of objects and arrays that is accepted.
 const MAX_DEPTH: usize = 10_000;
 
 const MESSAGE_FIELDS: [&str; 6] = [
@@ -37,8 +30,8 @@ const ERROR_FIELDS: [&str; 2] = ["code", "message"];
 /// Why the pull ended before the whole answer was printed.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PullError {
-    /// The CLI prints the text and a line break on stderr, or nothing for
-    /// an empty text, and exits with 1.
+    /// The text and a line break go to stderr, or nothing for an empty
+    /// text, and the exit code is 1.
     #[error("{0}")]
     Cli(String),
     /// The reader of a whole value met a byte its scanner had not admitted.
@@ -65,12 +58,12 @@ impl PullDisplay {
     }
 
     /// Reads `bytes`, the next part of the answer body, and appends to
-    /// `out` what the CLI prints on stdout for each message they complete.
+    /// `out` what is printed on stdout for each message they complete.
     ///
     /// # Errors
     ///
-    /// The error that ends the pull; `out` keeps what the CLI printed
-    /// before it.
+    /// The error that ends the pull; `out` keeps what was printed before
+    /// it.
     pub fn push(&mut self, bytes: &[u8], out: &mut String) -> Result<(), PullError> {
         self.buffer.extend_from_slice(bytes);
         self.read(out, false)
@@ -83,8 +76,8 @@ impl PullDisplay {
         self.buffer.len()
     }
 
-    /// Reads the end of the answer body. After a whole answer the CLI
-    /// prints the reference in full ([`crate::reference::Pull`]).
+    /// Reads the end of the answer body. After a whole answer the
+    /// reference is printed in full ([`crate::reference::Pull`]).
     ///
     /// # Errors
     ///
@@ -481,9 +474,8 @@ fn first_char(rest: &[u8]) -> FirstChar {
     }
 }
 
-/// The syntax error for the character at the start of `rest`, which the
-/// CLI quotes whole; a character cut by the end of a part waits for the
-/// rest of it.
+/// The syntax error for the character at the start of `rest`, quoted
+/// whole; a character cut by the end of a part waits for the rest of it.
 fn invalid(rest: &[u8], last: bool, context: &str) -> Result<Step, PullError> {
     let quoted = match first_char(rest) {
         FirstChar::Char(c) => quote_char(c),
@@ -497,7 +489,8 @@ fn invalid(rest: &[u8], last: bool, context: &str) -> Result<Step, PullError> {
 
 /// The error for a backslash and the bytes of `sequence` after it. The
 /// sequence goes between backticks when every character of it is printable
-/// and is neither a space, a backtick nor U+FFFD; else Go quotes it.
+/// and is neither a space, a backtick nor U+FFFD; else it goes in double
+/// quotes with escapes.
 fn escape_error(sequence: &[u8]) -> PullError {
     let mut what = vec![b'\\'];
     what.extend_from_slice(sequence);
@@ -512,7 +505,7 @@ fn plain(c: char) -> bool {
     c != '`' && c != char::REPLACEMENT_CHARACTER && !c.is_whitespace() && is_print(c)
 }
 
-/// Go `strconv.QuoteRune`.
+/// A character in single quotes, escaped as [`push_quoted`] does.
 fn quote_char(c: char) -> String {
     let mut out = String::from('\'');
     push_quoted(&mut out, c, '\'');
@@ -520,7 +513,8 @@ fn quote_char(c: char) -> String {
     out
 }
 
-/// Go `strconv.Quote`, with each invalid byte as `\x` and two hex digits.
+/// A text in double quotes, with each invalid byte as `\x` and two hex
+/// digits.
 pub(crate) fn quote_bytes(bytes: &[u8]) -> String {
     let mut out = String::from('"');
     for chunk in bytes.utf8_chunks() {
@@ -535,7 +529,7 @@ pub(crate) fn quote_bytes(bytes: &[u8]) -> String {
     out
 }
 
-/// Go `strconv` `appendEscapedRune`.
+/// One character escaped for a place inside quotes.
 fn push_quoted(out: &mut String, c: char, quote: char) {
     if c == quote || c == '\\' {
         out.push('\\');
@@ -579,7 +573,7 @@ fn escape_name(c: char) -> Option<&'static str> {
 }
 
 /// Appends `bytes` with U+FFFD for each byte that is not part of a valid
-/// UTF-8 character, as Go does.
+/// UTF-8 character.
 fn push_lossy(out: &mut String, bytes: &[u8]) {
     for chunk in bytes.utf8_chunks() {
         out.push_str(chunk.valid());
@@ -589,8 +583,8 @@ fn push_lossy(out: &mut String, bytes: &[u8]) {
     }
 }
 
-/// What the CLI reads from one message (`jsonstream.Message`). The fields
-/// the display does not use are only checked for their type.
+/// What is read from one message. The fields the display does not use are
+/// only checked for their type.
 #[derive(Debug, Default)]
 struct Message {
     stream: String,
@@ -609,7 +603,7 @@ struct Progress {
 }
 
 impl Message {
-    /// `jsonmessage.Display` for a stdout that is not a terminal.
+    /// The print of one message for a stdout that is not a terminal.
     fn display(&self, out: &mut String) -> Result<(), PullError> {
         if let Some(message) = &self.error {
             return Err(PullError::Cli(message.clone()));
@@ -658,12 +652,11 @@ fn decode(value: &[u8]) -> Result<Message, PullError> {
     Ok(message)
 }
 
-/// Go `json.Unmarshal` at the end of a whole body: what it says when the
-/// body stops inside a value.
+/// The error of the whole-body read when the body stops inside a value.
 const END_OF_INPUT: &str = "unexpected end of JSON input";
 
-/// Checks the syntax of a whole body as Go `json.Unmarshal` does before it
-/// reads any field: one value, then only whitespace.
+/// Checks the syntax of a whole body before any field is read: one value,
+/// then only whitespace.
 fn check_whole(body: &[u8]) -> Result<(), String> {
     let mut scanner = Scanner::default();
     let mut pos = 0;
@@ -696,14 +689,13 @@ fn check_whole(body: &[u8]) -> Result<(), String> {
     }
 }
 
-/// The first value of an answer body as a Go `json.Decoder` reads one: the
-/// bytes after it are never looked at (measured,
-/// `tests/fixtures/docker/command-answers.jsonl`).
+/// The first value of an answer body, read as a stream: the bytes after it
+/// are never looked at (`tests/fixtures/docker/command-answers.jsonl`).
 ///
 /// # Errors
 ///
-/// The text the CLI prints: `EOF` for a body without a value,
-/// `unexpected EOF` for one cut inside it, else Go's syntax error.
+/// The printed text: `EOF` for a body without a value, `unexpected EOF`
+/// for one cut inside it, else the syntax error.
 pub(crate) fn first_value(body: &[u8]) -> Result<&[u8], PullError> {
     let mut scanner = Scanner::default();
     let mut pos = 0;
@@ -728,13 +720,12 @@ pub(crate) fn first_value(body: &[u8]) -> Result<&[u8], PullError> {
     }
 }
 
-/// The `message` of the engine's JSON error answer as the docker CLI reads
-/// it into `common.ErrorResponse` (moby client `checkResponseErr`): an
-/// empty text for `null` or a missing field.
+/// The `message` of the engine's JSON error answer: an empty text for
+/// `null` or a missing field.
 ///
 /// # Errors
 ///
-/// The text of Go's syntax or type error, which the CLI prints after
+/// The text of the syntax or type error, which is printed after
 /// `error reading JSON: `.
 pub(crate) fn error_message(body: &[u8]) -> Result<String, String> {
     check_whole(body)?;
@@ -774,9 +765,9 @@ fn error_field(reader: &mut Reader<'_>, key: &str, message: &mut String) -> Resu
 }
 
 /// The field of `names` that `key` names: the same text, or the same text
-/// once each character is folded as Go folds it. Go folds a character to
-/// the smallest of its simple case folds; besides ASCII letters, only `ſ`
-/// and the Kelvin sign fold to an ASCII letter.
+/// once each character is folded to the smallest of its simple case
+/// folds; besides ASCII letters, only `ſ` and the Kelvin sign fold to an
+/// ASCII letter.
 pub(crate) fn field<'n>(key: &str, names: &[&'n str]) -> Option<&'n str> {
     names
         .iter()
@@ -996,7 +987,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    /// The kind as a Go type error names it.
+    /// The kind as a type error names it.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Object => "object",
@@ -1054,7 +1045,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// A string with its escapes read as Go reads them.
+    /// A string with its escapes read.
     pub(crate) fn string(&mut self) -> Result<String, PullError> {
         self.expect(b'"')?;
         let mut text = String::new();

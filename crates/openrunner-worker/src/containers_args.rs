@@ -1,19 +1,15 @@
-//! The argument texts of the runner's docker commands, as its
-//! `##[command]` lines and its exit code errors show them
-//! (`DockerCommandManager.cs`, `ContainerOperationProvider.cs`).
+//! The argument texts of the docker commands, as the `##[command]` lines and
+//! the exit code errors show them.
 
 use crate::command::{Ps, VersionPart};
 use crate::container::JobContainer;
 
-/// `$"{command} {options}".Trim()`. .NET trims `Char.IsWhiteSpace`
-/// characters; the texts here hold no character on which that set and
-/// Rust's `White_Space` differ.
+/// The command and its options with the white space at both ends trimmed.
 pub(super) fn trimmed(arguments: &str) -> String {
     arguments.trim().to_owned()
 }
 
-/// `docker version --format '{{.Server.APIVersion}}'` or the client form
-/// (`DockerCommandManager.cs:57`, `:60`).
+/// `docker version --format '{{.Server.APIVersion}}'` or the client form.
 pub(super) fn version(part: VersionPart) -> String {
     let field = match part {
         VersionPart::Server => "Server",
@@ -22,8 +18,7 @@ pub(super) fn version(part: VersionPart) -> String {
     format!("version --format '{{{{.{field}.APIVersion}}}}'")
 }
 
-/// The `docker ps` calls (`ContainerOperationProvider.cs:76`, `:246`,
-/// `:250`).
+/// The `docker ps` calls.
 pub(super) fn ps(query: &Ps) -> String {
     match query {
         Ps::Label(label) => {
@@ -38,14 +33,11 @@ pub(super) fn ps(query: &Ps) -> String {
     }
 }
 
-/// The options of `docker create` for the job container
-/// (`DockerCommandManager.cs:110-188`): name, label, working directory,
-/// network, the empty `ContainerCreateOptions` (which leaves two spaces),
-/// the variables quoted, the watermark as it is, the mounts, the entry
-/// point, the image and its arguments.
-///
-/// `OpenRunner` deviation (not runner behaviour): when `SELinux` enforces,
-/// each mount shows the `z` option the bind gets.
+/// The options of `docker create` for the job container: name, label,
+/// working directory, network, the empty create options (which leave two
+/// spaces), the variables quoted, the watermark as it is, the mounts, the
+/// entry point, the image and its arguments. When `SELinux` enforces, each
+/// mount shows the `z` option the bind gets.
 #[must_use]
 pub fn create_arguments(container: &JobContainer, selinux: bool) -> String {
     let mut options = vec![
@@ -79,8 +71,8 @@ pub fn create_arguments(container: &JobContainer, selinux: bool) -> String {
     options.join(" ")
 }
 
-/// `DockerUtil.CreateEscapedOption("-e", key)` for an empty value, else
-/// with `key=value` (`DockerUtil.cs:79-96`).
+/// `-e` with the escaped name for an empty value, else with the escaped
+/// `key=value`.
 pub(super) fn variable(entry: &str) -> String {
     let text = match entry.split_once('=') {
         Some((name, "")) => name,
@@ -92,8 +84,7 @@ pub(super) fn variable(entry: &str) -> String {
     format!("-e {}", escape(text))
 }
 
-/// `DockerUtil.EscapeString` (`DockerUtil.cs:98-115`): each run of
-/// backslashes before a `"` doubles and gains one more (`(\\*)"`), then the
+/// Each run of backslashes before a `"` doubles and gains one more (`(\\*)"`), then the
 /// run at the end doubles (`(\\+)$`), and the text goes between quotes.
 pub(super) fn escape(value: &str) -> String {
     let mut out = String::new();
@@ -117,8 +108,8 @@ pub(super) fn escape(value: &str) -> String {
     format!("\"{}\"", double_end_run(&out))
 }
 
-/// `(\\+)$` replaced with `$1$1`. .NET's `$` also matches before a `\n`
-/// that ends the text, so a run there doubles too.
+/// The run of backslashes at the end doubles; a run before a `\n` that
+/// ends the text doubles too.
 fn double_end_run(text: &str) -> String {
     let body = text.strip_suffix('\n').unwrap_or(text);
     let run = body.len() - body.trim_end_matches('\\').len();

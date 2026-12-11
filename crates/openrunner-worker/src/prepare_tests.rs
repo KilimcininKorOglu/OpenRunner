@@ -12,8 +12,8 @@ fn directories(root: &Path) -> Directories {
 
 #[test]
 fn the_workspace_name_is_the_text_after_the_last_slash() {
-    // `TrackingConfig.cs:57`: `Substring(LastIndexOf('/') + 1)`, so a name
-    // without a slash is taken whole.
+    // The name is the text after the last `/`, so a name without a slash is
+    // taken whole.
     for (repository, name) in [
         ("owner/repo", "repo"),
         ("owner/Repo.git_2-x", "Repo.git_2-x"),
@@ -83,8 +83,8 @@ fn set_up_makes_the_directories_of_the_job() {
     assert!(!dirs.github_home().exists());
 }
 
-/// `PipelineDirectoryManager.CreateDirectory` makes a directory only when it
-/// is missing, and the temp manager is not part of this stage.
+/// The set up makes a directory only when it is missing, and it does not
+/// empty the temp directory.
 #[test]
 fn set_up_keeps_what_the_directories_hold() {
     let root = tempfile::tempdir().unwrap();
@@ -116,8 +116,8 @@ fn a_work_directory_that_cannot_be_made_fails_the_set_up() {
     );
 }
 
-/// `IOUtil.ValidateExecutePermission`: a directory above work that does not
-/// list fails with the runner's text.
+/// A directory above work that does not list fails the set up with the
+/// permission text.
 #[test]
 fn a_directory_above_work_that_cannot_be_read_fails_the_set_up() {
     let root = tempfile::tempdir().unwrap();
@@ -198,8 +198,8 @@ fn an_enforce_file_that_cannot_be_read_or_holds_anything_else_is_refused() {
     }
 }
 
-/// `File.ReadLines("/proc/1/cgroup")` throws on every read error, a missing
-/// file included (`ContainerOperationProvider.cs:552`).
+/// Every read error of `/proc/1/cgroup` fails the step, a missing file
+/// included.
 #[test]
 fn every_cgroup_read_error_fails_the_step() {
     for kind in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
