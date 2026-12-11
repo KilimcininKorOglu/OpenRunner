@@ -393,13 +393,13 @@ fn vars_text(pairs: &Pairs) -> Result<Option<&str>, JobMessageError> {
 
 /// A boolean text that reads as `true`: white space and NUL around it are
 /// ignored, the letters compare without case.
-fn is_true(text: &str) -> bool {
+pub(crate) fn is_true(text: &str) -> bool {
     let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
     eq_ignore_case(trimmed, "true")
 }
 
 /// The value of the job variable `name`, a secret one included.
-fn variable<'b>(body: &'b JobBody, name: &str) -> Option<&'b str> {
+pub(crate) fn variable<'b>(body: &'b JobBody, name: &str) -> Option<&'b str> {
     body.variable(name).map(|value| match value {
         VariableValue::Plain(text) => text.as_str(),
         VariableValue::Secret(secret) => secret.expose(),

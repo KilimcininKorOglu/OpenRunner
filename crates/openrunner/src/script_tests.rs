@@ -1,0 +1,718 @@
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::time::{Duration, Instant};
+
+use openrunner_protocol::job_message::{self, ContextData, JobBody};
+use openrunner_protocol::proxy::Proxies;
+use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
+use openrunner_worker::containers::Log;
+use openrunner_worker::process::{Cancel, Waits};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::*;
+use crate::contexts::{JobContexts, RunnerFacts};
+use crate::listener::tests::fixture_body;
+
+// Expected values come from the script step of the recorded job message,
+// the setup and run order of a script step in the job container, its
+// `docker exec` argument text, the file command files and the variables a
+// step gets.
+
+/// A recorded job message with one `run:` step.
+const ACQUIRE: &str =
+    include_str!("../../../tests/fixtures/protocol/official/post-acquirejob-200-basic.json");
+
+/// The script of the recorded step.
+const SCRIPT: &str = "echo \"hello from the basic job\"";
+
+/// The access token of the system connection in these tests.
+const TOKEN: &str = "id-token-access-value";
+
+/// The job container id in these tests.
+const ID: &str = "cid";
+
+/// The fake docker: it counts its calls and writes each call's arguments
+/// and environment, NUL separated, and its working directory. A call whose
+/// second argument is `-i` runs a script; any other call looks up bash.
+/// Each kind answers with its `out` and `err` files and exits with its
+/// `code` file; a `hold` file makes it wait first.
+const FAKE: &str = r#"#!/bin/sh
+dir='DIR'
+read n < "$dir/count"
+n=$((n + 1))
+printf '%s\n' "$n" > "$dir/count"
+for a in "$@"; do printf '%s\0' "$a"; done > "$dir/argv.$n"
+env -0 > "$dir/env.$n"
+pwd -P > "$dir/cwd.$n"
+if [ "$2" = "-i" ]; then kind=run; else kind=lookup; fi
+if [ -f "$dir/$kind.hold" ]; then sleep 5; fi
+if [ -f "$dir/$kind.out" ]; then cat "$dir/$kind.out"; fi
+if [ -f "$dir/$kind.err" ]; then cat "$dir/$kind.err" >&2; fi
+code=0
+if [ -f "$dir/$kind.code" ]; then read code < "$dir/$kind.code"; fi
+exit "$code"
+"#;
+
+const WAITS: Waits = Waits {
+    interrupt: Duration::from_millis(100),
+    terminate: Duration::from_millis(100),
+    streams: Duration::from_secs(1),
+};
+
+/// The lines a step wrote.
+#[derive(Default)]
+struct Lines(Vec<String>);
+
+impl Log for Lines {
+    fn command(&mut self, text: &str) {
+        self.0.push(format!("##[command]{text}"));
+    }
+
+    fn output(&mut self, line: &str) {
+        self.0.push(line.to_owned());
+    }
+
+    fn warning(&mut self, text: &str) {
+        self.0.push(format!("##[warning]{text}"));
+    }
+}
+
+/// A work directory, a fake docker and the job container on them.
+struct Fixture {
+    _dir: TempDir,
+    fake: PathBuf,
+    docker: String,
+    directories: Directories,
+    container: JobContainer,
+    workspace: String,
+    env: Vec<(String, String)>,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let work = root.join("work");
+    let workspace = work.join("repo/repo");
+    fs::create_dir_all(&workspace).unwrap();
+    let fake = root.join("fake");
+    fs::create_dir_all(&fake).unwrap();
+    fs::write(fake.join("count"), "0\n").unwrap();
+    let docker = fake.join("docker");
+    fs::write(&docker, FAKE.replace("DIR", fake.to_str().unwrap())).unwrap();
+    fs::set_permissions(&docker, Permissions::from_mode(0o755)).unwrap();
+    let directories = Directories::new(work, root.join("externals"), &|_| None);
+    let container = JobContainer::new(&Spec {
+        image: "ubuntu:24.04",
+        label: "a1b2c3",
+        names: &Names::new("ubuntu:24.04").unwrap(),
+        directories: &directories,
+        workspace: &workspace,
+        proxies: &Proxies::default(),
+    });
+    Fixture {
+        _dir: dir,
+        docker: docker.to_string_lossy().into_owned(),
+        fake,
+        directories,
+        container,
+        workspace: workspace.to_string_lossy().into_owned(),
+        env: vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())],
+    }
+}
+
+impl Fixture {
+    /// Makes calls of `kind` (`run` or `lookup`) answer `out` and exit with
+    /// `code`.
+    fn answer(&self, kind: &str, out: &str, code: i32) {
+        fs::write(self.fake.join(format!("{kind}.out")), out).unwrap();
+        fs::write(self.fake.join(format!("{kind}.code")), format!("{code}\n")).unwrap();
+    }
+
+    fn mark(&self, name: &str, text: &str) {
+        fs::write(self.fake.join(name), text).unwrap();
+    }
+
+    fn calls(&self) -> usize {
+        let count = fs::read_to_string(self.fake.join("count")).unwrap();
+        count.trim().parse().unwrap()
+    }
+
+    fn argv(&self, call: usize) -> Vec<String> {
+        split_nul(&self.fake.join(format!("argv.{call}")))
+    }
+
+    fn env(&self, call: usize) -> Vec<(String, String)> {
+        split_nul(&self.fake.join(format!("env.{call}")))
+            .into_iter()
+            .map(|entry| {
+                let (name, value) = entry.split_once('=').unwrap_or((&entry, ""));
+                (name.to_owned(), value.to_owned())
+            })
+            .collect()
+    }
+
+    fn cwd(&self, call: usize) -> String {
+        let text = fs::read_to_string(self.fake.join(format!("cwd.{call}"))).unwrap();
+        text.trim_end().to_owned()
+    }
+
+    fn work(&self) -> String {
+        self.directories.work.to_string_lossy().into_owned()
+    }
+
+    fn host(&self) -> Host<'_> {
+        Host {
+            docker: &self.docker,
+            directories: &self.directories,
+            container: &self.container,
+            id: ID,
+            env: &self.env,
+            waits: WAITS,
+        }
+    }
+
+    /// The job contexts of `body` on this host.
+    fn contexts(&self, body: &JobBody) -> JobContexts {
+        let temp = self.directories.temp().to_string_lossy().into_owned();
+        let tools = self.directories.tools.to_string_lossy().into_owned();
+        let facts = RunnerFacts {
+            name: "runner-1",
+            arch: "ARM64",
+            tool_cache: &tools,
+            temp: &temp,
+            workspace: &self.work(),
+        };
+        let mut contexts = JobContexts::from_message(body).unwrap();
+        contexts.add_host(body, &facts, &self.workspace);
+        contexts
+    }
+}
+
+fn split_nul(path: &std::path::Path) -> Vec<String> {
+    let bytes = fs::read(path).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    let mut parts: Vec<String> = text.split('\0').map(str::to_owned).collect();
+    parts.pop();
+    parts
+}
+
+/// The recorded job message with the name and access token of its system
+/// connection, changed by `change`.
+fn body(change: impl FnOnce(&mut Value)) -> JobBody {
+    let mut body = fixture_body(ACQUIRE);
+    let endpoint = &mut body["resources"]["endpoints"][0];
+    endpoint["name"] = json!("SystemVssConnection");
+    endpoint["authorization"]["parameters"]["AccessToken"] = json!(TOKEN);
+    change(&mut body);
+    job_message::parse(&body.to_string()).unwrap()
+}
+
+/// The recorded job message whose step has the text inputs `pairs`.
+fn with_inputs(pairs: &[(&str, &str)]) -> JobBody {
+    let map: Vec<Value> = pairs
+        .iter()
+        .map(|(key, value)| json!({ "Key": { "type": 0, "lit": key }, "Value": { "type": 0, "lit": value } }))
+        .collect();
+    body(|body| body["steps"][0]["inputs"] = json!({ "type": 2, "map": map }))
+}
+
+fn job(body: &JobBody) -> Job<'_> {
+    Job {
+        body,
+        defaults: None,
+        default_shell: None,
+    }
+}
+
+/// Runs the step of `body` once with a cancel that never fires.
+async fn run_once(
+    fixture: &Fixture,
+    job: &mut Job<'_>,
+    contexts: &mut JobContexts,
+) -> (Ran, Vec<String>) {
+    let never = pin!(std::future::pending::<()>());
+    let mut cancel = Cancel::new(never);
+    let mut lines = Lines::default();
+    let step = &job.body.steps[0];
+    let ran = run(
+        &fixture.host(),
+        job,
+        step,
+        contexts,
+        &mut cancel,
+        &mut lines,
+    )
+    .await;
+    (ran, lines.0)
+}
+
+fn cyan(line: &str) -> String {
+    format!("\u{1b}[36;1m{line}\u{1b}[0m")
+}
+
+/// The name of the script file in `_temp` that `path` names in the
+/// container.
+fn script_name(path: &str) -> &str {
+    path.strip_prefix("/__w/_temp/").unwrap()
+}
+
+/// The variable names among the options of `docker exec`, before the
+/// container id.
+fn names_of(argv: &[String]) -> Vec<String> {
+    let options = argv.iter().position(|arg| arg == ID).unwrap();
+    argv[..options]
+        .windows(2)
+        .filter(|pair| pair[0] == "-e")
+        .map(|pair| pair[1].clone())
+        .collect()
+}
+
+fn value<'e>(env: &'e [(String, String)], name: &str) -> Option<&'e str> {
+    env.iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+/// The `github` context entry `name`: `Err` when the key is absent, else its
+/// value, which may be null.
+fn github(contexts: &JobContexts, name: &str) -> Result<Option<ContextData>, ()> {
+    match contexts.get("github") {
+        Some(ContextData::Dictionary(pairs)) => pairs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+            .ok_or(()),
+        other => panic!("github is not a dictionary: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_run_step_writes_its_details_then_runs_its_script_file_in_the_container() {
+    let fixture = fixture();
+    fixture.answer("lookup", "\n/opt/tools/bash\n", 0);
+    fixture.answer("run", "hello\n", 0);
+    let body = body(|_| {});
+    let mut contexts = fixture.contexts(&body);
+    let mut job = job(&body);
+    let (ran, lines) = run_once(&fixture, &mut job, &mut contexts).await;
+    assert_eq!(
+        ran,
+        Ran {
+            outcome: Outcome::Succeeded,
+            shell: Some("sh".to_owned())
+        }
+    );
+    let details = [
+        format!("##[group]Run {SCRIPT}"),
+        cyan(SCRIPT),
+        "shell: /opt/tools/bash -e {0}".to_owned(),
+        "##[endgroup]".to_owned(),
+        "hello".to_owned(),
+    ];
+    assert_eq!(lines, details);
+    assert_eq!(fixture.calls(), 2);
+    assert_eq!(fixture.argv(1), ["exec", ID, "sh", "-c", "command -v bash"]);
+    let argv = fixture.argv(2);
+    assert_eq!(argv[..4], ["exec", "-i", "--workdir", "/__w/repo/repo"]);
+    let tail = &argv[argv.len() - 4..];
+    assert_eq!(tail[..3], [ID, "/opt/tools/bash", "-e"]);
+    let file = fixture.directories.temp().join(script_name(&tail[3]));
+    assert_eq!(fs::read_to_string(&file).unwrap(), SCRIPT);
+    assert_eq!(
+        Path::new(script_name(&tail[3])).extension(),
+        Some("sh".as_ref())
+    );
+    assert_eq!(
+        (fixture.cwd(1), fixture.cwd(2)),
+        (fixture.work(), fixture.work())
+    );
+}
+
+#[tokio::test]
+async fn output_lines_of_both_streams_are_written_with_the_action_markers_escaped() {
+    let fixture = fixture();
+    fixture.answer("run", "##[start-action x\n\n", 0);
+    fixture.mark("run.err", "##[end-action y\n");
+    let body = with_inputs(&[("script", "true"), ("shell", "bash")]);
+    let mut contexts = fixture.contexts(&body);
+    let (_, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    let mut output = lines[lines.len() - 3..].to_vec();
+    output.sort();
+    assert_eq!(output, ["", "##[\\end-action y", "##[\\start-action x"]);
+}
+
+#[tokio::test]
+async fn the_variables_go_to_docker_by_name_and_with_container_paths_by_value() {
+    let fixture = fixture();
+    let body = with_inputs(&[("script", "true"), ("shell", "bash")]);
+    let mut contexts = fixture.contexts(&body);
+    let held = format!("{}/x", fixture.work());
+    contexts.set_env("A", "1");
+    contexts.set_env("GITHUB_WORKSPACE", "mine");
+    contexts.set_env("HELD", &held);
+    let (ran, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    let env_lines = [
+        "env:".to_owned(),
+        "  A: 1".to_owned(),
+        "  GITHUB_WORKSPACE: mine".to_owned(),
+        format!("  HELD: {held}"),
+    ];
+    assert_eq!(lines[lines.len() - 5..lines.len() - 1], env_lines);
+    let mut expected: Vec<String> = ["A", "GITHUB_WORKSPACE", "HELD"]
+        .map(str::to_owned)
+        .to_vec();
+    let added = contexts.step_variables().into_iter().map(|(name, _)| name);
+    expected.extend(added.filter(|name| name != "GITHUB_WORKSPACE"));
+    expected.extend(
+        [
+            "ACTIONS_ID_TOKEN_REQUEST_URL",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        ]
+        .map(str::to_owned),
+    );
+    let argv = fixture.argv(1);
+    assert_eq!(names_of(&argv), expected);
+    assert!(!argv.iter().any(|arg| arg.contains(TOKEN)));
+    let env = fixture.env(1);
+    assert_eq!(value(&env, "ACTIONS_ID_TOKEN_REQUEST_TOKEN"), Some(TOKEN));
+    assert_eq!(value(&env, "GITHUB_WORKSPACE"), Some("/__w/repo/repo"));
+    assert_eq!(value(&env, "HELD"), Some("/__w/x"));
+    assert_eq!(value(&env, "PATH"), Some("/usr/bin:/bin"));
+}
+
+#[tokio::test]
+async fn the_file_command_paths_are_host_paths_in_the_context_and_container_paths_in_the_step() {
+    let fixture = fixture();
+    let body = with_inputs(&[("script", "true"), ("shell", "bash")]);
+    let mut contexts = fixture.contexts(&body);
+    run_once(&fixture, &mut job(&body), &mut contexts).await;
+    let directory = fixture.directories.temp().join("_runner_file_commands");
+    let Ok(Some(ContextData::String(output))) = github(&contexts, "output") else {
+        panic!("github.output is not a text");
+    };
+    let name = output
+        .strip_prefix(&format!("{}/", directory.display()))
+        .unwrap();
+    let env = fixture.env(1);
+    let expected = format!("/__w/_temp/_runner_file_commands/{name}");
+    assert_eq!(value(&env, "GITHUB_OUTPUT"), Some(expected.as_str()));
+}
+
+#[tokio::test]
+async fn the_file_command_files_are_made_empty_under_one_name_before_the_inputs() {
+    let fixture = fixture();
+    let body = with_script_expression("github.output");
+    let mut contexts = fixture.contexts(&body);
+    let (_, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    let directory = fixture.directories.temp().join("_runner_file_commands");
+    let names = [
+        ("path", "add_path_"),
+        ("env", "set_env_"),
+        ("step_summary", "step_summary_"),
+        ("state", "save_state_"),
+        ("output", "set_output_"),
+        ("artifacts", "artifacts_"),
+        ("artifacts_list", "artifacts_list_"),
+    ];
+    let mut suffixes = Vec::new();
+    for (context, prefix) in names {
+        let Ok(Some(ContextData::String(path))) = github(&contexts, context) else {
+            panic!("github.{context} is not a text");
+        };
+        let name = path
+            .strip_prefix(&format!("{}/{prefix}", directory.display()))
+            .unwrap();
+        suffixes.push(name.to_owned());
+        assert_eq!(fs::read(&path).unwrap(), b"");
+    }
+    suffixes.dedup();
+    assert_eq!(suffixes.len(), 1);
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 7);
+    let output = format!("{}/set_output_{}", directory.display(), suffixes[0]);
+    assert_eq!(lines[0], format!("##[group]Run {output}"));
+    assert_eq!(github(&contexts, "action_repository"), Ok(None));
+    assert_eq!(github(&contexts, "action_ref"), Ok(None));
+}
+
+/// The recorded job message whose step runs `bash` with the `script` input
+/// `expression`.
+fn with_script_expression(expression: &str) -> JobBody {
+    body(|body| {
+        body["steps"][0]["inputs"] = json!({ "type": 2, "map": [
+            { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 3, "expr": expression } },
+            { "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "bash" } },
+        ] });
+    })
+}
+
+#[tokio::test]
+async fn a_script_that_exits_with_a_code_fails_the_step_with_that_code() {
+    let fixture = fixture();
+    fixture.answer("run", "", 3);
+    let body = with_inputs(&[("script", "exit 3"), ("shell", "bash")]);
+    let mut contexts = fixture.contexts(&body);
+    let (ran, _) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert_eq!(ran.outcome, Outcome::Failed(3));
+    let line = ran.outcome.error();
+    assert_eq!(line.as_deref(), Some("Process completed with exit code 3."));
+}
+
+#[tokio::test]
+async fn a_shell_format_without_0_ends_the_step_after_its_details_without_a_script_file() {
+    let fixture = fixture();
+    let body = with_inputs(&[("script", "x"), ("shell", "perl")]);
+    let mut contexts = fixture.contexts(&body);
+    let (ran, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    let refused = "Invalid shell option. Shell must be a valid built-in (bash, sh, cmd, powershell, pwsh) or a format string containing '{0}'";
+    assert_eq!(
+        ran,
+        Ran {
+            outcome: Outcome::Error(refused.to_owned()),
+            shell: Some("perl".to_owned())
+        }
+    );
+    assert_eq!(lines[lines.len() - 2..], ["shell: perl ", "##[endgroup]"]);
+    assert_eq!(fixture.calls(), 0);
+    let entries: Vec<String> = fs::read_dir(fixture.directories.temp())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, ["_runner_file_commands"]);
+}
+
+#[tokio::test]
+async fn a_shell_option_with_an_empty_command_ends_the_step_after_its_details() {
+    let fixture = fixture();
+    let body = with_inputs(&[("script", "x"), ("shell", " bash {0}")]);
+    let mut contexts = fixture.contexts(&body);
+    let (ran, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert_eq!(
+        ran,
+        Ran {
+            outcome: Outcome::Error("Value cannot be null. (Parameter 'command')".to_owned()),
+            shell: None
+        }
+    );
+    assert_eq!(
+        lines[lines.len() - 2..],
+        ["shell:  bash {0}", "##[endgroup]"]
+    );
+    assert_eq!(fixture.calls(), 0);
+    let entries: Vec<String> = fs::read_dir(fixture.directories.temp())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, ["_runner_file_commands"]);
+}
+
+#[tokio::test]
+async fn the_default_shell_is_looked_up_once_per_job_and_is_sh_without_bash() {
+    let fixture = fixture();
+    fixture.answer("lookup", "", 1);
+    let body = with_inputs(&[("script", "true")]);
+    let mut contexts = fixture.contexts(&body);
+    let mut job = job(&body);
+    let (_, lines) = run_once(&fixture, &mut job, &mut contexts).await;
+    run_once(&fixture, &mut job, &mut contexts).await;
+    assert_eq!(lines[2], format!("shell: {} -e {{0}}", "sh"));
+    assert_eq!(fixture.calls(), 3);
+    assert_eq!(fixture.argv(2)[fixture.argv(2).len() - 3], "sh");
+    assert_eq!(fixture.argv(3)[fixture.argv(3).len() - 3], "sh");
+    assert_eq!(job.default_shell.as_deref(), Some("sh"));
+}
+
+#[tokio::test]
+async fn an_empty_shell_input_takes_the_job_default_shell() {
+    let fixture = fixture();
+    let body = with_inputs(&[("script", "true"), ("shell", "")]);
+    let defaults = [("shell".to_owned(), "bash".to_owned())];
+    let mut contexts = fixture.contexts(&body);
+    let mut job = Job {
+        defaults: Some(&defaults),
+        ..job(&body)
+    };
+    let (_, lines) = run_once(&fixture, &mut job, &mut contexts).await;
+    assert_eq!(
+        lines[2],
+        "shell: bash --noprofile --norc -e -o pipefail {0}"
+    );
+    let argv = fixture.argv(1);
+    assert_eq!(
+        argv[argv.len() - 8..argv.len() - 1],
+        [ID, "bash", "--noprofile", "--norc", "-e", "-o", "pipefail"]
+    );
+}
+
+/// The working directory the step of `inputs` gets with the job defaults
+/// `defaults`.
+async fn working_directory(inputs: &[(&str, &str)], defaults: &[(String, String)]) -> String {
+    let fixture = fixture();
+    let body = with_inputs(inputs);
+    let mut contexts = fixture.contexts(&body);
+    let mut job = Job {
+        defaults: Some(defaults),
+        ..job(&body)
+    };
+    run_once(&fixture, &mut job, &mut contexts).await;
+    fixture.argv(1)[3].clone()
+}
+
+#[tokio::test]
+async fn the_working_directory_is_the_input_else_the_job_default_under_the_workspace() {
+    let defaults = [("working-directory".to_owned(), "sub".to_owned())];
+    let base = [("script", "true"), ("shell", "bash")];
+    let cases: [(&[(&str, &str)], &str); 4] = [
+        (&[("workingDirectory", "")], "/__w/repo/repo"),
+        (&[], "/__w/repo/repo/sub"),
+        (&[("workingDirectory", "rel/dir")], "/__w/repo/repo/rel/dir"),
+        (&[("workingDirectory", "/abs/dir")], "/abs/dir"),
+    ];
+    for (given, expected) in cases {
+        let inputs = [&base[..], given].concat();
+        assert_eq!(
+            working_directory(&inputs, &defaults).await,
+            expected,
+            "{given:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_stops_the_script_and_cancels_the_step() {
+    let fixture = fixture();
+    fixture.mark("run.hold", "");
+    let body = with_inputs(&[("script", "true"), ("shell", "bash")]);
+    let mut contexts = fixture.contexts(&body);
+    let fired = pin!(async {});
+    let mut cancel = Cancel::new(fired);
+    let started = Instant::now();
+    let mut lines = Lines::default();
+    let mut job = job(&body);
+    let step = &body.steps[0];
+    let ran = run(
+        &fixture.host(),
+        &mut job,
+        step,
+        &mut contexts,
+        &mut cancel,
+        &mut lines,
+    )
+    .await;
+    assert_eq!(ran.outcome, Outcome::Canceled);
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+/// The step variables of a run of the step of `body`.
+async fn variables_of(body: &JobBody) -> (Outcome, Vec<(String, String)>) {
+    let fixture = fixture();
+    let mut contexts = fixture.contexts(body);
+    let (ran, _) = run_once(&fixture, &mut job(body), &mut contexts).await;
+    let env = if fixture.calls() == 1 {
+        fixture.env(1)
+    } else {
+        Vec::new()
+    };
+    (ran.outcome, env)
+}
+
+fn step_inputs(body: &mut Value) {
+    body["steps"][0]["inputs"] = json!({ "type": 2, "map": [
+        { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 0, "lit": "true" } },
+        { "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "bash" } },
+    ] });
+}
+
+fn orchestration(flag: &str) -> JobBody {
+    body(|body| {
+        step_inputs(body);
+        body["variables"]["actions_set_orchestration_id_env_for_actions"] =
+            json!({ "value": flag });
+        body["variables"]["system.orchestrationId"] = json!({ "value": "orchestration-1" });
+    })
+}
+
+#[tokio::test]
+async fn the_orchestration_id_goes_to_the_step_only_when_the_job_turns_it_on() {
+    let (_, on) = variables_of(&orchestration(" True ")).await;
+    assert_eq!(
+        value(&on, "ACTIONS_ORCHESTRATION_ID"),
+        Some("orchestration-1")
+    );
+    for flag in ["1", "false", "yes"] {
+        let (_, off) = variables_of(&orchestration(flag)).await;
+        assert_eq!(value(&off, "ACTIONS_ORCHESTRATION_ID"), None, "{flag}");
+    }
+}
+
+#[tokio::test]
+async fn the_id_token_needs_one_system_connection_and_its_token() {
+    let none = body(|body| {
+        step_inputs(body);
+        body["resources"]["endpoints"][0]["name"] = json!("Other");
+    });
+    let two = body(|body| {
+        step_inputs(body);
+        let first = body["resources"]["endpoints"][0].clone();
+        body["resources"]["endpoints"] = json!([first.clone(), first]);
+    });
+    let no_token = body(|body| {
+        step_inputs(body);
+        body["resources"]["endpoints"][0]["authorization"]["parameters"] = json!({});
+    });
+    let cases = [
+        (none, "Sequence contains no matching element"),
+        (two, "Sequence contains more than one matching element"),
+        (
+            no_token,
+            "The given key 'AccessToken' was not present in the dictionary.",
+        ),
+    ];
+    for (body, text) in cases {
+        assert_eq!(variables_of(&body).await.0, Outcome::Error(text.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn an_empty_id_token_url_gives_no_id_token_variables() {
+    let body = body(|body| {
+        step_inputs(body);
+        body["resources"]["endpoints"][0]["data"]["GenerateIdTokenUrl"] = json!("");
+    });
+    let (outcome, env) = variables_of(&body).await;
+    assert_eq!(outcome, Outcome::Succeeded);
+    assert_eq!(value(&env, "ACTIONS_ID_TOKEN_REQUEST_URL"), None);
+    assert_eq!(value(&env, "ACTIONS_ID_TOKEN_REQUEST_TOKEN"), None);
+}
+
+#[tokio::test]
+async fn variable_names_reach_docker_exec_as_written_and_a_nul_fails_the_start() {
+    let fixture = fixture();
+    let body = with_inputs(&[("script", "true"), ("shell", "bash")]);
+    let mut contexts = fixture.contexts(&body);
+    contexts.set_env("", "empty");
+    contexts.set_env("A=B", "v");
+    let (ran, _) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    assert_eq!(names_of(&fixture.argv(1))[0], "A=B");
+    contexts.set_env("NUL", "a\0b");
+    let (ran, _) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert!(matches!(ran.outcome, Outcome::Error(_)), "{ran:?}");
+    assert_eq!(fixture.calls(), 1);
+}
+
+#[tokio::test]
+async fn inputs_that_cannot_be_evaluated_end_the_step_before_any_detail() {
+    let fixture = fixture();
+    let body = with_script_expression("nope()");
+    let mut contexts = fixture.contexts(&body);
+    let (ran, lines) = run_once(&fixture, &mut job(&body), &mut contexts).await;
+    assert!(
+        matches!(&ran.outcome, Outcome::Error(text) if text.starts_with("The template is not valid.")),
+        "{ran:?}"
+    );
+    assert_eq!((ran.shell, lines.len(), fixture.calls()), (None, 0, 0));
+}
