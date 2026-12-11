@@ -23,10 +23,29 @@ pub struct JobMessageError {
     pub reason: String,
 }
 
-/// A template token. Its `type` is string 0, sequence 1, mapping 2, basic
-/// expression 3, insert expression 4, boolean 5, number 6 or null 7.
+/// A template token: its value and the position it was written at.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Token {
+pub struct Token {
+    pub value: TokenValue,
+    pub position: Position,
+}
+
+impl Token {
+    /// A token without a position, as a bare JSON value is read.
+    #[must_use]
+    pub fn new(value: TokenValue) -> Self {
+        Self {
+            value,
+            position: Position::default(),
+        }
+    }
+}
+
+/// The value of a template token. Its `type` is string 0, sequence 1,
+/// mapping 2, basic expression 3, insert expression 4, boolean 5, number 6
+/// or null 7.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TokenValue {
     Null,
     Boolean(bool),
     Number(f64),
@@ -37,6 +56,16 @@ pub enum Token {
     Insert,
     Sequence(Vec<Token>),
     Mapping(Vec<(Token, Token)>),
+}
+
+/// The `file`, `line` and `col` members of a token, each a 32-bit integer.
+/// Each one is `None` when it is left out, `null` or an empty string. The
+/// file id is not checked against a file table here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Position {
+    pub file: Option<i32>,
+    pub line: Option<i32>,
+    pub col: Option<i32>,
 }
 
 /// A context value. Its `t` is string 0, array 1, dictionary 2, boolean 3,
@@ -214,6 +243,8 @@ fn expected(path: &str, what: &str, node: &Node) -> JobMessageError {
     refused(path, format!("expected {what}, found {}", node.kind()))
 }
 
+/// An object whose member names are unique without regard to case. A name
+/// written twice, in any case, is refused.
 fn object(node: Node, path: &str) -> Result<Fields, JobMessageError> {
     match node {
         Node::Object(members) => Fields::new(members)
@@ -372,13 +403,13 @@ fn kind_number(node: Option<Node>, path: &str) -> Result<i64, JobMessageError> {
     }
 }
 
-/// Reads a template token.
+/// Reads a template token. A bare JSON value has no position.
 fn token(node: Node, path: &str) -> Result<Token, JobMessageError> {
     match node {
-        Node::Null => Ok(Token::Null),
-        Node::Bool(value) => Ok(Token::Boolean(value)),
-        Node::Number(value) => finite(&value, path).map(Token::Number),
-        Node::String(text) => Ok(Token::String(text)),
+        Node::Null => Ok(Token::new(TokenValue::Null)),
+        Node::Bool(value) => Ok(Token::new(TokenValue::Boolean(value))),
+        Node::Number(value) => finite(&value, path).map(|n| Token::new(TokenValue::Number(n))),
+        Node::String(text) => Ok(Token::new(TokenValue::String(text))),
         Node::Object(members) => token_object(members, path),
         Node::Array(_) => Err(refused(path, "a template token cannot be an array")),
     }
@@ -386,24 +417,100 @@ fn token(node: Node, path: &str) -> Result<Token, JobMessageError> {
 
 fn token_object(members: Vec<(String, Node)>, path: &str) -> Result<Token, JobMessageError> {
     let mut fields = object(Node::Object(members), path)?;
+    let value = token_value(&mut fields, path)?;
+    let position = position(&mut fields, path)?;
+    Ok(Token { value, position })
+}
+
+fn token_value(fields: &mut Fields, path: &str) -> Result<TokenValue, JobMessageError> {
     match kind_number(fields.take("type"), &child(path, "type"))? {
-        0 => defaulted(&mut fields, path, "lit", nullable_string).map(Token::String),
-        1 => items_of(&mut fields, path, "seq", token).map(Token::Sequence),
-        2 => items_of(&mut fields, path, "map", mapping_pair).map(Token::Mapping),
-        3 => defaulted(&mut fields, path, "expr", nullable_string).map(Token::Expression),
-        4 => Ok(Token::Insert),
-        5 => defaulted(&mut fields, path, "bool", boolean).map(Token::Boolean),
-        6 => defaulted(&mut fields, path, "num", number).map(Token::Number),
-        7 => Ok(Token::Null),
+        0 => defaulted(fields, path, "lit", nullable_string).map(TokenValue::String),
+        1 => items_of(fields, path, "seq", token).map(TokenValue::Sequence),
+        2 => items_of(fields, path, "map", mapping_pair).map(TokenValue::Mapping),
+        3 => defaulted(fields, path, "expr", nullable_string).map(TokenValue::Expression),
+        4 => Ok(TokenValue::Insert),
+        5 => defaulted(fields, path, "bool", boolean).map(TokenValue::Boolean),
+        6 => defaulted(fields, path, "num", number).map(TokenValue::Number),
+        7 => Ok(TokenValue::Null),
         _ => Err(refused(&child(path, "type"), "the token type is unknown")),
     }
+}
+
+/// The `file`, `line` and `col` members. A member that cannot be read
+/// refuses the whole message.
+fn position(fields: &mut Fields, path: &str) -> Result<Position, JobMessageError> {
+    Ok(Position {
+        file: optional_at(fields, path, "file", int32)?.flatten(),
+        line: optional_at(fields, path, "line", int32)?.flatten(),
+        col: optional_at(fields, path, "col", int32)?.flatten(),
+    })
+}
+
+/// An optional 32-bit integer member. An integer must be in range; a float is
+/// rounded half to even and then range checked; an empty string is `None`
+/// and another string is read by `int32_text`; any other value is refused.
+fn int32(node: Node, path: &str) -> Result<Option<i32>, JobMessageError> {
+    match node {
+        Node::Number(value) => int32_number(&value, path).map(Some),
+        Node::String(text) if text.is_empty() => Ok(None),
+        Node::String(text) => int32_text(&text)
+            .map(Some)
+            .ok_or_else(|| refused(path, "the string is not a 32-bit integer")),
+        other => Err(expected(path, "an integer", &other)),
+    }
+}
+
+fn int32_number(value: &Number, path: &str) -> Result<i32, JobMessageError> {
+    let out_of_range = || refused(path, "the number is not a 32-bit integer");
+    if let Some(integer) = value.as_i64() {
+        return i32::try_from(integer).map_err(|_| out_of_range());
+    }
+    whole_int32(finite(value, path)?.round_ties_even()).ok_or_else(out_of_range)
+}
+
+/// `2^52`: adding it to a whole number below it leaves the number in the low
+/// bits of the mantissa.
+const TWO_POW_52: f64 = 4_503_599_627_370_496.0;
+
+/// A finite whole `f64` as an `i32`, or `None` when it is out of range. A
+/// magnitude of `2^52` or more moves the exponent, so the bit difference is at
+/// least `2^52` and the last conversion refuses it.
+fn whole_int32(whole: f64) -> Option<i32> {
+    let bits = (whole.abs() + TWO_POW_52).to_bits() - TWO_POW_52.to_bits();
+    let magnitude = i64::try_from(bits).ok()?;
+    let signed = if whole < 0.0 { -magnitude } else { magnitude };
+    i32::try_from(signed).ok()
+}
+
+/// A 32-bit integer written as text: white space U+0009 to U+000D and U+0020
+/// before, one `+` or `-`, ASCII digits, then white space, then only NUL
+/// characters to the end.
+fn int32_text(text: &str) -> Option<i32> {
+    let text = text
+        .trim_end_matches('\0')
+        .trim_matches(|c| matches!(c, '\t'..='\r' | ' '));
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let mut magnitude: i64 = 0;
+    for byte in digits.bytes() {
+        magnitude = magnitude * 10 + i64::from(byte - b'0');
+        if magnitude > 1 << 31 {
+            return None;
+        }
+    }
+    i32::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
 /// A pair of a mapping: a scalar key and a token value.
 fn mapping_pair(node: Node, path: &str) -> Result<(Token, Token), JobMessageError> {
     let mut fields = object(node, path)?;
     let key = required(&mut fields, path, "key", token)?;
-    if matches!(key, Token::Sequence(_) | Token::Mapping(_)) {
+    if matches!(key.value, TokenValue::Sequence(_) | TokenValue::Mapping(_)) {
         return Err(refused(
             &child(path, "key"),
             "a mapping key must be a scalar",

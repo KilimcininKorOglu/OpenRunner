@@ -78,6 +78,27 @@ fn inputs_of(message: &Value) -> Result<Option<Token>, JobMessageError> {
     read(message).map(|body| body.steps[0].inputs.clone())
 }
 
+/// A token without a position.
+fn bare(value: TokenValue) -> Token {
+    Token::new(value)
+}
+
+fn text_token(text: &str) -> Token {
+    bare(TokenValue::String(text.to_owned()))
+}
+
+/// A token at `file`, `line` and `col`.
+fn placed(value: TokenValue, file: i32, line: i32, col: i32) -> Token {
+    Token {
+        value,
+        position: Position {
+            file: Some(file),
+            line: Some(line),
+            col: Some(col),
+        },
+    }
+}
+
 /// A message whose `contextData` has the single member `value`.
 fn context_of(value: &Value) -> Result<Option<ContextData>, JobMessageError> {
     let message = json!({ "steps": [script_step()], "contextData": { "value": value } });
@@ -131,17 +152,18 @@ fn the_inputs_of_a_run_step_are_a_mapping_of_literal_keys() {
     // The third basic step has `working-directory`; the recorded inputs map
     // `{Key, Value}` pairs with the keys `script` and `workingDirectory`.
     let body = read(&recorded("basic")).unwrap();
-    let Some(Token::Mapping(pairs)) = &body.steps[2].inputs else {
+    let Some(TokenValue::Mapping(pairs)) = body.steps[2].inputs.as_ref().map(|t| &t.value) else {
         panic!("expected a mapping, found {:?}", body.steps[2].inputs);
     };
-    let keys: Vec<&Token> = pairs.iter().map(|(key, _)| key).collect();
+    let keys: Vec<&TokenValue> = pairs.iter().map(|(key, _)| &key.value).collect();
     let expected = [
-        Token::String("script".to_owned()),
-        Token::String("workingDirectory".to_owned()),
+        TokenValue::String("script".to_owned()),
+        TokenValue::String("workingDirectory".to_owned()),
     ];
     assert_eq!(keys, expected.iter().collect::<Vec<_>>());
     // `continue-on-error: true` arrives as a boolean token (type 5).
-    assert_eq!(body.steps[6].continue_on_error, Some(Token::Boolean(true)));
+    let continue_on_error = body.steps[6].continue_on_error.as_ref().map(|t| &t.value);
+    assert_eq!(continue_on_error, Some(&TokenValue::Boolean(true)));
 }
 
 #[test]
@@ -212,10 +234,10 @@ fn a_variable_is_found_without_case_and_a_secret_is_never_printed() {
 fn a_token_written_as_a_bare_json_value_is_a_literal() {
     // String, boolean, number and null tokens are read as literals.
     let cases = [
-        (json!("text"), Token::String("text".to_owned())),
-        (json!(true), Token::Boolean(true)),
-        (json!(3), Token::Number(3.0)),
-        (json!(2.5), Token::Number(2.5)),
+        (json!("text"), text_token("text")),
+        (json!(true), bare(TokenValue::Boolean(true))),
+        (json!(3), bare(TokenValue::Number(3.0))),
+        (json!(2.5), bare(TokenValue::Number(2.5))),
     ];
     for (value, expected) in cases {
         assert_eq!(inputs_of(&with_inputs(&value)).unwrap(), Some(expected));
@@ -230,26 +252,32 @@ fn every_token_type_is_read() {
     // insert expression 4, boolean 5, number 6, null 7; members `lit`, `seq`,
     // `map`, `expr`, `bool`, `num`; no `type` is a string.
     let cases = [
-        (json!({ "lit": "a" }), Token::String("a".to_owned())),
-        (
-            json!({ "type": 0, "lit": "a" }),
-            Token::String("a".to_owned()),
-        ),
+        (json!({ "lit": "a" }), text_token("a")),
+        (json!({ "type": 0, "lit": "a" }), text_token("a")),
         (
             json!({ "type": 1, "seq": ["a", { "type": 5, "bool": false }] }),
-            Token::Sequence(vec![Token::String("a".to_owned()), Token::Boolean(false)]),
+            bare(TokenValue::Sequence(vec![
+                text_token("a"),
+                bare(TokenValue::Boolean(false)),
+            ])),
         ),
-        (json!({ "type": 2 }), Token::Mapping(Vec::new())),
+        (json!({ "type": 2 }), bare(TokenValue::Mapping(Vec::new()))),
         (
             json!({ "type": 3, "expr": "github.sha" }),
-            Token::Expression("github.sha".to_owned()),
+            bare(TokenValue::Expression("github.sha".to_owned())),
         ),
-        (json!({ "type": 4 }), Token::Insert),
-        (json!({ "type": 5, "bool": true }), Token::Boolean(true)),
-        (json!({ "TYPE": 6, "Num": 1.5 }), Token::Number(1.5)),
+        (json!({ "type": 4 }), bare(TokenValue::Insert)),
+        (
+            json!({ "type": 5, "bool": true }),
+            bare(TokenValue::Boolean(true)),
+        ),
+        (
+            json!({ "TYPE": 6, "Num": 1.5 }),
+            bare(TokenValue::Number(1.5)),
+        ),
         (
             json!({ "type": 7, "file": 1, "line": 2, "col": 3 }),
-            Token::Null,
+            placed(TokenValue::Null, 1, 2, 3),
         ),
     ];
     for (value, expected) in cases {
@@ -267,21 +295,21 @@ fn a_value_member_left_out_is_its_default() {
     // hold their default: an empty text, false or 0. A value starts from its
     // default before its members are read.
     let tokens = [
-        (json!({ "type": 0 }), Token::String(String::new())),
-        (json!({ "type": 3 }), Token::Expression(String::new())),
+        (json!({ "type": 0 }), text_token("")),
+        (
+            json!({ "type": 3 }),
+            bare(TokenValue::Expression(String::new())),
+        ),
         (
             json!({ "type": 5, "file": 1, "line": 9, "col": 4 }),
-            Token::Boolean(false),
+            placed(TokenValue::Boolean(false), 1, 9, 4),
         ),
-        (json!({ "type": 6 }), Token::Number(0.0)),
+        (json!({ "type": 6 }), bare(TokenValue::Number(0.0))),
         // A null string is kept; its text is empty.
-        (
-            json!({ "type": 0, "lit": null }),
-            Token::String(String::new()),
-        ),
+        (json!({ "type": 0, "lit": null }), text_token("")),
         (
             json!({ "type": 3, "expr": null }),
-            Token::Expression(String::new()),
+            bare(TokenValue::Expression(String::new())),
         ),
     ];
     for (value, expected) in tokens {
@@ -553,10 +581,107 @@ fn an_error_never_quotes_a_value() {
         json!({ "steps": [script_step()], "variables": { "a": { "value": PLANTED, "isSecret": "yes" } } }),
         json!({ "steps": [step] }),
         with_inputs(&json!({ "type": 9, "lit": PLANTED })),
+        with_inputs(&json!({ "type": 0, "lit": "a", "col": PLANTED })),
     ];
     for message in cases {
         let error = refusal(&message);
         assert!(!error.to_string().contains(PLANTED), "{error}");
         assert!(!format!("{error:?}").contains(PLANTED), "{error:?}");
+    }
+}
+
+/// The token cases and their recorded results, line for line
+/// (`tools/expr-probe`, `tokens` mode).
+const TOKEN_CASES: &str = include_str!("../../../tests/fixtures/expressions/tokens.tsv");
+const TOKEN_RESULTS: &str =
+    include_str!("../../../tests/fixtures/expressions/tokens-results.jsonl");
+
+/// Rows that write one member name twice: this reader refuses the name.
+const NAME_TWICE: [&str; 2] = [
+    r#"{"type":0,"lit":"a","line":1,"line":2}"#,
+    r#"{"type":0,"lit":"a","LINE":1,"line":2}"#,
+];
+
+fn has_position_member(json: &str) -> bool {
+    let lower = json.to_ascii_lowercase();
+    ["\"file\":", "\"line\":", "\"col\":"]
+        .iter()
+        .any(|member| lower.contains(member))
+}
+
+/// The inputs of a one-step message whose `inputs` is the raw text `json`,
+/// so the text reaches the reader as written (no `Value` round trip).
+fn inputs_text(json: &str) -> Result<Option<Token>, JobMessageError> {
+    let message = format!(
+        r#"{{"steps":[{{"type":"action","id":"{STEP_ID}","condition":"success()","reference":{{"type":"script"}},"inputs":{json}}}]}}"#
+    );
+    parse(&message).map(|body| body.steps[0].inputs.clone())
+}
+
+fn recorded_int(result: &Value, name: &str) -> Option<i32> {
+    result[name]
+        .as_i64()
+        .map(|number| i32::try_from(number).unwrap())
+}
+
+fn check_position_row(json: &str, result: &Value) {
+    let read = inputs_text(json);
+    if NAME_TWICE.contains(&json) {
+        let error = read.expect_err(json);
+        assert!(error.reason.contains("appears twice"), "{json}: {error}");
+        return;
+    }
+    if result.get("error").is_some() {
+        let error = read.expect_err(json);
+        assert!(error.path.starts_with("steps[0].inputs"), "{json}: {error}");
+        return;
+    }
+    let token = read
+        .unwrap_or_else(|error| panic!("{json}: {error}"))
+        .unwrap();
+    let expected = Position {
+        file: recorded_int(result, "file"),
+        line: recorded_int(result, "line"),
+        col: recorded_int(result, "col"),
+    };
+    assert_eq!(token.position, expected, "{json}");
+}
+
+#[test]
+fn a_token_position_is_read_as_recorded() {
+    assert_eq!(TOKEN_CASES.lines().count(), TOKEN_RESULTS.lines().count());
+    let mut checked = 0;
+    for (case, result) in TOKEN_CASES.lines().zip(TOKEN_RESULTS.lines()) {
+        let (kind, json) = case.split_once('\t').unwrap();
+        let result: Value = serde_json::from_str(result).unwrap();
+        assert_eq!(result["json"], json, "the results follow the cases");
+        if kind == "template" && has_position_member(json) {
+            check_position_row(json, &result);
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 85);
+}
+
+#[test]
+fn nul_characters_may_follow_only_the_trailing_white_space() {
+    // After the digits come white space, then only NUL characters to the
+    // end; a NUL alone has no digit.
+    let accepted = inputs_text(r#"{"type":0,"lit":"a","line":"7 \u0000"}"#)
+        .unwrap()
+        .unwrap();
+    assert_eq!(accepted.position.line, Some(7));
+    let error = inputs_text(r#"{"type":0,"lit":"a","line":"\u0000"}"#).unwrap_err();
+    assert_eq!(error.path, "steps[0].inputs.line");
+}
+
+#[test]
+fn a_position_string_longer_than_any_integer_is_refused() {
+    // A value out of the 32-bit range is refused; the recorded "2147483648"
+    // row stops at the range, these stop the digit count.
+    for digits in ["99999999999999999999999", "-18446744073709551616"] {
+        let json = format!(r#"{{"type":0,"lit":"a","line":"{digits}"}}"#);
+        let error = inputs_text(&json).expect_err(&json);
+        assert_eq!(error.path, "steps[0].inputs.line", "{json}");
     }
 }
