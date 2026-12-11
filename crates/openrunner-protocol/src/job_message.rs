@@ -436,7 +436,8 @@ fn token_value(fields: &mut Fields, path: &str) -> Result<TokenValue, JobMessage
     }
 }
 
-/// A `num` member of negative zero is read as zero.
+/// A typed number member (`num` of a token, `n` of a context value) of
+/// negative zero is read as zero; a bare JSON number keeps its sign.
 fn unsigned_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
@@ -547,7 +548,9 @@ fn context_object(
         1 => items_of(&mut fields, path, "a", context).map(ContextData::Array),
         2 => dictionary(&mut fields, path).map(ContextData::Dictionary),
         3 => defaulted(&mut fields, path, "b", boolean).map(ContextData::Boolean),
-        4 => defaulted(&mut fields, path, "n", number).map(ContextData::Number),
+        4 => {
+            defaulted(&mut fields, path, "n", number).map(|n| ContextData::Number(unsigned_zero(n)))
+        }
         5 => dictionary(&mut fields, path).map(ContextData::CaseSensitiveDictionary),
         _ => Err(refused(&child(path, "t"), "the context type is unknown")),
     }
