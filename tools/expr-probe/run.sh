@@ -58,6 +58,7 @@ docker run --rm \
         dotnet /tmp/out/Test.dll feed cases.jsonl > frames.jsonl
         cd /unicode
         dotnet /tmp/out/Test.dll lower > lower-invariant.txt
+        dotnet /tmp/out/Test.dll upper > upper-invariant.txt
         cd /output
         dotnet /tmp/out/Test.dll output cases.jsonl > lines.jsonl
         cd /docker

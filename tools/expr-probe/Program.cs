@@ -23,6 +23,7 @@ using Newtonsoft.Json.Linq;
 //   Test upload                                    see UploadProbe.cs
 //   Test feed <cases.jsonl>                        see FeedProbe.cs
 //   Test lower                                     what ToLowerInvariant changes
+//   Test upper                                     what ToUpperInvariant changes
 //   Test output <cases.jsonl>                      see OutputProbe.cs
 //   Test template <context.json> <cases.jsonl>     see TemplateProbe.cs
 //
@@ -42,6 +43,7 @@ public static class Program
         ["feed"] = args => FeedProbe.Run(args[1]),
         ["tokens"] = args => PrintTokens(args[1]),
         ["lower"] = _ => LowerInvariant(),
+        ["upper"] = _ => UpperInvariant(),
         ["output"] = args => OutputProbe.Run(args[1]),
         ["which"] = args => WhichProbe.Run(args[1]),
         ["template"] = args => TemplateProbe.Run(args[1], args[2]),
@@ -85,6 +87,31 @@ public static class Program
             if (lowered != text)
             {
                 var points = lowered.EnumerateRunes().Select(rune => rune.Value.ToString("X4", CultureInfo.InvariantCulture));
+                Console.WriteLine($"{point:X4};{string.Join(" ", points)}");
+            }
+        }
+    }
+
+    // Prints every Unicode scalar value that string.ToUpperInvariant changes,
+    // as "code point;uppered code points" in hexadecimal. The runner names
+    // the GITHUB_ and RUNNER_ variables of a step with the upper-cased
+    // context key (GitHubContext.cs, RunnerContext.cs).
+    private static void UpperInvariant()
+    {
+        Console.WriteLine("# string.ToUpperInvariant of each Unicode scalar value it changes.");
+        Console.WriteLine("# Recorded by tools/expr-probe (Test upper) in the .NET SDK image of run.sh.");
+        Console.WriteLine("# Format: code point;uppered code points (hexadecimal).");
+        for (var point = 0; point <= 0x10FFFF; point++)
+        {
+            if (point >= 0xD800 && point <= 0xDFFF)
+            {
+                continue;
+            }
+            var text = char.ConvertFromUtf32(point);
+            var uppered = text.ToUpperInvariant();
+            if (uppered != text)
+            {
+                var points = uppered.EnumerateRunes().Select(rune => rune.Value.ToString("X4", CultureInfo.InvariantCulture));
                 Console.WriteLine($"{point:X4};{string.Join(" ", points)}");
             }
         }
