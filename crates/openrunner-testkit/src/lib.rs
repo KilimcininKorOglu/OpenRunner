@@ -24,12 +24,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use wiremock::MockServer;
 
-#[cfg(unix)]
-mod unix;
 mod ws;
 
-#[cfg(unix)]
-pub use unix::{SWITCH_WAIT, Switched, UnixAnswer, UnixScript, new_dir};
 pub use ws::{WsAnswer, WsFrame, WsServer, header as ws_header};
 
 /// The host name the certificate is issued for.

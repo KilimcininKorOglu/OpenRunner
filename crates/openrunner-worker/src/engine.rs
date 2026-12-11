@@ -65,27 +65,6 @@ pub enum VersionError {
     Pattern(String),
 }
 
-/// The lines kept from one output stream of a docker command whose output
-/// is read: the stream's lines without the empty ones. Each of them goes to
-/// the step log.
-#[must_use]
-pub fn kept_lines(output: &str) -> Vec<String> {
-    let mut reader = LineReader::default();
-    let mut lines = Vec::new();
-    reader.read(output.as_bytes(), &mut lines);
-    reader.finish(&mut lines);
-    lines.retain(|line| !line.is_empty());
-    lines
-}
-
-/// What `docker version --format '{{.Server.APIVersion}}'` prints. The
-/// single quotes are part of the template, so the version is printed
-/// between them (`tests/fixtures/docker/commands.jsonl`).
-#[must_use]
-pub fn version_output(api_version: &str) -> String {
-    format!("'{api_version}'\n")
-}
-
 /// The first kept line of `docker version`, which is required before the
 /// client version is asked for.
 ///
@@ -173,23 +152,8 @@ pub fn runs_in_container(cgroup: &[u8]) -> bool {
         .any(|line| line.to_ascii_lowercase().contains(":/docker/"))
 }
 
-/// What `docker inspect --format "{{range .Config.Env}}{{println .}}{{end}}"`
-/// prints for the container's environment: each entry and a line end, then
-/// one more line end.
-#[must_use]
-pub fn env_output(env: &[String]) -> String {
-    let mut output = String::new();
-    for entry in env {
-        output.push_str(entry);
-        output.push('\n');
-    }
-    output.push('\n');
-    output
-}
-
 /// The container's `PATH`: the value of the first kept line whose text
-/// before its first `=` is `PATH`, else empty text. A line end inside an
-/// environment value splits it into two lines.
+/// before its first `=` is `PATH`, else empty text.
 #[must_use]
 pub fn path_from_env(lines: &[String]) -> &str {
     lines

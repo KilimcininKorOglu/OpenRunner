@@ -204,22 +204,6 @@ impl Directories {
     pub fn github_workflow(&self) -> PathBuf {
         self.temp().join("_github_workflow")
     }
-
-    /// Every directory a job container mounts from the host, which must
-    /// exist before the container is created: Docker would make a missing
-    /// one owned by root.
-    #[must_use]
-    pub fn mounted(&self) -> [PathBuf; 7] {
-        [
-            self.work.clone(),
-            self.externals.clone(),
-            self.temp(),
-            self.actions(),
-            self.tools.clone(),
-            self.github_home(),
-            self.github_workflow(),
-        ]
-    }
 }
 
 /// A bind mount: a host path and the path in the container.

@@ -2,21 +2,18 @@
 # Run the docker commands of the runner's job container, in the runner's
 # order and with the runner's arguments (actions/runner,
 # ContainerOperationProvider.cs, DockerCommandManager.cs, StepHost.cs:237-266),
-# through docker_record.py, on a test machine. Every name, label and path is
-# synthetic. Then the commands of the runner's stop step on a container and a
+# on a test machine. Every name, label and path is synthetic. Then the commands of the runner's stop step on a container and a
 # network that do not exist, pulls of a repository and of a tag that do not
 # exist, and the busybox pulls for the output of a tagged, an untagged, a
 # digest and a tag with digest pull; the busybox images are removed afterwards.
 #
 #     sh docker_sequence.sh DIRECTORY
 #
-# DIRECTORY must not exist. It gets the recording (recording.jsonl) and, for
-# each command, its arguments one per line (NN.args), its output (NN.out,
-# NN.err) and its exit code (NN.code).
+# DIRECTORY must not exist. It gets, for each command, its arguments one per
+# line (NN.args), its output (NN.out, NN.err) and its exit code (NN.code).
 set -u
 
 dir=$1
-here=$(cd "$(dirname "$0")" && pwd)
 mkdir -m 700 "$dir" || exit 1
 work=$dir/_work
 mkdir -p "$work/_temp/_github_home" "$work/_temp/_github_workflow" "$work/_actions" "$work/_tool" \
@@ -27,12 +24,6 @@ label=0f1e2d
 network=github_network_00112233445566778899aabbccddeeff
 name=8f3c2a1b4d5e6f708192a3b4c5d6e7f8_ubuntu2404_a1b2c3
 image=ubuntu:24.04
-
-python3 "$here/docker_record.py" "$dir/docker.sock" "$dir/recording.jsonl" &
-recorder=$!
-tries=0
-until [ -S "$dir/docker.sock" ] || [ $tries -ge 50 ]; do tries=$((tries + 1)); sleep 0.1; done
-export DOCKER_HOST="unix://$dir/docker.sock"
 
 step=0
 run() {
@@ -71,11 +62,8 @@ run docker pull openrunner-example/absent:1
 run docker pull busybox:openrunner-absent
 run docker pull busybox:1.37
 run docker pull busybox
-digest=$(env -u DOCKER_HOST docker image inspect --format '{{index .RepoDigests 0}}' busybox:1.37)
+digest=$(docker image inspect --format '{{index .RepoDigests 0}}' busybox:1.37)
 run docker pull "$digest"
 run docker pull "busybox:1.37@${digest#*@}"
 
-kill "$recorder"
-wait "$recorder"
-unset DOCKER_HOST
 docker image rm busybox:1.37 busybox:latest > /dev/null

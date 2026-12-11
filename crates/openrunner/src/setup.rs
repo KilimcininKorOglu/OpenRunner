@@ -262,8 +262,8 @@ async fn after_set_up<S: Sender>(
             settings,
             stop_id,
         };
-        // The engine calls make the steps' future large; it lives on the
-        // heap only while the job's containers are handled.
+        // The container commands make the steps' future large; it lives on
+        // the heap only while the job's containers are handled.
         let steps = Box::pin(steps::run(timeline, &job, initialize, stop, &mut logged)).await?;
         ran.set(Ran {
             reached: steps.reached,

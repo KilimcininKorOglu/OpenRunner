@@ -1,9 +1,8 @@
 use super::*;
 
-/// The output of the recorded docker commands of a job and the engine API
-/// exchanges behind them, recorded on the test machine.
+/// The output of the recorded docker commands of a job, recorded on the
+/// test machine.
 const COMMANDS: &str = include_str!("../../../tests/fixtures/docker/commands.jsonl");
-const EXCHANGES: &str = include_str!("../../../tests/fixtures/docker/exchanges.jsonl");
 
 /// The recorded command whose arguments start with `docker` and `words`.
 fn command(words: &[&str]) -> serde_json::Value {
@@ -20,18 +19,15 @@ fn command(words: &[&str]) -> serde_json::Value {
         .expect("the command is recorded")
 }
 
-/// The body of the first recorded answer to a `GET` whose path `wanted`
-/// accepts.
-fn answer(wanted: impl Fn(&str) -> bool) -> serde_json::Value {
-    EXCHANGES
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("a JSON line"))
-        .find(|exchange| {
-            let request = &exchange["request"];
-            request["method"] == "GET" && wanted(request["path"].as_str().expect("path"))
-        })
-        .expect("the exchange is recorded")["response"]["body"]
-        .clone()
+/// The standard output lines of a recorded command that are not empty.
+fn recorded_lines(command: &serde_json::Value) -> Vec<String> {
+    let stdout = command["stdout"].as_str().expect("stdout");
+    lines(
+        &stdout
+            .split('\n')
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn lines(texts: &[&str]) -> Vec<String> {
@@ -41,18 +37,14 @@ fn lines(texts: &[&str]) -> Vec<String> {
 // The version check.
 
 #[test]
-fn the_version_output_is_the_recorded_output() {
-    let api_version = answer(|path| path.ends_with("/version"))["ApiVersion"].clone();
-    let output = version_output(api_version.as_str().expect("ApiVersion"));
-    let recorded = command(&["version", "--format", "'{{.Server.APIVersion}}'"]);
-    assert_eq!(output, recorded["stdout"]);
-}
-
-#[test]
 fn the_log_lines_are_the_recorded_lines() {
     // The recorded job log holds the output line, then the daemon line, for
     // server and client.
-    let kept = kept_lines(&version_output("1.57"));
+    let kept = recorded_lines(&command(&[
+        "version",
+        "--format",
+        "'{{.Server.APIVersion}}'",
+    ]));
     assert_eq!(kept, ["'1.57'"]);
     let server = server_line(&kept).expect("a line");
     assert_eq!(daemon_line(server), "Docker daemon API version: '1.57'");
@@ -70,10 +62,7 @@ fn a_missing_client_line_prints_as_empty_text() {
 
 #[test]
 fn no_output_line_is_refused_before_the_client_is_asked() {
-    for output in ["", "\n", "\r\n\n"] {
-        let kept = kept_lines(output);
-        assert_eq!(server_line(&kept), Err(VersionError::NoServerVersion));
-    }
+    assert_eq!(server_line(&[]), Err(VersionError::NoServerVersion));
     assert_eq!(
         VersionError::NoServerVersion.to_string(),
         "Value cannot be null. (Parameter 'Docker.Server.Version')"
@@ -196,24 +185,10 @@ fn a_utf16_cgroup_file_is_decoded_first() {
 // The container's PATH.
 
 #[test]
-fn the_env_output_is_the_recorded_output_and_gives_the_path() {
-    // `docker inspect` asks for /containers/{id}/json, not the list.
-    let container = answer(|path| {
-        path.contains("/containers/")
-            && path.ends_with("/json")
-            && !path.ends_with("/containers/json")
-    });
-    let env: Vec<String> = container["Config"]["Env"]
-        .as_array()
-        .expect("Env")
-        .iter()
-        .map(|entry| entry.as_str().expect("text").to_owned())
-        .collect();
-    let output = env_output(&env);
-    let recorded = command(&["inspect", "--format"]);
-    assert_eq!(output, recorded["stdout"]);
+fn the_recorded_environment_gives_the_path() {
+    let env = recorded_lines(&command(&["inspect", "--format"]));
     assert_eq!(
-        path_from_env(&kept_lines(&output)),
+        path_from_env(&env),
         "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     );
 }
@@ -223,13 +198,4 @@ fn the_first_exact_path_entry_wins() {
     let env = lines(&["path=/lower", "PATHX=/x", "PATH", "PATH==/a", "PATH=/b"]);
     assert_eq!(path_from_env(&env), "=/a");
     assert_eq!(path_from_env(&lines(&["HOME=/github/home"])), "");
-}
-
-#[test]
-fn a_line_end_inside_a_value_splits_it() {
-    let env = lines(&["NOTE=a\nPATH=/from/a/value", "PATH=/usr/bin"]);
-    assert_eq!(
-        path_from_env(&kept_lines(&env_output(&env))),
-        "/from/a/value"
-    );
 }

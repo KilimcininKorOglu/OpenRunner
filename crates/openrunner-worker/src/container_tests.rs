@@ -174,23 +174,6 @@ fn an_empty_tool_cache_variable_stops_the_search_and_gives_the_default() {
     assert_eq!(tools, Path::new("/srv/openrunner/work/r1/_tool"));
 }
 
-#[test]
-fn the_mounted_directories_are_the_seven_the_container_binds() {
-    assert_eq!(
-        dirs(&[]).mounted(),
-        [
-            "/srv/openrunner/work/r1",
-            "/srv/openrunner/externals",
-            "/srv/openrunner/work/r1/_temp",
-            "/srv/openrunner/work/r1/_actions",
-            "/srv/openrunner/work/r1/_tool",
-            "/srv/openrunner/work/r1/_temp/_github_home",
-            "/srv/openrunner/work/r1/_temp/_github_workflow",
-        ]
-        .map(PathBuf::from)
-    );
-}
-
 // The job container: the recorded `docker create` line of a container
 // job, with the user's options and variables left out.
 
