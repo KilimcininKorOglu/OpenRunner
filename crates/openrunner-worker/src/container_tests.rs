@@ -289,33 +289,51 @@ fn without_a_proxy_the_job_container_gets_home_and_the_watermark() {
 }
 
 #[test]
-fn translate_maps_whole_path_components_only() {
-    // A path equal to the host path or under it with a `/` after it.
+fn translate_maps_a_value_equal_to_a_host_path_or_under_it_after_a_slash() {
+    // A value equal to the host path or starting with it and `/`.
     let job = container(&dirs(&[]), &Proxies::default());
-    assert_eq!(job.translate(Path::new("/srv/openrunner/work/r1")), "/__w");
+    assert_eq!(job.translate("/srv/openrunner/work/r1"), "/__w");
+    assert_eq!(job.translate("/srv/openrunner/work/r1/a/b"), "/__w/a/b");
     assert_eq!(
-        job.translate(Path::new("/srv/openrunner/work/r1/a/b")),
-        "/__w/a/b"
-    );
-    assert_eq!(
-        job.translate(Path::new("/srv/openrunner/work/r1x")),
+        job.translate("/srv/openrunner/work/r1x"),
         "/srv/openrunner/work/r1x"
     );
+    assert_eq!(job.translate("/srv/openrunner/externals/node"), "/__e/node");
+    assert_eq!(job.translate("/etc/passwd"), "/etc/passwd");
+}
+
+#[test]
+fn translate_keeps_the_rest_of_the_value_as_written() {
+    // The host path is cut off by its length and the rest is appended as
+    // it is: repeated and trailing slashes stay.
+    let job = container(&dirs(&[]), &Proxies::default());
+    assert_eq!(job.translate("/srv/openrunner/work/r1/"), "/__w/");
     assert_eq!(
-        job.translate(Path::new("/srv/openrunner/externals/node")),
-        "/__e/node"
+        job.translate("/srv/openrunner/work/r1//a/./b"),
+        "/__w//a/./b"
     );
-    assert_eq!(job.translate(Path::new("/etc/passwd")), "/etc/passwd");
+    assert_eq!(job.translate("/srv/openrunner/work/r1/../x"), "/__w/../x");
 }
 
 #[test]
 fn the_home_mapping_comes_before_the_work_mapping() {
     // An added mapping goes to the front.
     let job = container(&dirs(&[]), &Proxies::default());
-    let home = Path::new("/srv/openrunner/work/r1/_temp/_github_home/.config");
+    let home = "/srv/openrunner/work/r1/_temp/_github_home/.config";
     assert_eq!(job.translate(home), "/github/home/.config");
-    let workflow = Path::new("/srv/openrunner/work/r1/_temp/_github_workflow/event.json");
+    let workflow = "/srv/openrunner/work/r1/_temp/_github_workflow/event.json";
     assert_eq!(job.translate(workflow), "/github/workflow/event.json");
+}
+
+#[test]
+fn resolve_trims_the_double_quotes_at_both_ends_first() {
+    let job = container(&dirs(&[]), &Proxies::default());
+    assert_eq!(
+        job.resolve("\"/srv/openrunner/work/r1/repo/repo\""),
+        "/__w/repo/repo"
+    );
+    assert_eq!(job.resolve("\"\"/tmp/x\"\""), "/tmp/x");
+    assert_eq!(job.resolve("/tmp/a\"b"), "/tmp/a\"b");
 }
 
 #[test]

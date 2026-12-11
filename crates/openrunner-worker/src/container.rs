@@ -250,7 +250,7 @@ pub struct JobContainer {
     pub mounts: Vec<Mount>,
     /// Host paths and the container paths they map to, the first match
     /// winning.
-    translations: Vec<(PathBuf, String)>,
+    translations: Vec<(String, String)>,
     /// How many entries at the start of `env` come from the container's
     /// variables; the watermark follows them.
     variables: usize,
@@ -296,13 +296,16 @@ impl JobContainer {
     #[must_use]
     pub fn new(spec: &Spec<'_>) -> Self {
         let dirs = spec.directories;
-        let translations = vec![
-            (dirs.github_workflow(), "/github/workflow".to_owned()),
-            (dirs.github_home(), "/github/home".to_owned()),
-            (dirs.work.clone(), "/__w".to_owned()),
-            (dirs.tools.clone(), "/__t".to_owned()),
-            (dirs.externals.clone(), "/__e".to_owned()),
-        ];
+        let translations = [
+            (dirs.github_workflow(), "/github/workflow"),
+            (dirs.github_home(), "/github/home"),
+            (dirs.work.clone(), "/__w"),
+            (dirs.tools.clone(), "/__t"),
+            (dirs.externals.clone(), "/__e"),
+        ]
+        .into_iter()
+        .map(|(host, container)| (text(&host), container.to_owned()))
+        .collect();
         let mut container = Self {
             name: spec.names.container.clone(),
             image: spec.image.to_owned(),
@@ -314,7 +317,7 @@ impl JobContainer {
             translations,
             variables: 0,
         };
-        container.workdir = container.translate(spec.workspace);
+        container.workdir = container.translate(&text(spec.workspace));
         container.env = variables(spec.proxies);
         container.variables = container.env.len();
         container.env.extend(WATERMARK.map(str::to_owned));
@@ -330,23 +333,37 @@ impl JobContainer {
         self.env.split_at(self.variables.min(self.env.len()))
     }
 
-    /// Path translation: the path in the container of a host
-    /// path under a mapped directory, else the path itself.
+    /// The text `value` with the container path of the first mapped host
+    /// directory that it equals or that it starts with, followed by `/`;
+    /// any other text as it is. The rest after the host directory is kept
+    /// as written.
     #[must_use]
-    pub fn translate(&self, path: &Path) -> String {
+    pub fn translate(&self, value: &str) -> String {
         for (host, container) in &self.translations {
-            if let Ok(rest) = path.strip_prefix(host) {
-                return join_container(container, rest);
+            if value == host {
+                return container.clone();
+            }
+            if let Some(rest) = value.strip_prefix(host.as_str())
+                && rest.starts_with('/')
+            {
+                return format!("{container}{rest}");
             }
         }
-        path.to_string_lossy().into_owned()
+        value.to_owned()
+    }
+
+    /// The path a step uses in the container: `path` without the double
+    /// quotes at its ends, translated.
+    #[must_use]
+    pub fn resolve(&self, path: &str) -> String {
+        self.translate(path.trim_matches('"'))
     }
 
     /// The Docker socket, then the work, externals, temp, actions and tool
     /// directories, then `HOME` and the workflow directory, each at its
     /// translated path.
     fn well_known_mounts(&self, dirs: &Directories) -> Vec<Mount> {
-        let host = |path: &Path| path.to_string_lossy().into_owned();
+        let host = text;
         let mut mounts = vec![Mount {
             source: DOCKER_SOCKET.to_owned(),
             target: DOCKER_SOCKET.to_owned(),
@@ -363,7 +380,7 @@ impl JobContainer {
         for (path, read_only) in shared.into_iter().zip(read_only) {
             mounts.push(Mount {
                 source: host(path),
-                target: self.translate(path),
+                target: self.translate(&host(path)),
                 read_only,
             });
         }
@@ -397,15 +414,9 @@ fn variables(proxies: &Proxies) -> Vec<String> {
     env
 }
 
-/// The mapped container path followed by the rest of the host path after
-/// the mapped host directory.
-fn join_container(container: &str, rest: &Path) -> String {
-    let rest = rest.to_string_lossy();
-    if rest.is_empty() {
-        container.to_owned()
-    } else {
-        format!("{container}/{rest}")
-    }
+/// The text of a host path.
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]
