@@ -18,8 +18,9 @@ openrunner-protocol = { path = "../openrunner-protocol" }
 regex = "1.13.2"
 regex-syntax = "0.8.12"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
 thiserror = "2.0"
-tokio = { version = "1.54", features = ["io-util", "macros", "rt", "time"] }
+tokio = { version = "1.54", features = ["io-util", "macros", "process", "rt", "time"] }
 
 [dev-dependencies]
 openrunner-testkit = { path = "../openrunner-testkit" }

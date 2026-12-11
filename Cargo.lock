@@ -992,6 +992,7 @@ dependencies = [
  "regex",
  "regex-syntax",
  "reqwest",
+ "rustix",
  "serde_json",
  "tempfile",
  "thiserror",
