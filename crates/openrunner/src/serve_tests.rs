@@ -1155,6 +1155,13 @@ async fn mount_container_job_with_cancel(tls: &TlsMock, cancel_delay: Duration) 
 
     let mut body = job_body(tls);
     body["resources"]["endpoints"][0]["url"] = json!(tls.url("/job/"));
+    body["steps"] = json!([{
+        "id": "00000000-0000-0000-0000-000000000010",
+        "type": "action",
+        "condition": "false",
+        "reference": { "type": "script" },
+        "inputs": { "type": 2, "map": [{ "Key": { "type": 0, "lit": "script" }, "Value": { "type": 0, "lit": "true" } }] }
+    }]);
     session_and_token(tls).await;
     mount(
         tls,

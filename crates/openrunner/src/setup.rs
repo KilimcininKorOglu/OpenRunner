@@ -36,7 +36,7 @@ use crate::display_name::StepDisplayName;
 use crate::job::{JobInputs, Stop, printable};
 use crate::listener::Output;
 use crate::set_up::{Prepared, Registered, prepare};
-use crate::steps::{self, ContainerJob};
+use crate::steps::{self, RunPlan};
 
 const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
 const UPLOAD_WITH_SDK: &str = "system.github.results_upload_with_sdk";
@@ -110,10 +110,11 @@ pub enum Reached {
     NoResults,
     /// "Set up job" failed or could not be sent.
     NotSetUp,
-    /// "Set up job" succeeded, but "Initialize containers" did not.
+    /// "Set up job" succeeded, but "Initialize containers" did not start a
+    /// container.
     NotStarted,
-    /// "Initialize containers" succeeded.
-    Started,
+    /// The job steps finished with this result.
+    Completed(TaskResult),
 }
 
 /// What the steps of a job leave for its completion.
@@ -235,7 +236,14 @@ async fn send<O>(
         .serve(async {
             let mut timeline = Timeline::new(&queues, masker, &dir, &job.job_id, settings.clock)?;
             let set_up = set_up(&mut timeline, &ids, &runner, inputs, body)?;
-            after_set_up(&mut timeline, set_up, (settings, &ids.stop), (stop, ran)).await?;
+            after_set_up(
+                &mut timeline,
+                set_up,
+                body,
+                (settings, &ids.stop),
+                (stop, ran),
+            )
+            .await?;
             timeline.end()
         })
         .await;
@@ -244,29 +252,40 @@ async fn send<O>(
     removed
 }
 
-/// The container steps of a job that "Set up job" prepared, then the line
-/// of a shutdown that came before the job log ends. `ran` follows how far
-/// the steps came.
+pub(crate) struct PreparedJob {
+    pub prepared: Prepared,
+    pub contexts: JobContexts,
+    pub job_env: Vec<(String, String)>,
+    pub defaults_run: Option<Vec<(String, String)>>,
+    pub initialize: StepRun,
+    pub steps: Vec<(StepRun, StepDisplayName)>,
+}
+
+/// The steps of a job that "Set up job" prepared, then the line of a
+/// shutdown that came before the job log ends. `ran` follows how far the
+/// steps came.
 async fn after_set_up<S: Sender>(
     timeline: &mut Timeline<'_, S>,
-    set_up: Option<(Prepared, StepRun)>,
+    set_up: Option<PreparedJob>,
+    body: &JobBody,
     (settings, stop_id): (&JobSettings, &str),
     (stop, ran): (&watch::Receiver<Stop>, &Cell<Ran>),
 ) -> Result<(), LogError> {
     let mut logged = false;
-    if let Some((prepared, initialize)) = set_up {
+    if let Some(prepared) = set_up {
         ran.set(Ran {
             reached: Reached::NotStarted,
             ..ran.get()
         });
-        let job = ContainerJob {
-            prepared: &prepared,
+        let plan = RunPlan {
             settings,
             stop_id,
+            body,
+            prepared,
         };
-        // The container commands make the steps' future large; it lives on
-        // the heap only while the job's containers are handled.
-        let steps = Box::pin(steps::run(timeline, &job, initialize, stop, &mut logged)).await?;
+        // The container commands and script execution make the steps' future
+        // large; it lives on the heap only while the job's steps run.
+        let steps = Box::pin(steps::run(timeline, plan, stop, &mut logged)).await?;
         ran.set(Ran {
             reached: steps.reached,
             stop: Some(steps.stop),
@@ -289,23 +308,44 @@ impl From<LogError> for PrepareStepError {
     }
 }
 
+struct PreparedState {
+    prepared: Prepared,
+    contexts: JobContexts,
+    job_env: Vec<(String, String)>,
+    defaults_run: Option<Vec<(String, String)>>,
+    display_names: Vec<StepDisplayName>,
+}
+
 /// "Set up job": the process lines, then [`prepare`], job contexts, job env,
 /// job defaults and initial step display names; a failure is written as the
-/// step's error and fails the step. Once prepared, the record of "Initialize
-/// containers" is made before "Set up job" completes.
+/// step's error and fails the step. Once prepared, the records of
+/// "Initialize containers" and every job step are made in `Pending` state
+/// before "Set up job" completes.
 fn set_up<S: Sender, O>(
     timeline: &mut Timeline<'_, S>,
     ids: &StepIds,
     runner: &RunnerLines<'_>,
     inputs: &JobInputs<O>,
     body: &JobBody,
-) -> Result<Option<(Prepared, StepRun)>, LogError> {
+) -> Result<Option<PreparedJob>, LogError> {
     let mut step = start_setup(timeline, &ids.set_up, runner)?;
     match prepare_job_state(timeline, &mut step, inputs, body) {
-        Ok(prepared) => {
+        Ok(state) => {
             let initialize = timeline.step(&ids.initialize, steps::INITIALIZE)?;
+            let mut step_runs = Vec::with_capacity(body.steps.len());
+            for (job_step, display) in body.steps.iter().zip(state.display_names) {
+                let record = timeline.step(&job_step.id, display.name())?;
+                step_runs.push((record, display));
+            }
             timeline.complete(step, TaskResult::Succeeded)?;
-            Ok(Some((prepared, initialize)))
+            Ok(Some(PreparedJob {
+                prepared: state.prepared,
+                contexts: state.contexts,
+                job_env: state.job_env,
+                defaults_run: state.defaults_run,
+                initialize,
+                steps: step_runs,
+            }))
         }
         Err(PrepareStepError::Step(error)) => {
             timeline.error(&mut step, &error)?;
@@ -321,7 +361,7 @@ fn prepare_job_state<S: Sender, O>(
     step_log: &mut StepRun,
     inputs: &JobInputs<O>,
     body: &JobBody,
-) -> Result<Prepared, PrepareStepError> {
+) -> Result<PreparedState, PrepareStepError> {
     let registered = Registered {
         work_name: &inputs.work_name,
         label: &inputs.label,
@@ -344,11 +384,17 @@ fn prepare_job_state<S: Sender, O>(
     };
     contexts.add_host(body, &facts, &workspace);
     timeline.debug(step_log, "Evaluating job-level environment variables")?;
-    let _job_env = evaluate_job_env(body, &mut contexts).map_err(PrepareStepError::Step)?;
+    let job_env = evaluate_job_env(body, &mut contexts).map_err(PrepareStepError::Step)?;
     timeline.debug(step_log, "Evaluating job defaults")?;
-    let _defaults_run = evaluate_job_defaults(body, &contexts).map_err(PrepareStepError::Step)?;
-    let _display_names = evaluate_display_names(timeline, step_log, body)?;
-    Ok(prepared)
+    let defaults_run = evaluate_job_defaults(body, &contexts).map_err(PrepareStepError::Step)?;
+    let display_names = evaluate_display_names(timeline, step_log, body)?;
+    Ok(PreparedState {
+        prepared,
+        contexts,
+        job_env,
+        defaults_run,
+        display_names,
+    })
 }
 
 pub(crate) fn evaluate_job_env(

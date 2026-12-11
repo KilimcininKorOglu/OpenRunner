@@ -7,6 +7,7 @@
 //! so a job name cannot forge another line.
 
 use std::cell::Cell;
+use std::fmt;
 use std::io;
 use std::ops::Range;
 use std::rc::Rc;
@@ -36,9 +37,6 @@ pub const CANNOT_RUN: &str = "OpenRunner cannot run jobs yet. The job was closed
 
 /// The message of a job whose "Set up job" step failed.
 pub const NOT_SET_UP: &str = "The job failed while it was set up. Its steps did not run.";
-
-/// The message of a job whose container steps ran.
-pub const STEPS_CANNOT_RUN: &str = "OpenRunner cannot run the job's steps yet. The job container was started and removed without running them.";
 
 /// The message of a job whose container did not start.
 pub const NOT_STARTED: &str =
@@ -537,18 +535,17 @@ async fn complete<O: Output>(
     stop: &watch::Receiver<Stop>,
 ) -> io::Result<Conclusion> {
     // The job is completed even when a line of a step cannot be written.
-    let (sent, message, ran) = match &job.body {
+    let (sent, ran) = match &job.body {
         Ok(body) => {
             let sent = setup::run_steps(inputs, job, body, stop).await;
             let ran = sent.as_ref().ok().copied();
-            let message = ran.map_or(NOT_SET_UP, |ran| closing(ran.reached));
-            (sent.map(drop), message.to_owned(), ran)
+            (sent.map(drop), ran)
         }
-        Err(error) => (Ok(()), format!("{UNREADABLE} {error}."), None),
+        Err(_) => (Ok(()), None),
     };
     let acted = ran.and_then(|ran| ran.stop).unwrap_or(*stop.borrow());
-    let (conclusion, message) = verdict(acted, job.body.is_ok(), &message);
-    let annotation = message.map(|message| Annotation {
+    let (conclusion, message) = complete_verdict(acted, &job.body, ran);
+    let annotation = message.as_deref().map(|message| Annotation {
         level: AnnotationLevel::Failure,
         message,
     });
@@ -576,6 +573,52 @@ async fn complete<O: Output>(
     Ok(conclusion)
 }
 
+fn complete_verdict<E: fmt::Display>(
+    acted: Stop,
+    body: &Result<openrunner_protocol::job_message::JobBody, E>,
+    ran: Option<setup::Ran>,
+) -> (Conclusion, Option<String>) {
+    let Err(error) = body else {
+        return match ran.map(|ran| ran.reached) {
+            Some(Reached::Completed(result)) => completed_verdict(acted, result),
+            reached => {
+                let (conclusion, message) =
+                    verdict(acted, true, closing(reached.unwrap_or(Reached::NotSetUp)));
+                (conclusion, message.map(str::to_owned))
+            }
+        };
+    };
+    let failed = format!("{UNREADABLE} {error}.");
+    let (conclusion, message) = verdict(acted, false, &failed);
+    (conclusion, message.map(str::to_owned))
+}
+
+fn completed_verdict(
+    acted: Stop,
+    result: openrunner_worker::queue::TaskResult,
+) -> (Conclusion, Option<String>) {
+    let conclusion = if matches!(acted, Stop::Cancel | Stop::CancelTimeout) {
+        Conclusion::Canceled
+    } else if acted == Stop::Shutdown {
+        Conclusion::Failed
+    } else {
+        conclusion_of(result)
+    };
+    (conclusion, None)
+}
+
+fn conclusion_of(result: openrunner_worker::queue::TaskResult) -> Conclusion {
+    use openrunner_worker::queue::TaskResult;
+    match result {
+        TaskResult::Succeeded => Conclusion::Succeeded,
+        TaskResult::SucceededWithIssues => Conclusion::SucceededWithIssues,
+        TaskResult::Failed => Conclusion::Failed,
+        TaskResult::Canceled => Conclusion::Canceled,
+        TaskResult::Skipped => Conclusion::Skipped,
+        TaskResult::Abandoned => Conclusion::Abandoned,
+    }
+}
+
 /// The conclusion of a job told to `stop`, and its annotation; `failed` is
 /// the annotation of a job that failed on its own. A cancelled job sends no
 /// annotation. A shutdown fails the job and sends no annotation either; the
@@ -595,8 +638,7 @@ fn closing(reached: Reached) -> &'static str {
     match reached {
         Reached::NoResults => CANNOT_RUN,
         Reached::NotSetUp => NOT_SET_UP,
-        Reached::NotStarted => NOT_STARTED,
-        Reached::Started => STEPS_CANNOT_RUN,
+        Reached::NotStarted | Reached::Completed(_) => NOT_STARTED,
     }
 }
 

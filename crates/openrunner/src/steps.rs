@@ -1,17 +1,14 @@
-//! The container steps of a job that was set up: "Initialize containers"
-//! and its post job step "Stop containers", run with the job's stop.
-//!
-//! A stop before "Initialize containers" skips it, and "Stop containers" is
-//! never registered: the step registers it as it starts. A stop while it
-//! runs stops the docker command that returns an exit code, which runs then
-//! or next; the step writes the message of the cut and is canceled. A stop
-//! that comes once no such command is left lets the step end as it would.
-//! "Stop containers" has the condition `always()`: a cancel lets it run, and
-//! only a shutdown skips it or stops its commands.
+//! The container and script steps of a job that was set up:
+//! "Initialize containers", every workflow script step in order, and the post
+//! job step "Stop containers", run with the job's stop signal.
 
+use std::cell::RefCell;
 use std::fs;
 use std::pin::pin;
 
+use openrunner_expr::JobStatus;
+use openrunner_protocol::job_message::{ContextData, JobBody, Step, Token, TokenValue};
+use openrunner_template::{Functions, Templates};
 use openrunner_worker::containers::{self, Cli, ContainerError, Start, State};
 use openrunner_worker::log::LogError;
 use openrunner_worker::prepare;
@@ -20,9 +17,12 @@ use openrunner_worker::queue::{Sender, TaskResult};
 use openrunner_worker::timeline::{StepLog, StepRun, Timeline};
 use tokio::sync::watch;
 
+use crate::contexts::{JobContexts, StepResult};
+use crate::display_name::StepDisplayName;
 use crate::job::{SHUTDOWN_SIGNAL, Stop, signalled};
+use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome as ScriptOutcome};
 use crate::set_up::Prepared;
-use crate::setup::{JobSettings, Reached};
+use crate::setup::{JobSettings, PreparedJob, Reached};
 
 /// The name of the step that starts the job container.
 pub const INITIALIZE: &str = "Initialize containers";
@@ -30,6 +30,8 @@ pub const INITIALIZE: &str = "Initialize containers";
 pub const STOP: &str = "Stop containers";
 /// The message a cut step writes.
 pub const CANCELED: &str = "The operation was canceled.";
+
+const CONTINUE_ON_ERROR_MSG: &str = "The step failed and an error occurred when attempting to determine whether to continue on error.";
 
 /// What the container steps of a job start from.
 pub struct ContainerJob<'a> {
@@ -39,7 +41,15 @@ pub struct ContainerJob<'a> {
     pub stop_id: &'a str,
 }
 
-/// How the container steps ended.
+/// All prepared inputs needed to execute the steps of a job.
+pub(crate) struct RunPlan<'a> {
+    pub settings: &'a JobSettings,
+    pub stop_id: &'a str,
+    pub body: &'a JobBody,
+    pub prepared: PreparedJob,
+}
+
+/// How the steps of a job ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Steps {
     pub reached: Reached,
@@ -55,56 +65,615 @@ enum Initialized {
     Cut(Stop),
 }
 
-/// Runs the container steps of `job`, starting with `initialize`, the
-/// record of "Initialize containers" made while the job was set up;
-/// `logged` turns true once the job log has the line of a shutdown.
+enum CancelDecision {
+    Continue,
+    Cancel { error: Option<String> },
+}
+
+#[derive(Default)]
+struct CancelNotes {
+    debug: Vec<String>,
+    errors: Vec<String>,
+}
+
+struct LoopState<'a> {
+    contexts: JobContexts,
+    job_env: Vec<(String, String)>,
+    defaults_run: Option<Vec<(String, String)>>,
+    container_state: State,
+    default_shell: Option<String>,
+    job_result: Option<TaskResult>,
+    stop: &'a watch::Receiver<Stop>,
+    logged: &'a mut bool,
+}
+
+/// Merges a completed task result into the accumulated job result, keeping
+/// the more severe outcome (`Succeeded < SucceededWithIssues < Failed < Canceled < Skipped < Abandoned`).
+#[must_use]
+pub(crate) fn merge_task_results(current: Option<TaskResult>, coming: TaskResult) -> TaskResult {
+    let Some(current) = current else {
+        return coming;
+    };
+    if rank(current) > rank(TaskResult::Failed) {
+        return current;
+    }
+    if rank(coming) >= rank(current) {
+        coming
+    } else {
+        current
+    }
+}
+
+fn rank(result: TaskResult) -> u8 {
+    match result {
+        TaskResult::Succeeded => 0,
+        TaskResult::SucceededWithIssues => 1,
+        TaskResult::Failed => 2,
+        TaskResult::Canceled => 3,
+        TaskResult::Skipped => 4,
+        TaskResult::Abandoned => 5,
+    }
+}
+
+fn to_job_status(result: Option<TaskResult>) -> JobStatus {
+    match result.unwrap_or(TaskResult::Succeeded) {
+        TaskResult::Succeeded | TaskResult::SucceededWithIssues => JobStatus::Success,
+        TaskResult::Failed | TaskResult::Abandoned => JobStatus::Failure,
+        TaskResult::Canceled => JobStatus::Cancelled,
+        TaskResult::Skipped => JobStatus::Skipped,
+    }
+}
+
+fn to_step_result(result: TaskResult) -> StepResult {
+    match result {
+        TaskResult::Succeeded | TaskResult::SucceededWithIssues => StepResult::Success,
+        TaskResult::Failed | TaskResult::Abandoned => StepResult::Failure,
+        TaskResult::Canceled => StepResult::Cancelled,
+        TaskResult::Skipped => StepResult::Skipped,
+    }
+}
+
+fn set_job_result(
+    job_result: &mut Option<TaskResult>,
+    contexts: &mut JobContexts,
+    coming: TaskResult,
+) {
+    let merged = merge_task_results(*job_result, coming);
+    *job_result = Some(merged);
+    contexts.set_job_status(to_job_status(Some(merged)));
+}
+
+/// Runs the container and workflow steps of `plan`; `logged` turns true once
+/// the job log has the line of a shutdown.
 ///
 /// # Errors
 ///
-/// The first log write that failed. "Stop containers" runs even when
-/// "Initialize containers" could not complete its record.
-pub async fn run<S: Sender>(
+/// The first log write that failed. "Stop containers" runs whenever
+/// "Initialize containers" started it, even if earlier steps failed.
+pub(crate) async fn run<S: Sender>(
     timeline: &mut Timeline<'_, S>,
-    job: &ContainerJob<'_>,
-    mut initialize: StepRun,
+    plan: RunPlan<'_>,
     stop: &watch::Receiver<Stop>,
     logged: &mut bool,
 ) -> Result<Steps, LogError> {
-    // A step starts before its condition is read.
-    timeline.start(&mut initialize);
-    let before = *stop.borrow();
-    if before != Stop::Run {
-        if before == Stop::Shutdown {
-            log_shutdown(timeline, logged)?;
-        }
-        timeline.complete(initialize, TaskResult::Skipped)?;
-        return Ok(Steps {
-            reached: Reached::NotStarted,
-            stop: *stop.borrow(),
-        });
-    }
-    let post = timeline.post_step(job.stop_id, STOP)?;
-    let mut state = State::default();
-    let initialized = {
-        let mut log = StepLog::new(timeline, &mut initialize);
-        let stopped = pin!(until_stopped(stop));
-        let mut cancel = Cancel::new(stopped);
-        let initialized = start(job, &mut cancel, &mut state, &mut log).await;
-        let initialized = match initialized {
-            Err(ContainerError::Canceled) => Initialized::Cut(*stop.borrow()),
-            Err(error) => Initialized::Failed(error.to_string()),
-            Ok(()) => Initialized::Started,
-        };
-        log.finish().map(|()| initialized)
+    let RunPlan {
+        settings,
+        stop_id,
+        body,
+        prepared,
+    } = plan;
+    let container_job = ContainerJob {
+        prepared: &prepared.prepared,
+        settings,
+        stop_id,
     };
-    let completed = complete_initialize(timeline, initialize, initialized, logged);
-    let removed = remove(timeline, post, (job, &state), stop, logged).await;
-    let reached = completed?;
-    removed?;
+    let mut state = LoopState {
+        contexts: prepared.contexts,
+        job_env: prepared.job_env,
+        defaults_run: prepared.defaults_run,
+        container_state: State::default(),
+        default_shell: None,
+        job_result: None,
+        stop,
+        logged,
+    };
+    state.contexts.set_job_status(JobStatus::Success);
+    let (started, post) =
+        initialize_step(timeline, &container_job, prepared.initialize, &mut state).await?;
+    run_workflow_steps(
+        timeline,
+        container_job.prepared,
+        settings,
+        body,
+        prepared.steps,
+        &mut state,
+    )
+    .await?;
+    if let Some(post) = post {
+        remove_step(timeline, post, &container_job, &mut state).await?;
+    }
+    let reached = if started {
+        Reached::Completed(state.job_result.unwrap_or(TaskResult::Succeeded))
+    } else {
+        Reached::NotStarted
+    };
     Ok(Steps {
         reached,
         stop: *stop.borrow(),
     })
+}
+
+async fn initialize_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    job: &ContainerJob<'_>,
+    mut initialize: StepRun,
+    state: &mut LoopState<'_>,
+) -> Result<(bool, Option<StepRun>), LogError> {
+    timeline.start(&mut initialize);
+    let before = *state.stop.borrow();
+    if before != Stop::Run {
+        record_stop(
+            timeline,
+            before,
+            state.logged,
+            &mut state.job_result,
+            &mut state.contexts,
+        )?;
+        timeline.complete(initialize, TaskResult::Skipped)?;
+        return Ok((false, None));
+    }
+    let post = timeline.post_step(job.stop_id, STOP)?;
+    let initialized = {
+        let mut log = StepLog::new(timeline, &mut initialize);
+        let stopped = pin!(until_stopped(state.stop));
+        let mut cancel = Cancel::new(stopped);
+        let outcome = start(job, &mut cancel, &mut state.container_state, &mut log).await;
+        let outcome = match outcome {
+            Err(ContainerError::Canceled) => Initialized::Cut(*state.stop.borrow()),
+            Err(error) => Initialized::Failed(error.to_string()),
+            Ok(()) => Initialized::Started,
+        };
+        log.finish().map(|()| outcome)
+    };
+    let started = complete_initialize(timeline, initialize, initialized, state)?;
+    Ok((started, Some(post)))
+}
+
+struct StepEnv<'a> {
+    prepared: &'a Prepared,
+    settings: &'a JobSettings,
+    body: &'a JobBody,
+}
+
+async fn run_workflow_steps<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    prepared: &Prepared,
+    settings: &JobSettings,
+    body: &JobBody,
+    steps: Vec<(StepRun, StepDisplayName)>,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    let env = StepEnv {
+        prepared,
+        settings,
+        body,
+    };
+    for (step, (record, display)) in body.steps.iter().zip(steps) {
+        run_one_step(timeline, &env, step, record, display, state).await?;
+    }
+    Ok(())
+}
+
+async fn run_one_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    env: &StepEnv<'_>,
+    step: &Step,
+    mut record: StepRun,
+    display: StepDisplayName,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    timeline.start(&mut record);
+    if let Err(error) = prepare_step_context(step, env.body, &state.job_env, &mut state.contexts) {
+        timeline.error(&mut record, &error)?;
+        return finish_step(
+            timeline,
+            record,
+            step,
+            &mut state.contexts,
+            TaskResult::Failed,
+            TaskResult::Failed,
+            &mut state.job_result,
+        );
+    }
+    dispatch_step(timeline, env, step, record, display, state).await
+}
+
+async fn dispatch_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    env: &StepEnv<'_>,
+    step: &Step,
+    mut record: StepRun,
+    mut display: StepDisplayName,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    let current_stop = sync_stop_state(timeline, state)?;
+    let condition_msg = format!("Evaluating condition for step: '{}'", display.name());
+    timeline.debug(&mut record, &condition_msg)?;
+    if matches!(current_stop, Stop::Shutdown | Stop::CancelTimeout) {
+        if current_stop == Stop::Shutdown {
+            timeline.debug(&mut record, "Skip evaluate condition on runner shutdown.")?;
+        }
+        return finish_step(
+            timeline,
+            record,
+            step,
+            &mut state.contexts,
+            TaskResult::Skipped,
+            TaskResult::Skipped,
+            &mut state.job_result,
+        );
+    }
+    match evaluate_condition(timeline, &mut record, step, env.body, &mut display, state)? {
+        Ok(true) => {
+            execute_and_complete_step(timeline, env, step, record, &display, current_stop, state)
+                .await
+        }
+        Ok(false) => finish_step(
+            timeline,
+            record,
+            step,
+            &mut state.contexts,
+            TaskResult::Skipped,
+            TaskResult::Skipped,
+            &mut state.job_result,
+        ),
+        Err(error) => {
+            timeline.error(&mut record, &error)?;
+            finish_step(
+                timeline,
+                record,
+                step,
+                &mut state.contexts,
+                TaskResult::Failed,
+                TaskResult::Failed,
+                &mut state.job_result,
+            )
+        }
+    }
+}
+
+fn prepare_step_context(
+    step: &Step,
+    body: &JobBody,
+    job_env: &[(String, String)],
+    contexts: &mut JobContexts,
+) -> Result<(), String> {
+    contexts.open_steps();
+    contexts.clear_env();
+    for (key, value) in job_env {
+        contexts.set_env(key, value);
+    }
+    contexts.set_github("action", step.name.clone().map(ContextData::String));
+    let values = contexts.contexts();
+    let templates = Templates::new(&body.file_table, &values, Functions::Step);
+    let pairs = templates
+        .step_env(step.environment.as_ref())
+        .map_err(|error| error.to_string())?;
+    for (key, value) in pairs {
+        contexts.set_env(&key, &value);
+    }
+    Ok(())
+}
+
+fn evaluate_condition<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: &mut StepRun,
+    step: &Step,
+    body: &JobBody,
+    display: &mut StepDisplayName,
+    state: &LoopState<'_>,
+) -> Result<Result<bool, String>, LogError> {
+    let values = state.contexts.contexts();
+    let templates = Templates::new(&body.file_table, &values, Functions::Step);
+    let _ = display.try_update(step, &templates, timeline, record)?;
+    let token = Token::new(TokenValue::Expression(step.condition.clone()));
+    Ok(templates
+        .step_if(Some(&token), to_job_status(state.job_result))
+        .map_err(|error| error.to_string()))
+}
+
+async fn execute_and_complete_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    env: &StepEnv<'_>,
+    step: &Step,
+    mut record: StepRun,
+    display: &StepDisplayName,
+    started_stop: Stop,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    timeline.debug(&mut record, &format!("Starting: {}", display.name()))?;
+    let outcome = run_script_step(
+        timeline,
+        &mut record,
+        env,
+        step,
+        display.name(),
+        started_stop,
+        state,
+    )
+    .await?;
+    let raw_result = record_script_outcome(timeline, &mut record, &outcome)?;
+    let (outcome_result, conclusion) = apply_continue_on_error(
+        timeline,
+        &mut record,
+        step,
+        env.body,
+        &state.contexts,
+        raw_result,
+    )?;
+    timeline.debug(&mut record, &format!("Finishing: {}", display.name()))?;
+    finish_step(
+        timeline,
+        record,
+        step,
+        &mut state.contexts,
+        outcome_result,
+        conclusion,
+        &mut state.job_result,
+    )
+}
+
+async fn run_script_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: &mut StepRun,
+    env: &StepEnv<'_>,
+    step: &Step,
+    display_name: &str,
+    started_stop: Stop,
+    state: &mut LoopState<'_>,
+) -> Result<ScriptOutcome, LogError> {
+    let Some(container_id) = state.container_state.id.as_deref() else {
+        return Ok(ScriptOutcome::Error(
+            ContainerError::NoContainerId.to_string(),
+        ));
+    };
+    let host = ScriptHost {
+        docker: &env.prepared.docker,
+        directories: &env.prepared.directories,
+        container: &env.prepared.container,
+        id: container_id,
+        env: &env.settings.env,
+        waits: env.settings.docker_waits,
+    };
+    let mut script_job = ScriptJob {
+        body: env.body,
+        defaults: state.defaults_run.as_deref(),
+        default_shell: state.default_shell.take(),
+    };
+    let cancel_ctx = (started_stop == Stop::Run).then(|| {
+        let mut copy = state.contexts.clone();
+        copy.set_job_status(JobStatus::Cancelled);
+        copy
+    });
+    let notes = RefCell::new(CancelNotes::default());
+    let mut stop_rx = state.stop.clone();
+    let outcome = {
+        let mut log = StepLog::new(timeline, record);
+        let cancel_fut = pin!(watch_step_cancel(
+            &mut stop_rx,
+            started_stop,
+            &step.condition,
+            display_name,
+            cancel_ctx.as_ref(),
+            &env.body.file_table,
+            &notes,
+        ));
+        let mut cancel = Cancel::new(cancel_fut);
+        let ran = script::run(
+            &host,
+            &mut script_job,
+            step,
+            &mut state.contexts,
+            &mut cancel,
+            &mut log,
+        )
+        .await;
+        log.finish().map(|()| ran.outcome)
+    }?;
+    state.default_shell = script_job.default_shell;
+    flush_cancel_notes(timeline, record, notes.into_inner(), state)?;
+    Ok(outcome)
+}
+
+async fn watch_step_cancel(
+    stop_rx: &mut watch::Receiver<Stop>,
+    started_stop: Stop,
+    condition: &str,
+    step_name: &str,
+    cancel_ctx: Option<&JobContexts>,
+    file_table: &[String],
+    notes: &RefCell<CancelNotes>,
+) {
+    if started_stop != Stop::Run {
+        until_shutdown(stop_rx).await;
+        return;
+    }
+    loop {
+        signalled(stop_rx).await;
+        match *stop_rx.borrow() {
+            Stop::Run => {}
+            Stop::CancelTimeout => return,
+            Stop::Shutdown => {
+                let mut guard = notes.borrow_mut();
+                guard.debug.push(format!(
+                    "Re-evaluate condition on job cancellation for step: '{step_name}'."
+                ));
+                guard
+                    .debug
+                    .push("Skip Re-evaluate condition on runner shutdown.".to_owned());
+                return;
+            }
+            Stop::Cancel => {
+                notes.borrow_mut().debug.push(format!(
+                    "Re-evaluate condition on job cancellation for step: '{step_name}'."
+                ));
+                match reevaluate_on_cancel(condition, cancel_ctx, file_table) {
+                    CancelDecision::Continue => {
+                        until_shutdown(stop_rx).await;
+                        return;
+                    }
+                    CancelDecision::Cancel { error } => {
+                        if let Some(error) = error {
+                            notes.borrow_mut().errors.push(error);
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn reevaluate_on_cancel(
+    condition: &str,
+    cancel_ctx: Option<&JobContexts>,
+    file_table: &[String],
+) -> CancelDecision {
+    let Some(contexts) = cancel_ctx else {
+        return CancelDecision::Cancel { error: None };
+    };
+    let values = contexts.contexts();
+    let templates = Templates::new(file_table, &values, Functions::Step);
+    let token = Token::new(TokenValue::Expression(condition.to_owned()));
+    match templates.step_if(Some(&token), JobStatus::Cancelled) {
+        Ok(true) => CancelDecision::Continue,
+        Ok(false) => CancelDecision::Cancel { error: None },
+        Err(error) => CancelDecision::Cancel {
+            error: Some(error.to_string()),
+        },
+    }
+}
+
+fn flush_cancel_notes<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: &mut StepRun,
+    notes: CancelNotes,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    for line in notes.debug {
+        timeline.debug(record, &line)?;
+    }
+    for line in notes.errors {
+        timeline.error(record, &line)?;
+    }
+    let _ = sync_stop_state(timeline, state)?;
+    Ok(())
+}
+
+fn sync_stop_state<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    state: &mut LoopState<'_>,
+) -> Result<Stop, LogError> {
+    let current = *state.stop.borrow();
+    if current != Stop::Run {
+        record_stop(
+            timeline,
+            current,
+            state.logged,
+            &mut state.job_result,
+            &mut state.contexts,
+        )?;
+    }
+    Ok(current)
+}
+
+fn record_stop<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    stop: Stop,
+    logged: &mut bool,
+    job_result: &mut Option<TaskResult>,
+    contexts: &mut JobContexts,
+) -> Result<(), LogError> {
+    if stop == Stop::Shutdown {
+        log_shutdown(timeline, logged)?;
+    }
+    if *job_result != Some(TaskResult::Canceled) {
+        let coming = if stop == Stop::Shutdown {
+            TaskResult::Failed
+        } else {
+            TaskResult::Canceled
+        };
+        set_job_result(job_result, contexts, coming);
+    }
+    Ok(())
+}
+
+fn record_script_outcome<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: &mut StepRun,
+    outcome: &ScriptOutcome,
+) -> Result<TaskResult, LogError> {
+    Ok(match outcome {
+        ScriptOutcome::Succeeded => TaskResult::Succeeded,
+        ScriptOutcome::Failed(code) => {
+            timeline.error(record, &format!("Process completed with exit code {code}."))?;
+            TaskResult::Failed
+        }
+        ScriptOutcome::Error(message) => {
+            timeline.error(record, message)?;
+            TaskResult::Failed
+        }
+        ScriptOutcome::Canceled => {
+            timeline.error(record, CANCELED)?;
+            TaskResult::Canceled
+        }
+    })
+}
+
+fn apply_continue_on_error<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: &mut StepRun,
+    step: &Step,
+    body: &JobBody,
+    contexts: &JobContexts,
+    raw: TaskResult,
+) -> Result<(TaskResult, TaskResult), LogError> {
+    if raw != TaskResult::Failed || step.continue_on_error.is_none() {
+        return Ok((raw, raw));
+    }
+    let values = contexts.contexts();
+    let templates = Templates::new(&body.file_table, &values, Functions::Step);
+    match templates.step_continue_on_error(step.continue_on_error.as_ref()) {
+        Ok(true) => Ok((TaskResult::Failed, TaskResult::Succeeded)),
+        Ok(false) => Ok((TaskResult::Failed, TaskResult::Failed)),
+        Err(error) => {
+            timeline.error(record, CONTINUE_ON_ERROR_MSG)?;
+            timeline.error(record, &error.to_string())?;
+            Ok((TaskResult::Failed, TaskResult::Failed))
+        }
+    }
+}
+
+fn finish_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: StepRun,
+    step: &Step,
+    contexts: &mut JobContexts,
+    outcome: TaskResult,
+    conclusion: TaskResult,
+    job_result: &mut Option<TaskResult>,
+) -> Result<(), LogError> {
+    timeline.complete(record, conclusion)?;
+    let context_name = step.context_name.as_deref().unwrap_or_default();
+    contexts.set_step_result(
+        context_name,
+        to_step_result(outcome),
+        to_step_result(conclusion),
+    );
+    if conclusion == TaskResult::Failed {
+        set_job_result(job_result, contexts, TaskResult::Failed);
+    }
+    Ok(())
 }
 
 /// Writes the line of a shutdown to the job log, once.
@@ -183,21 +752,32 @@ fn complete_initialize<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     mut initialize: StepRun,
     initialized: Result<Initialized, LogError>,
-    logged: &mut bool,
-) -> Result<Reached, LogError> {
-    let (result, reached) = match initialized? {
-        Initialized::Started => (TaskResult::Succeeded, Reached::Started),
+    state: &mut LoopState<'_>,
+) -> Result<bool, LogError> {
+    let (result, started) = match initialized? {
+        Initialized::Started => (TaskResult::Succeeded, true),
         Initialized::Failed(error) => {
             timeline.error(&mut initialize, &error)?;
-            (TaskResult::Failed, Reached::NotStarted)
+            set_job_result(
+                &mut state.job_result,
+                &mut state.contexts,
+                TaskResult::Failed,
+            );
+            (TaskResult::Failed, false)
         }
         Initialized::Cut(by) => {
-            cut(timeline, &mut initialize, by, logged)?;
-            (TaskResult::Canceled, Reached::NotStarted)
+            cut(timeline, &mut initialize, by, state.logged)?;
+            let stop_res = if by == Stop::Shutdown {
+                TaskResult::Failed
+            } else {
+                TaskResult::Canceled
+            };
+            set_job_result(&mut state.job_result, &mut state.contexts, stop_res);
+            (TaskResult::Canceled, false)
         }
     };
     timeline.complete(initialize, result)?;
-    Ok(reached)
+    Ok(started)
 }
 
 /// The lines of a step that the stop `by` cut. The job's shutdown line comes
@@ -214,45 +794,78 @@ fn cut<S: Sender>(
     timeline.error(record, CANCELED).map(drop)
 }
 
-/// "Stop containers": skipped on a shutdown, and its commands stopped by a
-/// shutdown while it runs.
-async fn remove<S: Sender>(
+/// "Stop containers": skipped on shutdown or cancel timeout, and its commands
+/// stopped by shutdown or cancel timeout while it runs.
+async fn remove_step<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     mut post: StepRun,
-    (job, state): (&ContainerJob<'_>, &State),
-    stop: &watch::Receiver<Stop>,
-    logged: &mut bool,
+    job: &ContainerJob<'_>,
+    state: &mut LoopState<'_>,
 ) -> Result<(), LogError> {
     timeline.start(&mut post);
-    let current = *stop.borrow();
+    let current = *state.stop.borrow();
     if matches!(current, Stop::Shutdown | Stop::CancelTimeout) {
-        if current == Stop::Shutdown {
-            log_shutdown(timeline, logged)?;
-        }
+        record_stop(
+            timeline,
+            current,
+            state.logged,
+            &mut state.job_result,
+            &mut state.contexts,
+        )?;
         timeline.complete(post, TaskResult::Skipped)?;
         return Ok(());
     }
+    if current == Stop::Cancel {
+        set_job_result(
+            &mut state.job_result,
+            &mut state.contexts,
+            TaskResult::Canceled,
+        );
+    }
+    let result = run_remove_container(timeline, &mut post, job, state).await?;
+    timeline.complete(post, result)?;
+    let _ = sync_stop_state(timeline, state)?;
+    if result == TaskResult::Failed {
+        set_job_result(
+            &mut state.job_result,
+            &mut state.contexts,
+            TaskResult::Failed,
+        );
+    }
+    Ok(())
+}
+
+async fn run_remove_container<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    post: &mut StepRun,
+    job: &ContainerJob<'_>,
+    state: &mut LoopState<'_>,
+) -> Result<TaskResult, LogError> {
     let removed = {
-        let mut log = StepLog::new(timeline, &mut post);
-        let shut_down = pin!(until_shutdown(stop));
+        let mut log = StepLog::new(timeline, post);
+        let shut_down = pin!(until_shutdown(state.stop));
         let mut cancel = Cancel::new(shut_down);
         let container = &job.prepared.container;
-        let removed =
-            containers::stop(&mut cli(job, &mut cancel), container, state, &mut log).await;
+        let removed = containers::stop(
+            &mut cli(job, &mut cancel),
+            container,
+            &state.container_state,
+            &mut log,
+        )
+        .await;
         log.finish().map(|()| removed)
     }?;
-    let result = match removed {
+    Ok(match removed {
         Ok(()) => TaskResult::Succeeded,
         Err(ContainerError::Canceled) => {
-            cut(timeline, &mut post, *stop.borrow(), logged)?;
+            cut(timeline, post, *state.stop.borrow(), state.logged)?;
             TaskResult::Canceled
         }
         Err(error) => {
-            timeline.error(&mut post, &error.to_string())?;
+            timeline.error(post, &error.to_string())?;
             TaskResult::Failed
         }
-    };
-    timeline.complete(post, result).map(drop)
+    })
 }
 
 #[cfg(test)]
