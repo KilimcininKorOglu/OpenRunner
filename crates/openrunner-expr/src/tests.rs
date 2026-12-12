@@ -868,3 +868,64 @@ mod hash_files_tests {
         assert!(err.is_err());
     }
 }
+
+#[test]
+fn parser_rejects_unrecognized_named_value_with_and_without_case() {
+    let err = parse("github.event.repository.private", &["inputs"], &[]).unwrap_err();
+    assert_eq!(err.kind, crate::ParseErrorKind::UnrecognizedNamedValue);
+    assert!(err.to_string().contains("Unrecognized named-value"));
+
+    let ok = parse("inputs.foo", &["inputs"], &[]);
+    assert!(matches!(ok, Ok(Some(_))));
+
+    let with_case = parse(
+        "case(github.event_name, 'push', 'Push Event')",
+        &["github"],
+        &[],
+    );
+    assert!(matches!(with_case, Ok(Some(_))));
+
+    let err_with_inputs = parse("github.ref", &["inputs"], &[]).unwrap_err();
+    assert_eq!(
+        err_with_inputs.kind,
+        crate::ParseErrorKind::UnrecognizedNamedValue
+    );
+    assert!(
+        err_with_inputs
+            .to_string()
+            .contains("Unrecognized named-value")
+    );
+}
+
+#[test]
+fn condition_functions_match_all_job_statuses() {
+    let contexts: [(&str, JsonData<'_>); 0] = [];
+    let functions = [
+        Function::Always,
+        Function::Cancelled,
+        Function::Failure,
+        Function::Success,
+    ];
+    let matrix = [
+        (JobStatus::Success, (true, false, false, true)),
+        (JobStatus::Failure, (true, false, true, false)),
+        (JobStatus::Cancelled, (true, true, false, false)),
+        (JobStatus::Skipped, (true, false, false, false)),
+    ];
+    for (status, (exp_always, exp_cancelled, exp_failure, exp_success)) in matrix {
+        for (expr, expected) in [
+            ("always()", exp_always),
+            ("cancelled()", exp_cancelled),
+            ("failure()", exp_failure),
+            ("success()", exp_success),
+        ] {
+            let Ok(Some(tree)) = parse(expr, &[], &functions) else {
+                panic!("parse {expr}");
+            };
+            let Ok(value) = tree.evaluate(&contexts, Some(status), 0) else {
+                panic!("eval {expr}");
+            };
+            assert_eq!(value.is_truthy(), expected, "{status:?}: {expr}");
+        }
+    }
+}

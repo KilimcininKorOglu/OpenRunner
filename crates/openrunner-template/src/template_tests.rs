@@ -640,3 +640,116 @@ fn from_json_expands_into_template_sequences_mappings_and_reports_parse_errors()
         Outcome::Invalid(_)
     ));
 }
+
+#[test]
+fn from_json_empty_string_fails_across_step_and_job_evaluations() {
+    let body = recorded_context();
+    let contexts = contexts_of(&body);
+    let Ok(Some(token)) = read_token(r#"{"type":3,"expr":"fromJson('')"}"#) else {
+        panic!("invalid token");
+    };
+    let Outcome::Invalid(errors) = Run::plain("name").outcome(&contexts, Some(&token)) else {
+        panic!("expected Invalid error for fromJson('')");
+    };
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("JsonReader"));
+
+    let mut job_run = Run::plain("name");
+    job_run.functions = Functions::Job;
+    assert!(matches!(
+        job_run.outcome(&contexts, Some(&token)),
+        Outcome::Invalid(_)
+    ));
+}
+
+#[test]
+fn template_methods_evaluate_built_in_expressions_consistently() {
+    let body = recorded_context();
+    let contexts = contexts_of(&body);
+    let cases = [
+        (
+            "continue",
+            r#"{"type":3,"expr":"contains('ab', 'a')"}"#,
+            json!(true),
+        ),
+        (
+            "env",
+            r#"{"type":2,"map":[{"key":"FOO","value":"bar"},{"key":"CASE","value":{"type":3,"expr":"case(github.event.pairs.Z, 'yes', 'no')"}}]}"#,
+            json!([["FOO", "bar"], ["CASE", "yes"]]),
+        ),
+        (
+            "if",
+            r#"{"type":3,"expr":"fromJSON('{\"ok\": true}').ok && !cancelled()"}"#,
+            json!(true),
+        ),
+        (
+            "with",
+            r#"{"type":2,"map":[{"key":"input1","value":{"type":3,"expr":"join(github.event.arr, '|')"}}]}"#,
+            json!([["input1", "x|1"]]),
+        ),
+        (
+            "name",
+            r#"{"type":3,"expr":"format('Run {0}', github.event_name)"}"#,
+            json!("Run push"),
+        ),
+        (
+            "defaults",
+            r#"{"type":2,"map":[{"key":"shell","value":{"type":3,"expr":"startsWith(runner.os, 'lin') && 'bash' || 'sh'"}}]}"#,
+            json!([["shell", "bash"]]),
+        ),
+    ];
+    for (method, raw, want) in cases {
+        let Ok(Some(token)) = read_token(raw) else {
+            panic!("invalid token for {method}");
+        };
+        assert_eq!(
+            Run::plain(method).outcome(&contexts, Some(&token)),
+            Outcome::Value(want),
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn all_eleven_contexts_work_together_in_templates_and_expressions() {
+    let raw_ctx = json!({
+        "t": 2,
+        "d": [
+            {"k": "github", "v": {"t": 2, "d": [
+                {"k": "event_name", "v": "push"},
+                {"k": "workspace", "v": env!("CARGO_MANIFEST_DIR")}
+            ]}},
+            {"k": "env", "v": {"t": 2, "d": [{"k": "MODE", "v": "fast"}]}},
+            {"k": "vars", "v": {"t": 2, "d": [{"k": "REGION", "v": "eu-west"}]}},
+            {"k": "secrets", "v": {"t": 2, "d": [{"k": "API_KEY", "v": "sec-123"}]}},
+            {"k": "job", "v": {"t": 2, "d": [{"k": "status", "v": "success"}]}},
+            {"k": "steps", "v": {"t": 2, "d": [{"k": "build", "v": {"t": 2, "d": [
+                {"k": "outputs", "v": {"t": 2, "d": [{"k": "tag", "v": "v1.0"}]}}
+            ]}}]}},
+            {"k": "runner", "v": {"t": 2, "d": [{"k": "os", "v": "Linux"}]}},
+            {"k": "matrix", "v": {"t": 2, "d": [{"k": "targets", "v": {"t": 1, "a": ["x64", "arm64"]}}]}},
+            {"k": "strategy", "v": {"t": 2, "d": [{"k": "fail-fast", "v": true}]}},
+            {"k": "needs", "v": {"t": 2, "d": [{"k": "prep", "v": {"t": 2, "d": [
+                {"k": "outputs", "v": {"t": 2, "d": [{"k": "sha", "v": "deadbeef"}]}}
+            ]}}]}},
+            {"k": "inputs", "v": {"t": 2, "d": [{"k": "deploy", "v": "prod"}]}}
+        ]
+    });
+    let body = context_body(&raw_ctx.to_string());
+    let contexts = contexts_of(&body);
+    let token_json = r#"{"type":2,"map":[{"key":"SUMMARY","value":{"type":3,"expr":"format('{0}/{1}/{2}/{3}/{4}/{5}/{6}/{7}/{8}/{9}/{10}', github.event_name, env.MODE, vars.REGION, secrets.API_KEY, job.status, steps.build.outputs.tag, runner.os, join(matrix.targets, ','), strategy['fail-fast'], needs.prep.outputs.sha, case(endsWith(inputs.deploy, 'od'), 'P', 'O'))"}},{"key":"HASH_PRESENT","value":{"type":3,"expr":"hashFiles('Cargo.toml') != '' && toJSON(fromJSON('{\"k\":1}')).contains == null"}}]}"#;
+    let Ok(Some(token)) = read_token(token_json) else {
+        panic!("invalid 11-context token");
+    };
+    let got = Run::plain("env").outcome(&contexts, Some(&token));
+    assert_eq!(
+        got,
+        Outcome::Value(json!([
+            [
+                "SUMMARY",
+                "push/fast/eu-west/sec-123/success/v1.0/Linux/x64,arm64/true/deadbeef/P"
+            ],
+            ["HASH_PRESENT", "true"]
+        ]))
+    );
+}

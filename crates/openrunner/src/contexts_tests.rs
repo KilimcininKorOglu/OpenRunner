@@ -618,3 +618,76 @@ fn set_step_output_writes_outputs_preserves_across_result_and_formats_reference(
             .any(|(k, v)| k == "my-key" && *v == Some(text("val")))
     );
 }
+
+#[test]
+fn all_eleven_contexts_and_host_workspace_hash_files_evaluate_together() {
+    let Ok(dir) = tempfile::TempDir::new() else {
+        panic!("create tempdir");
+    };
+    assert!(std::fs::write(dir.path().join("Cargo.lock"), b"lockdata").is_ok());
+    let host_ws = dir.path().to_string_lossy().into_owned();
+
+    let message = body(
+        &[
+            (
+                "github",
+                Some(dict(&[("event_name", Some(text("workflow_dispatch")))])),
+            ),
+            ("vars", Some(dict(&[("ENV_NAME", Some(text("staging")))]))),
+            ("job", Some(dict(&[]))),
+            (
+                "strategy",
+                Some(dict(&[("job-index", Some(ContextData::Number(1.0)))])),
+            ),
+            ("matrix", Some(dict(&[("os", Some(text("ubuntu")))]))),
+            (
+                "needs",
+                Some(dict(&[(
+                    "lint",
+                    Some(dict(&[("result", Some(text("success")))])),
+                )])),
+            ),
+            ("inputs", Some(dict(&[("tag", Some(text("v2")))]))),
+        ],
+        vec![
+            secret("DEPLOY_SECRET", "top-secret"),
+            plain(crate::contexts::USE_CONTAINER_PATH_FOR_TEMPLATE, "true"),
+        ],
+    );
+    let Ok(mut contexts) = JobContexts::from_message(&message) else {
+        panic!("valid message contexts");
+    };
+    let facts = RunnerFacts {
+        name: "r1",
+        arch: "ARM64",
+        tool_cache: "/tools",
+        temp: "/work/_temp",
+        workspace: "/work/repo",
+    };
+    contexts.add_host(&message, &facts, &host_ws);
+    contexts.set_job_status(openrunner_expr::JobStatus::Success);
+    contexts.set_env("APP", "openrunner");
+    contexts.open_steps();
+    contexts.set_step_output("prep", "ready", "yes");
+
+    let resolved = contexts.resolved_for_container(&|p| p.replace(&host_ws, "/__w/repo/repo"));
+    let template_ctx = resolved.contexts();
+    let templates = openrunner_template::Templates::new(
+        &[],
+        &template_ctx,
+        openrunner_template::Functions::Step,
+    );
+    let token = openrunner_protocol::job_message::Token::new(
+        openrunner_protocol::job_message::TokenValue::Expression(
+            "format('{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}|{11}', github.event_name, github.workspace, env.APP, vars.ENV_NAME, secrets.DEPLOY_SECRET, job.status, steps.prep.outputs.ready, runner.arch, matrix.os, strategy['job-index'], needs.lint.result, concat_or_hash)"
+                .replace("concat_or_hash", "format('{0}:{1}', inputs.tag, hashFiles('Cargo.lock'))"),
+        ),
+    );
+    let Ok(Some(rendered)) = templates.step_display_name(Some(&token)) else {
+        panic!("render 11-context template");
+    };
+    assert_eq!(
+        rendered,
+        "workflow_dispatch|/__w/repo/repo|openrunner|staging|top-secret|success|yes|ARM64|ubuntu|1|success|v2:16c4bd80b05bc247a85e70258a972f0e05e9c50f9867f970e2d2dfe921621695"
+    );
+}
