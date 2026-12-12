@@ -1,6 +1,8 @@
 //! `OpenRunner`: a self-hosted runner for GitHub Actions that serves many
 //! registrations from one process.
 
+pub mod action_exec;
+pub mod actions;
 pub mod app;
 pub mod auth_migration;
 pub mod cli;

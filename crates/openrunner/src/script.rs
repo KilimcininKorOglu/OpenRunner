@@ -172,7 +172,7 @@ async fn run_hook_inner(
         (step_id, contexts, cancel, log, command_failed),
     )
     .await;
-    FileRunner { job, contexts, log }.process_files(step_id, "", command_failed);
+    FileRunner { job, contexts, log }.process_files(step_id, step_id, "", command_failed);
     outcome
 }
 
@@ -301,7 +301,7 @@ async fn run_hook_process(
         job,
         contexts,
         log,
-        step_id,
+        state_id: step_id,
         step_name: "",
         config,
         command_failed,
@@ -481,15 +481,29 @@ impl Run<'_, '_, '_, '_> {
         let env = self.variables(&step.id, env)?;
         self.log.debug(&format!("{} {arguments}", shell.program));
         let step_name = step.context_name.as_deref().unwrap_or_default().to_owned();
-        let outcome = self
-            .execute(&shell, &arguments, &workdir, &env, step, command_failed)
-            .await;
+        let outcome = run_container_command(
+            self.host,
+            self.job,
+            self.contexts,
+            self.cancel,
+            self.log,
+            ContainerExecSpec {
+                program: &shell.program,
+                arguments: &arguments,
+                workdir: &workdir,
+                env: &env,
+                state_id: &step.id,
+                step_name: &step_name,
+            },
+            command_failed,
+        )
+        .await;
         FileRunner {
             job: self.job,
             contexts: self.contexts,
             log: self.log,
         }
-        .process_files(&step.id, &step_name, command_failed);
+        .process_files(&step.id, &step.id, &step_name, command_failed);
         outcome
     }
 
@@ -635,67 +649,69 @@ impl Run<'_, '_, '_, '_> {
         orchestration_id(self.job.body, &mut env);
         Ok(env)
     }
+}
 
-    async fn execute(
-        &mut self,
-        shell: &Shell,
-        arguments: &str,
-        workdir: &str,
-        env: &[(String, String)],
-        step: &Step,
-        command_failed: &mut bool,
-    ) -> Result<Outcome, Outcome> {
-        let host = self.host;
-        let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
-        let prepend_path =
-            file_commands::format_prepend_path(&self.job.prepend_path, host.runtime_path);
-        let exec = Exec {
-            workdir,
-            names: &names,
-            prepend_path: prepend_path.as_deref(),
-            container: host.id,
-            program: &shell.program,
-            arguments,
-        }
-        .text();
-        let mut process_env = host.env.to_vec();
-        for (name, value) in env {
-            set(
-                &mut process_env,
-                name.clone(),
-                host.container.translate(value),
-            );
-        }
-        let command = Command {
-            program: host.docker,
-            arguments: &exec,
-            directory: &host.directories.work,
-            env: &process_env,
-        };
-        let config = command_config(self.job.body, host.env, env);
-        let step_name = step.context_name.as_deref().unwrap_or_default();
-        let job = &mut *self.job;
-        let contexts = &mut *self.contexts;
-        let log = &mut *self.log;
-        let cancel = &mut *self.cancel;
-        let mut runtime = OutputRuntime {
-            container: Some(host.container),
-            job,
-            contexts,
-            log,
-            step_id: &step.id,
-            step_name,
-            config,
-            command_failed,
-        };
-        let mut write = |_, line: String| handle_output_line(&mut runtime, &line);
-        let ended = process::run(&command, host.waits, Some(cancel), &mut write).await;
-        Ok(match ended.map_err(|failure| error(&failure))? {
-            Ended::Exited(0) => Outcome::Succeeded,
-            Ended::Exited(code) => Outcome::Failed(code),
-            Ended::Canceled => Outcome::Canceled,
-        })
+pub(crate) struct ContainerExecSpec<'a> {
+    pub program: &'a str,
+    pub arguments: &'a str,
+    pub workdir: &'a str,
+    pub env: &'a [(String, String)],
+    pub state_id: &'a str,
+    pub step_name: &'a str,
+}
+
+pub(crate) async fn run_container_command(
+    host: &Host<'_>,
+    job: &mut Job<'_>,
+    contexts: &mut JobContexts,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn Sink,
+    spec: ContainerExecSpec<'_>,
+    command_failed: &mut bool,
+) -> Result<Outcome, Outcome> {
+    let names: Vec<&str> = spec.env.iter().map(|(name, _)| name.as_str()).collect();
+    let prepend_path = file_commands::format_prepend_path(&job.prepend_path, host.runtime_path);
+    let exec = Exec {
+        workdir: spec.workdir,
+        names: &names,
+        prepend_path: prepend_path.as_deref(),
+        container: host.id,
+        program: spec.program,
+        arguments: spec.arguments,
     }
+    .text();
+    let mut process_env = host.env.to_vec();
+    for (name, value) in spec.env {
+        set(
+            &mut process_env,
+            name.clone(),
+            host.container.translate(value),
+        );
+    }
+    let command = Command {
+        program: host.docker,
+        arguments: &exec,
+        directory: &host.directories.work,
+        env: &process_env,
+    };
+    let config = command_config(job.body, host.env, spec.env);
+    let mut runtime = OutputRuntime {
+        container: Some(host.container),
+        job,
+        contexts,
+        log,
+        state_id: spec.state_id,
+        step_name: spec.step_name,
+        config,
+        command_failed,
+    };
+    let mut write = |_, line: String| handle_output_line(&mut runtime, &line);
+    let ended = process::run(&command, host.waits, Some(cancel), &mut write).await;
+    Ok(match ended.map_err(|failure| error(&failure))? {
+        Ended::Exited(0) => Outcome::Succeeded,
+        Ended::Exited(code) => Outcome::Failed(code),
+        Ended::Canceled => Outcome::Canceled,
+    })
 }
 
 struct OutputRuntime<'a, 'j> {
@@ -703,7 +719,7 @@ struct OutputRuntime<'a, 'j> {
     job: &'a mut Job<'j>,
     contexts: &'a mut JobContexts,
     log: &'a mut dyn Sink,
-    step_id: &'a str,
+    state_id: &'a str,
     step_name: &'a str,
     config: CommandConfig,
     command_failed: &'a mut bool,
@@ -815,7 +831,11 @@ fn apply_state_effect(rt: &mut OutputRuntime<'_, '_>, raw_line: &str, effect: Co
             rt.log.debug(&format!("Set output {name} = {value}"));
         }
         CommandEffect::SaveState { name, value } => {
-            let entry = rt.job.step_states.entry(rt.step_id.to_owned()).or_default();
+            let entry = rt
+                .job
+                .step_states
+                .entry(rt.state_id.to_owned())
+                .or_default();
             set_ignore_case(entry, name.clone(), value.clone());
             rt.log
                 .debug(&format!("Save intra-action state {name} = {value}"));
@@ -980,20 +1000,26 @@ fn translate_issue_file(
     translated
 }
 
-struct FileRunner<'a, 'j> {
-    job: &'a mut Job<'j>,
-    contexts: &'a mut JobContexts,
-    log: &'a mut dyn Sink,
+pub(crate) struct FileRunner<'a, 'j> {
+    pub job: &'a mut Job<'j>,
+    pub contexts: &'a mut JobContexts,
+    pub log: &'a mut dyn Sink,
 }
 
 impl FileRunner<'_, '_> {
-    fn process_files(&mut self, step_id: &str, step_name: &str, command_failed: &mut bool) {
+    pub(crate) fn process_files(
+        &mut self,
+        record_id: &str,
+        state_id: &str,
+        step_name: &str,
+        command_failed: &mut bool,
+    ) {
         self.process_path_file();
         if let Err(err) = self.process_env_file() {
             report_file_error(self.log, "env", &err, command_failed);
         }
-        self.process_summary_file(step_id);
-        if let Err(err) = self.process_state_file(step_id) {
+        self.process_summary_file(record_id);
+        if let Err(err) = self.process_state_file(state_id) {
             report_file_error(self.log, "state", &err, command_failed);
         }
         if let Err(err) = self.process_output_file(step_name) {
@@ -1116,14 +1142,17 @@ fn set_ignore_case(pairs: &mut Vec<(String, String)>, name: String, value: Strin
     }
 }
 
-fn error(failure: &dyn fmt::Display) -> Outcome {
+pub(crate) fn error(failure: &dyn fmt::Display) -> Outcome {
     Outcome::Error(failure.to_string())
 }
 
 /// Makes the event payload directory under `_temp`. When the `github`
 /// context has an `event` value, writes its text to the event payload file
 /// and points `github.event_path` at that file.
-fn write_event(directories: &Directories, contexts: &mut JobContexts) -> Result<(), Outcome> {
+pub(crate) fn write_event(
+    directories: &Directories,
+    contexts: &mut JobContexts,
+) -> Result<(), Outcome> {
     let directory = directories.temp().join(WORKFLOW);
     fs::create_dir_all(&directory).map_err(|failure| error(&failure))?;
     let Some((_, value)) = github_pairs(contexts)
@@ -1158,7 +1187,7 @@ fn write_replacing(path: &Path, contents: &str) -> Result<(), std::io::Error> {
 
 /// Makes the empty file command files of a step under one new name and
 /// points the `github` context at them.
-fn initialize_files(
+pub(crate) fn initialize_files(
     directories: &Directories,
     contexts: &mut JobContexts,
 ) -> Result<(), std::io::Error> {
@@ -1189,7 +1218,7 @@ fn input<'p>(pairs: &'p [(String, String)], name: &str) -> Option<&'p str> {
 }
 
 /// Sets `name` to `value`: a held name keeps its place.
-fn set(pairs: &mut Vec<(String, String)>, name: String, value: String) {
+pub(crate) fn set(pairs: &mut Vec<(String, String)>, name: String, value: String) {
     match pairs.iter_mut().find(|(key, _)| *key == name) {
         Some((_, held)) => *held = value,
         None => pairs.push((name, value)),
@@ -1197,7 +1226,7 @@ fn set(pairs: &mut Vec<(String, String)>, name: String, value: String) {
 }
 
 /// The text pairs of the `env` context, which holds text values only.
-fn env_context(contexts: &JobContexts) -> Vec<(String, String)> {
+pub(crate) fn env_context(contexts: &JobContexts) -> Vec<(String, String)> {
     let mut env = Vec::new();
     if let Some(ContextData::CaseSensitiveDictionary(pairs) | ContextData::Dictionary(pairs)) =
         contexts.get("env")
@@ -1222,7 +1251,7 @@ fn github_pairs(contexts: &JobContexts) -> &[(String, Option<ContextData>)] {
 }
 
 /// The text value `name` of the `github` context.
-fn github_text(contexts: &JobContexts, name: &str) -> Result<String, Outcome> {
+pub(crate) fn github_text(contexts: &JobContexts, name: &str) -> Result<String, Outcome> {
     github_pairs(contexts)
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(name))
@@ -1255,7 +1284,7 @@ fn combine(first: &str, second: &str) -> String {
 
 /// The id token request variables, when the system connection names the
 /// id token service.
-fn id_token(body: &JobBody, env: &mut Vec<(String, String)>) -> Result<(), Outcome> {
+pub(crate) fn id_token(body: &JobBody, env: &mut Vec<(String, String)>) -> Result<(), Outcome> {
     let connection = system_connection(body)?;
     let url = connection
         .data
@@ -1286,7 +1315,7 @@ fn id_token(body: &JobBody, env: &mut Vec<(String, String)>) -> Result<(), Outco
 }
 
 /// The one endpoint named the system connection.
-fn system_connection(body: &JobBody) -> Result<&Endpoint, Outcome> {
+pub(crate) fn system_connection(body: &JobBody) -> Result<&Endpoint, Outcome> {
     let mut named = body.endpoints.iter().filter(|endpoint| {
         endpoint
             .name
@@ -1301,7 +1330,7 @@ fn system_connection(body: &JobBody) -> Result<&Endpoint, Outcome> {
 }
 
 /// `ACTIONS_ORCHESTRATION_ID`, when the job turns it on and has one.
-fn orchestration_id(body: &JobBody, env: &mut Vec<(String, String)>) {
+pub(crate) fn orchestration_id(body: &JobBody, env: &mut Vec<(String, String)>) {
     if !contexts::variable(body, ORCHESTRATION_FLAG).is_some_and(contexts::is_true) {
         return;
     }

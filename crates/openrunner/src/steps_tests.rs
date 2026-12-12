@@ -657,6 +657,10 @@ if [ "$1" = "exec" ]; then
       printf '/usr/bin/bash\n'
       exit 0
       ;;
+    *"/lib/ld-musl-"*)
+      printf 'glibc\n'
+      exit 0
+      ;;
   esac
   read k < "$dir/exec_n"
   k=$((k + 1))
@@ -1926,23 +1930,13 @@ fn add_fork_pr_event(msg: &mut Value) {
     arr.push(json!({ "k": "event", "v": event }));
 }
 
-fn set_uses_step(msg: &mut Value) {
-    msg["steps"][0]["reference"] = json!({
-        "type": "repository",
-        "name": "actions/checkout",
-        "ref": "v4",
-        "repositoryType": "GitHub"
-    });
-}
-
 fn set_job_container(msg: &mut Value) {
     msg["jobContainer"] = json!({ "type": 0, "lit": "alpine:3.20" });
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn fork_pr_uses_and_container_rejections_fail_set_up_without_docker_calls() {
+async fn fork_pr_and_container_rejections_fail_set_up_without_docker_calls() {
     run_rejection_case(true, add_fork_pr_event, crate::set_up::FORK_PULL_REQUEST).await;
-    run_rejection_case(false, set_uses_step, crate::set_up::NON_SCRIPT).await;
     run_rejection_case(false, set_job_container, crate::set_up::CONTAINERS).await;
 }
 
@@ -2212,3 +2206,6 @@ async fn failed_completed_hook_fails_job_and_shutdown_skips_completed_hook() {
         ]
     );
 }
+
+#[path = "steps_tests_actions.rs"]
+mod action_tests;

@@ -215,7 +215,7 @@ fn docker_is_looked_up_after_the_container_check_and_before_the_label() {
 }
 
 #[test]
-fn non_script_steps_are_refused_and_pipeline_dir_tracks_work_repo() {
+fn action_steps_prepare_cleanly_and_pipeline_dir_tracks_work_repo() {
     let root = TempDir::new().ok();
     let Some(root) = root else {
         panic!("create temp dir");
@@ -249,15 +249,12 @@ fn non_script_steps_are_refused_and_pipeline_dir_tracks_work_repo() {
             }
         }),
     ] {
-        let non_script = body(|message| {
+        let with_action = body(|message| {
             message["contextData"]["github"] =
                 json!({ "t": 2, "d": [{ "k": "repository", "v": "octo-org/hello" }] });
             message["steps"] = json!([step]);
         });
-        assert_eq!(
-            prepared(root.path(), &non_script).err().as_deref(),
-            Some(NON_SCRIPT)
-        );
+        assert!(prepared(root.path(), &with_action).is_ok());
     }
 }
 

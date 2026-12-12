@@ -207,3 +207,8 @@ Evaluate and set job outputs
 # Public GitHub API and runtime download path segments.
 tarball
 downloads
+
+# Public action lifecycle log lines and env prefix.
+Getting action download info
+Post job cleanup.
+RUNNER

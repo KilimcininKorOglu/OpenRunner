@@ -738,9 +738,12 @@ fn evaluate_job_env_and_defaults_evaluate_mappings_and_reject_bad_tokens() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn setup_job_refuses_non_script_step_with_debug_lines() {
+async fn setup_job_reports_missing_launch_endpoint_when_preparing_action_step() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
+    if let Some(vars) = body["variables"].as_object_mut() {
+        vars.remove("system.github.launch_endpoint");
+    }
     body["variables"][crate::contexts::STEP_DEBUG] = json!({ "value": "true" });
     body["steps"] = json!([{
         "id": "00000000-0000-0000-0000-000000000010",
@@ -765,7 +768,8 @@ async fn setup_job_refuses_non_script_step_with_debug_lines() {
     );
     let log = uploaded(&tls, JOB_BLOB).await;
     assert!(
-        log.contains(&format!("##[error]{}", crate::set_up::NON_SCRIPT)),
+        log.iter().any(|line| line
+            .contains("##[error]Missing required variable 'system.github.launch_endpoint'")),
         "{log:?}"
     );
 }

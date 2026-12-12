@@ -956,6 +956,7 @@ name = "openrunner"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
  "openrunner-expr",
  "openrunner-protocol",
  "openrunner-template",
@@ -965,6 +966,7 @@ dependencies = [
  "rpassword",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "thiserror",
  "tokio",

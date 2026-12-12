@@ -40,6 +40,7 @@ use reqwest::Client;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use tokio::sync::watch;
 
+use crate::actions::{self, ActionStore, PreStepSpec, PrepareActionError, PreparedActions};
 use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
 use crate::job::{JobInputs, Stop, printable};
@@ -195,7 +196,7 @@ pub async fn run_steps<O: Output>(
     };
     ran.borrow_mut().reached = Reached::NotSetUp;
     let failures = Rc::new(RefCell::new(Vec::new()));
-    let sent = send(inputs, job, body, endpoint, &failures, (stop, &ran)).await;
+    let sent = Box::pin(send(inputs, job, body, endpoint, &failures, (stop, &ran))).await;
     let output = &mut inputs.output;
     for failure in failures.take() {
         output.error(&printable(&failure))?;
@@ -304,7 +305,7 @@ async fn run_timeline<O, S: Sender>(
     timeline.set_debug(is_step_debug(body));
     timeline.job_debug(&format!("Starting: {}", job.display_name))?;
     prepare_temp_directory(&mut timeline, temp_dir)?;
-    let set_up = set_up(&mut timeline, ids, &runner, inputs, job, body)?;
+    let set_up = Box::pin(set_up(&mut timeline, ids, &runner, inputs, job, body)).await?;
     after_set_up(
         &mut timeline,
         set_up,
@@ -313,6 +314,7 @@ async fn run_timeline<O, S: Sender>(
         (stop, ran),
     )
     .await?;
+    let _ = settings.cache.evict_if_needed();
     timeline.job_debug(&format!("Finishing: {}", job.display_name))?;
     let completed = timeline.end()?;
     let mut guard = ran.borrow_mut();
@@ -365,8 +367,11 @@ pub(crate) struct PreparedJob {
     pub contexts: JobContexts,
     pub job_env: Vec<(String, String)>,
     pub defaults_run: Option<Vec<(String, String)>>,
+    pub actions: ActionStore,
+    pub http_client: Client,
     pub hook_started: Option<HookStep>,
     pub initialize: StepRun,
+    pub pre_steps: Vec<(StepRun, PreStepSpec)>,
     pub steps: Vec<(StepRun, StepDisplayName)>,
     pub hook_completed: Option<HookStep>,
 }
@@ -426,6 +431,8 @@ struct PreparedState {
     job_env: Vec<(String, String)>,
     defaults_run: Option<Vec<(String, String)>>,
     display_names: Vec<StepDisplayName>,
+    prepared_actions: PreparedActions,
+    http_client: Client,
 }
 
 /// "Set up job": the process lines, then [`prepare`], job contexts, job env,
@@ -433,7 +440,7 @@ struct PreparedState {
 /// step's error and fails the step. Once prepared, the records of
 /// "Initialize containers" and every job step are made in `Pending` state
 /// before "Set up job" completes.
-fn set_up<S: Sender, O>(
+async fn set_up<S: Sender, O>(
     timeline: &mut Timeline<'_, S>,
     ids: &StepIds,
     runner: &RunnerLines<'_>,
@@ -443,9 +450,10 @@ fn set_up<S: Sender, O>(
 ) -> Result<Option<PreparedJob>, LogError> {
     let mut step = start_setup(timeline, &ids.set_up, runner)?;
     write_setup_preamble(timeline, &mut step, inputs, body)?;
-    match prepare_job_state(timeline, &mut step, inputs, job, body) {
+    match prepare_job_state(timeline, &mut step, inputs, job, body).await {
         Ok(state) => finish_setup(timeline, step, ids, &inputs.settings, body, state).map(Some),
         Err(PrepareStepError::Step(error)) => {
+            let _ = inputs.settings.cache.evict_if_needed();
             timeline.error(&mut step, &error)?;
             timeline.debug(&mut step, "Finishing: Set up job")?;
             timeline.complete(step, TaskResult::Failed)?;
@@ -463,32 +471,29 @@ fn finish_setup<S: Sender>(
     body: &JobBody,
     state: PreparedState,
 ) -> Result<PreparedJob, LogError> {
-    let hook_started = match settings
+    let hook_started = settings
         .variable(steps::HOOK_JOB_STARTED)
         .filter(|path| !path.is_empty())
-    {
-        Some(path) => Some(HookStep {
-            record: timeline.step(&ids.hook_started, steps::SET_UP_RUNNER)?,
-            path,
-        }),
-        None => None,
-    };
+        .map(|path| -> Result<HookStep, LogError> {
+            Ok(HookStep {
+                record: timeline.step(&ids.hook_started, steps::SET_UP_RUNNER)?,
+                path,
+            })
+        })
+        .transpose()?;
     let initialize = timeline.step(&ids.initialize, steps::INITIALIZE)?;
-    let mut step_runs = Vec::with_capacity(body.steps.len());
-    for (job_step, display) in body.steps.iter().zip(state.display_names) {
-        let record = timeline.step(&job_step.id, display.name())?;
-        step_runs.push((record, display));
-    }
-    let hook_completed = match settings
+    let pre_steps = build_pre_runs(timeline, state.prepared_actions.pre_steps)?;
+    let step_runs = build_step_runs(timeline, body, state.display_names)?;
+    let hook_completed = settings
         .variable(steps::HOOK_JOB_COMPLETED)
         .filter(|path| !path.is_empty())
-    {
-        Some(path) => Some(HookStep {
-            record: timeline.post_step(&ids.hook_completed, steps::COMPLETE_RUNNER)?,
-            path,
-        }),
-        None => None,
-    };
+        .map(|path| -> Result<HookStep, LogError> {
+            Ok(HookStep {
+                record: timeline.post_step(&ids.hook_completed, steps::COMPLETE_RUNNER)?,
+                path,
+            })
+        })
+        .transpose()?;
     timeline.debug(&mut step, "Finishing: Set up job")?;
     timeline.complete(step, TaskResult::Succeeded)?;
     Ok(PreparedJob {
@@ -496,11 +501,39 @@ fn finish_setup<S: Sender>(
         contexts: state.contexts,
         job_env: state.job_env,
         defaults_run: state.defaults_run,
+        actions: state.prepared_actions.store,
+        http_client: state.http_client,
         hook_started,
         initialize,
+        pre_steps,
         steps: step_runs,
         hook_completed,
     })
+}
+
+fn build_pre_runs<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    specs: Vec<PreStepSpec>,
+) -> Result<Vec<(StepRun, PreStepSpec)>, LogError> {
+    let mut out = Vec::with_capacity(specs.len());
+    for pre in specs {
+        let record = timeline.step(&pre.record_id, &pre.display_name)?;
+        out.push((record, pre));
+    }
+    Ok(out)
+}
+
+fn build_step_runs<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    body: &JobBody,
+    display_names: Vec<StepDisplayName>,
+) -> Result<Vec<(StepRun, StepDisplayName)>, LogError> {
+    let mut out = Vec::with_capacity(body.steps.len());
+    for (job_step, display) in body.steps.iter().zip(display_names) {
+        let record = timeline.step(&job_step.id, display.name())?;
+        out.push((record, display));
+    }
+    Ok(out)
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
@@ -620,7 +653,7 @@ fn parse_permissions(raw: &str) -> Result<Vec<(String, String)>, serde_json::Err
     Ok(result)
 }
 
-fn prepare_job_state<S: Sender, O>(
+async fn prepare_job_state<S: Sender, O>(
     timeline: &mut Timeline<'_, S>,
     step_log: &mut StepRun,
     inputs: &JobInputs<O>,
@@ -638,6 +671,16 @@ fn prepare_job_state<S: Sender, O>(
     log_container_evaluations(timeline, step_log)?;
     let defaults_run = evaluate_job_defaults(body, &contexts).map_err(PrepareStepError::Step)?;
     let display_names = evaluate_display_names(timeline, step_log, body)?;
+    let prepared_actions = prepare_job_actions(
+        timeline,
+        step_log,
+        inputs,
+        job,
+        body,
+        &prepared.directories,
+        &display_names,
+    )
+    .await?;
     log_complete_job_name(timeline, step_log, &job.display_name)?;
     Ok(PreparedState {
         prepared,
@@ -645,6 +688,35 @@ fn prepare_job_state<S: Sender, O>(
         job_env,
         defaults_run,
         display_names,
+        prepared_actions,
+        http_client: inputs.client.clone(),
+    })
+}
+
+async fn prepare_job_actions<S: Sender, O>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    inputs: &JobInputs<O>,
+    job: &AcquiredJob,
+    body: &JobBody,
+    directories: &Directories,
+    display_names: &[StepDisplayName],
+) -> Result<PreparedActions, PrepareStepError> {
+    actions::prepare_actions(
+        timeline,
+        step_log,
+        &inputs.client,
+        &inputs.settings,
+        job,
+        body,
+        directories,
+        &body.steps,
+        display_names,
+    )
+    .await
+    .map_err(|error| match error {
+        PrepareActionError::Step(msg) => PrepareStepError::Step(msg),
+        PrepareActionError::Log(err) => PrepareStepError::Log(err),
     })
 }
 

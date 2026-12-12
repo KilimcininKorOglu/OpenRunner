@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use openrunner_protocol::job_message::{ContextData, JobBody, StepReference, Token, TokenValue};
+use openrunner_protocol::job_message::{ContextData, JobBody, Token, TokenValue};
 use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
 use openrunner_worker::prepare;
 use openrunner_worker::which;
@@ -21,9 +21,6 @@ pub const WORK_NAME: &str = "The registration name is not one plain directory na
 
 /// A job with `container:` or `services:` (stage 5).
 pub const CONTAINERS: &str = "OpenRunner does not run jobs with a container or services yet.";
-
-/// A job with non-script (`uses:`) steps (stage 4).
-pub const NON_SCRIPT: &str = "OpenRunner does not run action steps yet.";
 
 /// A fork pull request job whose registration disables fork pull requests.
 pub const FORK_PULL_REQUEST: &str = "Fork pull request jobs are disabled for this registration.";
@@ -115,13 +112,6 @@ fn check_fork_allowed(
 fn check_supported_job(body: &JobBody) -> Result<(), String> {
     if has_token(body.job_container.as_ref()) || has_token(body.service_containers.as_ref()) {
         return Err(CONTAINERS.to_owned());
-    }
-    if body
-        .steps
-        .iter()
-        .any(|step| !matches!(step.reference, StepReference::Script))
-    {
-        return Err(NON_SCRIPT.to_owned());
     }
     Ok(())
 }

@@ -3,27 +3,36 @@
 //! job step "Stop containers", run with the job's stop signal.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::time::SystemTime;
 
 use openrunner_expr::JobStatus;
-use openrunner_protocol::job_message::{ContextData, JobBody, Step, Token, TokenValue};
+use openrunner_protocol::job_message::{
+    ContextData, JobBody, Step, StepReference, Token, TokenValue,
+};
 use openrunner_protocol::run_service::{OutputValue, Telemetry};
 use openrunner_template::{Functions, Templates};
 use openrunner_worker::containers::{self, Cli, ContainerError, Start, State, StopOptions};
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask;
 use openrunner_worker::matcher::MatcherSet;
+use openrunner_worker::node::ContainerLibc;
 use openrunner_worker::prepare;
 use openrunner_worker::process::Cancel;
 use openrunner_worker::queue::{Sender, TaskResult};
 use openrunner_worker::timeline::{COMPLETE_JOB, Issue, StepLog, StepRun, Timeline};
 use openrunner_worker::workflow_commands::CommandState;
 use openrunner_worker::zip;
+use reqwest::Client;
 use tokio::sync::watch;
+
+use crate::action_exec::{
+    self, ActionHost, ActionRan, PostStepPlan, Stage as ActionStage, StepIds as ActionStepIds,
+};
+use crate::actions::{self, ActionStore, LoadedAction, PreStepSpec};
 
 use crate::contexts::{self, JobContexts, StepResult};
 use crate::display_name::StepDisplayName;
@@ -107,6 +116,11 @@ struct LoopState<'a> {
     matchers: MatcherSet,
     telemetry: Vec<Telemetry>,
     defaults_run: Option<Vec<(String, String)>>,
+    actions: ActionStore,
+    http_client: Client,
+    container_libc: Option<ContainerLibc>,
+    post_steps: Vec<(StepRun, PostStepPlan)>,
+    registered_post_ids: HashSet<String>,
     container_state: State,
     selinux: bool,
     default_shell: Option<String>,
@@ -196,15 +210,60 @@ pub(crate) async fn run<S: Sender>(
         settings,
         stop_id,
     };
+    let mut state = new_loop_state(
+        prepared.contexts,
+        prepared.job_env,
+        prepared.defaults_run,
+        prepared.actions,
+        prepared.http_client,
+        stop,
+        logged,
+    );
+    let reached = execute_job_phases(
+        timeline,
+        &container_job,
+        settings,
+        complete_id,
+        body,
+        prepared.hook_started,
+        prepared.initialize,
+        prepared.pre_steps,
+        prepared.steps,
+        prepared.hook_completed,
+        &mut state,
+    )
+    .await?;
+    Ok(Steps {
+        reached: reached.0,
+        stop: *stop.borrow(),
+        job_outputs: reached.1,
+        telemetry: state.telemetry,
+    })
+}
+
+fn new_loop_state<'a>(
+    contexts: JobContexts,
+    job_env: Vec<(String, String)>,
+    defaults_run: Option<Vec<(String, String)>>,
+    actions: ActionStore,
+    http_client: Client,
+    stop: &'a watch::Receiver<Stop>,
+    logged: &'a mut bool,
+) -> LoopState<'a> {
     let mut state = LoopState {
-        contexts: prepared.contexts,
-        job_env: prepared.job_env,
+        contexts,
+        job_env,
         prepend_path: Vec::new(),
         step_states: HashMap::new(),
         command_state: CommandState::default(),
         matchers: MatcherSet::default(),
         telemetry: Vec::new(),
-        defaults_run: prepared.defaults_run,
+        defaults_run,
+        actions,
+        http_client,
+        container_libc: None,
+        post_steps: Vec::new(),
+        registered_post_ids: HashSet::new(),
         container_state: State::default(),
         selinux: false,
         default_shell: None,
@@ -213,52 +272,99 @@ pub(crate) async fn run<S: Sender>(
         logged,
     };
     state.contexts.set_job_status(JobStatus::Success);
+    state
+}
+
+#[expect(clippy::too_many_arguments, reason = "top-level job phases")]
+async fn execute_job_phases<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    container_job: &ContainerJob<'_>,
+    settings: &JobSettings,
+    complete_id: &str,
+    body: &JobBody,
+    hook_started: Option<HookStep>,
+    initialize: StepRun,
+    pre_steps: Vec<(StepRun, PreStepSpec)>,
+    steps: Vec<(StepRun, StepDisplayName)>,
+    hook_completed: Option<HookStep>,
+    state: &mut LoopState<'_>,
+) -> Result<(Reached, BTreeMap<String, OutputValue>), LogError> {
     maybe_run_hook(
         timeline,
-        prepared.hook_started,
+        hook_started,
         HookStage::Pre,
         container_job.prepared,
         settings,
         body,
-        &mut state,
+        state,
     )
     .await?;
-    let (started, post) =
-        initialize_step(timeline, &container_job, prepared.initialize, &mut state).await?;
+    let (started, post) = initialize_step(timeline, container_job, initialize, state).await?;
+    run_pre_steps(
+        timeline,
+        container_job.prepared,
+        settings,
+        body,
+        pre_steps,
+        state,
+    )
+    .await?;
     run_workflow_steps(
         timeline,
         container_job.prepared,
         settings,
         body,
-        prepared.steps,
-        &mut state,
+        steps,
+        state,
     )
     .await?;
+    run_post_steps(timeline, container_job.prepared, settings, body, state).await?;
+    finish_job_phases(
+        timeline,
+        container_job,
+        settings,
+        complete_id,
+        body,
+        post,
+        hook_completed,
+        started,
+        state,
+    )
+    .await
+}
+
+#[expect(clippy::too_many_arguments, reason = "post-steps and job completion")]
+async fn finish_job_phases<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    container_job: &ContainerJob<'_>,
+    settings: &JobSettings,
+    complete_id: &str,
+    body: &JobBody,
+    post: Option<StepRun>,
+    hook_completed: Option<HookStep>,
+    started: bool,
+    state: &mut LoopState<'_>,
+) -> Result<(Reached, BTreeMap<String, OutputValue>), LogError> {
     if let Some(post) = post {
-        remove_step(timeline, post, &container_job, &mut state).await?;
+        remove_step(timeline, post, container_job, state).await?;
     }
     maybe_run_hook(
         timeline,
-        prepared.hook_completed,
+        hook_completed,
         HookStage::Post,
         container_job.prepared,
         settings,
         body,
-        &mut state,
+        state,
     )
     .await?;
-    let job_outputs = complete_job_step(timeline, complete_id, body, settings, &mut state)?;
+    let job_outputs = complete_job_step(timeline, complete_id, body, settings, state)?;
     let reached = if started {
         Reached::Completed(state.job_result.unwrap_or(TaskResult::Succeeded))
     } else {
         Reached::NotStarted
     };
-    Ok(Steps {
-        reached,
-        stop: *stop.borrow(),
-        job_outputs,
-        telemetry: state.telemetry,
-    })
+    Ok((reached, job_outputs))
 }
 
 fn complete_job_step<S: Sender>(
@@ -609,6 +715,172 @@ struct StepEnv<'a> {
     body: &'a JobBody,
 }
 
+async fn run_pre_steps<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    prepared: &Prepared,
+    settings: &JobSettings,
+    body: &JobBody,
+    pre_steps: Vec<(StepRun, PreStepSpec)>,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    let env = StepEnv {
+        prepared,
+        settings,
+        body,
+    };
+    for (record, pre) in pre_steps {
+        let spec = LifecycleStep {
+            stage: ActionStage::Pre,
+            record_id: &pre.record_id,
+            state_id: &pre.step.id,
+            display_name: &pre.display_name,
+            condition: &pre.condition,
+        };
+        run_lifecycle_step(timeline, &env, record, &pre.step, &spec, state).await?;
+    }
+    Ok(())
+}
+
+async fn run_post_steps<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    prepared: &Prepared,
+    settings: &JobSettings,
+    body: &JobBody,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    let env = StepEnv {
+        prepared,
+        settings,
+        body,
+    };
+    while let Some((record, plan)) = state.post_steps.pop() {
+        let spec = LifecycleStep {
+            stage: ActionStage::Post,
+            record_id: &plan.record_id,
+            state_id: &plan.parent_step_id,
+            display_name: &plan.display_name,
+            condition: &plan.condition,
+        };
+        run_lifecycle_step(timeline, &env, record, &plan.step, &spec, state).await?;
+    }
+    Ok(())
+}
+
+struct LifecycleStep<'a> {
+    stage: ActionStage,
+    record_id: &'a str,
+    state_id: &'a str,
+    display_name: &'a str,
+    condition: &'a str,
+}
+
+async fn run_lifecycle_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    env: &StepEnv<'_>,
+    mut record: StepRun,
+    step: &Step,
+    spec: &LifecycleStep<'_>,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    timeline.start(&mut record);
+    if let Err(error) = prepare_step_context(step, env.body, &state.job_env, &mut state.contexts) {
+        timeline.error(&mut record, &error)?;
+        return complete_lifecycle_status(timeline, record, step, state, TaskResult::Failed);
+    }
+    let current_stop = sync_stop_state(timeline, state)?;
+    timeline.debug(
+        &mut record,
+        &format!("Evaluating condition for step: '{}'", spec.display_name),
+    )?;
+    if matches!(current_stop, Stop::Shutdown | Stop::CancelTimeout) {
+        if current_stop == Stop::Shutdown {
+            timeline.debug(&mut record, "Skip evaluate condition on runner shutdown.")?;
+        }
+        return complete_lifecycle_status(timeline, record, step, state, TaskResult::Skipped);
+    }
+    dispatch_lifecycle_condition(timeline, env, record, step, spec, current_stop, state).await
+}
+
+async fn dispatch_lifecycle_condition<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    env: &StepEnv<'_>,
+    mut record: StepRun,
+    step: &Step,
+    spec: &LifecycleStep<'_>,
+    current_stop: Stop,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    match eval_condition_expr(env.body, spec.condition, state) {
+        Ok(true) => {
+            timeline.debug(&mut record, &format!("Starting: {}", spec.display_name))?;
+            let ids = ActionStepIds {
+                record_id: spec.record_id,
+                state_id: spec.state_id,
+                base_display_name: spec.display_name,
+            };
+            let ran = run_action_step(
+                timeline,
+                &mut record,
+                env,
+                step,
+                spec.stage,
+                ids,
+                spec.condition,
+                current_stop,
+                state,
+            )
+            .await?;
+            complete_ran_step(
+                timeline,
+                record,
+                step,
+                spec.display_name,
+                env.body,
+                &ran,
+                state,
+                false,
+            )
+        }
+        Ok(false) => complete_lifecycle_status(timeline, record, step, state, TaskResult::Skipped),
+        Err(error) => {
+            timeline.error(&mut record, &error)?;
+            complete_lifecycle_status(timeline, record, step, state, TaskResult::Failed)
+        }
+    }
+}
+
+fn complete_lifecycle_status<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: StepRun,
+    step: &Step,
+    state: &mut LoopState<'_>,
+    result: TaskResult,
+) -> Result<(), LogError> {
+    finish_step(
+        timeline,
+        record,
+        step,
+        &mut state.contexts,
+        result,
+        result,
+        &mut state.job_result,
+        false,
+    )
+}
+
+fn eval_condition_expr(
+    body: &JobBody,
+    condition: &str,
+    state: &LoopState<'_>,
+) -> Result<bool, String> {
+    let values = state.contexts.contexts();
+    let templates = Templates::new(&body.file_table, &values, Functions::Step);
+    let token = Token::new(TokenValue::Expression(condition.to_owned()));
+    templates
+        .step_if(Some(&token), to_job_status(state.job_result))
+        .map_err(|error| error.to_string())
+}
+
 async fn run_workflow_steps<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     prepared: &Prepared,
@@ -647,6 +919,7 @@ async fn run_one_step<S: Sender>(
             TaskResult::Failed,
             TaskResult::Failed,
             &mut state.job_result,
+            true,
         );
     }
     dispatch_step(timeline, env, step, record, display, state).await
@@ -675,6 +948,7 @@ async fn dispatch_step<S: Sender>(
             TaskResult::Skipped,
             TaskResult::Skipped,
             &mut state.job_result,
+            true,
         );
     }
     match evaluate_condition(timeline, &mut record, step, env.body, &mut display, state)? {
@@ -690,6 +964,7 @@ async fn dispatch_step<S: Sender>(
             TaskResult::Skipped,
             TaskResult::Skipped,
             &mut state.job_result,
+            true,
         ),
         Err(error) => {
             timeline.error(&mut record, &error)?;
@@ -701,6 +976,7 @@ async fn dispatch_step<S: Sender>(
                 TaskResult::Failed,
                 TaskResult::Failed,
                 &mut state.job_result,
+                true,
             )
         }
     }
@@ -756,19 +1032,66 @@ async fn execute_and_complete_step<S: Sender>(
     state: &mut LoopState<'_>,
 ) -> Result<(), LogError> {
     timeline.debug(&mut record, &format!("Starting: {}", display.name()))?;
-    let ran = run_script_step(
+    let ran = match &step.reference {
+        StepReference::Script => {
+            let ran = run_script_step(
+                timeline,
+                &mut record,
+                env,
+                step,
+                display.name(),
+                started_stop,
+                state,
+            )
+            .await?;
+            if ran.entered_handler {
+                record.set_telemetry("run", ran.shell.clone());
+            }
+            ran
+        }
+        StepReference::Repository { .. } | StepReference::ContainerRegistry { .. } => {
+            let ids = ActionStepIds {
+                record_id: &step.id,
+                state_id: &step.id,
+                base_display_name: display.name(),
+            };
+            run_action_step(
+                timeline,
+                &mut record,
+                env,
+                step,
+                ActionStage::Main,
+                ids,
+                &step.condition,
+                started_stop,
+                state,
+            )
+            .await?
+        }
+    };
+    complete_ran_step(
         timeline,
-        &mut record,
-        env,
+        record,
         step,
         display.name(),
-        started_stop,
+        env.body,
+        &ran,
         state,
+        true,
     )
-    .await?;
-    if ran.entered_handler {
-        record.set_telemetry("run", ran.shell);
-    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "step completion helper")]
+fn complete_ran_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    mut record: StepRun,
+    step: &Step,
+    display_name: &str,
+    body: &JobBody,
+    ran: &ScriptRan,
+    state: &mut LoopState<'_>,
+    set_step_context: bool,
+) -> Result<(), LogError> {
     let mut raw_result = record_script_outcome(timeline, &mut record, &ran.outcome)?;
     if ran.command_failed {
         raw_result = merge_task_results(Some(raw_result), TaskResult::Failed);
@@ -777,11 +1100,11 @@ async fn execute_and_complete_step<S: Sender>(
         timeline,
         &mut record,
         step,
-        env.body,
+        body,
         &state.contexts,
         raw_result,
     )?;
-    timeline.debug(&mut record, &format!("Finishing: {}", display.name()))?;
+    timeline.debug(&mut record, &format!("Finishing: {display_name}"))?;
     finish_step(
         timeline,
         record,
@@ -790,7 +1113,154 @@ async fn execute_and_complete_step<S: Sender>(
         outcome_result,
         conclusion,
         &mut state.job_result,
+        set_step_context,
     )
+}
+
+#[expect(clippy::too_many_arguments, reason = "action step executor")]
+async fn run_action_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: &mut StepRun,
+    env: &StepEnv<'_>,
+    step: &Step,
+    action_stage: ActionStage,
+    ids: ActionStepIds<'_>,
+    condition: &str,
+    started_stop: Stop,
+    state: &mut LoopState<'_>,
+) -> Result<ScriptRan, LogError> {
+    let loaded =
+        match actions::load_action(&mut state.actions, &step.reference, &env.prepared.workspace) {
+            Ok(loaded) => loaded,
+            Err(message) => {
+                return Ok(ScriptRan {
+                    outcome: ScriptOutcome::Error(message),
+                    shell: None,
+                    entered_handler: false,
+                    command_failed: false,
+                });
+            }
+        };
+    let Some(container_id) = state.container_state.id.clone() else {
+        return Ok(ScriptRan {
+            outcome: ScriptOutcome::Error(ContainerError::NoContainerId.to_string()),
+            shell: None,
+            entered_handler: false,
+            command_failed: false,
+        });
+    };
+    let runtime_path = state.container_state.path.clone();
+    let http_client = state.http_client.clone();
+    let host = ActionHost {
+        docker: &env.prepared.docker,
+        directories: &env.prepared.directories,
+        container: &env.prepared.container,
+        container_id: &container_id,
+        runtime_path: runtime_path.as_deref(),
+        host_env: &env.settings.env,
+        waits: env.settings.docker_waits,
+        node_locks: &env.settings.node_locks,
+        http_client: &http_client,
+        pause: env.settings.pause,
+    };
+    let action_ran = execute_action_with_cancel(
+        timeline,
+        record,
+        env,
+        &host,
+        step,
+        action_stage,
+        &ids,
+        &loaded,
+        condition,
+        started_stop,
+        state,
+    )
+    .await?;
+    register_post_and_telemetry(timeline, record, action_ran, state)
+}
+
+#[expect(clippy::too_many_arguments, reason = "action cancel wrapper")]
+async fn execute_action_with_cancel<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: &mut StepRun,
+    env: &StepEnv<'_>,
+    host: &ActionHost<'_>,
+    step: &Step,
+    action_stage: ActionStage,
+    ids: &ActionStepIds<'_>,
+    loaded: &LoadedAction,
+    condition: &str,
+    started_stop: Stop,
+    state: &mut LoopState<'_>,
+) -> Result<ActionRan, LogError> {
+    let defaults_run = state.defaults_run.take();
+    let mut script_job = take_script_job(env.body, defaults_run.as_deref(), state);
+    let cancel_ctx = (started_stop == Stop::Run).then(|| {
+        let mut copy = state.contexts.clone();
+        copy.set_job_status(JobStatus::Cancelled);
+        copy
+    });
+    let notes = RefCell::new(CancelNotes::default());
+    let mut stop_rx = state.stop.clone();
+    let step_ids = ActionStepIds {
+        record_id: ids.record_id,
+        state_id: ids.state_id,
+        base_display_name: ids.base_display_name,
+    };
+    let action_ran = {
+        let mut log = ScriptSink::new(timeline, record);
+        let cancel_fut = pin!(watch_step_cancel(
+            &mut stop_rx,
+            started_stop,
+            condition,
+            ids.base_display_name,
+            cancel_ctx.as_ref(),
+            &env.body.file_table,
+            &notes,
+        ));
+        let mut cancel = Cancel::new(cancel_fut);
+        let ran = action_exec::run_action(
+            host,
+            &mut script_job,
+            &mut state.contexts,
+            step,
+            action_stage,
+            step_ids,
+            loaded,
+            &mut state.container_libc,
+            &mut cancel,
+            &mut log,
+        )
+        .await;
+        log.finish().map(|()| ran)
+    }?;
+    restore_script_job(script_job, state);
+    state.defaults_run = defaults_run;
+    flush_cancel_notes(timeline, record, notes.into_inner(), state)?;
+    Ok(action_ran)
+}
+
+fn register_post_and_telemetry<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: &mut StepRun,
+    action_ran: ActionRan,
+    state: &mut LoopState<'_>,
+) -> Result<ScriptRan, LogError> {
+    if action_ran.ran.entered_handler
+        && let Some(ttype) = action_ran.telemetry_type.as_deref()
+    {
+        record.set_telemetry(ttype, action_ran.telemetry_action);
+    }
+    if let Some(post_plan) = action_ran.register_post
+        && state
+            .registered_post_ids
+            .insert(post_plan.parent_step_id.clone())
+    {
+        let post_record = timeline.post_step(&post_plan.record_id, &post_plan.display_name)?;
+        state.post_steps.push((post_record, post_plan));
+    }
+    Ok(action_ran.ran)
 }
 
 async fn run_script_step<S: Sender>(
@@ -1109,6 +1579,7 @@ fn apply_continue_on_error<S: Sender>(
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "step completion helper")]
 fn finish_step<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     record: StepRun,
@@ -1117,14 +1588,17 @@ fn finish_step<S: Sender>(
     outcome: TaskResult,
     conclusion: TaskResult,
     job_result: &mut Option<TaskResult>,
+    set_step_context: bool,
 ) -> Result<(), LogError> {
     timeline.complete(record, conclusion)?;
-    let context_name = step.context_name.as_deref().unwrap_or_default();
-    contexts.set_step_result(
-        context_name,
-        to_step_result(outcome),
-        to_step_result(conclusion),
-    );
+    if set_step_context {
+        let context_name = step.context_name.as_deref().unwrap_or_default();
+        contexts.set_step_result(
+            context_name,
+            to_step_result(outcome),
+            to_step_result(conclusion),
+        );
+    }
     if conclusion == TaskResult::Failed {
         set_job_result(job_result, contexts, TaskResult::Failed);
     }

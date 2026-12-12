@@ -1,0 +1,857 @@
+//! Resolves, downloads, caches and loads GitHub Actions referenced by a job.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use openrunner_protocol::github::Secret;
+use openrunner_protocol::guid::new_guid;
+use openrunner_protocol::job_message::{JobBody, Step, StepReference};
+use openrunner_protocol::launch::{
+    ActionDownloadInfo, ActionReference, DownloadAuth, LaunchService,
+};
+use openrunner_protocol::run_service::AcquiredJob;
+use openrunner_template::{
+    ActionManifest, ActionRuns, CompositeStepKind, DockerRuns, parse_action_manifest,
+};
+use openrunner_worker::archive::{DEFAULT_MAX_EXTRACT_BYTES, extract_tar_gz};
+use openrunner_worker::cache::{ActionCacheKey, CacheLease, materialize_action};
+use openrunner_worker::container::Directories;
+use openrunner_worker::log::LogError;
+use openrunner_worker::queue::Sender;
+use openrunner_worker::timeline::{StepRun, Timeline};
+use reqwest::Client;
+
+use crate::contexts;
+use crate::display_name::StepDisplayName;
+use crate::script;
+use crate::setup::JobSettings;
+
+/// Subdirectory under a registration's work directory containing materialized actions.
+pub const ACTIONS_DIR: &str = "_actions";
+const LAUNCH_ENDPOINT_VAR: &str = "system.github.launch_endpoint";
+const USE_BEARER_CODELOAD_VAR: &str = "actions_use_bearer_token_for_codeload";
+const MAX_ACTION_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_COMPOSITE_DEPTH: usize = 10;
+
+/// Resolved action directory and parsed manifest ready for execution.
+#[derive(Clone, Debug)]
+pub struct LoadedAction {
+    pub action_dir: PathBuf,
+    pub manifest: ActionManifest,
+    pub repo_name: Option<String>,
+    pub git_ref: Option<String>,
+    pub is_local: bool,
+}
+
+/// Pre-execution lifecycle step synthesized from a repository action manifest.
+#[derive(Clone, Debug)]
+pub struct PreStepSpec {
+    pub record_id: String,
+    pub step: Step,
+    pub display_name: String,
+    pub condition: String,
+}
+
+/// Pinned cache lease and prepared action manifests retained for one job.
+pub struct ActionStore {
+    pub lease: CacheLease,
+    pub actions_dir: PathBuf,
+    manifests: HashMap<PathBuf, ActionManifest>,
+}
+
+/// Output of `PrepareActions`: synthesized `Pre` steps and the active store.
+pub struct PreparedActions {
+    pub pre_steps: Vec<PreStepSpec>,
+    pub store: ActionStore,
+}
+
+/// Error returned when preparing actions fails either with a log failure or a step error.
+#[derive(Debug)]
+pub enum PrepareActionError {
+    Step(String),
+    Log(LogError),
+}
+
+impl From<LogError> for PrepareActionError {
+    fn from(error: LogError) -> Self {
+        Self::Log(error)
+    }
+}
+
+#[derive(Clone)]
+struct PendingRepoRef {
+    reference: ActionReference,
+    lookup_key: String,
+    step: Step,
+    display_name: String,
+}
+
+/// Resolves, downloads and extracts remote repository actions for `steps` in `"Set up job"`.
+///
+/// # Errors
+///
+/// Returns `PrepareActionError::Step` on Launch API, download, extraction or manifest errors, or
+/// `PrepareActionError::Log` if timeline logging fails.
+#[expect(clippy::too_many_arguments, reason = "action preparation context")]
+pub async fn prepare_actions<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    client: &Client,
+    settings: &JobSettings,
+    job: &AcquiredJob,
+    body: &JobBody,
+    directories: &Directories,
+    steps: &[Step],
+    display_names: &[StepDisplayName],
+) -> Result<PreparedActions, PrepareActionError> {
+    let mut store = ActionStore {
+        lease: settings.cache.begin_job(),
+        actions_dir: directories.work.join(ACTIONS_DIR),
+        manifests: HashMap::new(),
+    };
+    let top_level = collect_remote_steps(steps, display_names)?;
+    if top_level.is_empty() {
+        return Ok(PreparedActions {
+            pre_steps: Vec::new(),
+            store,
+        });
+    }
+
+    let launch_url = contexts::variable(body, LAUNCH_ENDPOINT_VAR)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            PrepareActionError::Step(format!("Missing required variable '{LAUNCH_ENDPOINT_VAR}'"))
+        })?;
+    let token = launch_access_token(body)?;
+    let launch = LaunchService::new(launch_url, token, settings.pause)
+        .map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    let use_bearer =
+        contexts::variable(body, USE_BEARER_CODELOAD_VAR).is_some_and(contexts::is_true);
+
+    let mut pre_steps = Vec::new();
+    let mut resolved_cache: HashMap<String, ActionDownloadInfo> = HashMap::new();
+    let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+    prepare_level(
+        timeline,
+        step_log,
+        client,
+        settings,
+        job,
+        body,
+        &launch,
+        use_bearer,
+        top_level,
+        true,
+        0,
+        &mut resolved_cache,
+        &mut store,
+        &mut visited_dirs,
+        &mut pre_steps,
+    )
+    .await?;
+
+    Ok(PreparedActions { pre_steps, store })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recursive composite action preparation"
+)]
+async fn prepare_level<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    client: &Client,
+    settings: &JobSettings,
+    job: &AcquiredJob,
+    body: &JobBody,
+    launch: &LaunchService,
+    use_bearer: bool,
+    pending: Vec<PendingRepoRef>,
+    top_level: bool,
+    depth: usize,
+    resolved_cache: &mut HashMap<String, ActionDownloadInfo>,
+    store: &mut ActionStore,
+    visited_dirs: &mut HashSet<PathBuf>,
+    pre_steps: &mut Vec<PreStepSpec>,
+) -> Result<(), PrepareActionError> {
+    let mut level = pending;
+    let mut is_top = top_level;
+    let mut cur_depth = depth;
+    while !level.is_empty() {
+        resolve_batch(
+            timeline,
+            step_log,
+            client,
+            job,
+            body,
+            launch,
+            &level,
+            resolved_cache,
+        )
+        .await?;
+        let mut next_level = Vec::new();
+        for item in level {
+            download_and_inspect(
+                timeline,
+                step_log,
+                client,
+                settings,
+                use_bearer,
+                &item,
+                is_top,
+                cur_depth,
+                resolved_cache,
+                store,
+                visited_dirs,
+                pre_steps,
+                &mut next_level,
+            )
+            .await?;
+        }
+        level = next_level;
+        is_top = false;
+        cur_depth += 1;
+    }
+    Ok(())
+}
+
+#[expect(clippy::too_many_arguments, reason = "batch launch resolve helper")]
+async fn resolve_batch<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    client: &Client,
+    job: &AcquiredJob,
+    body: &JobBody,
+    launch: &LaunchService,
+    pending: &[PendingRepoRef],
+    resolved_cache: &mut HashMap<String, ActionDownloadInfo>,
+) -> Result<(), PrepareActionError> {
+    let mut seen = HashSet::new();
+    let mut to_resolve = Vec::new();
+    for item in pending {
+        let key = item.lookup_key.to_ascii_lowercase();
+        if !resolved_cache.contains_key(&key) && seen.insert(key) {
+            to_resolve.push(item.reference.clone());
+        }
+    }
+    if to_resolve.is_empty() {
+        return Ok(());
+    }
+    timeline.output(step_log, "Getting action download info")?;
+    let deps =
+        (!body.actions_dependencies.is_empty()).then_some(body.actions_dependencies.as_slice());
+    let resolved = launch
+        .resolve_actions(client, &job.plan_id, &job.job_id, &to_resolve, deps)
+        .await
+        .map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    for (k, info) in resolved {
+        resolved_cache.insert(k.to_ascii_lowercase(), info);
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "download and manifest inspection helper"
+)]
+async fn download_and_inspect<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    client: &Client,
+    settings: &JobSettings,
+    use_bearer: bool,
+    item: &PendingRepoRef,
+    top_level: bool,
+    depth: usize,
+    resolved_cache: &HashMap<String, ActionDownloadInfo>,
+    store: &mut ActionStore,
+    visited_dirs: &mut HashSet<PathBuf>,
+    pre_steps: &mut Vec<PreStepSpec>,
+    next_level: &mut Vec<PendingRepoRef>,
+) -> Result<(), PrepareActionError> {
+    let key_lower = item.lookup_key.to_ascii_lowercase();
+    let info = resolved_cache.get(&key_lower).ok_or_else(|| {
+        PrepareActionError::Step(format!("Missing download info for {}", item.lookup_key))
+    })?;
+    let repo_dest = join_repo_dest(
+        &store.actions_dir,
+        &item.reference.name_with_owner,
+        &item.reference.git_ref,
+    )
+    .map_err(PrepareActionError::Step)?;
+    ensure_materialized(
+        timeline, step_log, client, settings, use_bearer, item, info, &repo_dest, store,
+    )
+    .await?;
+
+    let action_dir = match item.reference.path.as_deref().filter(|p| !p.is_empty()) {
+        Some(rel) => join_safe_rel(&repo_dest, rel).map_err(PrepareActionError::Step)?,
+        None => repo_dest,
+    };
+    let manifest = load_or_parse_manifest(&action_dir, &mut store.manifests)
+        .map_err(PrepareActionError::Step)?;
+    maybe_push_pre_step(top_level, item, &manifest, pre_steps)?;
+    inspect_nested_actions(&action_dir, depth, &manifest, visited_dirs, next_level)
+        .map_err(PrepareActionError::Step)
+}
+
+fn maybe_push_pre_step(
+    top_level: bool,
+    item: &PendingRepoRef,
+    manifest: &ActionManifest,
+    pre_steps: &mut Vec<PreStepSpec>,
+) -> Result<(), PrepareActionError> {
+    if !top_level {
+        return Ok(());
+    }
+    let Some(pre_cond) = pre_condition_for(manifest) else {
+        return Ok(());
+    };
+    let pre_display = format!("Pre {}", item.display_name);
+    let record_id = new_guid().map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    pre_steps.push(PreStepSpec {
+        record_id,
+        step: item.step.clone(),
+        display_name: pre_display,
+        condition: pre_cond,
+    });
+    Ok(())
+}
+
+fn inspect_nested_actions(
+    action_dir: &Path,
+    depth: usize,
+    manifest: &ActionManifest,
+    visited_dirs: &mut HashSet<PathBuf>,
+    next_level: &mut Vec<PendingRepoRef>,
+) -> Result<(), String> {
+    if !visited_dirs.insert(action_dir.to_path_buf()) {
+        return Ok(());
+    }
+    let ActionRuns::Composite(comp) = &manifest.runs else {
+        return Ok(());
+    };
+    if depth >= MAX_COMPOSITE_DEPTH {
+        return Err(format!(
+            "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
+        ));
+    }
+    collect_composite_uses(&comp.steps, next_level)
+}
+
+#[expect(clippy::too_many_arguments, reason = "download and cache helper")]
+async fn ensure_materialized<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    client: &Client,
+    settings: &JobSettings,
+    use_bearer: bool,
+    item: &PendingRepoRef,
+    info: &ActionDownloadInfo,
+    repo_dest: &Path,
+    store: &mut ActionStore,
+) -> Result<(), PrepareActionError> {
+    let cache_key = ActionCacheKey::new(&info.resolved_name_with_owner, &info.resolved_sha)
+        .map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    store.lease.pin(&cache_key);
+    let sha_marker = sidecar_path(repo_dest, ".sha");
+    if is_already_materialized(repo_dest, &sha_marker, &info.resolved_sha) {
+        timeline.debug(
+            step_log,
+            &format!(
+                "Action '{}@{}' already downloaded at '{}'.",
+                item.reference.name_with_owner,
+                item.reference.git_ref,
+                repo_dest.display()
+            ),
+        )?;
+        return Ok(());
+    }
+
+    log_download(timeline, step_log, &item.reference, info)?;
+    let cached_dir = match settings.cache.cached_action_dir(&cache_key) {
+        Some(dir) => dir,
+        None => {
+            download_into_cache(
+                client,
+                settings,
+                use_bearer,
+                info,
+                &cache_key,
+                &store.actions_dir,
+            )
+            .await?
+        }
+    };
+    materialize_action(&cached_dir, repo_dest)
+        .map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    fs::write(&sha_marker, &info.resolved_sha)
+        .map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    Ok(())
+}
+
+fn is_already_materialized(repo_dest: &Path, sha_marker: &Path, expected_sha: &str) -> bool {
+    let completed_marker = sidecar_path(repo_dest, ".completed");
+    repo_dest.is_dir()
+        && completed_marker.is_file()
+        && fs::read_to_string(sha_marker).is_ok_and(|saved| saved.trim() == expected_sha)
+}
+
+fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
+    let mut os = base.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+async fn download_into_cache(
+    client: &Client,
+    settings: &JobSettings,
+    use_bearer: bool,
+    info: &ActionDownloadInfo,
+    cache_key: &ActionCacheKey,
+    actions_dir: &Path,
+) -> Result<PathBuf, PrepareActionError> {
+    let tmp_root = actions_dir.join(".tmp");
+    fs::create_dir_all(&tmp_root).map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    let id = new_guid().map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    let tar_path = tmp_root.join(format!("{id}.tar.gz"));
+    let extract_dir = tmp_root.join(format!("{id}-unpack"));
+    let res = download_and_extract(
+        client,
+        settings,
+        use_bearer,
+        info,
+        cache_key,
+        &tar_path,
+        &extract_dir,
+    )
+    .await;
+    let _ = fs::remove_file(&tar_path);
+    let _ = fs::remove_dir_all(&extract_dir);
+    res
+}
+
+async fn download_and_extract(
+    client: &Client,
+    settings: &JobSettings,
+    use_bearer: bool,
+    info: &ActionDownloadInfo,
+    cache_key: &ActionCacheKey,
+    tar_path: &Path,
+    extract_dir: &Path,
+) -> Result<PathBuf, PrepareActionError> {
+    let auth = DownloadAuth {
+        token: info.token.as_ref(),
+        use_bearer_for_codeload: use_bearer,
+    };
+    openrunner_protocol::launch::download_tarball(
+        client,
+        &info.tar_url,
+        auth,
+        tar_path,
+        MAX_ACTION_ARCHIVE_BYTES,
+        settings.pause,
+    )
+    .await
+    .map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    extract_tar_gz(tar_path, extract_dir, true, DEFAULT_MAX_EXTRACT_BYTES)
+        .map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    settings
+        .cache
+        .store_extracted(cache_key, extract_dir)
+        .map_err(|e| PrepareActionError::Step(e.to_string()))
+}
+
+fn log_download<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    reference: &ActionReference,
+    info: &ActionDownloadInfo,
+) -> Result<(), LogError> {
+    if let Some(details) = &info.package_details {
+        timeline.output(
+            step_log,
+            &format!(
+                "##[group]Download immutable action package '{}@{}'",
+                reference.name_with_owner, reference.git_ref
+            ),
+        )?;
+        timeline.output(
+            step_log,
+            &format!(
+                "Version: {}",
+                details.version.as_deref().unwrap_or_default()
+            ),
+        )?;
+        timeline.output(
+            step_log,
+            &format!(
+                "Digest: {}",
+                details.manifest_digest.as_deref().unwrap_or_default()
+            ),
+        )?;
+        timeline.output(
+            step_log,
+            &format!("Source commit SHA: {}", info.resolved_sha),
+        )?;
+        timeline.output(step_log, "##[endgroup]")?;
+    } else {
+        timeline.output(
+            step_log,
+            &format!(
+                "Download action repository '{}@{}' (SHA:{})",
+                reference.name_with_owner, reference.git_ref, info.resolved_sha
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Loads an action directory and manifest for `reference`.
+///
+/// # Errors
+///
+/// Fails when `reference` cannot be resolved or no valid manifest or Dockerfile exists.
+pub fn load_action(
+    store: &mut ActionStore,
+    reference: &StepReference,
+    workspace: &Path,
+) -> Result<LoadedAction, String> {
+    match reference {
+        StepReference::ContainerRegistry { image } => {
+            let img = image
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Container action image cannot be empty".to_owned())?;
+            Ok(LoadedAction {
+                action_dir: workspace.to_path_buf(),
+                manifest: synthetic_docker_manifest(&format!("docker://{img}")),
+                repo_name: None,
+                git_ref: None,
+                is_local: false,
+            })
+        }
+        StepReference::Repository {
+            name,
+            git_ref,
+            repository_type,
+            path,
+        } => load_repository_action(
+            store,
+            workspace,
+            name.as_deref(),
+            git_ref.as_deref(),
+            repository_type.as_deref(),
+            path.as_deref(),
+        ),
+        StepReference::Script => Err("Cannot load action manifest for a script step".to_owned()),
+    }
+}
+
+fn load_repository_action(
+    store: &mut ActionStore,
+    workspace: &Path,
+    name: Option<&str>,
+    git_ref: Option<&str>,
+    repository_type: Option<&str>,
+    path: Option<&str>,
+) -> Result<LoadedAction, String> {
+    if repository_type.is_some_and(|t| t.eq_ignore_ascii_case("self")) {
+        return load_local_action(store, workspace, path.unwrap_or_default());
+    }
+    load_remote_action(store, name, git_ref, path)
+}
+
+fn load_local_action(
+    store: &mut ActionStore,
+    workspace: &Path,
+    rel: &str,
+) -> Result<LoadedAction, String> {
+    let dir = if rel.is_empty() || rel == "." {
+        workspace.to_path_buf()
+    } else {
+        join_safe_rel(workspace, rel)?
+    };
+    let manifest = load_or_parse_manifest(&dir, &mut store.manifests)?;
+    Ok(LoadedAction {
+        action_dir: dir,
+        manifest,
+        repo_name: None,
+        git_ref: None,
+        is_local: true,
+    })
+}
+
+fn load_remote_action(
+    store: &mut ActionStore,
+    name: Option<&str>,
+    git_ref: Option<&str>,
+    path: Option<&str>,
+) -> Result<LoadedAction, String> {
+    let name_str = name
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Repository action is missing name".to_owned())?;
+    let ref_str = git_ref
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Repository action is missing ref".to_owned())?;
+    let repo_dir = join_repo_dest(&store.actions_dir, name_str, ref_str)?;
+    let action_dir = match path.filter(|p| !p.is_empty()) {
+        Some(rel) => join_safe_rel(&repo_dir, rel)?,
+        None => repo_dir,
+    };
+    let manifest = load_or_parse_manifest(&action_dir, &mut store.manifests)?;
+    Ok(LoadedAction {
+        action_dir,
+        manifest,
+        repo_name: Some(name_str.to_owned()),
+        git_ref: Some(ref_str.to_owned()),
+        is_local: false,
+    })
+}
+
+fn load_or_parse_manifest(
+    action_dir: &Path,
+    cache: &mut HashMap<PathBuf, ActionManifest>,
+) -> Result<ActionManifest, String> {
+    if let Some(manifest) = cache.get(action_dir) {
+        return Ok(manifest.clone());
+    }
+    let manifest = parse_manifest_from_dir(action_dir)?;
+    cache.insert(action_dir.to_path_buf(), manifest.clone());
+    Ok(manifest)
+}
+
+fn parse_manifest_from_dir(action_dir: &Path) -> Result<ActionManifest, String> {
+    for candidate in ["action.yml", "action.yaml"] {
+        let path = action_dir.join(candidate);
+        if path.is_file() {
+            let text = fs::read_to_string(&path)
+                .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+            return parse_action_manifest(&text, None)
+                .map_err(|e| format!("Failed to load {candidate}: {e}"));
+        }
+    }
+    for dockerfile in ["Dockerfile", "dockerfile"] {
+        if action_dir.join(dockerfile).is_file() {
+            return Ok(synthetic_docker_manifest(dockerfile));
+        }
+    }
+    Err(format!(
+        "Can't find 'action.yml', 'action.yaml' or 'Dockerfile' under '{}'. Did you forget to run actions/checkout before running your local action?",
+        action_dir.display()
+    ))
+}
+
+fn synthetic_docker_manifest(image: &str) -> ActionManifest {
+    ActionManifest {
+        name: String::new(),
+        description: String::new(),
+        inputs: Vec::new(),
+        outputs: None,
+        runs: ActionRuns::Docker(DockerRuns {
+            image: image.to_owned(),
+            entrypoint: None,
+            args: None,
+            env: None,
+            pre_entrypoint: None,
+            pre_if: "always()".to_owned(),
+            post_entrypoint: None,
+            post_if: "always()".to_owned(),
+        }),
+    }
+}
+
+fn pre_condition_for(manifest: &ActionManifest) -> Option<String> {
+    match &manifest.runs {
+        ActionRuns::Node(node) if node.pre.is_some() => Some(node.pre_if.clone()),
+        ActionRuns::Docker(docker) if docker.pre_entrypoint.is_some() => {
+            Some(docker.pre_if.clone())
+        }
+        _ => None,
+    }
+}
+
+fn collect_remote_steps(
+    steps: &[Step],
+    display_names: &[StepDisplayName],
+) -> Result<Vec<PendingRepoRef>, PrepareActionError> {
+    let mut out = Vec::new();
+    for (idx, step) in steps.iter().enumerate() {
+        let StepReference::Repository {
+            name,
+            git_ref,
+            repository_type,
+            path,
+        } = &step.reference
+        else {
+            continue;
+        };
+        let display = display_names.get(idx).map_or_else(
+            || StepDisplayName::new(step).name().to_owned(),
+            |d| d.name().to_owned(),
+        );
+        if let Some(pending) = to_pending(
+            step,
+            &display,
+            name.as_deref(),
+            git_ref.as_deref(),
+            repository_type.as_deref(),
+            path.as_deref(),
+        )
+        .map_err(PrepareActionError::Step)?
+        {
+            out.push(pending);
+        }
+    }
+    Ok(out)
+}
+
+fn collect_composite_uses(
+    steps: &[openrunner_template::CompositeStep],
+    out: &mut Vec<PendingRepoRef>,
+) -> Result<(), String> {
+    for cstep in steps {
+        let CompositeStepKind::Uses { uses, .. } = &cstep.kind else {
+            continue;
+        };
+        let Some(reference) = parse_uses_reference(uses)? else {
+            continue;
+        };
+        let lookup_key = format!("{}@{}", reference.name_with_owner, reference.git_ref);
+        let synthetic_step = Step {
+            id: String::new(),
+            name: None,
+            context_name: None,
+            environment: None,
+            inputs: None,
+            condition: "success()".to_owned(),
+            continue_on_error: None,
+            timeout_in_minutes: None,
+            background: false,
+            display_name: None,
+            display_name_token: None,
+            reference: StepReference::Repository {
+                name: Some(reference.name_with_owner.clone()),
+                git_ref: Some(reference.git_ref.clone()),
+                repository_type: Some("GitHub".to_owned()),
+                path: reference.path.clone(),
+            },
+        };
+        out.push(PendingRepoRef {
+            reference,
+            lookup_key: lookup_key.clone(),
+            step: synthetic_step,
+            display_name: lookup_key,
+        });
+    }
+    Ok(())
+}
+
+/// Parses a `uses:` string from a composite step into a remote `ActionReference`, or `None` for
+/// local (`./`) and Docker (`docker://`) references.
+///
+/// # Errors
+///
+/// Fails when a repository `uses:` string is malformed.
+pub(crate) fn parse_uses_reference(uses: &str) -> Result<Option<ActionReference>, String> {
+    if uses.starts_with("docker://") || uses.starts_with("./") || uses.starts_with(".\\") {
+        return Ok(None);
+    }
+    let Some((target, git_ref)) = uses.split_once('@') else {
+        return Err(format!(
+            "Expected format '{{owner}}/{{repo}}[/@{{ref}}]': {uses}"
+        ));
+    };
+    let clean = target.replace('\\', "/");
+    let parts: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 || git_ref.is_empty() {
+        return Err(format!("Invalid uses reference '{uses}'"));
+    }
+    let name_with_owner = format!("{}/{}", parts[0], parts[1]);
+    let path = (parts.len() > 2).then(|| parts[2..].join("/"));
+    Ok(Some(ActionReference {
+        name_with_owner,
+        git_ref: git_ref.to_owned(),
+        path,
+    }))
+}
+
+fn to_pending(
+    step: &Step,
+    display_name: &str,
+    name: Option<&str>,
+    git_ref: Option<&str>,
+    repository_type: Option<&str>,
+    path: Option<&str>,
+) -> Result<Option<PendingRepoRef>, String> {
+    if let Some(repo_type) = repository_type {
+        if repo_type.eq_ignore_ascii_case("self") {
+            return Ok(None);
+        }
+        if !repo_type.eq_ignore_ascii_case("GitHub") {
+            return Err(format!("Unsupported action repository type '{repo_type}'"));
+        }
+    }
+    let Some(name) = name.filter(|s| !s.is_empty()) else {
+        return Err("Action repository reference is missing name".to_owned());
+    };
+    let Some(git_ref) = git_ref.filter(|s| !s.is_empty()) else {
+        return Err(format!("Action '{name}' is missing git ref"));
+    };
+    Ok(Some(PendingRepoRef {
+        reference: ActionReference {
+            name_with_owner: name.to_owned(),
+            git_ref: git_ref.to_owned(),
+            path: path.map(str::to_owned),
+        },
+        lookup_key: format!("{name}@{git_ref}"),
+        step: step.clone(),
+        display_name: display_name.to_owned(),
+    }))
+}
+
+fn launch_access_token(body: &JobBody) -> Result<Secret, PrepareActionError> {
+    let conn = script::system_connection(body)
+        .map_err(|e| PrepareActionError::Step(e.error().unwrap_or_default()))?;
+    conn.parameters
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("AccessToken"))
+        .map(|(_, v)| v.clone())
+        .ok_or_else(|| PrepareActionError::Step("Missing AccessToken for Launch".to_owned()))
+}
+
+fn join_repo_dest(actions_dir: &Path, name: &str, git_ref: &str) -> Result<PathBuf, String> {
+    let base = join_safe_rel(actions_dir, name)?;
+    join_safe_rel(&base, git_ref)
+}
+
+fn join_safe_rel(base: &Path, raw: &str) -> Result<PathBuf, String> {
+    let normalized = raw.replace('\\', "/");
+    let trimmed = normalized.trim_start_matches("./");
+    if trimmed.is_empty() || trimmed == "." {
+        return Ok(base.to_path_buf());
+    }
+    let mut path = base.to_path_buf();
+    let mut pushed = false;
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(part) => {
+                path.push(part);
+                pushed = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("Invalid action path component in '{raw}'"));
+            }
+        }
+    }
+    if !pushed {
+        return Err(format!("Invalid empty action path '{raw}'"));
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+#[path = "actions_tests.rs"]
+pub(crate) mod tests;

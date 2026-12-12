@@ -24,7 +24,9 @@ toml = { version = "1.2", default-features = false, features = ["parse", "serde"
 url = "2.5"
 
 [dev-dependencies]
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 openrunner-testkit = { path = "../openrunner-testkit" }
+tar = "0.4.46"
 tempfile = "3.27"
 tokio = { version = "1.54", features = ["macros", "rt", "test-util"] }
 wiremock = "0.6"
