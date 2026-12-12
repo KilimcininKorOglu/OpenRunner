@@ -148,7 +148,9 @@ fn parse_outcome(error: &ParseError) -> Map<String, Json> {
 /// The exception type the probe records for each evaluation error.
 fn exception(error: &EvalError) -> &'static str {
     match error {
-        EvalError::Memory(_) => "InvalidOperationException",
+        EvalError::Memory(_)
+        | EvalError::CasePredicateNotBoolean
+        | EvalError::CaseEvenParameters => "InvalidOperationException",
         EvalError::FormatString(_)
         | EvalError::FormatArgIndex(_)
         | EvalError::FormatSpecifiers(..) => "FormatException",
@@ -271,7 +273,7 @@ fn only_the_known_functions_are_deferred() {
         })
         .map(|(_, expression)| expression)
         .collect();
-    assert_eq!(deferred, ["contains('abc', 'b')"]);
+    assert!(deferred.is_empty(), "{deferred:?}");
 }
 
 /// The generated cases of `tools/expr-probe`.

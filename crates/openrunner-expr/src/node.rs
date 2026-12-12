@@ -17,7 +17,12 @@ pub(crate) enum Literal {
 /// The functions an expression can call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Call {
+    Case,
+    Contains,
+    EndsWith,
     Format,
+    Join,
+    StartsWith,
     Always,
     Success,
     Failure,

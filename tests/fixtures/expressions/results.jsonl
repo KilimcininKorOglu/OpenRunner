@@ -486,6 +486,68 @@
 {"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"'µ' == 'μ'"}
 {"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"'ς' == 'Σ'"}
 {"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"'ς' == 'σ'"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains('abc', 'B')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains('abc', '')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains('', '')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"contains('', 'a')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains(123, 2)"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains(true, 'RU')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains(null, '')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"contains('ı', 'I')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"contains('ß', 'ẞ')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"contains('abc', matrix)"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"contains(matrix, 'n')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"contains(matrix, format('{', 1))"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains(matrix.items, 1)"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains(matrix.items, 'TWO')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains(matrix.items, null)"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains(matrix.items, '1')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains(matrix.items, matrix.items[3])"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"contains(matrix.items, matrix)"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains(matrix.items.*, 'TWO')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"contains(github.missing.*, format('{', 1))"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"startsWith('Hello World', 'hello')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"startsWith('Hello World', 'world')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"startsWith('abc', '')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"startsWith(12345, '12')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"startsWith(true, 'TR')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"startsWith(null, '')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"startsWith('ıbc', 'I')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"startsWith(matrix, format('{', 1))"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"startsWith('abc', matrix)"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"startsWith(matrix.items, 'Array')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"endsWith('Hello World', 'WORLD')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"endsWith('Hello World', 'hello')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"endsWith('abc', '')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"endsWith(12345, '45')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"endsWith(false, 'LSE')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"endsWith(null, '')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"endsWith('abı', 'I')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"endsWith(matrix, format('{', 1))"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"endsWith('abc', matrix)"}
+{"status":"Success","kind":"String","string":"1,two,,Object","truthy":true,"expression":"join(matrix.items)"}
+{"status":"Success","kind":"String","string":"1 | two |  | Object","truthy":true,"expression":"join(matrix.items, ' | ')"}
+{"status":"Success","kind":"String","string":"1,two,,Object","truthy":true,"expression":"join(matrix.items, matrix)"}
+{"status":"Success","kind":"String","string":"10two00Object","truthy":true,"expression":"join(matrix.items, 0)"}
+{"status":"Success","kind":"String","string":"push","truthy":true,"expression":"join(github.event_name)"}
+{"status":"Success","kind":"String","string":"push","truthy":true,"expression":"join(github.event_name, format('{', 1))"}
+{"status":"Success","kind":"String","string":"123","truthy":true,"expression":"join(123, '-')"}
+{"status":"Success","kind":"String","string":"","truthy":false,"expression":"join(null)"}
+{"status":"Success","kind":"String","string":"","truthy":false,"expression":"join(matrix)"}
+{"status":"Success","kind":"String","string":"","truthy":false,"expression":"join(matrix, format('{', 1))"}
+{"status":"Success","kind":"String","string":"","truthy":false,"expression":"join(github.missing.*, format('{', 1))"}
+{"status":"Success","kind":"String","string":"1,two,,Object","truthy":true,"expression":"join(matrix.items.*)"}
+{"status":"Success","kind":"String","string":"b","truthy":true,"expression":"join(matrix.items.*.a, format('{', 1))"}
+{"status":"Success","kind":"String","string":"b","truthy":true,"expression":"case(false, 'a', true, 'b', 'c')"}
+{"status":"Success","kind":"String","string":"fallback","truthy":true,"expression":"case(false, format('{', 1), false, format('{', 1), 'fallback')"}
+{"status":"Success","error":"ParseException","message":"Even number of parameters supplied, requires an odd number of parameters: '('. Located at position 5 within expression: case(true, 'picked', 1, 'bad-later')","parseKind":"EvenParameters","expression":"case(true, 'picked', 1, 'bad-later')"}
+{"status":"Success","error":"InvalidOperationException","message":"case predicate must evaluate to a boolean value","expression":"case(1, 'a', 'b')"}
+{"status":"Success","error":"InvalidOperationException","message":"case predicate must evaluate to a boolean value","expression":"case('true', 'a', 'b')"}
+{"status":"Success","error":"InvalidOperationException","message":"case predicate must evaluate to a boolean value","expression":"case(null, 'a', 'b')"}
+{"status":"Success","error":"ParseException","message":"Too few parameters supplied: '('. Located at position 5 within expression: case(true, 'a')","parseKind":"TooFewParameters","expression":"case(true, 'a')"}
+{"status":"Success","error":"ParseException","message":"Even number of parameters supplied, requires an odd number of parameters: '('. Located at position 5 within expression: case(true, 'a', false, 'b')","parseKind":"EvenParameters","expression":"case(true, 'a', false, 'b')"}
+{"status":"Success","error":"ParseException","message":"Too few parameters supplied: '('. Located at position 5 within expression: case(1)","parseKind":"TooFewParameters","expression":"case(1)"}
+{"status":"Success","kind":"String","string":"Push","truthy":true,"expression":"case(github.event_name == 'push', 'Push', 'Other')"}
 {"status":"Success","kind":"Boolean","string":"false","truthy":false,"generated":"not-49"}
 {"status":"Success","error":"ParseException","message":"Exceeded max expression depth 50","parseKind":"ExceededMaxDepth","generated":"not-50"}
 {"status":"Success","kind":"Null","string":"","truthy":false,"generated":"dereference-49"}

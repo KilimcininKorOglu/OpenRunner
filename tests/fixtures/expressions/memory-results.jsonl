@@ -30,3 +30,7 @@
 {"status":"Success","kind":"Null","string":"","truthy":false,"expression":"matrix.items[3]['a-b']"}
 {"status":"Success","kind":"Null","string":"","truthy":false,"expression":"matrix.items[3]['a b']"}
 {"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: contains('xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', 'a')","expression":"contains('xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', 'a')"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: join(matrix.items, 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')","expression":"join(matrix.items, 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: join(matrix.items, 'xx')","expression":"join(matrix.items, 'xx')"}
+{"status":"Success","kind":"String","string":"ok","truthy":true,"expression":"case(false, 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', true, 'ok', 'no')"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: contains('abc', 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')","expression":"contains('abc', 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')"}

@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 
 use crate::casing::eq_ignore_case;
 use crate::error::EvalError;
+use crate::functions::TextMatch;
 use crate::lexer::Op;
 use crate::node::{Call, Literal, Node};
 use crate::parser::Expression;
@@ -30,7 +31,7 @@ const STRING_BASE_SIZE: usize = 26;
 const POINTER_SIZE: usize = 8;
 
 /// The size counted for a string: two bytes per UTF-16 code unit.
-fn string_size(text: &str) -> usize {
+pub(crate) fn string_size(text: &str) -> usize {
     STRING_BASE_SIZE + 2 * text.encode_utf16().count()
 }
 
@@ -75,8 +76,8 @@ impl Expression {
     }
 }
 
-struct Evaluated<'v, D> {
-    value: Value<'v, D>,
+pub(crate) struct Evaluated<'v, D> {
+    pub(crate) value: Value<'v, D>,
     /// A primitive read from the context.
     raw: bool,
     /// The size the node reports for its result, when it counts one itself.
@@ -94,14 +95,14 @@ impl<'v, D> Evaluated<'v, D> {
 }
 
 /// The memory one node builds up while it runs.
-struct Counter<'v> {
+pub(crate) struct Counter<'v> {
     node: &'v Node,
     bytes: usize,
     max: usize,
 }
 
 impl Counter<'_> {
-    fn add(&mut self, amount: usize) -> Result<(), EvalError> {
+    pub(crate) fn add(&mut self, amount: usize) -> Result<(), EvalError> {
         let bytes = self.bytes + amount;
         if bytes > self.max {
             return Err(EvalError::Memory(self.node.to_string()));
@@ -111,7 +112,7 @@ impl Counter<'_> {
     }
 }
 
-struct Evaluator<'v, 'c, D> {
+pub(crate) struct Evaluator<'v, 'c, D> {
     root: &'v Node,
     contexts: &'c [(&'c str, D)],
     status: Option<JobStatus>,
@@ -143,7 +144,7 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         Ok(())
     }
 
-    fn counter(&self, node: &'v Node) -> Counter<'v> {
+    pub(crate) fn counter(&self, node: &'v Node) -> Counter<'v> {
         Counter {
             node,
             bytes: 0,
@@ -152,7 +153,11 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
     }
 
     /// Evaluates a node and counts its result.
-    fn evaluate(&mut self, node: &'v Node, level: usize) -> Result<Evaluated<'v, D>, EvalError> {
+    pub(crate) fn evaluate(
+        &mut self,
+        node: &'v Node,
+        level: usize,
+    ) -> Result<Evaluated<'v, D>, EvalError> {
         let core = self.core(node, level)?;
         let trim = !core.raw && core.value.is_primitive();
         let core_bytes = core.bytes.unwrap_or(if core.raw {
@@ -250,6 +255,11 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         level: usize,
     ) -> Result<Value<'v, D>, EvalError> {
         let status = match call {
+            Call::Case => return self.case(arguments, level),
+            Call::Contains => return self.contains(arguments, level),
+            Call::StartsWith => return self.text_match(TextMatch::StartsWith, arguments, level),
+            Call::EndsWith => return self.text_match(TextMatch::EndsWith, arguments, level),
+            Call::Join => return self.join(node, arguments, level),
             Call::Format => return self.format(node, arguments, level),
             Call::Ignored => return Ok(Value::Null),
             Call::Always => true,

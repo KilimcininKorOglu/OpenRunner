@@ -93,6 +93,37 @@ pub fn eq_ignore_case(a: &str, b: &str) -> bool {
     compare_ignore_case(a, b) == Ordering::Equal
 }
 
+/// Tests whether `haystack` contains `needle` ordinally without case.
+#[must_use]
+pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let haystack: Vec<char> = haystack.chars().map(upper).collect();
+    let needle: Vec<char> = needle.chars().map(upper).collect();
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_slice())
+}
+
+/// Tests whether `haystack` starts with `prefix` ordinally without case.
+#[must_use]
+pub fn starts_with_ignore_case(haystack: &str, prefix: &str) -> bool {
+    let mut chars = haystack.chars().map(upper);
+    prefix.chars().map(upper).all(|ch| chars.next() == Some(ch))
+}
+
+/// Tests whether `haystack` ends with `suffix` ordinally without case.
+#[must_use]
+pub fn ends_with_ignore_case(haystack: &str, suffix: &str) -> bool {
+    let mut chars = haystack.chars().rev().map(upper);
+    suffix
+        .chars()
+        .rev()
+        .map(upper)
+        .all(|ch| chars.next() == Some(ch))
+}
+
 #[cfg(test)]
 #[path = "casing_tests.rs"]
 mod tests;

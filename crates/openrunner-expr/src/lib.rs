@@ -6,6 +6,7 @@
 mod casing;
 mod error;
 mod eval;
+mod functions;
 mod lexer;
 mod node;
 mod number;

@@ -36,12 +36,12 @@ struct Info {
 
 /// The built-in functions, always known.
 const WELL_KNOWN: &[Info] = &[
-    info("case", 3, 255, Call::Unsupported),
-    info("contains", 2, 2, Call::Unsupported),
-    info("endsWith", 2, 2, Call::Unsupported),
+    info("case", 3, 255, Call::Case),
+    info("contains", 2, 2, Call::Contains),
+    info("endsWith", 2, 2, Call::EndsWith),
     info("format", 1, 255, Call::Format),
-    info("join", 1, 2, Call::Unsupported),
-    info("startsWith", 2, 2, Call::Unsupported),
+    info("join", 1, 2, Call::Join),
+    info("startsWith", 2, 2, Call::StartsWith),
     info("toJson", 1, 1, Call::Unsupported),
     info("fromJson", 1, 1, Call::Unsupported),
 ];

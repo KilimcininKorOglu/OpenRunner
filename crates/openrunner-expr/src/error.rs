@@ -78,6 +78,10 @@ pub enum EvalError {
     /// The first lookup in a dictionary that holds a key twice; the text
     /// holds the second spelling.
     DuplicateKey(String),
+    /// A `case` call whose predicate did not evaluate to a boolean.
+    CasePredicateNotBoolean,
+    /// A `case` call given an even number of arguments at runtime.
+    CaseEvenParameters,
     /// A function this crate reads but does not evaluate yet.
     Unsupported(String),
     /// A status function evaluated where no job status is given.
@@ -106,6 +110,12 @@ impl Display for EvalError {
                 f,
                 "An item with the same key has already been added. Key: {key}"
             ),
+            EvalError::CasePredicateNotBoolean => {
+                f.write_str("case predicate must evaluate to a boolean value")
+            }
+            EvalError::CaseEvenParameters => {
+                f.write_str("case requires an odd number of arguments")
+            }
             EvalError::Unsupported(name) => write!(
                 f,
                 "The function '{name}' is not supported by OpenRunner yet"
@@ -125,6 +135,8 @@ impl Debug for EvalError {
             EvalError::FormatArgIndex(_) => "FormatArgIndex",
             EvalError::FormatSpecifiers(..) => "FormatSpecifiers",
             EvalError::DuplicateKey(_) => "DuplicateKey",
+            EvalError::CasePredicateNotBoolean => "CasePredicateNotBoolean",
+            EvalError::CaseEvenParameters => "CaseEvenParameters",
             EvalError::Unsupported(_) => "Unsupported",
             EvalError::NoStatus => "NoStatus",
         };
