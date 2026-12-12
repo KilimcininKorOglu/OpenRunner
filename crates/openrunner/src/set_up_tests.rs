@@ -386,3 +386,35 @@ fn prepare_for_macos_uses_host_mode_without_docker() {
             .is_dir()
     );
 }
+
+#[test]
+fn prepare_for_macos_canonicalizes_symlinked_work_paths() {
+    let Ok(dir) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let real = dir.path().join("real");
+    let link = dir.path().join("link");
+    assert!(fs::create_dir_all(&real).is_ok());
+    assert!(std::os::unix::fs::symlink(&real, &link).is_ok());
+    let Ok(canon_real) = fs::canonicalize(&real) else {
+        panic!("canonicalize real root");
+    };
+
+    let mut s = settings(dir.path());
+    s.work = link.join("work");
+    s.externals = link.join("externals");
+    let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello-mac" }]));
+    let label = Ok("abc123".to_owned());
+    let Ok(prepared) = prepare_for_os(&s, &registered("runner", &label), &body, "macOS") else {
+        panic!("expected macOS host setup to succeed");
+    };
+    assert_eq!(prepared.directories.work, canon_real.join("work/runner"));
+    assert_eq!(
+        prepared.pipeline_dir,
+        canon_real.join("work/runner/hello-mac")
+    );
+    assert_eq!(
+        prepared.workspace,
+        canon_real.join("work/runner/hello-mac/hello-mac")
+    );
+}

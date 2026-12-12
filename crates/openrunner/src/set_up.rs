@@ -92,7 +92,7 @@ pub fn prepare_for_os(
     registrations::check_name(registered.work_name).map_err(|_| WORK_NAME.to_owned())?;
     check_fork_allowed(settings, registered.work_name, body)?;
     let variable = |name: &str| settings.variable(name);
-    let directories = Directories::with_tools(
+    let mut directories = Directories::with_tools(
         settings.work.join(registered.work_name),
         settings.externals.clone(),
         settings.cache.tools_dir(),
@@ -100,9 +100,10 @@ pub fn prepare_for_os(
     );
     let name = prepare::workspace_name(repository(body).unwrap_or_default())
         .map_err(|error| error.to_string())?;
-    let pipeline_dir = directories.work.join(name);
-    let workspace = prepare::set_up(&directories, name).map_err(|error| error.to_string())?;
+    let mut pipeline_dir = directories.work.join(name);
+    let mut workspace = prepare::set_up(&directories, name).map_err(|error| error.to_string())?;
     if mode == ExecutionMode::Host {
+        canonicalize_host_paths(&mut directories, &mut pipeline_dir, &mut workspace);
         let label = registered
             .label
             .as_deref()
@@ -154,6 +155,24 @@ pub fn prepare_for_os(
         services: Vec::new(),
         directories,
     })
+}
+
+fn canonicalize_dir(path: &mut PathBuf) {
+    if let Ok(canonical) = std::fs::canonicalize(&*path) {
+        *path = canonical;
+    }
+}
+
+fn canonicalize_host_paths(
+    directories: &mut Directories,
+    pipeline_dir: &mut PathBuf,
+    workspace: &mut PathBuf,
+) {
+    canonicalize_dir(&mut directories.work);
+    canonicalize_dir(&mut directories.externals);
+    canonicalize_dir(&mut directories.tools);
+    canonicalize_dir(pipeline_dir);
+    canonicalize_dir(workspace);
 }
 
 fn check_fork_allowed(
