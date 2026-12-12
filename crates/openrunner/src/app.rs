@@ -55,8 +55,13 @@ const READ_PREFIXES: [&str; 2] = ["ACTIONS_RUNNER_INPUT_", "OPENRUNNER_"];
 /// The proxy variables `OpenRunner` reads, in either case.
 const PROXY_VARIABLES: [&str; 3] = ["https_proxy", "http_proxy", "no_proxy"];
 
-/// The request setting variables `OpenRunner` reads, by their exact names.
-const HTTP_VARIABLES: [&str; 2] = [http::RETRY_VARIABLE, http::TIMEOUT_VARIABLE];
+/// The request setting and hook variables `OpenRunner` reads, by their exact names.
+const HTTP_VARIABLES: [&str; 4] = [
+    http::RETRY_VARIABLE,
+    http::TIMEOUT_VARIABLE,
+    "ACTIONS_RUNNER_HOOK_JOB_STARTED",
+    "ACTIONS_RUNNER_HOOK_JOB_COMPLETED",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -340,6 +345,7 @@ fn runner_host(
         selinux_enforce: PathBuf::from("/sys/fs/selinux/enforce"),
         backoff: || random_millis(PULL_BACKOFF_MS),
         cancel_timeout: openrunner_protocol::job_cancel::kill_after,
+        fork_pull_requests_disabled: config.fork_pull_requests_disabled.clone(),
     };
     Ok(Host {
         identity,

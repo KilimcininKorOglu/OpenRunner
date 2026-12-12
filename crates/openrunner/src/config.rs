@@ -9,6 +9,7 @@ use std::str::FromStr;
 use serde::Deserialize;
 
 use crate::files::{self, Access, FileError};
+use crate::registrations;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/openrunner/config.toml";
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/openrunner";
@@ -75,6 +76,8 @@ pub struct Config {
     pub label: String,
     /// The image a job without a container runs in.
     pub default_image: String,
+    /// Registration names whose fork pull request jobs are refused.
+    pub fork_pull_requests_disabled: Vec<String>,
 }
 
 /// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
@@ -86,6 +89,7 @@ struct FileValues {
     log_level: Option<String>,
     label: Option<String>,
     default_image: Option<String>,
+    fork_pull_requests_disabled: Option<Vec<String>>,
 }
 
 /// One setting as read, with where it came from for error messages.
@@ -117,8 +121,40 @@ impl Config {
             log_level: parse_log_level(setting("log_level", file.log_level))?,
             label: parse_label(setting("label", file.label))?,
             default_image: parse_image(setting("default_image", file.default_image))?,
+            fork_pull_requests_disabled: parse_fork_disabled(
+                file.fork_pull_requests_disabled,
+                &origin,
+                env,
+            )?,
         })
     }
+}
+
+fn parse_fork_disabled(
+    file_value: Option<Vec<String>>,
+    file_origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<String>, ConfigError> {
+    let key = "fork_pull_requests_disabled";
+    let env_name = "OPENRUNNER_FORK_PULL_REQUESTS_DISABLED";
+    let (items, origin) = match env(env_name) {
+        Some(raw) if raw.is_empty() => return Ok(Vec::new()),
+        Some(raw) => (
+            raw.split(',').map(str::to_owned).collect(),
+            format!("environment variable {env_name}"),
+        ),
+        None => (file_value.unwrap_or_default(), file_origin.to_owned()),
+    };
+    for name in &items {
+        if let Err(err) = registrations::check_name(name) {
+            return Err(ConfigError::Invalid {
+                origin,
+                key,
+                reason: err.to_string(),
+            });
+        }
+    }
+    Ok(items)
 }
 
 fn read_file(path: &Path, must_exist: bool) -> Result<FileValues, ConfigError> {
@@ -270,6 +306,7 @@ mod tests {
                 log_level: LogLevel::Info,
                 label: "openrunner".to_owned(),
                 default_image: "ubuntu:24.04".to_owned(),
+                fork_pull_requests_disabled: Vec::new(),
             }
         );
     }
@@ -419,6 +456,56 @@ mod tests {
         assert!(matches!(
             Config::load(&path, true, &no_env),
             Err(ConfigError::Toml { .. })
+        ));
+    }
+
+    #[test]
+    fn fork_pull_requests_disabled_reads_toml_env_and_rejects_bad_names() {
+        let (_dir, path) = config_file("fork_pull_requests_disabled = [\"reg-a\", \"reg.b\"]\n");
+        let Ok(cfg) = Config::load(&path, true, &no_env) else {
+            panic!("valid toml config");
+        };
+        assert_eq!(
+            cfg.fork_pull_requests_disabled,
+            vec!["reg-a".to_owned(), "reg.b".to_owned()]
+        );
+
+        let env = env_of(&[("OPENRUNNER_FORK_PULL_REQUESTS_DISABLED", "one,two")]);
+        let Ok(cfg_env) = Config::load(&path, true, &env) else {
+            panic!("valid env override");
+        };
+        assert_eq!(
+            cfg_env.fork_pull_requests_disabled,
+            vec!["one".to_owned(), "two".to_owned()]
+        );
+
+        let clear = env_of(&[("OPENRUNNER_FORK_PULL_REQUESTS_DISABLED", "")]);
+        let Ok(cfg_clear) = Config::load(&path, true, &clear) else {
+            panic!("empty env clears list");
+        };
+        assert_eq!(cfg_clear.fork_pull_requests_disabled, Vec::<String>::new());
+
+        for bad in ["a,,b", " a", "../x", "."] {
+            let bad_env = env_of(&[("OPENRUNNER_FORK_PULL_REQUESTS_DISABLED", bad)]);
+            assert!(
+                matches!(
+                    Config::load(&path, true, &bad_env),
+                    Err(ConfigError::Invalid {
+                        key: "fork_pull_requests_disabled",
+                        ..
+                    })
+                ),
+                "{bad:?}"
+            );
+        }
+
+        let (_bad_dir, bad_path) = config_file("fork_pull_requests_disabled = [\"ok\", \"\"]\n");
+        assert!(matches!(
+            Config::load(&bad_path, true, &no_env),
+            Err(ConfigError::Invalid {
+                key: "fork_pull_requests_disabled",
+                ..
+            })
         ));
     }
 }

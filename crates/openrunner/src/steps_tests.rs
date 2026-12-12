@@ -1871,3 +1871,59 @@ async fn problem_matcher_emits_repo_annotation_and_tagged_raw_line_end_to_end() 
         "{log:?}"
     );
 }
+
+async fn run_rejection_case(disable_fork: bool, change: fn(&mut Value), expected_msg: &str) {
+    let tls = TlsMock::start().await;
+    let mut msg = job_body(&tls);
+    change(&mut msg);
+    serving(&tls, &msg).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let (mut settings, dir) = on_workflow_fake(&root, &[]);
+    if disable_fork {
+        settings.fork_pull_requests_disabled = vec!["runner".to_owned()];
+    }
+    run_job(&tls, hosting(settings)).await;
+    assert_eq!(records(&tls).await, [step("Set up job", FAILURE)]);
+    assert_eq!(logged(&dir, "calls"), Vec::<String>::new());
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(complete_body(&completes[0].body)["conclusion"], "failed");
+    assert!(
+        job_log(&tls)
+            .await
+            .contains(&format!("##[error]{expected_msg}"))
+    );
+}
+
+fn add_fork_pr_event(msg: &mut Value) {
+    let Some(arr) = msg["contextData"]["github"]["d"].as_array_mut() else {
+        panic!("github context array");
+    };
+    let repo = json!({ "t": 2, "d": [{ "k": "fork", "v": true }] });
+    let head = json!({ "t": 2, "d": [{ "k": "repo", "v": repo }] });
+    let pr = json!({ "t": 2, "d": [{ "k": "head", "v": head }] });
+    let event = json!({ "t": 2, "d": [{ "k": "pull_request", "v": pr }] });
+    arr.push(json!({ "k": "event", "v": event }));
+}
+
+fn set_uses_step(msg: &mut Value) {
+    msg["steps"][0]["reference"] = json!({
+        "type": "repository",
+        "name": "actions/checkout",
+        "ref": "v4",
+        "repositoryType": "GitHub"
+    });
+}
+
+fn set_job_container(msg: &mut Value) {
+    msg["jobContainer"] = json!({ "type": 0, "lit": "alpine:3.20" });
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn fork_pr_uses_and_container_rejections_fail_set_up_without_docker_calls() {
+    run_rejection_case(true, add_fork_pr_event, crate::set_up::FORK_PULL_REQUEST).await;
+    run_rejection_case(false, set_uses_step, crate::set_up::NON_SCRIPT).await;
+    run_rejection_case(false, set_job_container, crate::set_up::CONTAINERS).await;
+}

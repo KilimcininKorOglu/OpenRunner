@@ -93,6 +93,7 @@ pub(crate) fn no_results() -> JobSettings {
         selinux_enforce: std::path::PathBuf::from("/nonexistent/openrunner-enforce"),
         backoff: || 0,
         cancel_timeout: openrunner_protocol::job_cancel::kill_after,
+        fork_pull_requests_disabled: Vec::new(),
     }
 }
 

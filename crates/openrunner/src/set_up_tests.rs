@@ -44,6 +44,7 @@ fn settings(root: &Path) -> JobSettings {
         selinux_enforce: root.join("enforce"),
         backoff: || 0,
         cancel_timeout: openrunner_protocol::job_cancel::kill_after,
+        fork_pull_requests_disabled: Vec::new(),
     }
 }
 
@@ -252,4 +253,90 @@ fn non_script_steps_are_refused_and_pipeline_dir_tracks_work_repo() {
             Some(NON_SCRIPT)
         );
     }
+}
+
+fn fork_body(fork_val: &Value) -> JobBody {
+    body(|message| {
+        message["contextData"]["github"] = json!({
+            "t": 2,
+            "d": [
+                { "k": "repository", "v": "octo-org/hello" },
+                { "k": "event", "v": {
+                    "t": 2,
+                    "d": [{
+                        "k": "pull_request",
+                        "v": {
+                            "t": 2,
+                            "d": [{
+                                "k": "head",
+                                "v": {
+                                    "t": 2,
+                                    "d": [{
+                                        "k": "repo",
+                                        "v": {
+                                            "t": 2,
+                                            "d": [{ "k": "fork", "v": fork_val }]
+                                        }
+                                    }]
+                                }
+                            }]
+                        }
+                    }]
+                }}
+            ]
+        });
+    })
+}
+
+#[test]
+fn fork_pull_requests_are_refused_only_when_disabled_and_boolean_true() {
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    add_docker(root.path());
+    let mut disabled = settings(root.path());
+    disabled.fork_pull_requests_disabled = vec!["runner".to_owned()];
+    let label = Ok("abc123".to_owned());
+
+    let err = prepare(
+        &disabled,
+        &registered("runner", &label),
+        &fork_body(&json!(true)),
+    )
+    .err();
+    assert_eq!(err.as_deref(), Some(FORK_PULL_REQUEST));
+    assert!(!root.path().join("work").exists());
+
+    assert!(
+        prepare(
+            &disabled,
+            &registered("other", &label),
+            &fork_body(&json!(true))
+        )
+        .is_ok()
+    );
+    assert!(
+        prepare(
+            &disabled,
+            &registered("runner", &label),
+            &fork_body(&json!(false))
+        )
+        .is_ok()
+    );
+    assert!(
+        prepare(
+            &disabled,
+            &registered("runner", &label),
+            &fork_body(&json!("true"))
+        )
+        .is_ok()
+    );
+
+    let null_container = body(|message| {
+        message["jobContainer"] = json!({ "type": 7 });
+        message["jobServiceContainers"] = json!({ "type": 7 });
+        message["contextData"]["github"] =
+            json!({ "t": 2, "d": [{ "k": "repository", "v": "octo-org/hello" }] });
+    });
+    assert!(prepared(root.path(), &null_container).is_ok());
 }

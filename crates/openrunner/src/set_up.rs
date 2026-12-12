@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use openrunner_protocol::job_message::{ContextData, JobBody, StepReference};
+use openrunner_protocol::job_message::{ContextData, JobBody, StepReference, Token, TokenValue};
 use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
 use openrunner_worker::prepare;
 use openrunner_worker::which;
@@ -24,6 +24,9 @@ pub const CONTAINERS: &str = "OpenRunner does not run jobs with a container or s
 
 /// A job with non-script (`uses:`) steps (stage 4).
 pub const NON_SCRIPT: &str = "OpenRunner does not run action steps yet.";
+
+/// A fork pull request job whose registration disables fork pull requests.
+pub const FORK_PULL_REQUEST: &str = "Fork pull request jobs are disabled for this registration.";
 
 /// What the container steps of a job that was set up start from.
 pub struct Prepared {
@@ -56,6 +59,7 @@ pub fn prepare(
     body: &JobBody,
 ) -> Result<Prepared, String> {
     registrations::check_name(registered.work_name).map_err(|_| WORK_NAME.to_owned())?;
+    check_fork_allowed(settings, registered.work_name, body)?;
     let variable = |name: &str| settings.variable(name);
     let directories = Directories::new(
         settings.work.join(registered.work_name),
@@ -66,16 +70,7 @@ pub fn prepare(
         .map_err(|error| error.to_string())?;
     let pipeline_dir = directories.work.join(name);
     let workspace = prepare::set_up(&directories, name).map_err(|error| error.to_string())?;
-    if body.job_container.is_some() || body.service_containers.is_some() {
-        return Err(CONTAINERS.to_owned());
-    }
-    if body
-        .steps
-        .iter()
-        .any(|step| !matches!(step.reference, StepReference::Script))
-    {
-        return Err(NON_SCRIPT.to_owned());
-    }
+    check_supported_job(body)?;
     let docker = which::find_docker(
         settings.variable("PATH").as_deref(),
         &settings.cwd,
@@ -101,6 +96,35 @@ pub fn prepare(
     })
 }
 
+fn check_fork_allowed(
+    settings: &JobSettings,
+    work_name: &str,
+    body: &JobBody,
+) -> Result<(), String> {
+    let fork_disabled = settings
+        .fork_pull_requests_disabled
+        .iter()
+        .any(|name| name == work_name);
+    if fork_disabled && is_fork_pull_request(body) {
+        return Err(FORK_PULL_REQUEST.to_owned());
+    }
+    Ok(())
+}
+
+fn check_supported_job(body: &JobBody) -> Result<(), String> {
+    if has_token(body.job_container.as_ref()) || has_token(body.service_containers.as_ref()) {
+        return Err(CONTAINERS.to_owned());
+    }
+    if body
+        .steps
+        .iter()
+        .any(|step| !matches!(step.reference, StepReference::Script))
+    {
+        return Err(NON_SCRIPT.to_owned());
+    }
+    Ok(())
+}
+
 /// The `repository` of the github context: the member `github` of the
 /// context data, its pairs copied in order into the github context, so the
 /// last `repository` wins; both names compare without case. Only a string
@@ -123,6 +147,41 @@ fn repository(body: &JobBody) -> Option<&str> {
         (_, Some(ContextData::String(name))) => Some(name),
         _ => None,
     }
+}
+
+fn has_token(token: Option<&Token>) -> bool {
+    token.is_some_and(|t| !matches!(t.value, TokenValue::Null))
+}
+
+fn dict_lookup<'a>(
+    pairs: &'a [(String, Option<ContextData>)],
+    key: &str,
+) -> Option<&'a ContextData> {
+    pairs
+        .iter()
+        .rev()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .and_then(|(_, value)| value.as_ref())
+}
+
+fn dict_pairs(data: &ContextData) -> Option<&[(String, Option<ContextData>)]> {
+    match data {
+        ContextData::Dictionary(pairs) | ContextData::CaseSensitiveDictionary(pairs) => Some(pairs),
+        _ => None,
+    }
+}
+
+/// Whether `github.event.pull_request.head.repo.fork` is boolean `true`.
+#[must_use]
+pub fn is_fork_pull_request(body: &JobBody) -> bool {
+    let mut pairs = body.context_data.as_slice();
+    for key in ["github", "event", "pull_request", "head", "repo"] {
+        let Some(next) = dict_lookup(pairs, key).and_then(dict_pairs) else {
+            return false;
+        };
+        pairs = next;
+    }
+    matches!(dict_lookup(pairs, "fork"), Some(ContextData::Boolean(true)))
 }
 
 #[cfg(test)]
