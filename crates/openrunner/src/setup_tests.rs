@@ -90,6 +90,7 @@ pub(crate) fn settings(root: &Path) -> JobSettings {
         selinux_enforce: root.join("enforce"),
         backoff: || 0,
         cancel_timeout: openrunner_protocol::job_cancel::kill_after,
+        step_timeout_unit: Duration::from_secs(60),
         fork_pull_requests_disabled: Vec::new(),
         cache: openrunner_worker::cache::CacheManager::new(
             root.join("cache/actions"),

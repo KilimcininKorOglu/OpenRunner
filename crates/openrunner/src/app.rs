@@ -6,7 +6,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use openrunner_protocol::github::Api;
 use openrunner_protocol::http::{self, HttpError};
@@ -351,6 +351,7 @@ fn runner_host(
         selinux_enforce: PathBuf::from("/sys/fs/selinux/enforce"),
         backoff: || random_millis(PULL_BACKOFF_MS),
         cancel_timeout: openrunner_protocol::job_cancel::kill_after,
+        step_timeout_unit: Duration::from_secs(60),
         fork_pull_requests_disabled: config.fork_pull_requests_disabled.clone(),
         cache: CacheManager::new(
             config.data_dir.join(CACHE).join(CACHE_ACTIONS),

@@ -2,12 +2,12 @@
 //! "Initialize containers", every workflow script step in order, and the post
 //! job step "Stop containers", run with the job's stop signal.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use openrunner_expr::JobStatus;
 use openrunner_protocol::job_message::{
@@ -60,6 +60,8 @@ pub const HOOK_JOB_COMPLETED: &str = "ACTIONS_RUNNER_HOOK_JOB_COMPLETED";
 pub const CANCELED: &str = "The operation was canceled.";
 
 const CONTINUE_ON_ERROR_MSG: &str = "The step failed and an error occurred when attempting to determine whether to continue on error.";
+const STEP_TIMEOUT_DETERMINE_MSG: &str =
+    "An error occurred when attempting to determine the step timeout.";
 
 /// What the container steps of a job start from.
 pub struct ContainerJob<'a> {
@@ -845,6 +847,7 @@ async fn dispatch_lifecycle_condition<S: Sender>(
                 ids,
                 spec.condition,
                 current_stop,
+                None,
                 state,
             )
             .await?;
@@ -1050,6 +1053,7 @@ async fn execute_and_complete_step<S: Sender>(
     state: &mut LoopState<'_>,
 ) -> Result<(), LogError> {
     timeline.debug(&mut record, &format!("Starting: {}", display.name()))?;
+    let step_timeout = evaluate_step_timeout(timeline, &mut record, step, env, &state.contexts)?;
     let ran = match &step.reference {
         StepReference::Script => {
             let ran = run_script_step(
@@ -1059,6 +1063,7 @@ async fn execute_and_complete_step<S: Sender>(
                 step,
                 display.name(),
                 started_stop,
+                step_timeout,
                 state,
             )
             .await?;
@@ -1082,6 +1087,7 @@ async fn execute_and_complete_step<S: Sender>(
                 ids,
                 &step.condition,
                 started_stop,
+                step_timeout,
                 state,
             )
             .await?
@@ -1145,6 +1151,7 @@ async fn run_action_step<S: Sender>(
     ids: ActionStepIds<'_>,
     condition: &str,
     started_stop: Stop,
+    step_timeout: Option<(u32, Duration)>,
     state: &mut LoopState<'_>,
 ) -> Result<ScriptRan, LogError> {
     let loaded =
@@ -1198,6 +1205,7 @@ async fn run_action_step<S: Sender>(
         &loaded,
         condition,
         started_stop,
+        step_timeout,
         state,
     )
     .await?;
@@ -1216,6 +1224,7 @@ async fn execute_action_with_cancel<S: Sender>(
     loaded: &LoadedAction,
     condition: &str,
     started_stop: Stop,
+    step_timeout: Option<(u32, Duration)>,
     state: &mut LoopState<'_>,
 ) -> Result<ActionRan, LogError> {
     let defaults_run = state.defaults_run.take();
@@ -1226,13 +1235,14 @@ async fn execute_action_with_cancel<S: Sender>(
         copy
     });
     let notes = RefCell::new(CancelNotes::default());
+    let timed_out = Cell::new(false);
     let mut stop_rx = state.stop.clone();
     let step_ids = ActionStepIds {
         record_id: ids.record_id,
         state_id: ids.state_id,
         base_display_name: ids.base_display_name,
     };
-    let action_ran = {
+    let mut action_ran = {
         let mut log = ScriptSink::new(timeline, record);
         let cancel_fut = pin!(watch_step_cancel(
             &mut stop_rx,
@@ -1242,6 +1252,8 @@ async fn execute_action_with_cancel<S: Sender>(
             cancel_ctx.as_ref(),
             &env.body.file_table,
             &notes,
+            step_timeout.map(|(_, duration)| duration),
+            &timed_out,
         ));
         let mut cancel = Cancel::new(cancel_fut);
         let ran = action_exec::run_action(
@@ -1263,6 +1275,13 @@ async fn execute_action_with_cancel<S: Sender>(
     restore_script_job(script_job, state);
     state.defaults_run = defaults_run;
     flush_cancel_notes(timeline, record, notes.into_inner(), state)?;
+    apply_step_timeout(
+        &mut action_ran.ran,
+        timed_out.get(),
+        *state.stop.borrow(),
+        step_timeout,
+        ids.base_display_name,
+    );
     Ok(action_ran)
 }
 
@@ -1288,6 +1307,7 @@ fn register_post_and_telemetry<S: Sender>(
     Ok(action_ran.ran)
 }
 
+#[expect(clippy::too_many_arguments, reason = "script step executor")]
 async fn run_script_step<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     record: &mut StepRun,
@@ -1295,6 +1315,7 @@ async fn run_script_step<S: Sender>(
     step: &Step,
     display_name: &str,
     started_stop: Stop,
+    step_timeout: Option<(u32, Duration)>,
     state: &mut LoopState<'_>,
 ) -> Result<ScriptRan, LogError> {
     let Some(container_id) = state.container_state.id.as_deref() else {
@@ -1331,8 +1352,9 @@ async fn run_script_step<S: Sender>(
         copy
     });
     let notes = RefCell::new(CancelNotes::default());
+    let timed_out = Cell::new(false);
     let mut stop_rx = state.stop.clone();
-    let outcome = {
+    let mut outcome = {
         let mut log = ScriptSink::new(timeline, record);
         let cancel_fut = pin!(watch_step_cancel(
             &mut stop_rx,
@@ -1342,6 +1364,8 @@ async fn run_script_step<S: Sender>(
             cancel_ctx.as_ref(),
             &env.body.file_table,
             &notes,
+            step_timeout.map(|(_, duration)| duration),
+            &timed_out,
         ));
         let mut cancel = Cancel::new(cancel_fut);
         let ran = script::run(
@@ -1363,6 +1387,13 @@ async fn run_script_step<S: Sender>(
     state.matchers = script_job.matchers;
     state.telemetry = script_job.telemetry;
     flush_cancel_notes(timeline, record, notes.into_inner(), state)?;
+    apply_step_timeout(
+        &mut outcome,
+        timed_out.get(),
+        *state.stop.borrow(),
+        step_timeout,
+        display_name,
+    );
     Ok(outcome)
 }
 
@@ -1435,6 +1466,105 @@ impl<S: Sender> script::Sink for ScriptSink<'_, '_, S> {
     }
 }
 
+fn evaluate_step_timeout<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: &mut StepRun,
+    step: &Step,
+    env: &StepEnv<'_>,
+    contexts: &JobContexts,
+) -> Result<Option<(u32, Duration)>, LogError> {
+    let Some(token) = step.timeout_in_minutes.as_ref() else {
+        return Ok(None);
+    };
+    let values = contexts.contexts();
+    let templates = Templates::new(&env.body.file_table, &values, Functions::Step);
+    match templates.step_timeout(Some(token)) {
+        Ok(minutes) if minutes <= 0 => Ok(None),
+        Ok(minutes) => {
+            let Ok(mins) = u32::try_from(minutes) else {
+                return Ok(None);
+            };
+            let duration = env.settings.step_timeout_unit.saturating_mul(mins);
+            Ok(Some((mins, duration)))
+        }
+        Err(error) => {
+            timeline.error(record, STEP_TIMEOUT_DETERMINE_MSG)?;
+            timeline.error(record, &error.to_string())?;
+            Ok(None)
+        }
+    }
+}
+
+fn apply_step_timeout(
+    ran: &mut ScriptRan,
+    timed_out: bool,
+    current_stop: Stop,
+    step_timeout: Option<(u32, Duration)>,
+    display_name: &str,
+) {
+    if !timed_out || current_stop != Stop::Run || !matches!(ran.outcome, ScriptOutcome::Canceled) {
+        return;
+    }
+    let Some((minutes, _)) = step_timeout else {
+        return;
+    };
+    ran.outcome = ScriptOutcome::Error(format!(
+        "The action '{display_name}' has timed out after {minutes} minutes."
+    ));
+}
+
+async fn step_deadline_wait(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+enum StopAction {
+    ContinueWait,
+    CancelNow,
+    WaitForShutdown,
+}
+
+fn handle_stop_event(
+    stop: Stop,
+    condition: &str,
+    step_name: &str,
+    cancel_ctx: Option<&JobContexts>,
+    file_table: &[String],
+    notes: &RefCell<CancelNotes>,
+) -> StopAction {
+    match stop {
+        Stop::Run => StopAction::ContinueWait,
+        Stop::CancelTimeout => StopAction::CancelNow,
+        Stop::Shutdown => {
+            let mut guard = notes.borrow_mut();
+            guard.debug.push(format!(
+                "Re-evaluate condition on job cancellation for step: '{step_name}'."
+            ));
+            guard
+                .debug
+                .push("Skip Re-evaluate condition on runner shutdown.".to_owned());
+            StopAction::CancelNow
+        }
+        Stop::Cancel => {
+            notes.borrow_mut().debug.push(format!(
+                "Re-evaluate condition on job cancellation for step: '{step_name}'."
+            ));
+            match reevaluate_on_cancel(condition, cancel_ctx, file_table) {
+                CancelDecision::Continue => StopAction::WaitForShutdown,
+                CancelDecision::Cancel { error } => {
+                    if let Some(error) = error {
+                        notes.borrow_mut().errors.push(error);
+                    }
+                    StopAction::CancelNow
+                }
+            }
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "step cancel and timeout waiter")]
 async fn watch_step_cancel(
     stop_rx: &mut watch::Receiver<Stop>,
     started_stop: Stop,
@@ -1443,42 +1573,41 @@ async fn watch_step_cancel(
     cancel_ctx: Option<&JobContexts>,
     file_table: &[String],
     notes: &RefCell<CancelNotes>,
+    timeout_duration: Option<Duration>,
+    timed_out: &Cell<bool>,
 ) {
-    if started_stop != Stop::Run {
-        until_shutdown(stop_rx).await;
-        return;
-    }
+    let deadline = timeout_duration.map(|duration| tokio::time::Instant::now() + duration);
+    let mut only_shutdown = started_stop != Stop::Run;
     loop {
-        signalled(stop_rx).await;
-        match *stop_rx.borrow() {
-            Stop::Run => {}
-            Stop::CancelTimeout => return,
-            Stop::Shutdown => {
-                let mut guard = notes.borrow_mut();
-                guard.debug.push(format!(
-                    "Re-evaluate condition on job cancellation for step: '{step_name}'."
-                ));
-                guard
-                    .debug
-                    .push("Skip Re-evaluate condition on runner shutdown.".to_owned());
-                return;
+        if only_shutdown {
+            tokio::select! {
+                () = until_shutdown(stop_rx) => return,
+                () = step_deadline_wait(deadline) => {
+                    timed_out.set(true);
+                    return;
+                }
             }
-            Stop::Cancel => {
-                notes.borrow_mut().debug.push(format!(
-                    "Re-evaluate condition on job cancellation for step: '{step_name}'."
-                ));
-                match reevaluate_on_cancel(condition, cancel_ctx, file_table) {
-                    CancelDecision::Continue => {
-                        until_shutdown(stop_rx).await;
-                        return;
-                    }
-                    CancelDecision::Cancel { error } => {
-                        if let Some(error) = error {
-                            notes.borrow_mut().errors.push(error);
-                        }
-                        return;
+        }
+        tokio::select! {
+            () = signalled(stop_rx) => {
+                match handle_stop_event(
+                    *stop_rx.borrow(),
+                    condition,
+                    step_name,
+                    cancel_ctx,
+                    file_table,
+                    notes,
+                ) {
+                    StopAction::ContinueWait => {}
+                    StopAction::CancelNow => return,
+                    StopAction::WaitForShutdown => {
+                        only_shutdown = true;
                     }
                 }
+            }
+            () = step_deadline_wait(deadline) => {
+                timed_out.set(true);
+                return;
             }
         }
     }

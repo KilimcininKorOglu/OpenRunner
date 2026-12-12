@@ -66,6 +66,22 @@ pub(crate) fn string(token: &Token, reading: &str) -> Result<String, String> {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "finite value range-checked against i32 bounds"
+)]
+pub(crate) fn step_timeout(token: &Token) -> Result<i32, String> {
+    let TokenValue::Number(value) = token.value else {
+        return Err(unexpected(token, "step timeout-minutes", "NumberToken"));
+    };
+    if !value.is_finite() || value < f64::from(i32::MIN) || value > f64::from(i32::MAX) {
+        return Err(format!(
+            "Unexpected out-of-range number '{value}' while reading 'step timeout-minutes'."
+        ));
+    }
+    Ok(value.trunc() as i32)
+}
+
 pub(crate) fn boolean(token: &Token, reading: &str) -> Result<bool, String> {
     match token.value {
         TokenValue::Boolean(value) => Ok(value),

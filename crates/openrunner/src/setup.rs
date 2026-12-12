@@ -106,6 +106,8 @@ pub struct JobSettings {
     pub backoff: fn() -> u64,
     /// Computes the cancel-kill grace deadline from a `JobCancellation` timeout.
     pub cancel_timeout: fn(Duration) -> Duration,
+    /// Duration representing one unit of step `timeout-minutes` (`60s` outside tests).
+    pub step_timeout_unit: Duration,
     /// Registration names whose fork pull request jobs are refused.
     pub fork_pull_requests_disabled: Vec<String>,
     /// Shared action and tool caches with LRU eviction.

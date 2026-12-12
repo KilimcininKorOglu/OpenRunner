@@ -753,3 +753,37 @@ fn all_eleven_contexts_work_together_in_templates_and_expressions() {
         ]))
     );
 }
+
+fn parse_token(raw: &str) -> Option<Token> {
+    let Ok(tok) = read_token(raw) else {
+        panic!("invalid token JSON: {raw}");
+    };
+    tok
+}
+
+#[test]
+fn step_timeout_evaluates_numbers_expressions_and_rejects_invalid_values() {
+    let body = recorded_context();
+    let contexts = contexts_of(&body);
+    let templates = Templates::new(&[], &contexts, Functions::Step);
+    assert_eq!(templates.step_timeout(None), Ok(0));
+    assert_eq!(templates.step_timeout(parse_token("null").as_ref()), Ok(0));
+    assert_eq!(templates.step_timeout(parse_token("5").as_ref()), Ok(5));
+    assert_eq!(templates.step_timeout(parse_token("1.9").as_ref()), Ok(1));
+    assert_eq!(templates.step_timeout(parse_token("-2").as_ref()), Ok(-2));
+    assert_eq!(
+        templates.step_timeout(parse_token(r#"{"type":3,"expr":"fromJSON('3')"}"#).as_ref()),
+        Ok(3)
+    );
+
+    for bad in [
+        r#""five""#,
+        "true",
+        r#"{"type":3,"expr":"'not-a-number'"}"#,
+        r#"{"type":3,"expr":"NaN"}"#,
+        r#"{"type":3,"expr":"1e20"}"#,
+    ] {
+        let tok = parse_token(bad);
+        assert!(templates.step_timeout(tok.as_ref()).is_err(), "{bad}");
+    }
+}

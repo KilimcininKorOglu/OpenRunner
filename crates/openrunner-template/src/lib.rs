@@ -294,6 +294,18 @@ impl<'t> Templates<'t> {
         .map(Some)
     }
 
+    /// Evaluates `step.timeoutInMinutes`; missing or null defaults to `0`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or when the evaluated value is not a valid finite integer.
+    pub fn step_timeout(&self, token: Option<&Token>) -> Result<i32, TemplateError> {
+        let Some(token) = given(token) else {
+            return Ok(0);
+        };
+        self.evaluate(token, Def::Number, None, convert::step_timeout)
+    }
+
     /// Evaluates `jobContainer` into an optional [`JobContainerSpec`].
     ///
     /// # Errors
