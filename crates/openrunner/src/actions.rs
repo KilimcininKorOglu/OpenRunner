@@ -22,9 +22,10 @@ use openrunner_worker::queue::Sender;
 use openrunner_worker::timeline::{StepRun, Timeline};
 use reqwest::Client;
 
+use crate::action_exec::PostStepPlan;
 use crate::contexts;
 use crate::display_name::StepDisplayName;
-use crate::script;
+use crate::script::{self, Sink as ScriptSink};
 use crate::setup::JobSettings;
 
 /// Subdirectory under a registration's work directory containing materialized actions.
@@ -32,7 +33,7 @@ pub const ACTIONS_DIR: &str = "_actions";
 const LAUNCH_ENDPOINT_VAR: &str = "system.github.launch_endpoint";
 const USE_BEARER_CODELOAD_VAR: &str = "actions_use_bearer_token_for_codeload";
 const MAX_ACTION_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_COMPOSITE_DEPTH: usize = 10;
+pub const MAX_COMPOSITE_DEPTH: usize = 10;
 
 /// Resolved action directory and parsed manifest ready for execution.
 #[derive(Clone, Debug)]
@@ -57,7 +58,21 @@ pub struct PreStepSpec {
 pub struct ActionStore {
     pub lease: CacheLease,
     pub actions_dir: PathBuf,
+    pub composite_posts: HashMap<String, Vec<PostStepPlan>>,
     manifests: HashMap<PathBuf, ActionManifest>,
+}
+
+impl ActionStore {
+    /// Creates an action store for one job.
+    #[must_use]
+    pub fn new(lease: CacheLease, actions_dir: PathBuf) -> Self {
+        Self {
+            lease,
+            actions_dir,
+            composite_posts: HashMap::new(),
+            manifests: HashMap::new(),
+        }
+    }
 }
 
 /// Output of `PrepareActions`: synthesized `Pre` steps and the active store.
@@ -108,6 +123,7 @@ pub async fn prepare_actions<S: Sender>(
     let mut store = ActionStore {
         lease: settings.cache.begin_job(),
         actions_dir: directories.work.join(ACTIONS_DIR),
+        composite_posts: HashMap::new(),
         manifests: HashMap::new(),
     };
     let top_level = collect_remote_steps(steps, display_names)?;
@@ -118,27 +134,20 @@ pub async fn prepare_actions<S: Sender>(
         });
     }
 
-    let launch_url = contexts::variable(body, LAUNCH_ENDPOINT_VAR)
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| {
-            PrepareActionError::Step(format!("Missing required variable '{LAUNCH_ENDPOINT_VAR}'"))
-        })?;
-    let token = launch_access_token(body)?;
-    let launch = LaunchService::new(launch_url, token, settings.pause)
-        .map_err(|e| PrepareActionError::Step(e.to_string()))?;
-    let use_bearer =
-        contexts::variable(body, USE_BEARER_CODELOAD_VAR).is_some_and(contexts::is_true);
-
+    let (launch, use_bearer) = launch_config(body, settings)?;
+    let mut out = TimelinePrepLogger {
+        timeline,
+        run: step_log,
+    };
     let mut pre_steps = Vec::new();
     let mut resolved_cache: HashMap<String, ActionDownloadInfo> = HashMap::new();
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
     prepare_level(
-        timeline,
-        step_log,
+        &mut out,
         client,
         settings,
-        job,
-        body,
+        (&job.plan_id, &job.job_id),
+        &body.actions_dependencies,
         &launch,
         use_bearer,
         top_level,
@@ -154,17 +163,133 @@ pub async fn prepare_actions<S: Sender>(
     Ok(PreparedActions { pre_steps, store })
 }
 
+/// Just-in-time resolution and download for remote `uses:` steps discovered inside
+/// local composite actions after checkout.
+#[expect(clippy::too_many_arguments, reason = "JIT composite preparation")]
+pub(crate) async fn prepare_jit_uses(
+    client: &Client,
+    settings: &JobSettings,
+    plan_id: &str,
+    job_id: &str,
+    body: &JobBody,
+    store: &mut ActionStore,
+    refs: &[ActionReference],
+    log: &mut dyn ScriptSink,
+) -> Result<(), String> {
+    let mut pending = Vec::new();
+    for reference in refs {
+        let lookup_key = format!("{}@{}", reference.name_with_owner, reference.git_ref);
+        let synthetic = synthetic_repo_step(reference);
+        pending.push(PendingRepoRef {
+            reference: reference.clone(),
+            lookup_key: lookup_key.clone(),
+            step: synthetic,
+            display_name: lookup_key,
+        });
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let (launch, use_bearer) = launch_config(body, settings).map_err(step_msg)?;
+    let mut out = SinkPrepLogger { sink: log };
+    let mut resolved_cache: HashMap<String, ActionDownloadInfo> = HashMap::new();
+    let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut ignored_pre = Vec::new();
+    prepare_level(
+        &mut out,
+        client,
+        settings,
+        (plan_id, job_id),
+        &body.actions_dependencies,
+        &launch,
+        use_bearer,
+        pending,
+        false,
+        0,
+        &mut resolved_cache,
+        store,
+        &mut visited_dirs,
+        &mut ignored_pre,
+    )
+    .await
+    .map_err(step_msg)
+}
+
+fn step_msg(err: PrepareActionError) -> String {
+    match err {
+        PrepareActionError::Step(msg) => msg,
+        PrepareActionError::Log(err) => err.to_string(),
+    }
+}
+
+fn launch_config(
+    body: &JobBody,
+    settings: &JobSettings,
+) -> Result<(LaunchService, bool), PrepareActionError> {
+    let launch_url = contexts::variable(body, LAUNCH_ENDPOINT_VAR)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            PrepareActionError::Step(format!("Missing required variable '{LAUNCH_ENDPOINT_VAR}'"))
+        })?;
+    let token = launch_access_token(body)?;
+    let launch = LaunchService::new(launch_url, token, settings.pause)
+        .map_err(|e| PrepareActionError::Step(e.to_string()))?;
+    let use_bearer =
+        contexts::variable(body, USE_BEARER_CODELOAD_VAR).is_some_and(contexts::is_true);
+    Ok((launch, use_bearer))
+}
+
+trait PrepLogger {
+    fn output(&mut self, msg: &str) -> Result<(), PrepareActionError>;
+    fn debug(&mut self, msg: &str) -> Result<(), PrepareActionError>;
+}
+
+struct TimelinePrepLogger<'a, 'q, S: Sender> {
+    timeline: &'a mut Timeline<'q, S>,
+    run: &'a mut StepRun,
+}
+
+impl<S: Sender> PrepLogger for TimelinePrepLogger<'_, '_, S> {
+    fn output(&mut self, msg: &str) -> Result<(), PrepareActionError> {
+        self.timeline
+            .output(self.run, msg)
+            .map(|_| ())
+            .map_err(PrepareActionError::Log)
+    }
+
+    fn debug(&mut self, msg: &str) -> Result<(), PrepareActionError> {
+        self.timeline
+            .debug(self.run, msg)
+            .map_err(PrepareActionError::Log)
+    }
+}
+
+struct SinkPrepLogger<'a> {
+    sink: &'a mut dyn ScriptSink,
+}
+
+impl PrepLogger for SinkPrepLogger<'_> {
+    fn output(&mut self, msg: &str) -> Result<(), PrepareActionError> {
+        self.sink.output(msg);
+        Ok(())
+    }
+
+    fn debug(&mut self, msg: &str) -> Result<(), PrepareActionError> {
+        self.sink.debug(msg);
+        Ok(())
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "recursive composite action preparation"
 )]
-async fn prepare_level<S: Sender>(
-    timeline: &mut Timeline<'_, S>,
-    step_log: &mut StepRun,
+async fn prepare_level(
+    out: &mut dyn PrepLogger,
     client: &Client,
     settings: &JobSettings,
-    job: &AcquiredJob,
-    body: &JobBody,
+    (plan_id, job_id): (&str, &str),
+    deps: &[String],
     launch: &LaunchService,
     use_bearer: bool,
     pending: Vec<PendingRepoRef>,
@@ -180,11 +305,11 @@ async fn prepare_level<S: Sender>(
     let mut cur_depth = depth;
     while !level.is_empty() {
         resolve_batch(
-            timeline,
-            step_log,
+            out,
             client,
-            job,
-            body,
+            plan_id,
+            job_id,
+            deps,
             launch,
             &level,
             resolved_cache,
@@ -193,8 +318,7 @@ async fn prepare_level<S: Sender>(
         let mut next_level = Vec::new();
         for item in level {
             download_and_inspect(
-                timeline,
-                step_log,
+                out,
                 client,
                 settings,
                 use_bearer,
@@ -217,12 +341,12 @@ async fn prepare_level<S: Sender>(
 }
 
 #[expect(clippy::too_many_arguments, reason = "batch launch resolve helper")]
-async fn resolve_batch<S: Sender>(
-    timeline: &mut Timeline<'_, S>,
-    step_log: &mut StepRun,
+async fn resolve_batch(
+    out: &mut dyn PrepLogger,
     client: &Client,
-    job: &AcquiredJob,
-    body: &JobBody,
+    plan_id: &str,
+    job_id: &str,
+    deps: &[String],
     launch: &LaunchService,
     pending: &[PendingRepoRef],
     resolved_cache: &mut HashMap<String, ActionDownloadInfo>,
@@ -238,11 +362,10 @@ async fn resolve_batch<S: Sender>(
     if to_resolve.is_empty() {
         return Ok(());
     }
-    timeline.output(step_log, "Getting action download info")?;
-    let deps =
-        (!body.actions_dependencies.is_empty()).then_some(body.actions_dependencies.as_slice());
+    out.output("Getting action download info")?;
+    let deps_opt = (!deps.is_empty()).then_some(deps);
     let resolved = launch
-        .resolve_actions(client, &job.plan_id, &job.job_id, &to_resolve, deps)
+        .resolve_actions(client, plan_id, job_id, &to_resolve, deps_opt)
         .await
         .map_err(|e| PrepareActionError::Step(e.to_string()))?;
     for (k, info) in resolved {
@@ -255,9 +378,8 @@ async fn resolve_batch<S: Sender>(
     clippy::too_many_arguments,
     reason = "download and manifest inspection helper"
 )]
-async fn download_and_inspect<S: Sender>(
-    timeline: &mut Timeline<'_, S>,
-    step_log: &mut StepRun,
+async fn download_and_inspect(
+    out: &mut dyn PrepLogger,
     client: &Client,
     settings: &JobSettings,
     use_bearer: bool,
@@ -281,7 +403,7 @@ async fn download_and_inspect<S: Sender>(
     )
     .map_err(PrepareActionError::Step)?;
     ensure_materialized(
-        timeline, step_log, client, settings, use_bearer, item, info, &repo_dest, store,
+        out, client, settings, use_bearer, item, info, &repo_dest, store,
     )
     .await?;
 
@@ -340,10 +462,9 @@ fn inspect_nested_actions(
     collect_composite_uses(&comp.steps, next_level)
 }
 
-#[expect(clippy::too_many_arguments, reason = "download and cache helper")]
-async fn ensure_materialized<S: Sender>(
-    timeline: &mut Timeline<'_, S>,
-    step_log: &mut StepRun,
+#[expect(clippy::too_many_arguments, reason = "action materialization helper")]
+async fn ensure_materialized(
+    out: &mut dyn PrepLogger,
     client: &Client,
     settings: &JobSettings,
     use_bearer: bool,
@@ -357,19 +478,16 @@ async fn ensure_materialized<S: Sender>(
     store.lease.pin(&cache_key);
     let sha_marker = sidecar_path(repo_dest, ".sha");
     if is_already_materialized(repo_dest, &sha_marker, &info.resolved_sha) {
-        timeline.debug(
-            step_log,
-            &format!(
-                "Action '{}@{}' already downloaded at '{}'.",
-                item.reference.name_with_owner,
-                item.reference.git_ref,
-                repo_dest.display()
-            ),
-        )?;
+        out.debug(&format!(
+            "Action '{}@{}' already downloaded at '{}'.",
+            item.reference.name_with_owner,
+            item.reference.git_ref,
+            repo_dest.display()
+        ))?;
         return Ok(());
     }
 
-    log_download(timeline, step_log, &item.reference, info)?;
+    log_download(out, &item.reference, info)?;
     let cached_dir = match settings.cache.cached_action_dir(&cache_key) {
         Some(dir) => dir,
         None => {
@@ -463,49 +581,82 @@ async fn download_and_extract(
         .map_err(|e| PrepareActionError::Step(e.to_string()))
 }
 
-fn log_download<S: Sender>(
-    timeline: &mut Timeline<'_, S>,
-    step_log: &mut StepRun,
+fn log_download(
+    out: &mut dyn PrepLogger,
     reference: &ActionReference,
     info: &ActionDownloadInfo,
-) -> Result<(), LogError> {
+) -> Result<(), PrepareActionError> {
     if let Some(details) = &info.package_details {
-        timeline.output(
-            step_log,
-            &format!(
-                "##[group]Download immutable action package '{}@{}'",
-                reference.name_with_owner, reference.git_ref
-            ),
-        )?;
-        timeline.output(
-            step_log,
-            &format!(
-                "Version: {}",
-                details.version.as_deref().unwrap_or_default()
-            ),
-        )?;
-        timeline.output(
-            step_log,
-            &format!(
-                "Digest: {}",
-                details.manifest_digest.as_deref().unwrap_or_default()
-            ),
-        )?;
-        timeline.output(
-            step_log,
-            &format!("Source commit SHA: {}", info.resolved_sha),
-        )?;
-        timeline.output(step_log, "##[endgroup]")?;
+        out.output(&format!(
+            "##[group]Download immutable action package '{}@{}'",
+            reference.name_with_owner, reference.git_ref
+        ))?;
+        out.output(&format!(
+            "Version: {}",
+            details.version.as_deref().unwrap_or_default()
+        ))?;
+        out.output(&format!(
+            "Digest: {}",
+            details.manifest_digest.as_deref().unwrap_or_default()
+        ))?;
+        out.output(&format!("Source commit SHA: {}", info.resolved_sha))?;
+        out.output("##[endgroup]")?;
     } else {
-        timeline.output(
-            step_log,
-            &format!(
-                "Download action repository '{}@{}' (SHA:{})",
-                reference.name_with_owner, reference.git_ref, info.resolved_sha
-            ),
-        )?;
+        out.output(&format!(
+            "Download action repository '{}@{}' (SHA:{})",
+            reference.name_with_owner, reference.git_ref, info.resolved_sha
+        ))?;
     }
     Ok(())
+}
+
+/// Resolves a composite `uses:` string into a `StepReference`.
+///
+/// # Errors
+///
+/// Fails on invalid `uses` syntax or unresolvable `$/` self references.
+pub(crate) fn resolve_composite_uses(
+    uses: &str,
+    parent: &LoadedAction,
+) -> Result<StepReference, String> {
+    if let Some(image) = uses.strip_prefix("docker://") {
+        return Ok(StepReference::ContainerRegistry {
+            image: Some(image.to_owned()),
+        });
+    }
+    if uses.starts_with("./") || uses.starts_with(".\\") {
+        return Ok(StepReference::Repository {
+            name: None,
+            git_ref: None,
+            repository_type: Some("self".to_owned()),
+            path: Some(uses.replace('\\', "/")),
+        });
+    }
+    if let Some(sub) = uses.strip_prefix("$/") {
+        if let (Some(name), Some(git_ref)) = (&parent.repo_name, &parent.git_ref) {
+            return Ok(StepReference::Repository {
+                name: Some(name.clone()),
+                git_ref: Some(git_ref.clone()),
+                repository_type: Some("GitHub".to_owned()),
+                path: Some(sub.replace('\\', "/")),
+            });
+        }
+        return Ok(StepReference::Repository {
+            name: None,
+            git_ref: None,
+            repository_type: Some("self".to_owned()),
+            path: Some(sub.replace('\\', "/")),
+        });
+    }
+    let Some(reference) = parse_uses_reference(uses)? else {
+        return Err(format!("Unsupported composite uses '{uses}'"));
+    };
+    Ok(StepReference::Repository {
+        name: Some(reference.name_with_owner),
+        git_ref: Some(reference.git_ref),
+        repository_type: Some("GitHub".to_owned()),
+        path: reference.path,
+    })
 }
 
 /// Loads an action directory and manifest for `reference`.
@@ -719,25 +870,7 @@ fn collect_composite_uses(
             continue;
         };
         let lookup_key = format!("{}@{}", reference.name_with_owner, reference.git_ref);
-        let synthetic_step = Step {
-            id: String::new(),
-            name: None,
-            context_name: None,
-            environment: None,
-            inputs: None,
-            condition: "success()".to_owned(),
-            continue_on_error: None,
-            timeout_in_minutes: None,
-            background: false,
-            display_name: None,
-            display_name_token: None,
-            reference: StepReference::Repository {
-                name: Some(reference.name_with_owner.clone()),
-                git_ref: Some(reference.git_ref.clone()),
-                repository_type: Some("GitHub".to_owned()),
-                path: reference.path.clone(),
-            },
-        };
+        let synthetic_step = synthetic_repo_step(&reference);
         out.push(PendingRepoRef {
             reference,
             lookup_key: lookup_key.clone(),
@@ -746,6 +879,28 @@ fn collect_composite_uses(
         });
     }
     Ok(())
+}
+
+fn synthetic_repo_step(reference: &ActionReference) -> Step {
+    Step {
+        id: String::new(),
+        name: None,
+        context_name: None,
+        environment: None,
+        inputs: None,
+        condition: "success()".to_owned(),
+        continue_on_error: None,
+        timeout_in_minutes: None,
+        background: false,
+        display_name: None,
+        display_name_token: None,
+        reference: StepReference::Repository {
+            name: Some(reference.name_with_owner.clone()),
+            git_ref: Some(reference.git_ref.clone()),
+            repository_type: Some("GitHub".to_owned()),
+            path: reference.path.clone(),
+        },
+    }
 }
 
 /// Parses a `uses:` string from a composite step into a remote `ActionReference`, or `None` for

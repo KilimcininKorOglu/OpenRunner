@@ -281,10 +281,66 @@ impl JobContexts {
         variables
     }
 
-    fn set_in(&mut self, context: &str, name: &str, value: Option<ContextData>) {
+    pub fn set_in(&mut self, context: &str, name: &str, value: Option<ContextData>) {
         with_pairs(slot(&mut self.values, context), |pairs, case_sensitive| {
             set_pair(pairs, name, value, case_sensitive);
         });
+    }
+
+    /// Replaces top-level context `name` with `next` (or removes it when `None`)
+    /// and returns the previous entry for later restoration.
+    pub fn swap_context(&mut self, name: &str, next: Option<ContextData>) -> Option<ContextData> {
+        let pos = self
+            .values
+            .iter()
+            .position(|(key, _)| eq_ignore_case(key, name));
+        match (pos, next) {
+            (Some(idx), Some(value)) => self.values[idx].1.replace(value),
+            (Some(idx), None) => self.values.remove(idx).1,
+            (None, Some(value)) => {
+                self.values.push((name.to_owned(), Some(value)));
+                None
+            }
+            (None, None) => None,
+        }
+    }
+
+    /// Installs a fresh empty `steps` dictionary and returns the previous `steps` context.
+    pub fn push_empty_steps(&mut self) -> Option<ContextData> {
+        self.swap_context("steps", Some(dictionary(Pairs::new())))
+    }
+
+    /// Installs `inputs` string pairs for template evaluation and returns the previous `inputs`.
+    pub fn set_inputs(&mut self, pairs: &[(String, String)]) -> Option<ContextData> {
+        let items: Pairs = pairs
+            .iter()
+            .map(|(k, v)| (k.clone(), Some(ContextData::String(v.clone()))))
+            .collect();
+        self.swap_context("inputs", Some(dictionary(items)))
+    }
+
+    /// Captures the current values of the named `github` keys.
+    #[must_use]
+    pub fn snapshot_github(&self, keys: &[&str]) -> Vec<(String, Option<ContextData>)> {
+        let existing = match self.get("github") {
+            Some(ContextData::Dictionary(pairs) | ContextData::CaseSensitiveDictionary(pairs)) => {
+                Some(pairs)
+            }
+            _ => None,
+        };
+        keys.iter()
+            .map(|&key| {
+                let val = existing.and_then(|pairs| lookup(pairs, key).cloned());
+                (key.to_owned(), val)
+            })
+            .collect()
+    }
+
+    /// Restores previously captured `github` keys.
+    pub fn restore_github(&mut self, saved: Vec<(String, Option<ContextData>)>) {
+        for (key, value) in saved {
+            self.set_github(&key, value);
+        }
     }
 
     /// A copy whose `github` and `runner` dictionaries translate non-empty

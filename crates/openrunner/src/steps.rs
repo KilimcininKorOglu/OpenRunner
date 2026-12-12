@@ -108,6 +108,8 @@ struct CancelNotes {
 }
 
 struct LoopState<'a> {
+    plan_id: String,
+    job_id: String,
     contexts: JobContexts,
     job_env: Vec<(String, String)>,
     prepend_path: Vec<String>,
@@ -211,6 +213,8 @@ pub(crate) async fn run<S: Sender>(
         stop_id,
     };
     let mut state = new_loop_state(
+        prepared.plan_id,
+        prepared.job_id,
         prepared.contexts,
         prepared.job_env,
         prepared.defaults_run,
@@ -241,7 +245,10 @@ pub(crate) async fn run<S: Sender>(
     })
 }
 
+#[expect(clippy::too_many_arguments, reason = "loop state initializer")]
 fn new_loop_state<'a>(
+    plan_id: String,
+    job_id: String,
     contexts: JobContexts,
     job_env: Vec<(String, String)>,
     defaults_run: Option<Vec<(String, String)>>,
@@ -251,6 +258,8 @@ fn new_loop_state<'a>(
     logged: &'a mut bool,
 ) -> LoopState<'a> {
     let mut state = LoopState {
+        plan_id,
+        job_id,
         contexts,
         job_env,
         prepend_path: Vec::new(),
@@ -1151,6 +1160,8 @@ async fn run_action_step<S: Sender>(
     };
     let runtime_path = state.container_state.path.clone();
     let http_client = state.http_client.clone();
+    let plan_id = state.plan_id.clone();
+    let job_id = state.job_id.clone();
     let host = ActionHost {
         docker: &env.prepared.docker,
         directories: &env.prepared.directories,
@@ -1162,6 +1173,9 @@ async fn run_action_step<S: Sender>(
         node_locks: &env.settings.node_locks,
         http_client: &http_client,
         pause: env.settings.pause,
+        settings: env.settings,
+        plan_id: &plan_id,
+        job_id: &job_id,
     };
     let action_ran = execute_action_with_cancel(
         timeline,
@@ -1223,6 +1237,7 @@ async fn execute_action_with_cancel<S: Sender>(
         let ran = action_exec::run_action(
             host,
             &mut script_job,
+            &mut state.actions,
             &mut state.contexts,
             step,
             action_stage,

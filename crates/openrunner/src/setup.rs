@@ -363,6 +363,8 @@ pub(crate) struct HookStep {
 }
 
 pub(crate) struct PreparedJob {
+    pub plan_id: String,
+    pub job_id: String,
     pub prepared: Prepared,
     pub contexts: JobContexts,
     pub job_env: Vec<(String, String)>,
@@ -426,6 +428,8 @@ impl From<LogError> for PrepareStepError {
 }
 
 struct PreparedState {
+    plan_id: String,
+    job_id: String,
     prepared: Prepared,
     contexts: JobContexts,
     job_env: Vec<(String, String)>,
@@ -497,6 +501,8 @@ fn finish_setup<S: Sender>(
     timeline.debug(&mut step, "Finishing: Set up job")?;
     timeline.complete(step, TaskResult::Succeeded)?;
     Ok(PreparedJob {
+        plan_id: state.plan_id,
+        job_id: state.job_id,
         prepared: state.prepared,
         contexts: state.contexts,
         job_env: state.job_env,
@@ -683,6 +689,8 @@ async fn prepare_job_state<S: Sender, O>(
     .await?;
     log_complete_job_name(timeline, step_log, &job.display_name)?;
     Ok(PreparedState {
+        plan_id: job.plan_id.clone(),
+        job_id: job.job_id.clone(),
         prepared,
         contexts,
         job_env,

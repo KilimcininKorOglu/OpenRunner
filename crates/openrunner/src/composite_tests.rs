@@ -1,0 +1,549 @@
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+
+use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference};
+use openrunner_protocol::proxy::Proxies;
+use openrunner_template::parse_action_manifest;
+use openrunner_testkit::TlsMock;
+use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
+use openrunner_worker::mask;
+use openrunner_worker::matcher::MatcherSet;
+use openrunner_worker::process::Cancel;
+use openrunner_worker::timeline::Issue;
+use openrunner_worker::workflow_commands::CommandState;
+use serde_json::json;
+use tempfile::TempDir;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
+
+use crate::action_exec::{ActionHost, Stage, StepIds, run_action_at_depth};
+use crate::actions::{ACTIONS_DIR, ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH};
+use crate::contexts::{JobContexts, StepResult};
+use crate::script::{Job as ScriptJob, Outcome, Sink as ScriptSink};
+use crate::setup::JobSettings;
+use crate::setup::tests::with_docker;
+
+#[derive(Default)]
+struct CaptureSink {
+    outputs: Vec<String>,
+    errors: Vec<String>,
+    warnings: Vec<String>,
+    debugs: Vec<String>,
+    commands: Vec<String>,
+}
+
+impl ScriptSink for CaptureSink {
+    fn command(&mut self, text: &str) {
+        self.commands.push(text.to_owned());
+    }
+
+    fn output(&mut self, line: &str) {
+        self.outputs.push(line.to_owned());
+    }
+
+    fn error(&mut self, text: &str) {
+        self.errors.push(text.to_owned());
+    }
+
+    fn warning(&mut self, text: &str) {
+        self.warnings.push(text.to_owned());
+    }
+
+    fn debug(&mut self, text: &str) {
+        self.debugs.push(text.to_owned());
+    }
+
+    fn issue(&mut self, _issue: Issue) {}
+
+    fn mask(&self, text: &str) -> String {
+        text.to_owned()
+    }
+
+    fn add_mask(&mut self, _value: &str) -> Result<bool, mask::Error> {
+        Ok(false)
+    }
+
+    fn queue_summary(&mut self, _step_id: &str, _path: PathBuf) {}
+}
+
+fn composite_fake_docker(root: &Path, fake_dir: &Path, log_script: &str) -> PathBuf {
+    let bin = root.join("bin/docker");
+    assert!(fs::create_dir_all(fake_dir).is_ok());
+    assert!(fs::write(fake_dir.join("count"), "0\n").is_ok());
+    let script = format!(
+        "#!/bin/sh\n\
+dir='{}'\n\
+if [ \"$1\" = \"exec\" ]; then\n\
+  case \"$*\" in\n\
+    *\"command -v bash\"*) printf '/usr/bin/bash\\n'; exit 0 ;;\n\
+    *\"/lib/ld-musl-\"*) printf 'glibc\\n'; exit 0 ;;\n\
+  esac\n\
+  n=$(cat \"$dir/count\")\n\
+  n=$((n + 1))\n\
+  printf '%s\\n' \"$n\" > \"$dir/count\"\n\
+  printf '%s\\n' \"$*\" >> \"$dir/exec_calls\"\n\
+  {log_script}\n\
+  exit 0\n\
+fi\n\
+exit 0\n",
+        fake_dir.display()
+    );
+    assert!(fs::write(&bin, script).is_ok());
+    assert!(fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).is_ok());
+    bin
+}
+
+fn composite_body(launch_url: Option<&str>) -> JobBody {
+    let mut vars = json!({
+        "ACTIONS_ALLOW_UNSECURE_COMMANDS": { "value": "true" }
+    });
+    if let Some(url) = launch_url {
+        vars["system.github.launch_endpoint"] = json!({ "value": url });
+    }
+    let raw = serde_json::to_string(&json!({
+        "plan": {
+            "scopeIdentifier": "11111111-1111-1111-1111-111111111111",
+            "planType": "Build",
+            "planId": "22222222-2222-2222-2222-222222222222"
+        },
+        "jobId": "33333333-3333-3333-3333-333333333333",
+        "jobDisplayName": "basic",
+        "jobName": "basic",
+        "variables": vars,
+        "resources": {
+            "endpoints": [{
+                "name": "SystemVssConnection",
+                "url": "https://results.example/",
+                "authorization": { "parameters": { "AccessToken": "tok-1" } },
+                "data": {}
+            }]
+        },
+        "contextData": {
+            "github": {
+                "t": 2,
+                "d": [{ "k": "repository", "v": "octo/repo" }]
+            },
+            "job": { "t": 2, "d": [] }
+        },
+        "mask": [],
+        "environmentVariables": [],
+        "defaults": [],
+        "steps": [{
+            "id": "44444444-4444-4444-4444-444444444444",
+            "type": "action",
+            "name": "s",
+            "contextName": "s",
+            "condition": "success()",
+            "reference": { "type": "script" }
+        }],
+        "actionsDependencies": []
+    }))
+    .unwrap_or_default();
+    match openrunner_protocol::job_message::parse(&raw) {
+        Ok(body) => body,
+        Err(err) => panic!("parse composite job body: {err}"),
+    }
+}
+
+struct CompFixture {
+    settings: JobSettings,
+    dirs: Directories,
+    container: JobContainer,
+    ws: PathBuf,
+    docker_bin: PathBuf,
+    fake_dir: PathBuf,
+}
+
+fn setup_comp_fixture(root: &Path, log_script: &str) -> (CompFixture, ActionStore) {
+    let fake_dir = root.join("fake");
+    let mut settings = with_docker(root);
+    let docker_bin = composite_fake_docker(root, &fake_dir, log_script);
+    settings.env = vec![(
+        "PATH".to_owned(),
+        format!("{}:/usr/bin:/bin", root.join("bin").display()),
+    )];
+    let dirs = Directories::with_tools(
+        root.join("work/runner1"),
+        root.join("externals"),
+        settings.cache.tools_dir(),
+        &|_| None,
+    );
+    let ws = dirs.work.join("repo/repo");
+    assert!(fs::create_dir_all(&ws).is_ok());
+    assert!(fs::create_dir_all(dirs.github_workflow()).is_ok());
+    assert!(fs::create_dir_all(dirs.temp().join("_runner_file_commands")).is_ok());
+    let names = Names {
+        container: "c-name".to_owned(),
+        network: "net-1".to_owned(),
+    };
+    let proxies = Proxies::default();
+    let spec = Spec {
+        image: "ubuntu:24.04",
+        label: "c-lbl",
+        names: &names,
+        directories: &dirs,
+        workspace: &ws,
+        proxies: &proxies,
+    };
+    let container = JobContainer::new(&spec);
+    let store = ActionStore::new(settings.cache.begin_job(), dirs.work.join(ACTIONS_DIR));
+    (
+        CompFixture {
+            settings,
+            dirs,
+            container,
+            ws,
+            docker_bin,
+            fake_dir,
+        },
+        store,
+    )
+}
+
+fn make_local_comp_step(id: &str, name: &str, rel_path: &str) -> Step {
+    Step {
+        id: id.to_owned(),
+        name: Some(name.to_owned()),
+        context_name: Some(name.to_owned()),
+        display_name: None,
+        display_name_token: None,
+        condition: "success()".to_owned(),
+        continue_on_error: None,
+        timeout_in_minutes: None,
+        reference: StepReference::Repository {
+            name: None,
+            git_ref: None,
+            repository_type: Some("self".to_owned()),
+            path: Some(rel_path.to_owned()),
+        },
+        environment: None,
+        inputs: None,
+        background: false,
+    }
+}
+
+fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -> ActionHost<'a> {
+    ActionHost {
+        docker: fix.docker_bin.to_str().unwrap_or("docker"),
+        directories: &fix.dirs,
+        container: &fix.container,
+        container_id: "cid-1",
+        runtime_path: Some("/usr/bin:/bin"),
+        host_env: &fix.settings.env,
+        waits: fix.settings.docker_waits,
+        node_locks: &fix.settings.node_locks,
+        http_client: client,
+        pause: fix.settings.pause,
+        settings: &fix.settings,
+        plan_id: "22222222-2222-2222-2222-222222222222",
+        job_id: "33333333-3333-3333-3333-333333333333",
+    }
+}
+
+fn new_script_job(body: &JobBody) -> ScriptJob<'_> {
+    ScriptJob {
+        body,
+        defaults: None,
+        default_shell: None,
+        env: Vec::new(),
+        prepend_path: Vec::new(),
+        step_states: HashMap::new(),
+        command_state: CommandState::default(),
+        matchers: MatcherSet::default(),
+        telemetry: Vec::new(),
+    }
+}
+
+fn find_step_entry<'a>(
+    steps_map: &'a [(String, Option<ContextData>)],
+    name: &str,
+) -> Option<&'a ContextData> {
+    steps_map
+        .iter()
+        .find(|(k, _)| k == name)
+        .and_then(|(_, v)| v.as_ref())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn composite_action_isolates_steps_sets_action_path_and_propagates_outputs() {
+    let Ok(root) = TempDir::new() else {
+        panic!("tempdir");
+    };
+    let log_script = "echo \"::set-output name=greeting::hello-${INPUT_WHO:-none}\"\n\
+printf '%s|%s|%s\\n' \"$n\" \"${GITHUB_ACTION_PATH:-}\" \"${GREET:-}\" >> \"$dir/seen\"\n";
+    let (fix, mut store) = setup_comp_fixture(root.path(), log_script);
+    let comp_dir = fix.ws.join("local-comp");
+    assert!(fs::create_dir_all(&comp_dir).is_ok());
+    let yaml = "name: Local Comp\ninputs:\n  who:\n    default: world\noutputs:\n  final_out:\n    value: ${{ steps.s1.outputs.greeting }}-done\nruns:\n  using: composite\n  steps:\n    - id: s1\n      shell: sh\n      env:\n        INPUT_WHO: ${{ inputs.who }}\n      run: echo hi\n    - id: s2\n      if: ${{ steps.s1.outputs.greeting != '' }}\n      shell: sh\n      env:\n        GREET: ${{ steps.s1.outputs.greeting }}\n      run: echo ${{ github.action_status }}\n";
+    let Ok(manifest) = parse_action_manifest(yaml, None) else {
+        panic!("parse composite manifest");
+    };
+    let body = composite_body(None);
+    let Ok(mut contexts) = JobContexts::from_message(&body) else {
+        panic!("contexts");
+    };
+    contexts.set_github(
+        "workspace",
+        Some(ContextData::String(fix.ws.display().to_string())),
+    );
+    contexts.set_step_result("outer", StepResult::Success, StepResult::Success);
+    contexts.set_step_output("outer", "msg", "outer-val");
+
+    let loaded = LoadedAction {
+        action_dir: comp_dir,
+        manifest,
+        repo_name: None,
+        git_ref: None,
+        is_local: true,
+    };
+    let step = make_local_comp_step("comp-step-1", "parent_comp", "./local-comp");
+    let client = reqwest::Client::new();
+    let host = make_host(&fix, &client);
+    let mut script_job = new_script_job(&body);
+    let mut libc = None;
+    let pend = pin!(std::future::pending::<()>());
+    let mut cancel = Cancel::new(pend);
+    let mut sink = CaptureSink::default();
+    let ran = run_action_at_depth(
+        &host,
+        &mut script_job,
+        &mut store,
+        &mut contexts,
+        &step,
+        Stage::Main,
+        StepIds {
+            record_id: "comp-step-1",
+            state_id: "comp-step-1",
+            base_display_name: "Run ./local-comp",
+        },
+        &loaded,
+        &mut libc,
+        &mut cancel,
+        &mut sink,
+        0,
+    )
+    .await;
+    assert_eq!(ran.ran.outcome, Outcome::Succeeded, "{:?}", sink.errors);
+
+    let Some(ContextData::Dictionary(steps_map)) = contexts.get("steps") else {
+        panic!("outer steps context missing");
+    };
+    assert!(
+        find_step_entry(steps_map, "s1").is_none(),
+        "inner step s1 leaked: {steps_map:?}"
+    );
+    let Some(ContextData::Dictionary(parent_fields)) = find_step_entry(steps_map, "parent_comp")
+    else {
+        panic!("parent_comp step entry missing");
+    };
+    let Some(ContextData::Dictionary(outs)) = parent_fields
+        .iter()
+        .find(|(k, _)| k == "outputs")
+        .and_then(|(_, v)| v.as_ref())
+    else {
+        panic!("parent_comp outputs missing");
+    };
+    assert_eq!(
+        outs.iter()
+            .find(|(k, _)| k == "final_out")
+            .and_then(|(_, v)| v.as_ref()),
+        Some(&ContextData::String("hello-world-done".to_owned()))
+    );
+    assert!(contexts.get("inputs").is_none());
+    let seen = fs::read_to_string(fix.fake_dir.join("seen")).unwrap_or_default();
+    assert!(seen.contains("1|/__w/repo/repo/local-comp|"), "{seen}");
+    assert!(
+        seen.contains("2|/__w/repo/repo/local-comp|hello-world"),
+        "{seen}"
+    );
+}
+
+async fn mount_inner_js_mock(tls: &TlsMock, root: &Path) {
+    let tar_js = crate::actions::tests::build_action_tarball(
+        root,
+        &[
+            (
+                "action.yml",
+                "name: Inner JS\nruns:\n  using: node20\n  main: main.js\n  post: post.js\n",
+            ),
+            ("main.js", "console.log('main');\n"),
+            ("post.js", "console.log('post');\n"),
+        ],
+    );
+    Mock::given(method("POST"))
+        .and(path("/launch/actions/build/22222222-2222-2222-2222-222222222222/jobs/33333333-3333-3333-3333-333333333333/runnerresolve/actions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "actions": {
+                "org/inner-js@v1": {
+                    "name": "org/inner-js",
+                    "resolved_name": "org/inner-js",
+                    "resolved_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "version": "v1",
+                    "tar_url": tls.url("/tar/inner.tgz"),
+                    "zip_url": null
+                }
+            }
+        })))
+        .mount(tls.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tar/inner.tgz"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(tar_js))
+        .mount(tls.server())
+        .await;
+}
+
+async fn prepare_jit_node_env(root: &Path) -> TlsMock {
+    let tls = TlsMock::start().await;
+    mount_inner_js_mock(&tls, root).await;
+    let node_bin = root.join("externals/node20/bin/node");
+    assert!(fs::create_dir_all(node_bin.parent().unwrap_or(root)).is_ok());
+    assert!(fs::write(&node_bin, "#!/bin/sh\nexit 0\n").is_ok());
+    assert!(fs::write(root.join("externals/node20/.completed"), "").is_ok());
+    tls
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn composite_action_local_jit_collects_lifo_posts_and_refuses_deep_recursion() {
+    let Ok(root) = TempDir::new() else {
+        panic!("tempdir");
+    };
+    let tls = prepare_jit_node_env(root.path()).await;
+    let body = composite_body(Some(&tls.url("/launch/")));
+    let (fix, mut store) = setup_comp_fixture(root.path(), "");
+
+    assert!(fs::create_dir_all(fix.ws.join("outer-comp")).is_ok());
+    let yaml = "name: Outer\nruns:\n  using: composite\n  steps:\n    - uses: org/inner-js@v1\n    - uses: org/inner-js@v1\n";
+    let Ok(manifest) = parse_action_manifest(yaml, None) else {
+        panic!("parse outer manifest");
+    };
+    let Ok(mut contexts) = JobContexts::from_message(&body) else {
+        panic!("contexts");
+    };
+    contexts.set_github(
+        "workspace",
+        Some(ContextData::String(fix.ws.display().to_string())),
+    );
+
+    let loaded = LoadedAction {
+        action_dir: fix.ws.join("outer-comp"),
+        manifest,
+        repo_name: None,
+        git_ref: None,
+        is_local: true,
+    };
+    let step = make_local_comp_step("outer-comp-id", "outer_comp", "./outer-comp");
+    let Ok(client) = tls
+        .trusting(openrunner_protocol::http::client_builder())
+        .build()
+    else {
+        panic!("tls client");
+    };
+    let host = make_host(&fix, &client);
+    let mut script_job = new_script_job(&body);
+    let mut libc = None;
+    let pend = pin!(std::future::pending::<()>());
+    let mut cancel = Cancel::new(pend);
+    let mut sink = CaptureSink::default();
+
+    let too_deep = run_action_at_depth(
+        &host,
+        &mut script_job,
+        &mut store,
+        &mut contexts,
+        &step,
+        Stage::Main,
+        StepIds {
+            record_id: "deep-id",
+            state_id: "deep-id",
+            base_display_name: "Run ./outer-comp",
+        },
+        &loaded,
+        &mut libc,
+        &mut cancel,
+        &mut sink,
+        MAX_COMPOSITE_DEPTH + 1,
+    )
+    .await;
+    assert!(matches!(too_deep.ran.outcome, Outcome::Error(_)));
+
+    let ran = run_action_at_depth(
+        &host,
+        &mut script_job,
+        &mut store,
+        &mut contexts,
+        &step,
+        Stage::Main,
+        StepIds {
+            record_id: "outer-comp-id",
+            state_id: "outer-comp-id",
+            base_display_name: "Run ./outer-comp",
+        },
+        &loaded,
+        &mut libc,
+        &mut cancel,
+        &mut sink,
+        0,
+    )
+    .await;
+    assert_eq!(ran.ran.outcome, Outcome::Succeeded, "{:?}", sink.errors);
+    run_and_verify_composite_post(
+        &host,
+        &mut script_job,
+        &mut store,
+        &mut contexts,
+        ran.register_post,
+        &loaded,
+        &mut libc,
+        &mut cancel,
+        &mut sink,
+        &fix.fake_dir,
+    )
+    .await;
+}
+
+#[expect(clippy::too_many_arguments, reason = "test helper for composite post")]
+async fn run_and_verify_composite_post(
+    host: &ActionHost<'_>,
+    script_job: &mut ScriptJob<'_>,
+    store: &mut ActionStore,
+    contexts: &mut JobContexts,
+    register_post: Option<crate::action_exec::PostStepPlan>,
+    loaded: &LoadedAction,
+    libc: &mut Option<openrunner_worker::node::ContainerLibc>,
+    cancel: &mut Cancel<'_>,
+    sink: &mut CaptureSink,
+    fake_dir: &Path,
+) {
+    let Some(post) = register_post else {
+        panic!("expected single top-level Post hook for composite");
+    };
+    let post_ran = run_action_at_depth(
+        host,
+        script_job,
+        store,
+        contexts,
+        &post.step,
+        Stage::Post,
+        StepIds {
+            record_id: &post.record_id,
+            state_id: &post.parent_step_id,
+            base_display_name: &post.display_name,
+        },
+        loaded,
+        libc,
+        cancel,
+        sink,
+        0,
+    )
+    .await;
+    assert_eq!(post_ran.ran.outcome, Outcome::Succeeded);
+    let calls = fs::read_to_string(fake_dir.join("exec_calls")).unwrap_or_default();
+    let lines: Vec<&str> = calls.lines().collect();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(lines[0].contains("main.js") && lines[1].contains("main.js"));
+    assert!(lines[2].contains("post.js") && lines[3].contains("post.js"));
+}

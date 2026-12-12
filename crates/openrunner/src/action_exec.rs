@@ -14,13 +14,15 @@ use openrunner_worker::node::{
 };
 use openrunner_worker::process::Cancel;
 
-use crate::actions::LoadedAction;
+use crate::actions::{ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH};
+use crate::composite;
 use crate::contexts::{self, JobContexts};
 use crate::script::{
     ContainerExecSpec, FileRunner, Host as ScriptHost, Job as ScriptJob, Outcome, Ran as ScriptRan,
     Sink as ScriptSink, env_context, error, github_text, id_token, initialize_files,
     orchestration_id, run_container_command, set, system_connection, write_event,
 };
+use crate::setup::JobSettings;
 
 const NODE_DISABLE_MAGLEV: &str = "ACTIONS_RUNNER_DISABLE_NODE_MAGLEV";
 const NODE24_DEFAULT_FLAG: &str = "actions.runner.usenode24bydefault";
@@ -52,6 +54,9 @@ pub struct ActionHost<'a> {
     pub node_locks: &'a NodeLocks,
     pub http_client: &'a reqwest::Client,
     pub pause: fn(Duration) -> Duration,
+    pub settings: &'a JobSettings,
+    pub plan_id: &'a str,
+    pub job_id: &'a str,
 }
 
 /// Post-execution lifecycle step synthesized when an action with a `post` hook runs.
@@ -84,6 +89,7 @@ pub struct StepIds<'a> {
 pub async fn run_action(
     host: &ActionHost<'_>,
     job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
     contexts: &mut JobContexts,
     step: &Step,
     stage: Stage,
@@ -93,6 +99,39 @@ pub async fn run_action(
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
 ) -> ActionRan {
+    run_action_at_depth(
+        host,
+        job,
+        actions,
+        contexts,
+        step,
+        stage,
+        ids,
+        loaded,
+        container_libc,
+        cancel,
+        log,
+        0,
+    )
+    .await
+}
+
+/// Executes a single action stage at nested composite recursion `depth`.
+#[expect(clippy::too_many_arguments, reason = "recursive action stage context")]
+pub(crate) async fn run_action_at_depth(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
+    contexts: &mut JobContexts,
+    step: &Step,
+    stage: Stage,
+    ids: StepIds<'_>,
+    loaded: &LoadedAction,
+    container_libc: &mut Option<ContainerLibc>,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn ScriptSink,
+    depth: usize,
+) -> ActionRan {
     if loaded.is_local && matches!(stage, Stage::Main) && has_pre(loaded) {
         let rel = local_path_label(step);
         log.warning(&format!(
@@ -100,7 +139,7 @@ pub async fn run_action(
         ));
     }
 
-    let register_post = if matches!(stage, Stage::Pre | Stage::Main) {
+    let mut register_post = if matches!(stage, Stage::Pre | Stage::Main) {
         build_post_plan(step, loaded, ids.base_display_name)
     } else {
         None
@@ -109,9 +148,10 @@ pub async fn run_action(
     let mut telemetry_type = None;
     let telemetry_action = action_telemetry_name(step);
 
-    let outcome = match execute_stage(
+    let outcome = match Box::pin(execute_stage(
         host,
         job,
+        actions,
         contexts,
         step,
         stage,
@@ -120,8 +160,10 @@ pub async fn run_action(
         container_libc,
         cancel,
         log,
+        depth,
         &mut telemetry_type,
-    )
+        &mut register_post,
+    ))
     .await
     {
         Ok((ran, ttype)) => {
@@ -143,6 +185,73 @@ pub async fn run_action(
 
 #[expect(clippy::too_many_arguments, reason = "stage dispatcher")]
 async fn execute_stage(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
+    contexts: &mut JobContexts,
+    step: &Step,
+    stage: Stage,
+    ids: &StepIds<'_>,
+    loaded: &LoadedAction,
+    container_libc: &mut Option<ContainerLibc>,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn ScriptSink,
+    depth: usize,
+    telemetry_type: &mut Option<String>,
+    register_post: &mut Option<PostStepPlan>,
+) -> Result<(ScriptRan, Option<String>), ScriptRan> {
+    if depth > MAX_COMPOSITE_DEPTH {
+        return Err(ScriptRan {
+            outcome: Outcome::Error(format!(
+                "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
+            )),
+            shell: None,
+            entered_handler: false,
+            command_failed: false,
+        });
+    }
+    if let ActionRuns::Composite(comp) = &loaded.manifest.runs {
+        return execute_composite_stage(
+            host,
+            job,
+            actions,
+            contexts,
+            step,
+            stage,
+            ids,
+            loaded,
+            comp,
+            container_libc,
+            cancel,
+            log,
+            depth,
+            telemetry_type,
+            register_post,
+        )
+        .await;
+    }
+
+    execute_non_composite_stage(
+        host,
+        job,
+        contexts,
+        step,
+        stage,
+        ids,
+        loaded,
+        container_libc,
+        cancel,
+        log,
+        telemetry_type,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "node and container stage executor"
+)]
+async fn execute_non_composite_stage(
     host: &ActionHost<'_>,
     job: &mut ScriptJob<'_>,
     contexts: &mut JobContexts,
@@ -209,9 +318,7 @@ async fn execute_stage(
             )
             .await
         }
-        ActionRuns::Composite(_) => {
-            Outcome::Error("Composite actions are not implemented yet".to_owned())
-        }
+        ActionRuns::Composite(_) => Outcome::Succeeded,
         ActionRuns::Docker(_) => {
             Outcome::Error("Container actions are not implemented yet".to_owned())
         }
@@ -226,6 +333,152 @@ async fn execute_stage(
         &mut command_failed,
     );
 
+    Ok((
+        ScriptRan {
+            outcome,
+            shell: None,
+            entered_handler: true,
+            command_failed,
+        },
+        None,
+    ))
+}
+
+#[expect(clippy::too_many_arguments, reason = "composite stage dispatcher")]
+async fn execute_composite_stage(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
+    contexts: &mut JobContexts,
+    step: &Step,
+    stage: Stage,
+    ids: &StepIds<'_>,
+    loaded: &LoadedAction,
+    comp: &openrunner_template::CompositeRuns,
+    container_libc: &mut Option<ContainerLibc>,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn ScriptSink,
+    depth: usize,
+    telemetry_type: &mut Option<String>,
+    register_post: &mut Option<PostStepPlan>,
+) -> Result<(ScriptRan, Option<String>), ScriptRan> {
+    let err_ran = |outcome: Outcome| ScriptRan {
+        outcome,
+        shell: None,
+        entered_handler: false,
+        command_failed: false,
+    };
+    *telemetry_type = Some("composite".to_owned());
+    match stage {
+        Stage::Pre => Ok((
+            ScriptRan {
+                outcome: Outcome::Succeeded,
+                shell: None,
+                entered_handler: true,
+                command_failed: false,
+            },
+            None,
+        )),
+        Stage::Post => {
+            let (outcome, command_failed) = composite::run_composite_post(
+                host,
+                job,
+                actions,
+                contexts,
+                ids.state_id,
+                container_libc,
+                cancel,
+                log,
+                depth,
+            )
+            .await;
+            Ok((
+                ScriptRan {
+                    outcome,
+                    shell: None,
+                    entered_handler: true,
+                    command_failed,
+                },
+                None,
+            ))
+        }
+        Stage::Main => {
+            execute_composite_main(
+                host,
+                job,
+                actions,
+                contexts,
+                step,
+                ids,
+                loaded,
+                comp,
+                container_libc,
+                cancel,
+                log,
+                depth,
+                register_post,
+                &err_ran,
+            )
+            .await
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "composite main execution helper")]
+async fn execute_composite_main(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
+    contexts: &mut JobContexts,
+    step: &Step,
+    ids: &StepIds<'_>,
+    loaded: &LoadedAction,
+    comp: &openrunner_template::CompositeRuns,
+    container_libc: &mut Option<ContainerLibc>,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn ScriptSink,
+    depth: usize,
+    register_post: &mut Option<PostStepPlan>,
+    err_ran: &dyn Fn(Outcome) -> ScriptRan,
+) -> Result<(ScriptRan, Option<String>), ScriptRan> {
+    log.debug("Loading inputs");
+    let inputs = resolve_inputs(host, job.body, contexts, step, loaded, log).map_err(err_ran)?;
+    let context_env = env_context(contexts);
+    print_action_details(step, Stage::Main, &inputs, &context_env, log);
+    let (outcome, child_posts, command_failed) = composite::run_composite_main(
+        host,
+        job,
+        actions,
+        contexts,
+        step,
+        ids,
+        loaded,
+        comp,
+        &inputs,
+        container_libc,
+        cancel,
+        log,
+        depth,
+    )
+    .await;
+    if !child_posts.is_empty() {
+        actions
+            .composite_posts
+            .entry(ids.state_id.to_owned())
+            .or_default()
+            .extend(child_posts);
+        if register_post.is_none()
+            && let Ok(record_id) = new_guid()
+        {
+            *register_post = Some(PostStepPlan {
+                record_id,
+                parent_step_id: step.id.clone(),
+                step: step.clone(),
+                display_name: format!("Post {}", ids.base_display_name),
+                condition: "always()".to_owned(),
+            });
+        }
+    }
     Ok((
         ScriptRan {
             outcome,

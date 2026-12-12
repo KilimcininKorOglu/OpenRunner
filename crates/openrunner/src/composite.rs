@@ -1,0 +1,630 @@
+//! Executes `using: composite` actions with isolated `steps` and `inputs` scopes.
+
+use openrunner_expr::JobStatus;
+use openrunner_protocol::job_message::{ContextData, Step, StepReference, Token, TokenValue};
+use openrunner_template::{CompositeRuns, CompositeStep, CompositeStepKind, Functions, Templates};
+use openrunner_worker::node::ContainerLibc;
+use openrunner_worker::process::Cancel;
+
+use crate::action_exec::{self, ActionHost, PostStepPlan, Stage, StepIds};
+use crate::actions::{
+    self, ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH, resolve_composite_uses,
+};
+use crate::contexts::{JobContexts, StepResult};
+use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink};
+
+const GITHUB_SNAPSHOT_KEYS: &[&str] = &[
+    "action_path",
+    "action_repository",
+    "action_ref",
+    "action_status",
+    "action",
+];
+
+struct SavedScope {
+    github: Vec<(String, Option<ContextData>)>,
+    steps: Option<ContextData>,
+    inputs: Option<ContextData>,
+    parent_env: Vec<(String, String)>,
+}
+
+struct CompRunState {
+    status: JobStatus,
+    outcome: Outcome,
+    command_failed: bool,
+    child_posts: Vec<PostStepPlan>,
+}
+
+/// Runs the `Main` stage of a composite action.
+#[expect(clippy::too_many_arguments, reason = "composite execution context")]
+pub(crate) async fn run_composite_main(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
+    contexts: &mut JobContexts,
+    step: &Step,
+    ids: &StepIds<'_>,
+    loaded: &LoadedAction,
+    comp: &CompositeRuns,
+    inputs: &[(String, String)],
+    container_libc: &mut Option<ContainerLibc>,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn ScriptSink,
+    depth: usize,
+) -> (Outcome, Vec<PostStepPlan>, bool) {
+    if depth >= MAX_COMPOSITE_DEPTH {
+        return (
+            Outcome::Error(format!(
+                "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
+            )),
+            Vec::new(),
+            false,
+        );
+    }
+
+    let saved = enter_composite_scope(contexts, loaded, inputs);
+    let mut state = CompRunState {
+        status: JobStatus::Success,
+        outcome: Outcome::Succeeded,
+        command_failed: false,
+        child_posts: Vec::new(),
+    };
+
+    if let Err(err) = prepare_local_jit_uses(host, job, actions, loaded, comp, log).await {
+        restore_composite_scope(contexts, saved);
+        return (Outcome::Error(err), state.child_posts, false);
+    }
+
+    let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
+    for (idx, cstep) in comp.steps.iter().enumerate() {
+        run_composite_child(
+            host,
+            job,
+            actions,
+            contexts,
+            ids,
+            loaded,
+            cstep,
+            idx,
+            &workspace,
+            &saved.parent_env,
+            inputs,
+            container_libc,
+            cancel,
+            log,
+            depth,
+            &mut state,
+        )
+        .await;
+        if matches!(state.outcome, Outcome::Error(_)) {
+            break;
+        }
+    }
+
+    let outputs = evaluate_outputs(job, contexts, loaded, inputs, log, &mut state);
+    restore_composite_scope(contexts, saved);
+    if let Some(parent_ctx) = step.context_name.as_deref() {
+        for (key, value) in outputs {
+            contexts.set_step_output(parent_ctx, &key, &value);
+        }
+    }
+    (state.outcome, state.child_posts, state.command_failed)
+}
+
+fn enter_composite_scope(
+    contexts: &mut JobContexts,
+    loaded: &LoadedAction,
+    inputs: &[(String, String)],
+) -> SavedScope {
+    let parent_env = script::env_context(contexts);
+    let github = contexts.snapshot_github(GITHUB_SNAPSHOT_KEYS);
+    let steps = contexts.push_empty_steps();
+    let saved_inputs = contexts.set_inputs(inputs);
+    set_composite_action_path(contexts, loaded);
+    contexts.set_github(
+        "action_status",
+        Some(ContextData::String("success".to_owned())),
+    );
+    SavedScope {
+        github,
+        steps,
+        inputs: saved_inputs,
+        parent_env,
+    }
+}
+
+fn restore_composite_scope(contexts: &mut JobContexts, saved: SavedScope) {
+    contexts.swap_context("steps", saved.steps);
+    contexts.swap_context("inputs", saved.inputs);
+    contexts.restore_github(saved.github);
+}
+
+fn set_composite_action_path(contexts: &mut JobContexts, loaded: &LoadedAction) {
+    contexts.set_github(
+        "action_path",
+        Some(ContextData::String(loaded.action_dir.display().to_string())),
+    );
+}
+
+async fn prepare_local_jit_uses(
+    host: &ActionHost<'_>,
+    job: &ScriptJob<'_>,
+    actions: &mut ActionStore,
+    loaded: &LoadedAction,
+    comp: &CompositeRuns,
+    log: &mut dyn ScriptSink,
+) -> Result<(), String> {
+    if !loaded.is_local {
+        return Ok(());
+    }
+    let mut refs = Vec::new();
+    for cstep in &comp.steps {
+        if let CompositeStepKind::Uses { uses, .. } = &cstep.kind
+            && let Some(parsed) = actions::parse_uses_reference(uses)?
+        {
+            refs.push(parsed);
+        }
+    }
+    if refs.is_empty() {
+        return Ok(());
+    }
+    actions::prepare_jit_uses(
+        host.http_client,
+        host.settings,
+        host.plan_id,
+        host.job_id,
+        job.body,
+        actions,
+        &refs,
+        log,
+    )
+    .await
+}
+
+#[expect(clippy::too_many_arguments, reason = "composite child step executor")]
+async fn run_composite_child(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
+    contexts: &mut JobContexts,
+    ids: &StepIds<'_>,
+    loaded: &LoadedAction,
+    cstep: &CompositeStep,
+    idx: usize,
+    workspace: &str,
+    parent_env: &[(String, String)],
+    inputs: &[(String, String)],
+    container_libc: &mut Option<ContainerLibc>,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn ScriptSink,
+    depth: usize,
+    state: &mut CompRunState,
+) {
+    contexts.set_inputs(inputs);
+    set_composite_action_path(contexts, loaded);
+    contexts.set_github(
+        "action_status",
+        Some(ContextData::String(status_text(state.status).to_owned())),
+    );
+    contexts.set_github(
+        "action",
+        (!cstep.id.is_empty()).then(|| ContextData::String(cstep.id.clone())),
+    );
+    if let Err(err) = rebuild_child_env(job, contexts, parent_env, cstep.env.as_ref()) {
+        record_child_error(contexts, &cstep.id, &err, log, state);
+        return;
+    }
+    match eval_child_if(job, contexts, &cstep.if_condition, state.status) {
+        Ok(true) => {}
+        Ok(false) => {
+            contexts.set_step_result(&cstep.id, StepResult::Skipped, StepResult::Skipped);
+            return;
+        }
+        Err(err) => {
+            record_child_error(contexts, &cstep.id, &err, log, state);
+            return;
+        }
+    }
+    let child_guid = format!("{}__{idx}", ids.state_id);
+    let ran_outcome = match &cstep.kind {
+        CompositeStepKind::Run { run, shell } => {
+            run_composite_script(host, job, contexts, cstep, run, shell, cancel, log, state).await
+        }
+        CompositeStepKind::Uses { uses, with } => {
+            run_composite_uses(
+                host,
+                job,
+                actions,
+                contexts,
+                cstep,
+                (&child_guid, uses, with.as_ref(), workspace),
+                loaded,
+                container_libc,
+                cancel,
+                log,
+                depth,
+                state,
+            )
+            .await
+        }
+    };
+    finish_composite_child(job, contexts, cstep, ran_outcome, log, state);
+}
+
+fn rebuild_child_env(
+    job: &ScriptJob<'_>,
+    contexts: &mut JobContexts,
+    parent_env: &[(String, String)],
+    step_env: Option<&Token>,
+) -> Result<(), String> {
+    contexts.clear_env();
+    for (k, v) in &job.env {
+        contexts.set_env(k, v);
+    }
+    for (k, v) in parent_env {
+        contexts.set_env(k, v);
+    }
+    let values = contexts.contexts();
+    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
+    let pairs = templates
+        .step_env(step_env)
+        .map_err(|err| err.to_string())?;
+    for (k, v) in pairs {
+        contexts.set_env(&k, &v);
+    }
+    Ok(())
+}
+
+fn eval_child_if(
+    job: &ScriptJob<'_>,
+    contexts: &JobContexts,
+    condition: &Token,
+    status: JobStatus,
+) -> Result<bool, String> {
+    let values = contexts.contexts();
+    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
+    templates
+        .step_if(Some(condition), status)
+        .map_err(|err| err.to_string())
+}
+
+fn record_child_error(
+    contexts: &mut JobContexts,
+    step_id: &str,
+    err: &str,
+    log: &mut dyn ScriptSink,
+    state: &mut CompRunState,
+) {
+    log.error(err);
+    contexts.set_step_result(step_id, StepResult::Failure, StepResult::Failure);
+    state.status = JobStatus::Failure;
+    state.outcome = Outcome::Error(err.to_owned());
+}
+
+#[expect(clippy::too_many_arguments, reason = "composite script step runner")]
+async fn run_composite_script(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    contexts: &mut JobContexts,
+    cstep: &CompositeStep,
+    run_token: &Token,
+    shell_token: &Token,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn ScriptSink,
+    state: &mut CompRunState,
+) -> Outcome {
+    let step = match build_script_step(host, job, contexts, cstep, run_token, shell_token) {
+        Ok(step) => step,
+        Err(msg) => return Outcome::Error(msg),
+    };
+    let script_host = ScriptHost {
+        docker: host.docker,
+        directories: host.directories,
+        container: host.container,
+        id: host.container_id,
+        runtime_path: host.runtime_path,
+        env: host.host_env,
+        waits: host.waits,
+    };
+    let ran = Box::pin(script::run(&script_host, job, &step, contexts, cancel, log)).await;
+    if ran.command_failed {
+        state.command_failed = true;
+    }
+    ran.outcome
+}
+
+fn build_script_step(
+    host: &ActionHost<'_>,
+    job: &ScriptJob<'_>,
+    contexts: &JobContexts,
+    cstep: &CompositeStep,
+    run_token: &Token,
+    shell_token: &Token,
+) -> Result<Step, String> {
+    let use_container =
+        crate::contexts::variable(job.body, crate::contexts::USE_CONTAINER_PATH_FOR_TEMPLATE)
+            .is_some_and(crate::contexts::is_true);
+    let translated =
+        use_container.then(|| contexts.resolved_for_container(&|p| host.container.resolve(p)));
+    let active = translated.as_ref().unwrap_or(contexts);
+    let values = active.contexts();
+    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
+    let script_text = templates
+        .step_scalar(Some(run_token), "composite run")
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let shell_text = templates
+        .step_scalar(Some(shell_token), "composite shell")
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let workdir = templates
+        .step_scalar(
+            cstep.working_directory.as_ref(),
+            "composite working-directory",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut map = vec![
+        (
+            Token::new(TokenValue::String("script".to_owned())),
+            Token::new(TokenValue::String(script_text)),
+        ),
+        (
+            Token::new(TokenValue::String("shell".to_owned())),
+            Token::new(TokenValue::String(shell_text)),
+        ),
+    ];
+    if let Some(dir) = workdir.filter(|d| !d.is_empty()) {
+        map.push((
+            Token::new(TokenValue::String("workingDirectory".to_owned())),
+            Token::new(TokenValue::String(dir)),
+        ));
+    }
+
+    Ok(Step {
+        id: cstep.id.clone(),
+        name: (!cstep.id.is_empty()).then(|| cstep.id.clone()),
+        context_name: (!cstep.id.is_empty()).then(|| cstep.id.clone()),
+        display_name: None,
+        display_name_token: None,
+        condition: "success()".to_owned(),
+        continue_on_error: cstep.continue_on_error.clone(),
+        timeout_in_minutes: None,
+        reference: StepReference::Script,
+        environment: None,
+        inputs: Some(Token::new(TokenValue::Mapping(map))),
+        background: false,
+    })
+}
+
+#[expect(clippy::too_many_arguments, reason = "composite uses step runner")]
+async fn run_composite_uses(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
+    contexts: &mut JobContexts,
+    cstep: &CompositeStep,
+    (child_guid, uses, with, workspace): (&str, &str, Option<&Token>, &str),
+    parent_loaded: &LoadedAction,
+    container_libc: &mut Option<ContainerLibc>,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn ScriptSink,
+    depth: usize,
+    state: &mut CompRunState,
+) -> Outcome {
+    let step_ref = match resolve_composite_uses(uses, parent_loaded) {
+        Ok(r) => r,
+        Err(msg) => return Outcome::Error(msg),
+    };
+    let child_loaded =
+        match actions::load_action(actions, &step_ref, std::path::Path::new(workspace)) {
+            Ok(l) => l,
+            Err(msg) => return Outcome::Error(msg),
+        };
+    let child_step = Step {
+        id: child_guid.to_owned(),
+        name: (!cstep.id.is_empty()).then(|| cstep.id.clone()),
+        context_name: (!cstep.id.is_empty()).then(|| cstep.id.clone()),
+        display_name: None,
+        display_name_token: None,
+        condition: "success()".to_owned(),
+        continue_on_error: cstep.continue_on_error.clone(),
+        timeout_in_minutes: None,
+        reference: step_ref,
+        environment: cstep.env.clone(),
+        inputs: with.cloned(),
+        background: false,
+    };
+    let ran = Box::pin(action_exec::run_action_at_depth(
+        host,
+        job,
+        actions,
+        contexts,
+        &child_step,
+        Stage::Main,
+        StepIds {
+            record_id: child_guid,
+            state_id: child_guid,
+            base_display_name: uses,
+        },
+        &child_loaded,
+        container_libc,
+        cancel,
+        log,
+        depth + 1,
+    ))
+    .await;
+    if ran.ran.command_failed {
+        state.command_failed = true;
+    }
+    if let Some(post_plan) = ran.register_post {
+        state.child_posts.push(post_plan);
+    }
+    ran.ran.outcome
+}
+
+fn finish_composite_child(
+    job: &ScriptJob<'_>,
+    contexts: &mut JobContexts,
+    cstep: &CompositeStep,
+    outcome: Outcome,
+    log: &mut dyn ScriptSink,
+    state: &mut CompRunState,
+) {
+    if let Some(err_line) = outcome.error() {
+        log.error(&err_line);
+    }
+    let raw = match &outcome {
+        Outcome::Succeeded => StepResult::Success,
+        Outcome::Canceled => StepResult::Cancelled,
+        Outcome::Failed(_) | Outcome::Error(_) => StepResult::Failure,
+    };
+    let mut conclusion = raw;
+    if raw == StepResult::Failure
+        && let Some(token) = &cstep.continue_on_error
+    {
+        let values = contexts.contexts();
+        let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
+        match templates.step_continue_on_error(Some(token)) {
+            Ok(true) => conclusion = StepResult::Success,
+            Ok(false) => {}
+            Err(err) => log.error(&err.to_string()),
+        }
+    }
+    contexts.set_step_result(&cstep.id, raw, conclusion);
+    if conclusion == StepResult::Cancelled {
+        state.status = JobStatus::Cancelled;
+        state.outcome = Outcome::Canceled;
+    } else if conclusion == StepResult::Failure {
+        state.status = JobStatus::Failure;
+        state.outcome = outcome;
+    }
+}
+
+fn evaluate_outputs(
+    job: &ScriptJob<'_>,
+    contexts: &mut JobContexts,
+    loaded: &LoadedAction,
+    inputs: &[(String, String)],
+    log: &mut dyn ScriptSink,
+    state: &mut CompRunState,
+) -> Vec<(String, String)> {
+    let Some(token) = &loaded.manifest.outputs else {
+        return Vec::new();
+    };
+    contexts.set_inputs(inputs);
+    let values = contexts.contexts();
+    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
+    match templates.composite_outputs(Some(token)) {
+        Ok(pairs) => pairs,
+        Err(err) => {
+            log.error(&err.to_string());
+            if state.outcome == Outcome::Succeeded {
+                state.outcome = Outcome::Failed(1);
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// Runs deferred `Post` hooks registered by steps inside a composite action in LIFO order.
+#[expect(clippy::too_many_arguments, reason = "composite post cleanup context")]
+pub(crate) async fn run_composite_post(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
+    contexts: &mut JobContexts,
+    parent_state_id: &str,
+    container_libc: &mut Option<ContainerLibc>,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn ScriptSink,
+    depth: usize,
+) -> (Outcome, bool) {
+    let Some(mut children) = actions.composite_posts.remove(parent_state_id) else {
+        return (Outcome::Succeeded, false);
+    };
+    let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
+    let mut final_outcome = Outcome::Succeeded;
+    let mut command_failed = false;
+
+    while let Some(plan) = children.pop() {
+        let should_run = eval_post_condition(job, contexts, &plan.condition);
+        if !should_run {
+            continue;
+        }
+        let Ok(child_loaded) = actions::load_action(
+            actions,
+            &plan.step.reference,
+            std::path::Path::new(&workspace),
+        ) else {
+            log.error(&format!("Failed to load post step '{}'", plan.display_name));
+            final_outcome = Outcome::Failed(1);
+            continue;
+        };
+        let ran = Box::pin(action_exec::run_action_at_depth(
+            host,
+            job,
+            actions,
+            contexts,
+            &plan.step,
+            Stage::Post,
+            StepIds {
+                record_id: &plan.record_id,
+                state_id: &plan.parent_step_id,
+                base_display_name: &plan.display_name,
+            },
+            &child_loaded,
+            container_libc,
+            cancel,
+            log,
+            depth + 1,
+        ))
+        .await;
+        if ran.ran.command_failed {
+            command_failed = true;
+        }
+        if ran.ran.outcome != Outcome::Succeeded {
+            if let Some(err) = ran.ran.outcome.error() {
+                log.error(&err);
+            }
+            if final_outcome == Outcome::Succeeded {
+                final_outcome = ran.ran.outcome;
+            }
+        }
+    }
+    (final_outcome, command_failed)
+}
+
+fn eval_post_condition(job: &ScriptJob<'_>, contexts: &JobContexts, condition: &str) -> bool {
+    let values = contexts.contexts();
+    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
+    let token = Token::new(TokenValue::Expression(condition.to_owned()));
+    let job_status = match contexts.get("job") {
+        Some(ContextData::Dictionary(pairs)) => match pairs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("status"))
+            .and_then(|(_, v)| v.as_ref())
+        {
+            Some(ContextData::String(s)) if s.eq_ignore_ascii_case("failure") => JobStatus::Failure,
+            Some(ContextData::String(s)) if s.eq_ignore_ascii_case("cancelled") => {
+                JobStatus::Cancelled
+            }
+            _ => JobStatus::Success,
+        },
+        _ => JobStatus::Success,
+    };
+    templates.step_if(Some(&token), job_status).unwrap_or(true)
+}
+
+fn status_text(status: JobStatus) -> &'static str {
+    match status {
+        JobStatus::Success => "success",
+        JobStatus::Failure => "failure",
+        JobStatus::Cancelled => "cancelled",
+        JobStatus::Skipped => "skipped",
+    }
+}
+
+#[cfg(test)]
+#[path = "composite_tests.rs"]
+mod tests;
