@@ -6,17 +6,21 @@
 //! A run service job sends only `Task` records to the results service, so
 //! the job record is not queued.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use openrunner_protocol::run_service::{
     Annotation, AnnotationLevel, Conclusion, StepResult, StepResultStatus,
 };
+use openrunner_protocol::timestamp::round_trip_utc;
 
 use crate::containers::Log;
 use crate::log::{Block, LogError, PagingLog};
-use crate::mask::SecretMasker;
-use crate::queue::{Queues, Record, RecordState, RecordType, Sender, TaskResult, Upload};
+use crate::mask::{self, SecretMasker};
+use crate::queue::{
+    Queues, Record, RecordState, RecordType, Sender, TaskResult, Upload, UploadKind,
+};
 
 /// The tag before a command line in a log.
 pub const COMMAND_TAG: &str = "##[command]";
@@ -27,8 +31,14 @@ pub const ERROR_TAG: &str = "##[error]";
 /// The tag before a warning line.
 pub const WARNING_TAG: &str = "##[warning]";
 
+/// The tag before a notice line.
+pub const NOTICE_TAG: &str = "##[notice]";
+
 /// The tag before a debug line.
 pub const DEBUG_TAG: &str = "##[debug]";
+
+/// Maximum buffered diagnostic log bytes kept in memory for one job (16 MiB).
+const MAX_DIAG_BYTES: usize = 16 * 1024 * 1024;
 
 /// The longest issue message kept, in UTF-16 units.
 pub const MAX_ISSUE_LENGTH: usize = 4096;
@@ -47,6 +57,38 @@ pub const MAX_ISSUES_PER_TYPE: usize = 10;
 pub struct CompletedTimeline {
     pub step_results: Vec<StepResult>,
     pub job_annotations: Vec<Annotation>,
+}
+
+/// Issue payload written to a step's log and annotations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issue {
+    pub level: AnnotationLevel,
+    pub message: String,
+    pub file: Option<String>,
+    pub start_line: i64,
+    pub end_line: i64,
+    pub start_column: i64,
+    pub end_column: i64,
+    pub title: Option<String>,
+    pub log_override: Option<String>,
+}
+
+impl Issue {
+    /// Plain single-line issue without file, line, column, or title metadata.
+    #[must_use]
+    pub fn plain(level: AnnotationLevel, message: impl Into<String>) -> Self {
+        Self {
+            level,
+            message: message.into(),
+            file: None,
+            start_line: 0,
+            end_line: 0,
+            start_column: 0,
+            end_column: 0,
+            title: None,
+            log_override: None,
+        }
+    }
 }
 
 /// The records and logs of one job; the job log is the log of the job id.
@@ -68,6 +110,7 @@ pub struct Timeline<'q, S> {
     step_results: Vec<StepResult>,
     job_annotations: Vec<Annotation>,
     job_error_count: usize,
+    diag_log: Vec<u8>,
 }
 
 /// One step: its record and its log.
@@ -79,6 +122,7 @@ pub struct StepRun {
     annotations: Vec<Annotation>,
     error_count: usize,
     warning_count: usize,
+    notice_count: usize,
 }
 
 impl StepRun {
@@ -130,6 +174,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
             step_results: Vec::new(),
             job_annotations: Vec::new(),
             job_error_count: 0,
+            diag_log: Vec::new(),
         })
     }
 
@@ -191,6 +236,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
             annotations: Vec::new(),
             error_count: 0,
             warning_count: 0,
+            notice_count: 0,
         }
     }
 
@@ -213,6 +259,66 @@ impl<'q, S: Sender> Timeline<'q, S> {
         &self.masker
     }
 
+    /// Registers a secret value with the timeline's masker.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the underlying masker rejects the new secret value.
+    pub fn add_mask(&mut self, value: &str) -> Result<bool, mask::Error> {
+        self.masker.add_mask_command(value)
+    }
+
+    /// Masks all known secrets in `text`.
+    #[must_use]
+    pub fn mask(&self, text: &str) -> String {
+        self.masker.mask(text).into_owned()
+    }
+
+    /// Appends a timestamped, masked diagnostic trace line to the job's buffer.
+    pub fn record_diag(&mut self, message: &str) {
+        self.append_diag(&self.masker.mask(message), (self.clock)());
+    }
+
+    /// Returns and clears the accumulated masked diagnostic trace bytes.
+    pub fn take_diag_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.diag_log)
+    }
+
+    /// Queues a scrubbed step summary file for upload.
+    pub fn queue_summary(&self, step_id: &str, path: PathBuf) {
+        self.queues.queue_upload(Upload {
+            record_id: step_id.to_owned(),
+            kind: UploadKind::Summary,
+            block: Block {
+                path,
+                first: true,
+                last: true,
+                total_lines: 0,
+            },
+        });
+    }
+
+    /// Queues the zipped job diagnostic log archive for upload.
+    pub fn queue_diag(&self, path: PathBuf) {
+        self.queues.queue_upload(Upload {
+            record_id: self.job_id.clone(),
+            kind: UploadKind::DiagLog,
+            block: Block {
+                path,
+                first: true,
+                last: true,
+                total_lines: 0,
+            },
+        });
+    }
+
+    fn append_diag(&mut self, masked: &str, now: SystemTime) {
+        if self.diag_log.len() >= MAX_DIAG_BYTES {
+            return;
+        }
+        let _ = writeln!(self.diag_log, "{} {masked}", round_trip_utc(now));
+    }
+
     /// `tag` and `message`, masked, go to the step log, the job log and the
     /// live feed; returns the line number in the step log.
     ///
@@ -223,6 +329,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
         let text = format!("{tag}{message}");
         let masked = self.masker.mask(&text);
         let now = (self.clock)();
+        self.append_diag(&masked, now);
         let written = step.log.write(&masked, now)?;
         self.queue_block(&step.record.id, written.block);
         let job = self.job_log.write(&masked, now)?;
@@ -249,7 +356,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
     ///
     /// `Io` when a block file cannot be written.
     pub fn error(&mut self, step: &mut StepRun, message: &str) -> Result<Option<u64>, LogError> {
-        self.step_issue(step, ERROR_TAG, AnnotationLevel::Failure, message)
+        self.issue(step, Issue::plain(AnnotationLevel::Failure, message))
     }
 
     /// A warning issue: as [`Timeline::error`] with [`WARNING_TAG`]. The
@@ -260,7 +367,51 @@ impl<'q, S: Sender> Timeline<'q, S> {
     ///
     /// `Io` when a block file cannot be written.
     pub fn warning(&mut self, step: &mut StepRun, message: &str) -> Result<Option<u64>, LogError> {
-        self.step_issue(step, WARNING_TAG, AnnotationLevel::Warning, message)
+        self.issue(step, Issue::plain(AnnotationLevel::Warning, message))
+    }
+
+    /// A notice issue written with [`NOTICE_TAG`]; the issue goes to the step's
+    /// annotations.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when a block file cannot be written.
+    pub fn notice(&mut self, step: &mut StepRun, message: &str) -> Result<Option<u64>, LogError> {
+        self.issue(step, Issue::plain(AnnotationLevel::Notice, message))
+    }
+
+    /// Records a structured issue (with optional file, line, column, title, and
+    /// log override) on `step`.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when a block file cannot be written.
+    pub fn issue(&mut self, step: &mut StepRun, issue: Issue) -> Result<Option<u64>, LogError> {
+        let Some(cut) = self.cut(&issue.message) else {
+            return Ok(None);
+        };
+        let count = match issue.level {
+            AnnotationLevel::Failure => &mut step.error_count,
+            AnnotationLevel::Warning => &mut step.warning_count,
+            AnnotationLevel::Notice => &mut step.notice_count,
+        };
+        let within_limit = *count < MAX_ISSUES_PER_TYPE;
+        if within_limit {
+            *count += 1;
+        }
+        let line = match issue.log_override.as_deref() {
+            Some(over) => self.write(step, "", over)?,
+            None => self.write(step, tag_for(issue.level), &cut)?,
+        };
+        if within_limit && !cut.trim().is_empty() {
+            step.annotations.push(build_issue_annotation(
+                issue,
+                cut,
+                line,
+                i64::from(step.record.order),
+            ));
+        }
+        Ok(Some(line))
     }
 
     /// A command line: a line with [`COMMAND_TAG`].
@@ -334,44 +485,13 @@ impl<'q, S: Sender> Timeline<'q, S> {
     fn write_job(&mut self, tag: &str, message: &str) -> Result<u64, LogError> {
         let text = format!("{tag}{message}");
         let masked = self.masker.mask(&text);
-        let written = self.job_log.write(&masked, (self.clock)())?;
+        let now = (self.clock)();
+        self.append_diag(&masked, now);
+        let written = self.job_log.write(&masked, now)?;
         self.queue_block(&self.job_id, written.block);
         let number = i64::try_from(written.line).unwrap_or(i64::MAX);
         self.queues.queue_line(&self.job_id, &masked, number);
         Ok(written.line)
-    }
-
-    /// An issue: the message is masked, then cut, then written with `tag`
-    /// unless it is empty.
-    fn step_issue(
-        &mut self,
-        step: &mut StepRun,
-        tag: &str,
-        level: AnnotationLevel,
-        message: &str,
-    ) -> Result<Option<u64>, LogError> {
-        let Some(cut) = self.cut(message) else {
-            return Ok(None);
-        };
-        let count = match level {
-            AnnotationLevel::Failure => &mut step.error_count,
-            AnnotationLevel::Warning => &mut step.warning_count,
-            AnnotationLevel::Notice => return self.write(step, tag, &cut).map(Some),
-        };
-        let within_limit = *count < MAX_ISSUES_PER_TYPE;
-        if within_limit {
-            *count += 1;
-        }
-        let line = self.write(step, tag, &cut)?;
-        if within_limit && !cut.trim().is_empty() {
-            step.annotations.push(make_annotation(
-                level,
-                cut,
-                line,
-                i64::from(step.record.order),
-            ));
-        }
-        Ok(Some(line))
     }
 
     /// The message of an issue: masked, then cut to [`MAX_ISSUE_LENGTH`];
@@ -431,6 +551,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
         if let Some(block) = block {
             self.queues.queue_upload(Upload {
                 record_id: record_id.to_owned(),
+                kind: UploadKind::Log,
                 block,
             });
         }
@@ -542,6 +663,53 @@ pub fn fail_setup<S: Sender>(
     timeline.error(&mut step, error)?;
     timeline.complete(step, TaskResult::Failed)?;
     timeline.end().map(drop)
+}
+
+fn tag_for(level: AnnotationLevel) -> &'static str {
+    match level {
+        AnnotationLevel::Failure => ERROR_TAG,
+        AnnotationLevel::Warning => WARNING_TAG,
+        AnnotationLevel::Notice => NOTICE_TAG,
+    }
+}
+
+fn build_issue_annotation(
+    issue: Issue,
+    message: String,
+    log_line: u64,
+    step_number: i64,
+) -> Annotation {
+    let mut start_line = issue.start_line;
+    let mut end_line = if issue.end_line == 0 {
+        issue.start_line
+    } else {
+        issue.end_line
+    };
+    let start_column = issue.start_column;
+    let end_column = if issue.end_column == 0 {
+        issue.start_column
+    } else {
+        issue.end_column
+    };
+    let path = issue.file.filter(|path| !path.trim().is_empty());
+    if path.is_none() && start_line == 0 && log_line != 0 {
+        let line_num = i64::try_from(log_line).unwrap_or(i64::MAX);
+        start_line = line_num;
+        end_line = line_num;
+    }
+    Annotation {
+        level: issue.level,
+        message,
+        title: issue.title,
+        raw_details: None,
+        path,
+        is_infrastructure_issue: false,
+        start_line,
+        end_line,
+        start_column,
+        end_column,
+        step_number,
+    }
 }
 
 fn make_annotation(

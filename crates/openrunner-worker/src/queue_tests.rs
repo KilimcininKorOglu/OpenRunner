@@ -111,6 +111,7 @@ impl Sender for Fake {
 fn upload(id: &str) -> Upload {
     Upload {
         record_id: id.to_owned(),
+        kind: UploadKind::Log,
         block: Block {
             path: PathBuf::from(id),
             first: true,

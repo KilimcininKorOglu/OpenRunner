@@ -74,6 +74,8 @@ pub enum QueueError {
     Feed(#[from] FeedError),
     #[error("a live feed message took longer than {0:?}")]
     FeedTimeout(Duration),
+    #[error("step summary file size {size} exceeds soft size limit {limit}")]
+    SummaryTooLarge { size: usize, limit: i64 },
 }
 
 /// A line of a step's output for the live feed.
@@ -85,11 +87,19 @@ pub struct ConsoleLine {
     pub number: i64,
 }
 
-/// A closed block of the log of `record_id`, queued when the paging log
-/// ends a block.
+/// Kind of file uploaded through the job queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadKind {
+    Log,
+    Summary,
+    DiagLog,
+}
+
+/// A closed block or summary/diagnostic file queued for upload.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Upload {
     pub record_id: String,
+    pub kind: UploadKind,
     pub block: Block,
 }
 

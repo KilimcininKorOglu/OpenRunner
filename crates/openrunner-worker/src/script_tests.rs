@@ -193,6 +193,7 @@ fn the_exec_text_names_each_variable_and_leaves_the_workdir_unquoted() {
     let exec = Exec {
         workdir: "/__w/repo/my dir",
         names: &["A", "", "B\"C", "D\\"],
+        prepend_path: None,
         container: "cid",
         program: "sh",
         arguments: "-e /__w/_temp/x.sh",
@@ -200,6 +201,19 @@ fn the_exec_text_names_each_variable_and_leaves_the_workdir_unquoted() {
     assert_eq!(
         exec.text(),
         "exec -i --workdir /__w/repo/my dir -e \"A\"  -e \"B\\\"C\" -e \"D\\\\\" cid sh -e /__w/_temp/x.sh"
+    );
+
+    let with_path = Exec {
+        workdir: "/__w/repo",
+        names: &["A"],
+        prepend_path: Some("/opt/bin:/usr/bin"),
+        container: "cid",
+        program: "sh",
+        arguments: "-e /__w/_temp/x.sh",
+    };
+    assert_eq!(
+        with_path.text(),
+        "exec -i --workdir /__w/repo -e \"A\" -e PATH=\"/opt/bin:/usr/bin\" cid sh -e /__w/_temp/x.sh"
     );
 }
 

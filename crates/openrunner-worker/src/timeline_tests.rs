@@ -869,3 +869,72 @@ fn assert_collected_timeline(completed: &CompletedTimeline) {
     assert_eq!(r2.conclusion, Conclusion::Skipped);
     assert_eq!(r2.annotations, []);
 }
+
+#[tokio::test(start_paused = true)]
+async fn timeline_rich_issue_add_mask_notice_diag_and_summary_uploads() {
+    let dir = Dir::new("rich-issue");
+    let queues = Queues::new(Fake::default());
+    let mut timeline = match Timeline::new(&queues, masker(), &dir.0, JOB, clock) {
+        Ok(tl) => tl,
+        Err(err) => panic!("timeline init: {err:?}"),
+    };
+    assert!(matches!(timeline.add_mask("top-secret-cmd"), Ok(true)));
+    assert!(matches!(timeline.add_mask("   "), Ok(false)));
+    assert_eq!(timeline.mask("say top-secret-cmd"), "say ***");
+    timeline.record_diag("trace top-secret-cmd");
+
+    let Ok(mut step) = timeline.step(SETUP, "Run") else {
+        panic!("step");
+    };
+    timeline.start(&mut step);
+    assert!(timeline.notice(&mut step, "note top-secret-cmd").is_ok());
+    assert!(
+        timeline
+            .issue(
+                &mut step,
+                Issue {
+                    level: AnnotationLevel::Warning,
+                    message: "bad style top-secret-cmd".to_owned(),
+                    file: Some("src/main.rs".to_owned()),
+                    start_line: 12,
+                    end_line: 12,
+                    start_column: 4,
+                    end_column: 9,
+                    title: Some("Lint".to_owned()),
+                    log_override: Some("raw matched line".to_owned()),
+                },
+            )
+            .is_ok()
+    );
+    assert!(timeline.complete(step, TaskResult::Succeeded).is_ok());
+    let diag = timeline.take_diag_bytes();
+    let diag_text = String::from_utf8_lossy(&diag);
+    assert!(!diag_text.contains("top-secret-cmd"), "{diag_text}");
+    assert!(diag_text.contains("trace ***"), "{diag_text}");
+
+    let summary_path = dir.0.join("sum");
+    let diag_path = dir.0.join("diag.zip");
+    assert!(fs::write(&summary_path, b"summary").is_ok());
+    assert!(fs::write(&diag_path, b"zip").is_ok());
+    timeline.queue_summary(SETUP, summary_path);
+    timeline.queue_diag(diag_path);
+
+    let Ok(completed) = queues.serve(async { timeline.end() }).await else {
+        panic!("timeline end");
+    };
+    let anns = &completed.step_results[0].annotations;
+    assert_eq!(anns.len(), 2);
+    assert_eq!(anns[0].level, AnnotationLevel::Notice);
+    assert_eq!(anns[0].message, "note ***");
+    assert_eq!(anns[0].start_line, 1);
+    assert_eq!(anns[1].level, AnnotationLevel::Warning);
+    assert_eq!(anns[1].path.as_deref(), Some("src/main.rs"));
+    assert_eq!(anns[1].start_line, 12);
+    assert_eq!(anns[1].start_column, 4);
+    assert_eq!(anns[1].end_column, 9);
+    assert_eq!(anns[1].title.as_deref(), Some("Lint"));
+
+    let sent = queues.sender().sent.take();
+    assert!(sent.iter().any(|item| matches!(item, Sent::Upload(id, body) if id == SETUP && body.contains("raw matched line"))));
+    dir.remove();
+}

@@ -324,6 +324,7 @@ impl Run<'_, '_, '_, '_> {
         let exec = Exec {
             workdir,
             names: &names,
+            prepend_path: None,
             container: host.id,
             program: &shell.program,
             arguments,

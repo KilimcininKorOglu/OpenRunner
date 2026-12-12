@@ -346,3 +346,19 @@ fn a_bind_is_source_target_then_ro_and_z() {
     assert_eq!(rw.bind(true), "/h/a:/__w:z");
     assert_eq!(ro.bind(true), "/h/e:/__e:ro,z");
 }
+
+#[test]
+fn translate_to_host_reverses_mapped_container_paths() {
+    let job = container(&dirs(&[]), &Proxies::default());
+    assert_eq!(job.translate_to_host("/__w"), "/srv/openrunner/work/r1");
+    assert_eq!(
+        job.translate_to_host("/__w/repo/file.rs"),
+        "/srv/openrunner/work/r1/repo/file.rs"
+    );
+    assert_eq!(job.translate_to_host("/__wx/file"), "/__wx/file");
+    assert_eq!(
+        job.translate_to_host("/github/workflow/event.json"),
+        "/srv/openrunner/work/r1/_temp/_github_workflow/event.json"
+    );
+    assert_eq!(job.translate_to_host("/etc/hosts"), "/etc/hosts");
+}

@@ -352,6 +352,23 @@ impl JobContainer {
         value.to_owned()
     }
 
+    /// Translates a container path back to its mapped host path when matched,
+    /// leaving unmatched values unchanged.
+    #[must_use]
+    pub fn translate_to_host(&self, value: &str) -> String {
+        for (host, container) in &self.translations {
+            if value == container {
+                return host.clone();
+            }
+            if let Some(rest) = value.strip_prefix(container.as_str())
+                && rest.starts_with('/')
+            {
+                return format!("{host}{rest}");
+            }
+        }
+        value.to_owned()
+    }
+
     /// The path a step uses in the container: `path` without the double
     /// quotes at its ends, translated.
     #[must_use]

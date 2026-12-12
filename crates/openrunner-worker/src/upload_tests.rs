@@ -23,8 +23,12 @@ const STEP: &str = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f";
 
 const STEP_URL: &str = "/twirp/results.services.receiver.Receiver/GetStepLogsSignedBlobURL";
 const STEP_METADATA: &str = "/twirp/results.services.receiver.Receiver/CreateStepLogsMetadata";
+const SUMMARY_URL: &str = "/twirp/results.services.receiver.Receiver/GetStepSummarySignedBlobURL";
+const SUMMARY_METADATA: &str =
+    "/twirp/results.services.receiver.Receiver/CreateStepSummaryMetadata";
 const JOB_URL: &str = "/twirp/results.services.receiver.Receiver/GetJobLogsSignedBlobURL";
 const JOB_METADATA: &str = "/twirp/results.services.receiver.Receiver/CreateJobLogsMetadata";
+const DIAG_URL: &str = "/twirp/results.services.receiver.Receiver/GetJobDiagLogsSignedBlobURL";
 const STEPS_UPDATE: &str =
     "/twirp/github.actions.results.api.v1.WorkflowStepUpdateService/WorkflowStepsUpdate";
 const BLOB: &str = "/blob";
@@ -61,6 +65,7 @@ impl Dir {
         fs::write(&path, CONTENT).expect("write a block file");
         Upload {
             record_id: record_id.to_owned(),
+            kind: UploadKind::Log,
             block: Block {
                 path,
                 first,
@@ -391,4 +396,144 @@ async fn a_job_without_a_feed_sends_no_lines() {
     assert!(plain.feed(STEP, &["line"], 1).await.is_empty());
     assert!(plain.close_feed().is_none());
     assert_eq!(requests(&tls).await.len(), 0);
+}
+
+fn temp_file(dir: &Dir, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.0.join(name);
+    assert!(fs::write(&path, bytes).is_ok(), "write temp upload file");
+    path
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn summary_upload_sends_plain_blob_and_metadata_without_text_content_type() {
+    let dir = Dir::new("summary-ok");
+    let path = temp_file(&dir, "summary", b"# Summary\nhello\n");
+    let tls = TlsMock::start().await;
+    mount(
+        &tls,
+        "POST",
+        SUMMARY_URL,
+        ResponseTemplate::new(200).set_body_json(json!({
+            "summary_url": tls.url(&format!("{BLOB}?sp=cw&sig=signed")),
+            "soft_size_limit": "1024",
+            "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE",
+        })),
+    )
+    .await;
+    mount(
+        &tls,
+        "POST",
+        SUMMARY_METADATA,
+        ResponseTemplate::new(200).set_body_json(json!({ "ok": true })),
+    )
+    .await;
+    mount(&tls, "PUT", BLOB, ResponseTemplate::new(201)).await;
+
+    let reports = Rc::new(RefCell::new(0));
+    let upload = Upload {
+        record_id: STEP.to_owned(),
+        kind: UploadKind::Summary,
+        block: Block {
+            path: path.clone(),
+            first: true,
+            last: true,
+            total_lines: 0,
+        },
+    };
+    let result = sender(&tls, &reports).upload(&upload).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!path.exists());
+
+    let reqs = requests(&tls).await;
+    let Some(put) = reqs.iter().find(|r| r.method == "PUT") else {
+        panic!("missing PUT request");
+    };
+    assert_eq!(put.headers.get("content-type"), None);
+    assert_eq!(put.body, b"# Summary\nhello\n");
+
+    let meta = body_of(&tls, SUMMARY_METADATA).await;
+    assert_eq!(meta["step_backend_id"], STEP);
+    assert_eq!(meta["size"], 16);
+    assert_eq!(meta["uploaded_at"], UPLOADED_AT);
+    dir.remove();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn summary_upload_refuses_when_exceeding_soft_size_limit() {
+    let dir = Dir::new("summary-too-large");
+    let path = temp_file(&dir, "summary", b"0123456789abcdef");
+    let tls = TlsMock::start().await;
+    mount(
+        &tls,
+        "POST",
+        SUMMARY_URL,
+        ResponseTemplate::new(200).set_body_json(json!({
+            "summary_url": tls.url(&format!("{BLOB}?sp=cw&sig=signed")),
+            "soft_size_limit": "8",
+            "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE",
+        })),
+    )
+    .await;
+
+    let reports = Rc::new(RefCell::new(0));
+    let upload = Upload {
+        record_id: STEP.to_owned(),
+        kind: UploadKind::Summary,
+        block: Block {
+            path: path.clone(),
+            first: true,
+            last: true,
+            total_lines: 0,
+        },
+    };
+    let Err(error) = sender(&tls, &reports).upload(&upload).await else {
+        panic!("expected SummaryTooLarge");
+    };
+    assert!(matches!(
+        error,
+        QueueError::SummaryTooLarge { size: 16, limit: 8 }
+    ));
+    assert!(path.exists());
+    dir.remove();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn diag_upload_sends_zip_blob_without_metadata() {
+    let dir = Dir::new("diag-ok");
+    let path = temp_file(&dir, "diag.zip", b"PK\x03\x04diag");
+    let tls = TlsMock::start().await;
+    mount(
+        &tls,
+        "POST",
+        DIAG_URL,
+        ResponseTemplate::new(200).set_body_json(json!({
+            "diag_logs_url": tls.url(&format!("{BLOB}?sp=cw&sig=signed")),
+            "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE",
+        })),
+    )
+    .await;
+    mount(&tls, "PUT", BLOB, ResponseTemplate::new(201)).await;
+
+    let reports = Rc::new(RefCell::new(0));
+    let upload = Upload {
+        record_id: JOB.to_owned(),
+        kind: UploadKind::DiagLog,
+        block: Block {
+            path: path.clone(),
+            first: true,
+            last: true,
+            total_lines: 0,
+        },
+    };
+    let result = sender(&tls, &reports).upload(&upload).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!path.exists());
+    assert_eq!(
+        calls(&tls).await,
+        vec![
+            format!("POST {DIAG_URL}"),
+            format!("PUT {BLOB}?sp=cw&sig=signed"),
+        ]
+    );
+    dir.remove();
 }

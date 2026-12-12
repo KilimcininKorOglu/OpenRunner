@@ -12,7 +12,7 @@ use openrunner_protocol::vss;
 use reqwest::Client;
 
 use crate::feed;
-use crate::queue::{QueueError, Sender, Upload};
+use crate::queue::{QueueError, Sender, Upload, UploadKind};
 
 /// The results service of one job and what its uploads need.
 pub struct ResultsSender {
@@ -73,13 +73,7 @@ impl ResultsSender {
         }
         Ok(())
     }
-}
-
-impl Sender for ResultsSender {
-    /// The upload URL, the block, and after the last block the metadata. The
-    /// block file is removed only when all of that succeeded; a failed removal
-    /// is reported apart and the upload still counts.
-    async fn upload(&self, upload: &Upload) -> Result<(), QueueError> {
+    async fn upload_log(&self, upload: &Upload) -> Result<(), QueueError> {
         let target = self.log_url(upload).await?;
         let content = read(upload.block.path.clone()).await?;
         let block = blob::Block {
@@ -100,10 +94,91 @@ impl Sender for ResultsSender {
         if upload.block.last {
             self.complete(upload).await?;
         }
+        self.remove_block(upload).await;
+        Ok(())
+    }
+
+    async fn upload_summary(&self, upload: &Upload) -> Result<(), QueueError> {
+        let target = self
+            .results
+            .step_summary_url(&self.client, self.job(), &upload.record_id)
+            .await?;
+        let content = read(upload.block.path.clone()).await?;
+        if let Some(limit) = target.soft_size_limit
+            && let Ok(limit_usize) = usize::try_from(limit)
+            && content.len() > limit_usize
+        {
+            return Err(QueueError::SummaryTooLarge {
+                size: content.len(),
+                limit,
+            });
+        }
+        let block = blob::Block {
+            content: &content,
+            content_type: None,
+        };
+        blob::upload_block(
+            &self.client,
+            &target,
+            self.use_sdk,
+            block,
+            self.policy,
+            self.pause,
+        )
+        .await?;
+        let size = i64::try_from(content.len()).unwrap_or(i64::MAX);
+        self.results
+            .step_summary_complete(
+                &self.client,
+                self.job(),
+                &upload.record_id,
+                size,
+                (self.clock)(),
+            )
+            .await?;
+        self.remove_block(upload).await;
+        Ok(())
+    }
+
+    async fn upload_diag(&self, upload: &Upload) -> Result<(), QueueError> {
+        let target = self
+            .results
+            .job_diag_log_url(&self.client, self.job())
+            .await?;
+        let content = read(upload.block.path.clone()).await?;
+        let block = blob::Block {
+            content: &content,
+            content_type: None,
+        };
+        blob::upload_block(
+            &self.client,
+            &target,
+            self.use_sdk,
+            block,
+            self.policy,
+            self.pause,
+        )
+        .await?;
+        self.remove_block(upload).await;
+        Ok(())
+    }
+
+    async fn remove_block(&self, upload: &Upload) {
         if let Err(error) = remove(upload.block.path.clone()).await {
             self.failed(&error);
         }
-        Ok(())
+    }
+}
+
+impl Sender for ResultsSender {
+    /// Uploads a log block, step summary, or diagnostic log archive through the
+    /// results service and removes its temporary file on success.
+    async fn upload(&self, upload: &Upload) -> Result<(), QueueError> {
+        match upload.kind {
+            UploadKind::Log => self.upload_log(upload).await,
+            UploadKind::Summary => self.upload_summary(upload).await,
+            UploadKind::DiagLog => self.upload_diag(upload).await,
+        }
     }
 
     async fn update(&self, parent_id: &str, steps: &[Step<'_>]) -> Result<(), QueueError> {

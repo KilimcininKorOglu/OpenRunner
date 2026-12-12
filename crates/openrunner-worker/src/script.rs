@@ -184,6 +184,8 @@ pub struct Exec<'a> {
     /// The names of the variables the step gets, in order; their values
     /// come from the environment of the docker process.
     pub names: &'a [&'a str],
+    /// Formatted `PATH` value prepended inside the container, when non-empty.
+    pub prepend_path: Option<&'a str>,
     pub container: &'a str,
     pub program: &'a str,
     pub arguments: &'a str,
@@ -191,8 +193,8 @@ pub struct Exec<'a> {
 
 impl Exec<'_> {
     /// The argument text: `exec -i --workdir {workdir}`, `-e` with each
-    /// quoted name (an empty name adds an empty part), the container, the
-    /// program and its arguments, joined by spaces.
+    /// quoted name (an empty name adds an empty part), optional `-e PATH="..."`,
+    /// the container, the program and its arguments, joined by spaces.
     #[must_use]
     pub fn text(&self) -> String {
         let mut parts = vec![
@@ -207,6 +209,9 @@ impl Exec<'_> {
                 format!("-e {}", escape(name))
             }
         }));
+        if let Some(path) = self.prepend_path.filter(|path| !path.is_empty()) {
+            parts.push(format!("-e PATH=\"{}\"", path.replace('"', "\\\"")));
+        }
         parts.extend([self.container, self.program, self.arguments].map(str::to_owned));
         parts.join(" ")
     }
