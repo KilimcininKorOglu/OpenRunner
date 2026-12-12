@@ -401,7 +401,6 @@ async fn finish_job_phases<S: Sender>(
     )
     .await?;
     if container_job.prepared.mode == ExecutionMode::Host {
-        prepare::clean_temp(&container_job.prepared.directories.temp());
         prepare::clean_temp(&container_job.prepared.workspace);
     }
     let job_outputs = complete_job_step(timeline, complete_id, body, settings, state)?;

@@ -970,3 +970,90 @@ async fn macos_job_refuses_job_container_and_service_containers() {
         );
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn macos_job_uploads_step_summary_before_temp_cleanup() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["steps"] = json!([{
+        "id": "00000000-0000-0000-0000-000000000021",
+        "type": "action",
+        "contextName": "sum",
+        "condition": "success()",
+        "reference": { "type": "script" },
+        "inputs": {
+            "type": 2,
+            "map": [
+                { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 0, "lit": "printf '## mac summary\\n' >> \"$GITHUB_STEP_SUMMARY\"" } },
+                { "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "sh" } }
+            ]
+        }
+    }]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let summary_url_path =
+        "/results/twirp/results.services.receiver.Receiver/GetStepSummarySignedBlobURL";
+    let summary_meta_path =
+        "/results/twirp/results.services.receiver.Receiver/CreateStepSummaryMetadata";
+    mount(
+        &tls,
+        "POST",
+        summary_url_path,
+        json_answer(
+            200,
+            &json!({
+                "summary_url": tls.url("/summary_blob?sp=cw&sig=sig"),
+                "soft_size_limit": "1048576",
+                "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE",
+            }),
+        ),
+        10,
+    )
+    .await;
+    mount(
+        &tls,
+        "POST",
+        summary_meta_path,
+        json_answer(200, &json!({ "ok": true })),
+        10,
+    )
+    .await;
+    mount(&tls, "PUT", "/summary_blob", ResponseTemplate::new(201), 10).await;
+
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let mut job_settings = settings(root.path());
+    job_settings.cwd = root.path().display().to_string();
+    job_settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    let mut host = hosting(job_settings);
+    host.identity.os = "macOS".to_owned();
+    host.identity.architecture = "ARM64".to_owned();
+    let message = job_request(&tls);
+    let (_, ran) = with_host(
+        &tls,
+        &registration(&tls, false),
+        no_files(),
+        vss::CONNECTION,
+        host,
+        async |listener| {
+            let Ok(()) = listener.open().await else {
+                panic!("open listener");
+            };
+            handle_and_run(listener, &message, &mut AcquireThrottle::default()).await
+        },
+    )
+    .await;
+    assert!(
+        !ran.lines.has("a log block could not be read"),
+        "expected no log block read error"
+    );
+    assert_eq!(requests(&tls, "PUT", "/summary_blob").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", summary_meta_path).await.len(), 1);
+    let work = root.path().join("work/runner");
+    assert_eq!(entries(&work.join("_temp")), Some(Vec::new()));
+    assert_eq!(
+        entries(&work.join("example-4de3a61bce0b/example-4de3a61bce0b")),
+        Some(Vec::new())
+    );
+}
