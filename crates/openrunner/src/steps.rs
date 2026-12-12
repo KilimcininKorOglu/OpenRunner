@@ -3,7 +3,9 @@
 //! job step "Stop containers", run with the job's stop signal.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
+use std::path::PathBuf;
 use std::pin::pin;
 
 use openrunner_expr::JobStatus;
@@ -82,6 +84,8 @@ struct CancelNotes {
 struct LoopState<'a> {
     contexts: JobContexts,
     job_env: Vec<(String, String)>,
+    prepend_path: Vec<String>,
+    step_states: HashMap<String, Vec<(String, String)>>,
     defaults_run: Option<Vec<(String, String)>>,
     container_state: State,
     default_shell: Option<String>,
@@ -174,6 +178,8 @@ pub(crate) async fn run<S: Sender>(
     let mut state = LoopState {
         contexts: prepared.contexts,
         job_env: prepared.job_env,
+        prepend_path: Vec::new(),
+        step_states: HashMap::new(),
         defaults_run: prepared.defaults_run,
         container_state: State::default(),
         default_shell: None,
@@ -425,7 +431,10 @@ async fn execute_and_complete_step<S: Sender>(
     if ran.entered_handler {
         record.set_telemetry("run", ran.shell);
     }
-    let raw_result = record_script_outcome(timeline, &mut record, &ran.outcome)?;
+    let mut raw_result = record_script_outcome(timeline, &mut record, &ran.outcome)?;
+    if ran.command_failed {
+        raw_result = merge_task_results(Some(raw_result), TaskResult::Failed);
+    }
     let (outcome_result, conclusion) = apply_continue_on_error(
         timeline,
         &mut record,
@@ -460,6 +469,7 @@ async fn run_script_step<S: Sender>(
             outcome: ScriptOutcome::Error(ContainerError::NoContainerId.to_string()),
             shell: None,
             entered_handler: false,
+            command_failed: false,
         });
     };
     let host = ScriptHost {
@@ -467,6 +477,7 @@ async fn run_script_step<S: Sender>(
         directories: &env.prepared.directories,
         container: &env.prepared.container,
         id: container_id,
+        runtime_path: state.container_state.path.as_deref(),
         env: &env.settings.env,
         waits: env.settings.docker_waits,
     };
@@ -474,6 +485,9 @@ async fn run_script_step<S: Sender>(
         body: env.body,
         defaults: state.defaults_run.as_deref(),
         default_shell: state.default_shell.take(),
+        env: std::mem::take(&mut state.job_env),
+        prepend_path: std::mem::take(&mut state.prepend_path),
+        step_states: std::mem::take(&mut state.step_states),
     };
     let cancel_ctx = (started_stop == Stop::Run).then(|| {
         let mut copy = state.contexts.clone();
@@ -483,7 +497,7 @@ async fn run_script_step<S: Sender>(
     let notes = RefCell::new(CancelNotes::default());
     let mut stop_rx = state.stop.clone();
     let outcome = {
-        let mut log = StepLog::new(timeline, record);
+        let mut log = ScriptSink::new(timeline, record);
         let cancel_fut = pin!(watch_step_cancel(
             &mut stop_rx,
             started_stop,
@@ -506,8 +520,72 @@ async fn run_script_step<S: Sender>(
         log.finish().map(|()| ran)
     }?;
     state.default_shell = script_job.default_shell;
+    state.job_env = script_job.env;
+    state.prepend_path = script_job.prepend_path;
+    state.step_states = script_job.step_states;
     flush_cancel_notes(timeline, record, notes.into_inner(), state)?;
     Ok(outcome)
+}
+
+struct ScriptSink<'t, 'q, S> {
+    timeline: &'t mut Timeline<'q, S>,
+    step: &'t mut StepRun,
+    failure: Option<LogError>,
+}
+
+impl<'t, 'q, S: Sender> ScriptSink<'t, 'q, S> {
+    fn new(timeline: &'t mut Timeline<'q, S>, step: &'t mut StepRun) -> Self {
+        Self {
+            timeline,
+            step,
+            failure: None,
+        }
+    }
+
+    fn finish(self) -> Result<(), LogError> {
+        self.failure.map_or(Ok(()), Err)
+    }
+
+    fn keep<T>(
+        &mut self,
+        write: impl FnOnce(&mut Timeline<'q, S>, &mut StepRun) -> Result<T, LogError>,
+    ) {
+        if self.failure.is_none()
+            && let Err(error) = write(self.timeline, self.step)
+        {
+            self.failure = Some(error);
+        }
+    }
+}
+
+impl<S: Sender> script::Sink for ScriptSink<'_, '_, S> {
+    fn command(&mut self, text: &str) {
+        self.keep(|timeline, step| timeline.command(step, text));
+    }
+
+    fn output(&mut self, line: &str) {
+        self.keep(|timeline, step| timeline.output(step, line));
+    }
+
+    fn error(&mut self, text: &str) {
+        self.keep(|timeline, step| timeline.error(step, text));
+    }
+
+    fn warning(&mut self, text: &str) {
+        self.keep(|timeline, step| timeline.warning(step, text));
+    }
+
+    fn debug(&mut self, text: &str) {
+        self.keep(|timeline, step| timeline.debug(step, text));
+    }
+
+    fn mask(&self, text: &str) -> String {
+        self.timeline.mask(text)
+    }
+
+    fn queue_summary(&mut self, step_id: &str, path: PathBuf) {
+        self.timeline.queue_summary(step_id, path);
+    }
 }
 
 async fn watch_step_cancel(

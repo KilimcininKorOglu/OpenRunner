@@ -645,6 +645,7 @@ if [ "$1" = "exec" ]; then
   printf '%s\n' "$k" > "$dir/exec_n"
   printf '%s\n' "$*" >> "$dir/exec_calls"
   printf '%s|FOO=%s|KEEP=%s|SEEN=%s\n' "$k" "${FOO:-}" "${KEEP:-}" "${SEEN:-}" >> "$dir/exec_env"
+  if [ -f "$dir/exec_$k.sh" ]; then . "$dir/exec_$k.sh"; fi
   if [ -f "$dir/exec_$k.hold" ]; then exec /bin/sleep 30; fi
   if [ -f "$dir/exec_$k.late" ]; then /bin/sleep 0.3; fi
   if [ -f "$dir/exec_$k.out" ]; then /bin/cat "$dir/exec_$k.out"; fi
@@ -1434,4 +1435,107 @@ async fn actions_send_job_level_annotations_gates_shutdown_annotation() {
             assert_eq!(annotations, json!([]));
         }
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn file_command_summary_uploads_and_command_failed_respects_continue_on_error() {
+    let tls = TlsMock::start().await;
+    let s1 = script_step("01", "s1", "success()", "echo one");
+    let mut s2 = script_step("02", "s2", "success()", "echo two");
+    s2["continueOnError"] = json!({ "type": 5, "bool": true });
+    let mut s3 = script_step("03", "s3", "success()", "echo recovered");
+    s3["environment"] = json!({
+        "type": 2,
+        "map": [{
+            "Key": { "type": 0, "lit": "SEEN" },
+            "Value": { "type": 3, "expr": "format('{0}-{1}', steps.s2.outcome, steps.s2.conclusion)" }
+        }]
+    });
+    let mut body = job_body(&tls);
+    body["steps"] = json!([s1, s2, s3]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+
+    let summary_url_path =
+        "/results/twirp/results.services.receiver.Receiver/GetStepSummarySignedBlobURL";
+    let summary_meta_path =
+        "/results/twirp/results.services.receiver.Receiver/CreateStepSummaryMetadata";
+    mount(
+        &tls,
+        "POST",
+        summary_url_path,
+        json_answer(
+            200,
+            &json!({
+                "summary_url": tls.url("/summary_blob?sp=cw&sig=sig"),
+                "soft_size_limit": "1048576",
+                "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE",
+            }),
+        ),
+        10,
+    )
+    .await;
+    mount(
+        &tls,
+        "POST",
+        summary_meta_path,
+        json_answer(200, &json!({ "ok": true })),
+        10,
+    )
+    .await;
+    mount(
+        &tls,
+        "PUT",
+        "/summary_blob",
+        wiremock::ResponseTemplate::new(201),
+        10,
+    )
+    .await;
+
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let reg = registration(&tls, false);
+    let work_dir = root.path().join("work").join(&reg.settings.agent_name);
+    let (settings, dir) = on_workflow_fake(&root, &[ok_exec(), ok_exec(), ok_exec()]);
+    let hook1 = format!(
+        "to_host() {{ printf '%s%s\\n' \"{}\" \"${{1#/__w}}\"; }}\nprintf '## summary value\\n' > \"$(to_host \"$GITHUB_STEP_SUMMARY\")\"\nprintf '/custom/bin\\n' > \"$(to_host \"$GITHUB_PATH\")\"\n",
+        work_dir.display()
+    );
+    let hook2 = format!(
+        "to_host() {{ printf '%s%s\\n' \"{}\" \"${{1#/__w}}\"; }}\nprintf 'BROKEN_ENV_LINE\\n' > \"$(to_host \"$GITHUB_ENV\")\"\n",
+        work_dir.display()
+    );
+    assert!(fs::write(dir.join("exec_1.sh"), hook1).is_ok());
+    assert!(fs::write(dir.join("exec_2.sh"), hook2).is_ok());
+
+    run_job(&tls, hosting(settings)).await;
+    assert_eq!(
+        records(&tls).await,
+        [
+            step("Set up job", SUCCESS),
+            step(INITIALIZE, SUCCESS),
+            step("s1", SUCCESS),
+            step("s2", SUCCESS),
+            step("s3", SUCCESS),
+            step(STOP, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
+        ]
+    );
+    let exec_calls = logged(&dir, "exec_calls");
+    assert!(
+        exec_calls[1].contains(
+            "-e PATH=/custom/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "
+        ),
+        "{exec_calls:?}"
+    );
+    let puts = requests(&tls, "PUT", "/summary_blob").await;
+    assert_eq!(puts.len(), 1);
+    assert_eq!(puts[0].body, b"## summary value\n");
+    let metas = requests(&tls, "POST", summary_meta_path).await;
+    assert_eq!(metas.len(), 1);
+    assert_eq!(
+        logged(&dir, "exec_env").last().map(String::as_str),
+        Some("3|FOO=|KEEP=|SEEN=failure-success")
+    );
 }

@@ -61,14 +61,29 @@ pub fn blocked_env_message(blocked: &str) -> String {
 /// delimiter, or missing newline before EOF while reading a heredoc value.
 pub fn parse_env_file(contents: &str) -> Result<Vec<(String, String)>, FileCommandError> {
     let mut pairs = Vec::new();
+    for_each_env_entry(contents, |key, value| pairs.push((key, value)))?;
+    Ok(pairs)
+}
+
+/// Streams parsed `NAME=VALUE` and `NAME<<EOF` entries in file order, invoking
+/// `visit` for each entry as soon as it finishes parsing.
+///
+/// # Errors
+///
+/// Stops at and returns the first malformed line or unterminated heredoc.
+pub fn for_each_env_entry(
+    contents: &str,
+    mut visit: impl FnMut(String, String),
+) -> Result<(), FileCommandError> {
     let mut index = 0;
     while let Some((line, _)) = read_line(contents, &mut index) {
         if line.is_empty() {
             continue;
         }
-        pairs.push(parse_env_entry(contents, line, &mut index)?);
+        let (key, value) = parse_env_entry(contents, line, &mut index)?;
+        visit(key, value);
     }
-    Ok(pairs)
+    Ok(())
 }
 
 fn parse_env_entry(

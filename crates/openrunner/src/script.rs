@@ -6,17 +6,21 @@
 //! The step's variables go to the docker process by value and to
 //! `docker exec` by name, so no value appears in an argument.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use openrunner_protocol::guid::new_guid;
 use openrunner_protocol::job_message::{ContextData, Endpoint, JobBody, Step};
 use openrunner_template::{Functions, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
-use openrunner_worker::containers::Log;
 use openrunner_worker::event;
+use openrunner_worker::file_commands::{
+    self, SET_ENV_BLOCKLIST, SummaryOutcome, append_prepend_path, blocked_env_message,
+    for_each_env_entry, is_blocked_env, parse_path_file, scrub_summary_file, summary_size_error,
+};
 use openrunner_worker::process::{self, Cancel, Command, Ended, Stream, Waits};
 use openrunner_worker::script::{self as text, Exec, Shell};
 
@@ -59,9 +63,22 @@ pub struct Host<'a> {
     pub container: &'a JobContainer,
     /// The id of the running job container.
     pub id: &'a str,
+    /// Container default runtime `PATH` inspected at container startup.
+    pub runtime_path: Option<&'a str>,
     /// The environment of the docker process, before the step's variables.
     pub env: &'a [(String, String)],
     pub waits: Waits,
+}
+
+/// Output and command side-effect receiver for a running script step.
+pub trait Sink {
+    fn command(&mut self, text: &str);
+    fn output(&mut self, line: &str);
+    fn error(&mut self, text: &str);
+    fn warning(&mut self, text: &str);
+    fn debug(&mut self, text: &str);
+    fn mask(&self, text: &str) -> String;
+    fn queue_summary(&mut self, step_id: &str, path: PathBuf);
 }
 
 /// What every script step of a job shares.
@@ -72,6 +89,12 @@ pub struct Job<'a> {
     /// The program of the default shell: the path of `bash` in the job
     /// container, or `sh`; found by the first step that needs it.
     pub default_shell: Option<String>,
+    /// Job-scoped environment variables mutated by `GITHUB_ENV` or `::set-env::`.
+    pub env: Vec<(String, String)>,
+    /// Directories prepended to container `PATH` via `GITHUB_PATH` or `::add-path::`.
+    pub prepend_path: Vec<String>,
+    /// Per-step saved state keyed by step id (`GITHUB_STATE` / `::save-state::`).
+    pub step_states: HashMap<String, Vec<(String, String)>>,
 }
 
 /// How a script step ended.
@@ -106,6 +129,8 @@ pub struct Ran {
     pub shell: Option<String>,
     /// True once step inputs succeeded and execution entered the script handler.
     pub entered_handler: bool,
+    /// True when processing file or workflow commands failed.
+    pub command_failed: bool,
 }
 
 /// What a script step works with.
@@ -114,7 +139,7 @@ struct Run<'r, 'h, 'j, 'c> {
     job: &'r mut Job<'j>,
     contexts: &'r mut JobContexts,
     cancel: &'r mut Cancel<'c>,
-    log: &'r mut dyn Log,
+    log: &'r mut dyn Sink,
 }
 
 /// Runs the script step `step` of `job` on `host`, writing its lines to
@@ -125,10 +150,11 @@ pub async fn run(
     step: &Step,
     contexts: &mut JobContexts,
     cancel: &mut Cancel<'_>,
-    log: &mut dyn Log,
+    log: &mut dyn Sink,
 ) -> Ran {
     let mut shell = None;
     let mut entered_handler = false;
+    let mut command_failed = false;
     let mut run = Run {
         host,
         job,
@@ -136,13 +162,17 @@ pub async fn run(
         cancel,
         log,
     };
-    let outcome = match run.step(step, &mut shell, &mut entered_handler).await {
+    let outcome = match run
+        .step(step, &mut shell, &mut entered_handler, &mut command_failed)
+        .await
+    {
         Ok(outcome) | Err(outcome) => outcome,
     };
     Ran {
         outcome,
         shell,
         entered_handler,
+        command_failed,
     }
 }
 
@@ -152,6 +182,7 @@ impl Run<'_, '_, '_, '_> {
         step: &Step,
         shell_command: &mut Option<String>,
         entered_handler: &mut bool,
+        command_failed: &mut bool,
     ) -> Result<Outcome, Outcome> {
         write_event(self.host.directories, self.contexts)?;
         self.contexts.set_github("action_repository", None);
@@ -173,9 +204,11 @@ impl Run<'_, '_, '_, '_> {
         }
         *shell_command = Some(shell.command.clone());
         let arguments = self.script_file(&shell, script)?;
-        let env = self.variables(env)?;
+        let env = self.variables(&step.id, env)?;
         self.log.debug(&format!("{} {arguments}", shell.program));
-        self.execute(&shell, &arguments, &workdir, &env).await
+        let outcome = self.execute(&shell, &arguments, &workdir, &env).await;
+        self.process_files(step, command_failed);
+        outcome
     }
 
     fn log_shell_default(&mut self, inputs: &[(String, String)]) {
@@ -301,9 +334,18 @@ impl Run<'_, '_, '_, '_> {
         Ok(self.host.container.resolve(&directory))
     }
 
-    /// The step's variables: `env` with the `GITHUB_` and `RUNNER_`
+    /// The step's variables: `env`, `STATE_*`, `GITHUB_` and `RUNNER_`
     /// variables, the id token request and the orchestration id.
-    fn variables(&self, mut env: Vec<(String, String)>) -> Result<Vec<(String, String)>, Outcome> {
+    fn variables(
+        &self,
+        step_id: &str,
+        mut env: Vec<(String, String)>,
+    ) -> Result<Vec<(String, String)>, Outcome> {
+        if let Some(states) = self.job.step_states.get(step_id) {
+            for (key, value) in states {
+                set(&mut env, format!("STATE_{key}"), value.clone());
+            }
+        }
         for (name, value) in self.contexts.step_variables() {
             set(&mut env, name, value);
         }
@@ -321,10 +363,12 @@ impl Run<'_, '_, '_, '_> {
     ) -> Result<Outcome, Outcome> {
         let host = self.host;
         let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
+        let prepend_path =
+            file_commands::format_prepend_path(&self.job.prepend_path, host.runtime_path);
         let exec = Exec {
             workdir,
             names: &names,
-            prepend_path: None,
+            prepend_path: prepend_path.as_deref(),
             container: host.id,
             program: &shell.program,
             arguments,
@@ -352,6 +396,135 @@ impl Run<'_, '_, '_, '_> {
             Ended::Exited(code) => Outcome::Failed(code),
             Ended::Canceled => Outcome::Canceled,
         })
+    }
+
+    fn process_files(&mut self, step: &Step, command_failed: &mut bool) {
+        self.process_path_file();
+        if let Err(err) = self.process_env_file() {
+            report_file_error(self.log, "env", &err, command_failed);
+        }
+        self.process_summary_file(&step.id);
+        if let Err(err) = self.process_state_file(&step.id) {
+            report_file_error(self.log, "state", &err, command_failed);
+        }
+        let step_name = step.context_name.as_deref().unwrap_or_default().to_owned();
+        if let Err(err) = self.process_output_file(&step_name) {
+            report_file_error(self.log, "output", &err, command_failed);
+        }
+    }
+
+    fn process_path_file(&mut self) {
+        let Ok(path) = github_text(self.contexts, "path") else {
+            return;
+        };
+        let Ok(contents) = fs::read_to_string(&path) else {
+            return;
+        };
+        for entry in parse_path_file(&contents) {
+            append_prepend_path(&mut self.job.prepend_path, &entry);
+        }
+    }
+
+    fn process_env_file(&mut self) -> Result<(), String> {
+        let Ok(path) = github_text(self.contexts, "env") else {
+            return Ok(());
+        };
+        let Some(contents) = read_env_text(&path, self.log)? else {
+            return Ok(());
+        };
+        for_each_env_entry(&contents, |key, value| {
+            if is_blocked_env(&key) {
+                let canonical = SET_ENV_BLOCKLIST
+                    .iter()
+                    .find(|blocked| blocked.eq_ignore_ascii_case(&key))
+                    .copied()
+                    .unwrap_or(&key);
+                self.log.error(&blocked_env_message(canonical));
+                return;
+            }
+            set(&mut self.job.env, key.clone(), value.clone());
+            self.contexts.set_env(&key, &value);
+            self.log.debug(&format!("{key}='{value}'"));
+        })
+        .map_err(|err| err.to_string())
+    }
+
+    fn process_summary_file(&mut self, step_id: &str) {
+        let Ok(path) = github_text(self.contexts, "step_summary") else {
+            return;
+        };
+        let src = PathBuf::from(&path);
+        let dst = PathBuf::from(format!("{path}-scrubbed"));
+        match scrub_summary_file(&src, &dst, |line| self.log.mask(line)) {
+            Ok(SummaryOutcome::Empty) => {}
+            Ok(SummaryOutcome::TooLarge {
+                limit_kib,
+                actual_kib,
+            }) => self.log.error(&summary_size_error(limit_kib, actual_kib)),
+            Ok(SummaryOutcome::Written { .. }) => self.log.queue_summary(step_id, dst),
+            Err(err) => self.log.error(&format!(
+                "Failed to create step summary using 'GITHUB_STEP_SUMMARY': {err}"
+            )),
+        }
+    }
+
+    fn process_state_file(&mut self, step_id: &str) -> Result<(), String> {
+        let Ok(path) = github_text(self.contexts, "state") else {
+            return Ok(());
+        };
+        let Some(contents) = read_env_text(&path, self.log)? else {
+            return Ok(());
+        };
+        let entry = self.job.step_states.entry(step_id.to_owned()).or_default();
+        for_each_env_entry(&contents, |key, value| {
+            set_ignore_case(entry, key.clone(), value.clone());
+            self.log
+                .debug(&format!("Save intra-action state {key} = {value}"));
+        })
+        .map_err(|err| err.to_string())
+    }
+
+    fn process_output_file(&mut self, step_name: &str) -> Result<(), String> {
+        let Ok(path) = github_text(self.contexts, "output") else {
+            return Ok(());
+        };
+        let Some(contents) = read_env_text(&path, self.log)? else {
+            return Ok(());
+        };
+        for_each_env_entry(&contents, |key, value| {
+            self.contexts.set_step_output(step_name, &key, &value);
+            self.log.debug(&format!("Set output {key} = {value}"));
+        })
+        .map_err(|err| err.to_string())
+    }
+}
+
+fn read_env_text(path: &str, log: &mut dyn Sink) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            log.debug(&format!("File does not exist '{path}'"));
+            Ok(None)
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn report_file_error(log: &mut dyn Sink, context_name: &str, err: &str, failed: &mut bool) {
+    log.error(&format!(
+        "Unable to process file command '{context_name}' successfully."
+    ));
+    log.error(err);
+    *failed = true;
+}
+
+fn set_ignore_case(pairs: &mut Vec<(String, String)>, name: String, value: String) {
+    match pairs
+        .iter_mut()
+        .find(|(key, _)| key.eq_ignore_ascii_case(&name))
+    {
+        Some((_, held)) => *held = value,
+        None => pairs.push((name, value)),
     }
 }
 

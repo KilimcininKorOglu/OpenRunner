@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use openrunner_protocol::job_message::{self, ContextData, JobBody};
 use openrunner_protocol::proxy::Proxies;
 use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
-use openrunner_worker::containers::Log;
 use openrunner_worker::process::{Cancel, Waits};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -64,44 +63,74 @@ const WAITS: Waits = Waits {
 
 /// The lines a step wrote.
 #[derive(Default)]
-struct Lines(Vec<String>);
+struct Lines {
+    lines: Vec<String>,
+    summaries: Vec<(String, PathBuf)>,
+}
 
-impl Log for Lines {
+impl Sink for Lines {
     fn command(&mut self, text: &str) {
-        self.0.push(format!("##[command]{text}"));
+        self.lines.push(format!("##[command]{text}"));
     }
 
     fn output(&mut self, line: &str) {
-        self.0.push(line.to_owned());
+        self.lines.push(line.to_owned());
+    }
+
+    fn error(&mut self, text: &str) {
+        self.lines.push(format!("##[error]{text}"));
     }
 
     fn warning(&mut self, text: &str) {
-        self.0.push(format!("##[warning]{text}"));
+        self.lines.push(format!("##[warning]{text}"));
     }
 
     fn debug(&mut self, _: &str) {}
+
+    fn mask(&self, text: &str) -> String {
+        text.replace("top-secret", "***")
+    }
+
+    fn queue_summary(&mut self, step_id: &str, path: PathBuf) {
+        self.summaries.push((step_id.to_owned(), path));
+    }
 }
 
 #[derive(Default)]
-struct DebugLines(Vec<String>);
+struct DebugLines {
+    lines: Vec<String>,
+    summaries: Vec<(String, PathBuf)>,
+}
 
-impl Log for DebugLines {
+impl Sink for DebugLines {
     fn command(&mut self, text: &str) {
-        self.0.push(format!("##[command]{text}"));
+        self.lines.push(format!("##[command]{text}"));
     }
 
     fn output(&mut self, line: &str) {
-        self.0.push(line.to_owned());
+        self.lines.push(line.to_owned());
+    }
+
+    fn error(&mut self, text: &str) {
+        self.lines.push(format!("##[error]{text}"));
     }
 
     fn warning(&mut self, text: &str) {
-        self.0.push(format!("##[warning]{text}"));
+        self.lines.push(format!("##[warning]{text}"));
     }
 
     fn debug(&mut self, text: &str) {
         for line in text.replace("\r\n", "\n").split('\n') {
-            self.0.push(format!("##[debug]{line}"));
+            self.lines.push(format!("##[debug]{line}"));
         }
+    }
+
+    fn mask(&self, text: &str) -> String {
+        text.replace("top-secret", "***")
+    }
+
+    fn queue_summary(&mut self, step_id: &str, path: PathBuf) {
+        self.summaries.push((step_id.to_owned(), path));
     }
 }
 
@@ -194,6 +223,7 @@ impl Fixture {
             directories: &self.directories,
             container: &self.container,
             id: ID,
+            runtime_path: None,
             env: &self.env,
             waits: WAITS,
         }
@@ -249,6 +279,9 @@ fn job(body: &JobBody) -> Job<'_> {
         body,
         defaults: None,
         default_shell: None,
+        env: Vec::new(),
+        prepend_path: Vec::new(),
+        step_states: HashMap::new(),
     }
 }
 
@@ -256,7 +289,7 @@ async fn run_with_log(
     fixture: &Fixture,
     job: &mut Job<'_>,
     contexts: &mut JobContexts,
-    log: &mut dyn Log,
+    log: &mut dyn Sink,
 ) -> Ran {
     let never = pin!(std::future::pending::<()>());
     let mut cancel = Cancel::new(never);
@@ -272,7 +305,7 @@ async fn run_once(
 ) -> (Ran, Vec<String>) {
     let mut lines = Lines::default();
     let ran = run_with_log(fixture, job, contexts, &mut lines).await;
-    (ran, lines.0)
+    (ran, lines.lines)
 }
 
 fn cyan(line: &str) -> String {
@@ -330,6 +363,7 @@ async fn a_run_step_writes_its_details_then_runs_its_script_file_in_the_containe
             outcome: Outcome::Succeeded,
             shell: Some("sh".to_owned()),
             entered_handler: true,
+            command_failed: false,
         }
     );
     let details = [
@@ -501,6 +535,7 @@ async fn a_shell_format_without_0_ends_the_step_after_its_details_without_a_scri
             outcome: Outcome::Error(refused.to_owned()),
             shell: Some("perl".to_owned()),
             entered_handler: true,
+            command_failed: false,
         }
     );
     assert_eq!(lines[lines.len() - 2..], ["shell: perl ", "##[endgroup]"]);
@@ -525,6 +560,7 @@ async fn a_shell_option_with_an_empty_command_ends_the_step_after_its_details() 
             outcome: Outcome::Error("Value cannot be null. (Parameter 'command')".to_owned()),
             shell: None,
             entered_handler: true,
+            command_failed: false,
         }
     );
     assert_eq!(
@@ -825,6 +861,7 @@ async fn null_or_repeated_key_github_event_fails_before_details_and_docker() {
             ),
             shell: None,
             entered_handler: false,
+            command_failed: false,
         }
     );
     assert_eq!((lines.len(), fixture.calls()), (0, 0));
@@ -950,7 +987,7 @@ async fn step_debug_lines_follow_the_step_order_and_default_overwrites() {
         "##[debug]Overwrite 'shell' base on job defaults.".to_owned(),
         format!("##[debug]bash --noprofile --norc -e -o pipefail {script_path}"),
     ];
-    assert_eq!(log.0, expected);
+    assert_eq!(log.lines, expected);
 }
 
 #[tokio::test]
@@ -977,18 +1014,214 @@ async fn empty_working_directory_input_suppresses_default_debug_while_empty_shel
     assert_eq!(explicit_ran.outcome, Outcome::Succeeded);
     assert!(
         !explicit_log
-            .0
+            .lines
             .iter()
             .any(|line| line.contains("Overwrite 'working-directory'")),
         "{:?}",
-        explicit_log.0
+        explicit_log.lines
     );
     assert!(
         explicit_log
-            .0
+            .lines
             .iter()
             .any(|line| line == "##[debug]Overwrite 'shell' base on job defaults."),
         "{:?}",
-        explicit_log.0
+        explicit_log.lines
     );
+}
+
+const FILE_CMD_DOCKER: &str = r#"#!/bin/sh
+dir='DIR'
+work='WORK'
+read n < "$dir/count"
+n=$((n + 1))
+printf '%s\n' "$n" > "$dir/count"
+for a in "$@"; do printf '%s\0' "$a"; done > "$dir/argv.$n"
+env -0 > "$dir/env.$n"
+to_host() {
+  case "$1" in
+    /__w*) printf '%s%s\n' "$work" "${1#/__w}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+if [ -f "$dir/write.$n.env" ]; then /bin/cp "$dir/write.$n.env" "$(to_host "$GITHUB_ENV")"; fi
+if [ -f "$dir/write.$n.output" ]; then /bin/cp "$dir/write.$n.output" "$(to_host "$GITHUB_OUTPUT")"; fi
+if [ -f "$dir/write.$n.path" ]; then /bin/cp "$dir/write.$n.path" "$(to_host "$GITHUB_PATH")"; fi
+if [ -f "$dir/write.$n.state" ]; then /bin/cp "$dir/write.$n.state" "$(to_host "$GITHUB_STATE")"; fi
+if [ -f "$dir/write.$n.summary" ]; then /bin/cp "$dir/write.$n.summary" "$(to_host "$GITHUB_STEP_SUMMARY")"; fi
+code=0
+if [ -f "$dir/code.$n" ]; then read code < "$dir/code.$n"; fi
+exit "$code"
+"#;
+
+fn install_file_cmd_docker(fixture: &Fixture) {
+    let work = fixture.directories.work.to_string_lossy();
+    let script = FILE_CMD_DOCKER
+        .replace("DIR", &fixture.fake.to_string_lossy())
+        .replace("WORK", &work);
+    assert!(fs::write(fixture.fake.join("docker"), script).is_ok());
+}
+
+fn write_step_payload(fixture: &Fixture, call: usize, kind: &str, text: &str) {
+    assert!(fs::write(fixture.fake.join(format!("write.{call}.{kind}")), text).is_ok());
+}
+
+fn write_step_code(fixture: &Fixture, call: usize, code: i32) {
+    assert!(
+        fs::write(
+            fixture.fake.join(format!("code.{call}")),
+            format!("{code}\n")
+        )
+        .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn file_commands_update_env_output_path_state_and_queue_masked_summary() {
+    let fixture = fixture();
+    install_file_cmd_docker(&fixture);
+    write_step_payload(
+        &fixture,
+        1,
+        "env",
+        "FOO=bar\nMULTI<<EOF\nline1\nline2\nEOF\n",
+    );
+    write_step_payload(&fixture, 1, "output", "ver=1.2.3\n");
+    write_step_payload(&fixture, 1, "path", "/opt/a\n/opt/b\n");
+    write_step_payload(&fixture, 1, "state", "cursor=99\n");
+    write_step_payload(&fixture, 1, "summary", "# Header top-secret\n");
+    write_step_code(&fixture, 1, 7);
+
+    let body = body(|b| {
+        b["steps"] = json!([
+            {
+                "type": "action",
+                "id": "11111111-1111-1111-1111-111111111111",
+                "contextName": "s1",
+                "condition": "success()",
+                "reference": { "type": "script" },
+                "inputs": { "type": 2, "map": [
+                    { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 0, "lit": "step1" } },
+                    { "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "bash" } }
+                ]}
+            },
+            {
+                "type": "action",
+                "id": "22222222-2222-2222-2222-222222222222",
+                "contextName": "s2",
+                "condition": "always()",
+                "reference": { "type": "script" },
+                "inputs": { "type": 2, "map": [
+                    { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 3, "expr": "format('{0}:{1}', env.FOO, steps.s1.outputs.ver)" } },
+                    { "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "bash" } }
+                ]}
+            }
+        ]);
+    });
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let host = Host {
+        runtime_path: Some("/usr/local/bin:/usr/bin"),
+        ..fixture.host()
+    };
+
+    let ran1 = run_step_with_host(&host, &mut job_state, &body.steps[0], &mut contexts).await;
+    assert_eq!(ran1.0.outcome, Outcome::Failed(7));
+    assert!(!ran1.0.command_failed);
+    assert_eq!(ran1.1.summaries.len(), 1);
+    assert_eq!(
+        ran1.1.summaries[0].0,
+        "11111111-1111-1111-1111-111111111111"
+    );
+    assert_eq!(
+        fs::read_to_string(&ran1.1.summaries[0].1).ok().as_deref(),
+        Some("# Header ***\n")
+    );
+
+    contexts.clear_env();
+    for (k, v) in &job_state.env {
+        contexts.set_env(k, v);
+    }
+    let ran2 = run_step_with_host(&host, &mut job_state, &body.steps[1], &mut contexts).await;
+    assert_eq!(ran2.0.outcome, Outcome::Succeeded);
+    assert!(
+        ran2.1.lines[0].contains("##[group]Run bar:1.2.3"),
+        "{:?}",
+        ran2.1.lines
+    );
+    let env2 = fixture.env(2);
+    assert_eq!(value(&env2, "MULTI"), Some("line1\nline2"));
+    assert_eq!(value(&env2, "STATE_cursor"), None);
+    let argv2 = fixture.argv(2);
+    assert!(
+        argv2
+            .windows(2)
+            .any(|w| w == ["-e", "PATH=/opt/b:/opt/a:/usr/local/bin:/usr/bin"]),
+        "{argv2:?}"
+    );
+    assert_eq!(
+        job_state
+            .step_states
+            .get("11111111-1111-1111-1111-111111111111")
+            .map(Vec::as_slice),
+        Some(&[("cursor".to_owned(), "99".to_owned())][..])
+    );
+    let (ran_again, _) =
+        run_step_with_host(&host, &mut job_state, &body.steps[0], &mut contexts).await;
+    assert_eq!(ran_again.outcome, Outcome::Succeeded);
+    assert_eq!(value(&fixture.env(3), "STATE_cursor"), Some("99"));
+}
+
+#[tokio::test]
+async fn file_commands_reject_bad_env_with_command_failed_and_block_node_options() {
+    let fixture = fixture();
+    install_file_cmd_docker(&fixture);
+    write_step_payload(&fixture, 1, "env", "NODE_OPTIONS=--inspect\nBADLINE\n");
+    let big_summary = "a".repeat((1024 * 1024) + 16);
+    write_step_payload(&fixture, 1, "summary", &big_summary);
+
+    let body = with_inputs(&[("script", "true"), ("shell", "bash")]);
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let host = fixture.host();
+    let (ran, sink) =
+        run_step_with_host(&host, &mut job_state, &body.steps[0], &mut contexts).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    assert!(ran.command_failed);
+    assert_eq!(job_state.env, Vec::<(String, String)>::new());
+    assert_eq!(sink.summaries, Vec::<(String, PathBuf)>::new());
+    assert!(
+        sink.lines
+            .iter()
+            .any(|l| l.contains("NODE_OPTIONS") && l.starts_with("##[error]")),
+        "{:?}",
+        sink.lines
+    );
+    assert!(
+        sink.lines
+            .iter()
+            .any(|l| l.contains("Invalid format 'BADLINE'") && l.starts_with("##[error]")),
+        "{:?}",
+        sink.lines
+    );
+    assert!(
+        sink.lines.iter().any(
+            |l| l.contains("$GITHUB_STEP_SUMMARY upload aborted") && l.starts_with("##[error]")
+        ),
+        "{:?}",
+        sink.lines
+    );
+}
+
+async fn run_step_with_host(
+    host: &Host<'_>,
+    job: &mut Job<'_>,
+    step: &Step,
+    contexts: &mut JobContexts,
+) -> (Ran, Lines) {
+    let never = pin!(std::future::pending::<()>());
+    let mut cancel = Cancel::new(never);
+    let mut sink = Lines::default();
+    let ran = run(host, job, step, contexts, &mut cancel, &mut sink).await;
+    (ran, sink)
 }

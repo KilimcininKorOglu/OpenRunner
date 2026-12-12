@@ -212,6 +212,30 @@ impl JobContexts {
         });
     }
 
+    /// Records `key` = `value` under `steps.<step_name>.outputs` and returns its
+    /// display reference; skips when `step_name` is empty or starts with `__`.
+    pub fn set_step_output(&mut self, step_name: &str, key: &str, value: &str) -> Option<String> {
+        if step_name.is_empty() || step_name.starts_with("__") {
+            return None;
+        }
+        with_pairs(slot(&mut self.values, "steps"), |steps, _| {
+            with_pairs(slot(steps, step_name), |step, _| {
+                if !step.iter().any(|(name, _)| eq_ignore_case(name, "outputs")) {
+                    step.push(("outputs".to_owned(), Some(dictionary(Pairs::new()))));
+                }
+                with_pairs(slot(step, "outputs"), |outputs, case_sensitive| {
+                    set_pair(
+                        outputs,
+                        key,
+                        Some(ContextData::String(value.to_owned())),
+                        case_sensitive,
+                    );
+                });
+            });
+        });
+        Some(output_reference(step_name, key))
+    }
+
     /// The contexts as templates read them.
     #[must_use]
     pub fn contexts(&self) -> Contexts<'_> {
@@ -313,6 +337,23 @@ fn dictionary(pairs: Pairs) -> ContextData {
 
 fn result_text(result: StepResult) -> ContextData {
     ContextData::String(result.text().to_owned())
+}
+
+fn is_property_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn output_reference(step_name: &str, key: &str) -> String {
+    if is_property_identifier(key) {
+        format!("steps.{step_name}.outputs.{key}")
+    } else {
+        format!("steps['{step_name}']['outputs']['{key}']")
+    }
 }
 
 /// The value of `name` among `pairs`, compared without case.

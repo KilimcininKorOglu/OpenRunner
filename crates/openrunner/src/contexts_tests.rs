@@ -579,3 +579,42 @@ fn add_host_sets_host_workspace_only_when_container_path_flag_is_enabled() {
         "{github:?}"
     );
 }
+
+#[test]
+fn set_step_output_writes_outputs_preserves_across_result_and_formats_reference() {
+    let Ok(mut contexts) = JobContexts::from_message(&github_only()) else {
+        panic!("valid contexts");
+    };
+    contexts.open_steps();
+    assert_eq!(contexts.set_step_output("", "a", "1"), None);
+    assert_eq!(contexts.set_step_output("__pre", "a", "1"), None);
+    assert_eq!(
+        contexts.set_step_output("build", "ver_1", "1.0.0"),
+        Some("steps.build.outputs.ver_1".to_owned())
+    );
+    assert_eq!(
+        contexts.set_step_output("build", "my-key", "val"),
+        Some("steps['build']['outputs']['my-key']".to_owned())
+    );
+    contexts.set_step_result("build", StepResult::Success, StepResult::Success);
+    let steps = pairs_of(&contexts, "steps");
+    let Some((_, Some(ContextData::Dictionary(build)))) = steps.iter().find(|(k, _)| k == "build")
+    else {
+        panic!("missing build step");
+    };
+    let Some((_, Some(ContextData::Dictionary(outputs)))) =
+        build.iter().find(|(k, _)| k == "outputs")
+    else {
+        panic!("missing build outputs");
+    };
+    assert!(
+        outputs
+            .iter()
+            .any(|(k, v)| k == "ver_1" && *v == Some(text("1.0.0")))
+    );
+    assert!(
+        outputs
+            .iter()
+            .any(|(k, v)| k == "my-key" && *v == Some(text("val")))
+    );
+}
