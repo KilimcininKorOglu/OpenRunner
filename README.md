@@ -4,14 +4,14 @@
 
 OpenRunner is an open-source self-hosted runner for GitHub Actions, written in Rust.
 
-OpenRunner runs container-based GitHub Actions jobs for multiple registrations from a single process.
+OpenRunner runs GitHub Actions jobs for multiple registrations from a single process.
 
 ## Goals
 
 - One process serves many repository, organization and enterprise registrations.
 - Low memory use while the runner waits for jobs.
-- Every job runs in a new Docker container, and the container is removed when the job ends.
-- Linux on x64 and arm64.
+- On Linux (`x64` and `arm64`), every job runs in a fresh Docker container, and the container is removed when the job ends.
+- On Apple Silicon macOS (`arm64`), jobs execute directly on the host matching the official runner (`container:`, `services:`, and Docker actions are refused).
 - github.com.
 
 ## Comparison on a test repository
@@ -66,15 +66,17 @@ Notes: OpenRunner ran first and populated the Go toolchain, linter, and Docker l
 
 ## Installation
 
-Static Linux binaries (`openrunner-linux-x64` and `openrunner-linux-arm64`), `SHA256SUMS`, and `.minisig` signatures are published on the GitHub Releases page.
+Static Linux binaries (`openrunner-linux-x64` and `openrunner-linux-arm64`), the Apple Silicon macOS binary (`openrunner-darwin-arm64`), `SHA256SUMS`, and `.minisig` signatures are published on the GitHub Releases page.
 
-Verify a downloaded binary with `sha256sum` and `minisign` using the embedded public key:
+Verify a downloaded binary with `sha256sum` (`shasum -a 256` on macOS) and `minisign` using the embedded public key:
 
 ```sh
 minisign -Vm SHA256SUMS -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
 sha256sum -c SHA256SUMS --ignore-missing
 minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
 ```
+
+### Linux (`systemd`)
 
 Install the `openrunner` system user, `/etc/openrunner`, `/var/lib/openrunner/versions/<version>/openrunner`, `/usr/local/bin/openrunner`, and the `systemd` unit (`deploy/openrunner.service`) with `deploy/install.sh` (dry-run by default; pass `--apply` to write):
 
@@ -91,14 +93,29 @@ sudo -u openrunner openrunner configure --unattended --url <url> --token <token>
 sudo systemctl enable --now openrunner
 ```
 
+### macOS (Apple Silicon, `LaunchAgent`)
+
+Install the versioned binary, `$HOME/.config/openrunner/config.toml`, `$HOME/.local/share/openrunner`, `$HOME/.local/bin/openrunner`, and the user `LaunchAgent` plist with `deploy/install-macos.sh` (dry-run by default; pass `--apply` to write and load via `launchctl`):
+
+```sh
+deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <version> --apply
+```
+
+Add one or more registrations using the installed config and restart the `LaunchAgent`:
+
+```sh
+OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" configure --unattended --url <url> --token <token> --registration <name>
+launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
+```
+
 ## Configuration
 
-Settings live in `/etc/openrunner/config.toml` (override path with `OPENRUNNER_CONFIG`). Every TOML key can also be set via an `OPENRUNNER_<KEY>` environment variable, which takes precedence:
+Settings live in `/etc/openrunner/config.toml` on Linux installs (`$HOME/.config/openrunner/config.toml` on macOS LaunchAgent installs; override path with `OPENRUNNER_CONFIG`). Every TOML key can also be set via an `OPENRUNNER_<KEY>` environment variable, which takes precedence:
 
 | Key | Environment variable | Purpose |
 | --- | --- | --- |
 | `data_dir` | `OPENRUNNER_DATA_DIR` | Data directory for registrations, caches, work and versions |
-| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | Job container image when a job specifies no `container:` |
+| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | Linux job container image when a job specifies no `container:` |
 | `label` | `OPENRUNNER_LABEL` | System label added to each registration |
 | `log_level` | `OPENRUNNER_LOG_LEVEL` | Minimum log level (`error`, `warn`, `info`, `debug`, `trace`) |
 | `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | Shared action and tool cache limit (for example `10GB`) |
@@ -107,19 +124,19 @@ Settings live in `/etc/openrunner/config.toml` (override path with `OPENRUNNER_C
 | `update_url` | `OPENRUNNER_UPDATE_URL` | Base HTTPS URL for release metadata queries |
 | `bin_link` | `OPENRUNNER_BIN_LINK` | Symlink path updated by `openrunner update` |
 
-Per-registration container CPU and memory limits can be configured under `[registrations.<name>]` (`cpus`, `memory`) or via `OPENRUNNER_REGISTRATION_LIMITS`. Commands: `openrunner configure`, `openrunner remove`, `openrunner run`, `openrunner update`.
+Per-registration Linux container CPU and memory limits can be configured under `[registrations.<name>]` (`cpus`, `memory`) or via `OPENRUNNER_REGISTRATION_LIMITS`. Commands: `openrunner configure`, `openrunner remove`, `openrunner run`, `openrunner update`.
 
 ## Updating
 
-`openrunner update` queries GitHub Releases over HTTPS, verifies `SHA256SUMS.minisig`, `SHA256SUMS`, the binary `.minisig` signature against the embedded public key, and the ELF header, writes `<data_dir>/versions/<version>/openrunner`, and atomically swaps `bin_link`:
+`openrunner update` queries GitHub Releases over HTTPS, verifies `SHA256SUMS.minisig`, `SHA256SUMS`, the binary `.minisig` signature against the embedded public key, and the executable header (ELF on Linux, 64-bit Mach-O on Apple Silicon macOS), writes `<data_dir>/versions/<version>/openrunner`, and atomically swaps `bin_link`:
 
 ```sh
-sudo openrunner update --check
-sudo openrunner update
-sudo openrunner update --version <version>
+openrunner update --check
+openrunner update
+openrunner update --version <version>
 ```
 
-After updating the binary, restart the service (`sudo systemctl restart openrunner`) to switch the running daemon to the new version.
+After updating the binary, restart the service (`sudo systemctl restart openrunner` on Linux, or `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"` on macOS) to switch the running daemon to the new version.
 
 ## Repository layout
 
@@ -135,6 +152,7 @@ The Rust toolchain is pinned in `rust-toolchain.toml`.
 
 - `make check`: formatting, clippy, tests, the cyclomatic complexity limit and the checks of the capture tools. The `lizard`, `uv` and `pyright` commands must be installed.
 - `make musl`: static release binaries for x64 and arm64 Linux. It needs `cargo-zigbuild` and the zig release that `zig_pin` in `tools/icu/build.sh` names, from the Python `ziglang` package: `uv tool install ziglang==<zig_pin>`. Another zig stops the build, because the malloc that newer zig gives musl targets keeps freed memory and the runner's memory grows with every job. `ZIG_PYTHON` names another python that has the package.
+- Apple Silicon macOS release binary: run `tools/icu/build.sh aarch64-apple-darwin` then `cargo build --release --target aarch64-apple-darwin` on macOS.
 
 ## License
 

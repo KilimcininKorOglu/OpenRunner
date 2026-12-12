@@ -4,14 +4,14 @@
 
 OpenRunner, GitHub Actions için Rust ile yazılmış açık kaynak bir self-hosted runner'dır.
 
-OpenRunner, tek süreçten birçok kayıt için container tabanlı GitHub Actions job'larını çalıştırır.
+OpenRunner, tek süreçten birçok kayıt için GitHub Actions job'larını çalıştırır.
 
 ## Hedefler
 
 - Tek süreç, birçok repository, organization ve enterprise kaydına hizmet verir.
 - Runner job beklerken az bellek kullanır.
-- Her job yeni bir Docker container'ında çalışır. Job bitince container silinir.
-- x64 ve arm64 üzerinde Linux.
+- Linux (`x64` ve `arm64`) üzerinde her job yeni bir Docker container'ında çalışır. Job bitince container silinir.
+- Apple Silicon macOS (`arm64`) üzerinde job'lar resmi runner ile uyumlu şekilde doğrudan host üzerinde çalışır (`container:`, `services:` ve Docker/container action'ları reddedilir).
 - github.com.
 
 ## Test repository karşılaştırması
@@ -66,15 +66,17 @@ Notlar: OpenRunner ilk koşuda Go toolchain, linter ve Docker katman cache'lerin
 
 ## Kurulum
 
-Statik Linux binary'leri (`openrunner-linux-x64` ve `openrunner-linux-arm64`), `SHA256SUMS` ve `.minisig` imzaları GitHub Releases sayfasında yayınlanır.
+Statik Linux binary'leri (`openrunner-linux-x64` ve `openrunner-linux-arm64`), Apple Silicon macOS binary'si (`openrunner-darwin-arm64`), `SHA256SUMS` ve `.minisig` imzaları GitHub Releases sayfasında yayınlanır.
 
-İndirilen binary'yi `sha256sum` ve `minisign` ile gömülü public key üzerinden doğrulayın:
+İndirilen binary'yi `sha256sum` (macOS üzerinde `shasum -a 256`) ve `minisign` ile gömülü public key üzerinden doğrulayın:
 
 ```sh
 minisign -Vm SHA256SUMS -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
 sha256sum -c SHA256SUMS --ignore-missing
 minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
 ```
+
+### Linux (`systemd`)
 
 `openrunner` sistem kullanıcısını, `/etc/openrunner`, `/var/lib/openrunner/versions/<sürüm>/openrunner`, `/usr/local/bin/openrunner` symlink'ini ve `systemd` unit dosyasını (`deploy/openrunner.service`) `deploy/install.sh` ile kurun (varsayılan olarak dry-run çalışır, yazmak için `--apply` verin):
 
@@ -91,14 +93,29 @@ sudo -u openrunner openrunner configure --unattended --url <url> --token <token>
 sudo systemctl enable --now openrunner
 ```
 
+### macOS (Apple Silicon, `LaunchAgent`)
+
+Sürüm dizinindeki binary'yi, `$HOME/.config/openrunner/config.toml`, `$HOME/.local/share/openrunner`, `$HOME/.local/bin/openrunner` symlink'ini ve kullanıcı `LaunchAgent` plist dosyasını `deploy/install-macos.sh` ile kurun (varsayılan olarak dry-run çalışır; yazmak ve `launchctl` ile yüklemek için `--apply` verin):
+
+```sh
+deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <sürüm> --apply
+```
+
+Kurulan config yolunu kullanarak bir veya daha fazla kayıt ekleyin ve `LaunchAgent` servisini yeniden başlatın:
+
+```sh
+OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" configure --unattended --url <url> --token <token> --registration <ad>
+launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
+```
+
 ## Yapılandırma
 
-Ayarlar `/etc/openrunner/config.toml` dosyasında tutulur (yolu `OPENRUNNER_CONFIG` ile değiştirebilirsiniz). Her TOML key'i aynı adlı `OPENRUNNER_<AD>` environment variable'ı ile de verilir ve environment variable dosyayı ezer:
+Ayarlar Linux kurulumlarında `/etc/openrunner/config.toml`, macOS `LaunchAgent` kurulumlarında `$HOME/.config/openrunner/config.toml` dosyasında tutulur (yolu `OPENRUNNER_CONFIG` ile değiştirebilirsiniz). Her TOML key'i aynı adlı `OPENRUNNER_<AD>` environment variable'ı ile de verilir ve environment variable dosyayı ezer:
 
 | Key | Environment variable | Amaç |
 | --- | --- | --- |
 | `data_dir` | `OPENRUNNER_DATA_DIR` | Kayıtlar, cache, iş dizinleri ve sürümler için veri dizini |
-| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | `container:` vermeyen job'lar için varsayılan container image |
+| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | `container:` vermeyen Linux job'ları için varsayılan container image |
 | `label` | `OPENRUNNER_LABEL` | Her kayda eklenen sistem label'ı |
 | `log_level` | `OPENRUNNER_LOG_LEVEL` | En düşük log düzeyi (`error`, `warn`, `info`, `debug`, `trace`) |
 | `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | Ortak action ve tool cache sınırı (örneğin `10GB`) |
@@ -107,19 +124,19 @@ Ayarlar `/etc/openrunner/config.toml` dosyasında tutulur (yolu `OPENRUNNER_CONF
 | `update_url` | `OPENRUNNER_UPDATE_URL` | Release metadata sorguları için temel HTTPS URL |
 | `bin_link` | `OPENRUNNER_BIN_LINK` | `openrunner update` komutunun değiştirdiği symlink yolu |
 
-Kayıt başına container CPU ve bellek sınırları `[registrations.<ad>]` (`cpus`, `memory`) altında veya `OPENRUNNER_REGISTRATION_LIMITS` ile verilebilir. Komutlar: `openrunner configure`, `openrunner remove`, `openrunner run`, `openrunner update`.
+Kayıt başına Linux container CPU ve bellek sınırları `[registrations.<ad>]` (`cpus`, `memory`) altında veya `OPENRUNNER_REGISTRATION_LIMITS` ile verilebilir. Komutlar: `openrunner configure`, `openrunner remove`, `openrunner run`, `openrunner update`.
 
 ## Güncelleme
 
-`openrunner update` HTTPS üzerinden GitHub Releases'ı sorgular; `SHA256SUMS.minisig`, `SHA256SUMS`, binary `.minisig` imzasını gömülü public key ile ve ELF başlığını doğrular, `<data_dir>/versions/<sürüm>/openrunner` dosyasını yazar ve `bin_link` symlink'ini atomik değiştirir:
+`openrunner update` HTTPS üzerinden GitHub Releases'ı sorgular; `SHA256SUMS.minisig`, `SHA256SUMS`, binary `.minisig` imzasını gömülü public key ile ve çalıştırılabilir dosya başlığını (Linux'ta ELF, Apple Silicon macOS'ta 64-bit Mach-O) doğrular, `<data_dir>/versions/<sürüm>/openrunner` dosyasını yazar ve `bin_link` symlink'ini atomik değiştirir:
 
 ```sh
-sudo openrunner update --check
-sudo openrunner update
-sudo openrunner update --version <sürüm>
+openrunner update --check
+openrunner update
+openrunner update --version <sürüm>
 ```
 
-Binary güncellendikten sonra çalışan servisi yeni sürüme geçirmek için yeniden başlatın (`sudo systemctl restart openrunner`).
+Binary güncellendikten sonra çalışan servisi yeni sürüme geçirmek için yeniden başlatın (Linux'ta `sudo systemctl restart openrunner`, macOS'ta `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"`).
 
 ## Repository yapısı
 
@@ -135,6 +152,7 @@ Rust toolchain'i `rust-toolchain.toml` dosyasında sabitlenmiştir.
 
 - `make check`: biçim kontrolü, clippy, testler, cyclomatic complexity sınırı ve capture araçlarının kontrolleri. `lizard`, `uv` ve `pyright` komutları kurulu olmalıdır.
 - `make musl`: x64 ve arm64 Linux için statik release binary'leri. `cargo-zigbuild` ve `tools/icu/build.sh` içindeki `zig_pin` değerinin adlandırdığı zig sürümü gerekir. Bu zig, Python `ziglang` paketiyle kurulur: `uv tool install ziglang==<zig_pin>`. Başka bir zig derlemeyi durdurur, çünkü yeni zig sürümlerinin musl hedeflerine verdiği malloc boşaltılan belleği geri kullanmaz ve runner'ın belleği her job'da büyür. Paketi taşıyan başka bir python'u `ZIG_PYTHON` ile verebilirsiniz.
+- Apple Silicon macOS release binary'si: macOS üzerinde `tools/icu/build.sh aarch64-apple-darwin` ve ardından `cargo build --release --target aarch64-apple-darwin` çalıştırın.
 
 ## Lisans
 
