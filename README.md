@@ -51,6 +51,19 @@ All 13 workflows on the test repository produced the same conclusion, outputs, s
 
 Observed environment differences without functional divergence: the official runner opens a separate pull step for registry container actions whereas OpenRunner pulls inside the action step, and the official runner emits a Node runtime deprecation warning when upgrading action runtimes.
 
+## Comparison on a real repository
+
+Side-by-side workflows of a production Go service repository on AlmaLinux arm64 against the official runner (`actions/runner` at commit `d1eb12d4b115c301201de27d667284e1a80f2ab5`):
+
+| Workflow / Job | Conclusion | OpenRunner duration | Official duration | Verified results |
+| --- | --- | --- | --- | --- |
+| CI / Format, vet, test and build | `success` | `201.0s` (cold cache) | `167.0s` (warm cache) | Checkout, Go toolchain setup with cache save/restore, `gofmt`, `golangci-lint` (0 issues), `go vet`, unit tests and binary build matched; 0 annotations |
+| CI / Image build | `success` | `45.0s` (cold layers) | `24.0s` (warm layers) | Checkout and multi-stage Docker image build matched; 0 annotations |
+| Cleanup (dry run) / Caches | `success` | `9.0s` | `9.0s` | `actions/github-script` dry-run scan (`scanned=5`, `deleted=0`, `kept=5`, `failed=0`) matched |
+| Cleanup (dry run) / Artifacts | `success` | `7.0s` | `8.0s` | `actions/github-script` dry-run scan (`scanned=0`, `deleted=0`, `kept=0`, `failed=0`) matched |
+
+Notes: OpenRunner ran first and populated the Go toolchain, linter, and Docker layer caches that the official runner reused on the second run. In the cleanup workflow, OpenRunner ran inside the container whereas the official runner ran on the host.
+
 ## Repository layout
 
 - `crates/openrunner-protocol/`: the client for the runner protocol.
