@@ -202,6 +202,9 @@ async fn serve_one(
         return eprintln!("testkit: websocket answer failed: {error}");
     }
     if behaviour.answer == WsAnswer::NoUpgrade {
+        if let Err(error) = tls.shutdown().await {
+            eprintln!("testkit: websocket shutdown ended: {error}");
+        }
         return;
     }
     let index = {
@@ -277,7 +280,9 @@ fn answer_to(head: &str, answer: WsAnswer) -> String {
         WsAnswer::WrongAccept => switching(&accept_of("another key"), true, true),
         WsAnswer::NoUpgradeHeader => switching(&accept, false, true),
         WsAnswer::NoConnectionHeader => switching(&accept, true, false),
-        WsAnswer::NoUpgrade => "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_owned(),
+        WsAnswer::NoUpgrade => {
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned()
+        }
     }
 }
 
@@ -313,7 +318,7 @@ fn accept_of(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::accept_of;
+    use super::{WsAnswer, accept_of, answer_to};
 
     // The sample key and accept value of RFC 6455 section 1.3.
     #[test]
@@ -322,5 +327,12 @@ mod tests {
             accept_of("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
+    }
+
+    #[test]
+    fn no_upgrade_answer_closes_the_http11_connection() {
+        let reply = answer_to("", WsAnswer::NoUpgrade);
+        assert!(reply.contains("Connection: close\r\n"), "{reply}");
+        assert!(reply.contains("Content-Length: 0\r\n\r\n"), "{reply}");
     }
 }
