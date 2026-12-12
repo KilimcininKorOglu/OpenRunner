@@ -10,8 +10,7 @@ OpenRunner runs GitHub Actions jobs for multiple registrations from a single pro
 
 - One process serves many repository, organization and enterprise registrations.
 - Low memory use while the runner waits for jobs.
-- On Linux (`x64` and `arm64`), every job runs in a fresh Docker container, and the container is removed when the job ends.
-- On Apple Silicon macOS (`arm64`), `execution_mode` defaults to `auto` (hybrid): jobs without `container:` or `services:` execute directly on the host using pinned `darwin-arm64` Node.js runtimes, while jobs defining `container:`, `services:`, or Docker/Dockerfile actions run via Docker when available; `execution_mode` can also pin `host` or `container` globally or per registration.
+- On Linux (`x64` and `arm64`) and Apple Silicon macOS (`arm64`), `execution_mode` defaults to `auto` (hybrid): jobs without `container:` or `services:` execute directly on the host (detecting host `glibc`/`musl` on Linux and using `darwin-arm64` Node.js runtimes on macOS), while jobs defining `container:`, `services:`, or Docker/Dockerfile actions run via Docker when available; `execution_mode` can also pin `host` or `container` globally or per registration, and created containers are removed when the job ends.
 - github.com.
 
 ## Comparison on a test repository
@@ -115,8 +114,8 @@ Settings live in `/etc/openrunner/config.toml` on Linux installs (`$HOME/.config
 | Key | Environment variable | Purpose |
 | --- | --- | --- |
 | `data_dir` | `OPENRUNNER_DATA_DIR` | Data directory for registrations, caches, work and versions |
-| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | Job container image when no `container:` is specified (Linux jobs and macOS `container`/service-only jobs) |
-| `execution_mode` | `OPENRUNNER_EXECUTION_MODE` | Job execution policy on macOS (`auto`, `host`, or `container`; default `auto`) |
+| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | Job container image when a `container`-mode or service-only job specifies no `container:` |
+| `execution_mode` | `OPENRUNNER_EXECUTION_MODE` | Job execution policy (`auto`, `host`, or `container`; default `auto`) |
 | `label` | `OPENRUNNER_LABEL` | System label added to each registration |
 | `log_level` | `OPENRUNNER_LOG_LEVEL` | Minimum log level (`error`, `warn`, `info`, `debug`, `trace`) |
 | `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | Shared action and tool cache limit (for example `10GB`) |

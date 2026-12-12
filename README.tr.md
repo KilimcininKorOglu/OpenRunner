@@ -10,8 +10,7 @@ OpenRunner, tek süreçten birçok kayıt için GitHub Actions job'larını çal
 
 - Tek süreç, birçok repository, organization ve enterprise kaydına hizmet verir.
 - Runner job beklerken az bellek kullanır.
-- Linux (`x64` ve `arm64`) üzerinde her job yeni bir Docker container'ında çalışır. Job bitince container silinir.
-- Apple Silicon macOS (`arm64`) üzerinde `execution_mode` varsayılan olarak `auto` (hibrit) çalışır: `container:` ve `services:` tanımlamayan job'lar sabitlenmiş `darwin-arm64` Node.js runtime'larıyla doğrudan host üzerinde yürütülür; `container:`, `services:` veya Docker/Dockerfile action kullanan job'lar Docker mevcutsa container ile çalıştırılır. `execution_mode` ayarı global olarak ya da kayıt bazında `host` veya `container` olarak sabitlenebilir.
+- Linux (`x64` ve `arm64`) ile Apple Silicon macOS (`arm64`) üzerinde `execution_mode` varsayılan olarak `auto` (hibrit) çalışır: `container:` ve `services:` tanımlamayan job'lar doğrudan host üzerinde yürütülür (Linux'ta host `glibc`/`musl`, macOS'ta `darwin-arm64` Node.js runtime'ları seçilir); `container:`, `services:` veya Docker/Dockerfile action kullanan job'lar Docker mevcutsa container ile çalışır ve açılan container'lar job bitince silinir. `execution_mode` ayarı global olarak ya da kayıt bazında `host` veya `container` olarak sabitlenebilir.
 - github.com.
 
 ## Test repository karşılaştırması
@@ -115,8 +114,8 @@ Ayarlar Linux kurulumlarında `/etc/openrunner/config.toml`, macOS `LaunchAgent`
 | Key | Environment variable | Amaç |
 | --- | --- | --- |
 | `data_dir` | `OPENRUNNER_DATA_DIR` | Kayıtlar, cache, iş dizinleri ve sürümler için veri dizini |
-| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | `container:` vermeyen Linux ve macOS `container`/yalnız servis job'ları için varsayılan container image |
-| `execution_mode` | `OPENRUNNER_EXECUTION_MODE` | macOS üzerinde job yürütme ilkesi (`auto`, `host` veya `container`; varsayılan `auto`) |
+| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | `container:` vermeyen `container`-modu veya yalnız servis tanımlı job'lar için varsayılan container image |
+| `execution_mode` | `OPENRUNNER_EXECUTION_MODE` | Job yürütme ilkesi (`auto`, `host` veya `container`; varsayılan `auto`) |
 | `label` | `OPENRUNNER_LABEL` | Her kayda eklenen sistem label'ı |
 | `log_level` | `OPENRUNNER_LOG_LEVEL` | En düşük log düzeyi (`error`, `warn`, `info`, `debug`, `trace`) |
 | `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | Ortak action ve tool cache sınırı (örneğin `10GB`) |
