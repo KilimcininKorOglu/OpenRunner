@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::*;
 
 /// The recorded job messages of the capture workflows.
-const RECORDED: [(&str, &str); 8] = [
+const RECORDED: [(&str, &str); 9] = [
     (
         "action",
         include_str!("../../../tests/fixtures/protocol/official/post-acquirejob-200-action.json"),
@@ -39,6 +39,10 @@ const RECORDED: [(&str, &str); 8] = [
     (
         "secrets",
         include_str!("../../../tests/fixtures/protocol/official/post-acquirejob-200-secrets.json"),
+    ),
+    (
+        "services",
+        include_str!("../../../tests/fixtures/protocol/official/post-acquirejob-200-services.json"),
     ),
 ];
 
@@ -778,4 +782,13 @@ fn actions_dependencies_are_read_and_non_strings_refused() {
     });
     let err = refusal(&invalid);
     assert_eq!(err.path, "actionsDependencies[0]");
+}
+
+#[test]
+fn recorded_services_acquire_carries_job_and_service_containers() {
+    let Ok(parsed) = read(&recorded("services")) else {
+        panic!("expected valid recorded services acquirejob message");
+    };
+    assert!(parsed.job_container.is_some());
+    assert!(parsed.service_containers.is_some());
 }
