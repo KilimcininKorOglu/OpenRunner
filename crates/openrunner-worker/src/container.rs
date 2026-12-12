@@ -169,10 +169,22 @@ impl Directories {
         externals: PathBuf,
         variable: &dyn Fn(&str) -> Option<String>,
     ) -> Self {
+        let default_tools = work.join(TOOLS);
+        Self::with_tools(work, externals, default_tools, variable)
+    }
+
+    /// Creates directories defaulting `tools` to `default_tools` unless an env
+    /// variable overrides it.
+    pub fn with_tools(
+        work: PathBuf,
+        externals: PathBuf,
+        default_tools: PathBuf,
+        variable: &dyn Fn(&str) -> Option<String>,
+    ) -> Self {
         let named = TOOL_CACHE_VARIABLES.iter().find_map(|name| variable(name));
         let tools = match named {
             Some(path) if !path.is_empty() => PathBuf::from(path),
-            _ => work.join(TOOLS),
+            _ => default_tools,
         };
         Self {
             work,

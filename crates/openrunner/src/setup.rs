@@ -26,6 +26,7 @@ use openrunner_protocol::run_service::{
 };
 use openrunner_protocol::vss;
 use openrunner_template::{Contexts, Functions, Templates};
+use openrunner_worker::cache::CacheManager;
 use openrunner_worker::container::Directories;
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
@@ -102,6 +103,8 @@ pub struct JobSettings {
     pub cancel_timeout: fn(Duration) -> Duration,
     /// Registration names whose fork pull request jobs are refused.
     pub fork_pull_requests_disabled: Vec<String>,
+    /// Shared action and tool caches with LRU eviction.
+    pub cache: CacheManager,
 }
 
 impl JobSettings {
@@ -326,9 +329,10 @@ fn temp_directory(settings: &JobSettings, work_name: &str) -> Option<PathBuf> {
         return None;
     }
     Some(
-        Directories::new(
+        Directories::with_tools(
             settings.work.join(work_name),
             settings.externals.clone(),
+            settings.cache.tools_dir(),
             &|name| settings.variable(name),
         )
         .temp(),

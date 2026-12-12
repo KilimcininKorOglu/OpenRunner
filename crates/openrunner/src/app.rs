@@ -13,6 +13,7 @@ use openrunner_protocol::http::{self, HttpError};
 use openrunner_protocol::proxy::Proxies;
 use openrunner_protocol::retry::random_millis;
 use openrunner_protocol::vss;
+use openrunner_worker::cache::CacheManager;
 use openrunner_worker::process::Waits;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
@@ -41,6 +42,10 @@ const PAGES: &str = "pages";
 const WORK: &str = "work";
 /// `<data_dir>/externals`, the `externals` directory.
 const EXTERNALS: &str = "externals";
+/// `<data_dir>/cache/actions` and `<data_dir>/cache/tools`.
+const CACHE: &str = "cache";
+const CACHE_ACTIONS: &str = "actions";
+const CACHE_TOOLS: &str = "tools";
 
 /// The exit code of a process that ends with an error.
 pub const TERMINATED_ERROR: u8 = 1;
@@ -347,6 +352,11 @@ fn runner_host(
         backoff: || random_millis(PULL_BACKOFF_MS),
         cancel_timeout: openrunner_protocol::job_cancel::kill_after,
         fork_pull_requests_disabled: config.fork_pull_requests_disabled.clone(),
+        cache: CacheManager::new(
+            config.data_dir.join(CACHE).join(CACHE_ACTIONS),
+            config.data_dir.join(CACHE).join(CACHE_TOOLS),
+            config.cache_max_size,
+        ),
     };
     Ok(Host {
         identity,

@@ -94,6 +94,11 @@ pub(crate) fn no_results() -> JobSettings {
         backoff: || 0,
         cancel_timeout: openrunner_protocol::job_cancel::kill_after,
         fork_pull_requests_disabled: Vec::new(),
+        cache: openrunner_worker::cache::CacheManager::new(
+            std::path::PathBuf::from("/nonexistent/openrunner-cache/actions"),
+            std::path::PathBuf::from("/nonexistent/openrunner-cache/tools"),
+            openrunner_worker::cache::DEFAULT_CACHE_MAX_BYTES,
+        ),
     }
 }
 

@@ -172,6 +172,21 @@ fn an_empty_tool_cache_variable_stops_the_search_and_gives_the_default() {
     // then gives work/_tool.
     let tools = dirs(&[("RUNNER_TOOL_CACHE", ""), ("RUNNER_TOOLSDIRECTORY", "/b")]).tools;
     assert_eq!(tools, Path::new("/srv/openrunner/work/r1/_tool"));
+
+    let shared = Directories::with_tools(
+        PathBuf::from("/srv/openrunner/work/r1"),
+        PathBuf::from("/srv/openrunner/externals"),
+        PathBuf::from("/srv/openrunner/cache/tools"),
+        &variables(&[]),
+    );
+    assert_eq!(shared.tools, Path::new("/srv/openrunner/cache/tools"));
+    let overridden = Directories::with_tools(
+        PathBuf::from("/srv/openrunner/work/r1"),
+        PathBuf::from("/srv/openrunner/externals"),
+        PathBuf::from("/srv/openrunner/cache/tools"),
+        &variables(&[("RUNNER_TOOL_CACHE", "/custom/tools")]),
+    );
+    assert_eq!(overridden.tools, Path::new("/custom/tools"));
 }
 
 // The job container: the recorded `docker create` line of a container

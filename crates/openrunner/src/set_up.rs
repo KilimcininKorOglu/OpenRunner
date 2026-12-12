@@ -61,9 +61,10 @@ pub fn prepare(
     registrations::check_name(registered.work_name).map_err(|_| WORK_NAME.to_owned())?;
     check_fork_allowed(settings, registered.work_name, body)?;
     let variable = |name: &str| settings.variable(name);
-    let directories = Directories::new(
+    let directories = Directories::with_tools(
         settings.work.join(registered.work_name),
         settings.externals.clone(),
+        settings.cache.tools_dir(),
         &variable,
     );
     let name = prepare::workspace_name(repository(body).unwrap_or_default())

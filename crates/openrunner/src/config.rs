@@ -19,6 +19,8 @@ pub const DEFAULT_REPORTED_VERSION: &str = "3.0.0";
 pub const DEFAULT_LABEL: &str = "openrunner";
 /// The image of a job that names no container.
 pub const DEFAULT_IMAGE: &str = "ubuntu:24.04";
+/// Default shared action/tool cache limit (10 GiB).
+pub const DEFAULT_CACHE_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// The longest label a configure takes, in UTF-16 code units.
 const MAX_LABEL_LENGTH: usize = 256;
 
@@ -78,6 +80,8 @@ pub struct Config {
     pub default_image: String,
     /// Registration names whose fork pull request jobs are refused.
     pub fork_pull_requests_disabled: Vec<String>,
+    /// Shared action and tool cache limit in bytes.
+    pub cache_max_size: u64,
 }
 
 /// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
@@ -90,6 +94,7 @@ struct FileValues {
     label: Option<String>,
     default_image: Option<String>,
     fork_pull_requests_disabled: Option<Vec<String>>,
+    cache_max_size: Option<toml::Value>,
 }
 
 /// One setting as read, with where it came from for error messages.
@@ -126,6 +131,7 @@ impl Config {
                 &origin,
                 env,
             )?,
+            cache_max_size: parse_cache_max_size(file.cache_max_size, &origin, env)?,
         })
     }
 }
@@ -155,6 +161,71 @@ fn parse_fork_disabled(
         }
     }
     Ok(items)
+}
+
+fn parse_cache_max_size(
+    file_value: Option<toml::Value>,
+    file_origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<u64, ConfigError> {
+    const KEY: &str = "cache_max_size";
+    const ENV_NAME: &str = "OPENRUNNER_CACHE_MAX_SIZE";
+    if let Some(raw) = env(ENV_NAME) {
+        return parse_byte_size(&raw).map_err(|reason| ConfigError::Invalid {
+            origin: format!("environment variable {ENV_NAME}"),
+            key: KEY,
+            reason: reason.to_owned(),
+        });
+    }
+    let Some(value) = file_value else {
+        return Ok(DEFAULT_CACHE_MAX_BYTES);
+    };
+    let origin = file_origin.to_owned();
+    match value {
+        toml::Value::Integer(n) => u64::try_from(n).map_err(|_| ConfigError::Invalid {
+            origin,
+            key: KEY,
+            reason: "must be non-negative".to_owned(),
+        }),
+        toml::Value::String(text) => {
+            parse_byte_size(&text).map_err(|reason| ConfigError::Invalid {
+                origin,
+                key: KEY,
+                reason: reason.to_owned(),
+            })
+        }
+        _ => Err(ConfigError::Invalid {
+            origin,
+            key: KEY,
+            reason: "must be an integer byte count or size string such as 10GB".to_owned(),
+        }),
+    }
+}
+
+fn parse_byte_size(raw: &str) -> Result<u64, &'static str> {
+    let digits_end = raw.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_end == 0 {
+        return Err("must be an integer byte count or size string such as 10GB");
+    }
+    let value: u64 = raw[..digits_end]
+        .parse()
+        .map_err(|_| "size exceeds 64-bit integer range")?;
+    let unit = raw[digits_end..].trim().to_ascii_uppercase();
+    let multiplier = size_multiplier(&unit)?;
+    value
+        .checked_mul(multiplier)
+        .ok_or("size exceeds 64-bit integer range")
+}
+
+fn size_multiplier(unit: &str) -> Result<u64, &'static str> {
+    match unit {
+        "" | "B" => Ok(1),
+        "K" | "KB" | "KIB" => Ok(1024),
+        "M" | "MB" | "MIB" => Ok(1024 * 1024),
+        "G" | "GB" | "GIB" => Ok(1024 * 1024 * 1024),
+        "T" | "TB" | "TIB" => Ok(1024 * 1024 * 1024 * 1024),
+        _ => Err("unsupported size unit; use B, KB, MB, GB or TB"),
+    }
 }
 
 fn read_file(path: &Path, must_exist: bool) -> Result<FileValues, ConfigError> {
@@ -307,6 +378,7 @@ mod tests {
                 label: "openrunner".to_owned(),
                 default_image: "ubuntu:24.04".to_owned(),
                 fork_pull_requests_disabled: Vec::new(),
+                cache_max_size: DEFAULT_CACHE_MAX_BYTES,
             }
         );
     }
@@ -504,6 +576,50 @@ mod tests {
             Config::load(&bad_path, true, &no_env),
             Err(ConfigError::Invalid {
                 key: "fork_pull_requests_disabled",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn cache_max_size_reads_toml_env_and_refuses_invalid_values() {
+        let (_dir, path) = config_file("cache_max_size = \"512MB\"\n");
+        let Ok(cfg) = Config::load(&path, true, &no_env) else {
+            panic!("valid string cache_max_size");
+        };
+        assert_eq!(cfg.cache_max_size, 512 * 1024 * 1024);
+
+        let (_dir2, int_path) = config_file("cache_max_size = 2048\n");
+        let Ok(cfg_int) = Config::load(&int_path, true, &no_env) else {
+            panic!("valid int cache_max_size");
+        };
+        assert_eq!(cfg_int.cache_max_size, 2048);
+
+        let env = env_of(&[("OPENRUNNER_CACHE_MAX_SIZE", "2GiB")]);
+        let Ok(cfg_env) = Config::load(&path, true, &env) else {
+            panic!("valid env cache_max_size");
+        };
+        assert_eq!(cfg_env.cache_max_size, 2 * 1024 * 1024 * 1024);
+
+        for bad in ["", "-5", "10XB", "99999999999999999999GB", "1.5GB"] {
+            let bad_env = env_of(&[("OPENRUNNER_CACHE_MAX_SIZE", bad)]);
+            assert!(
+                matches!(
+                    Config::load(&path, true, &bad_env),
+                    Err(ConfigError::Invalid {
+                        key: "cache_max_size",
+                        ..
+                    })
+                ),
+                "{bad:?}"
+            );
+        }
+
+        let (_bad_dir, bad_toml) = config_file("cache_max_size = -1\n");
+        assert!(matches!(
+            Config::load(&bad_toml, true, &no_env),
+            Err(ConfigError::Invalid {
+                key: "cache_max_size",
                 ..
             })
         ));
