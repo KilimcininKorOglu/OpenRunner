@@ -10,6 +10,7 @@ use openrunner_worker::containers::{
     ActionRunArgs, action_build_arguments, action_run_arguments, is_dockerfile,
 };
 use openrunner_worker::process::{self, Cancel, Command, Ended};
+use openrunner_worker::which;
 
 use crate::action_exec::{ActionHost, Stage, StepIds, resolve_action_file_path};
 use crate::actions::{ActionStore, LoadedAction};
@@ -38,15 +39,23 @@ pub(crate) async fn run_docker_stage(
     telemetry_type: &mut Option<String>,
     command_failed: &mut bool,
 ) -> Outcome {
-    if host.container.is_none() {
+    if !host.allow_docker_actions {
         return Outcome::Error("Container action is only supported on Linux".to_owned());
     }
+    let docker_bin = match resolve_docker_binary(host) {
+        Ok(path) => path,
+        Err(outcome) => return outcome,
+    };
+    let resolved = ActionHost {
+        docker: &docker_bin,
+        ..*host
+    };
     *telemetry_type = Some(match step.reference {
         StepReference::ContainerRegistry { .. } => "DockerHub".to_owned(),
         _ => "Dockerfile".to_owned(),
     });
     let image = match ensure_docker_image(
-        host,
+        &resolved,
         actions,
         ids.state_id,
         loaded,
@@ -68,7 +77,7 @@ pub(crate) async fn run_docker_stage(
 
     let entrypoint = select_entrypoint(docker_runs, stage, inputs);
     execute_docker_container(
-        host,
+        &resolved,
         job,
         contexts,
         step,
@@ -80,6 +89,18 @@ pub(crate) async fn run_docker_stage(
         command_failed,
     )
     .await
+}
+
+fn resolve_docker_binary(host: &ActionHost<'_>) -> Result<String, Outcome> {
+    if !host.docker.is_empty() {
+        return Ok(host.docker.to_owned());
+    }
+    which::find_docker(
+        host.settings.variable("PATH").as_deref(),
+        &host.settings.cwd,
+        &|name| host.settings.variable(name),
+    )
+    .map_err(|err| Outcome::Error(err.to_string()))
 }
 
 async fn ensure_docker_image(
@@ -154,7 +175,7 @@ async fn build_dockerfile_image(
         .map_err(Outcome::Error)?;
     let context_dir = dockerfile.parent().unwrap_or(&loaded.action_dir);
     let clean_id = state_id.replace('-', "");
-    let label = host.container.map_or("", |c| c.label.as_str());
+    let label = host.label;
     let tag = format!("{label}:{clean_id}");
     let build_args = action_build_arguments(&tag, &dockerfile, context_dir);
     log.output("##[group]Building docker image");
@@ -302,11 +323,8 @@ async fn execute_docker_container(
         home_dir.display().to_string(),
     );
 
-    let Some(container) = host.container else {
-        return Outcome::Error("Container action is only supported on Linux".to_owned());
-    };
     let action_container = build_action_container(
-        container,
+        host.container,
         &home_dir,
         &workflow_dir,
         &file_commands_dir,
@@ -319,13 +337,16 @@ async fn execute_docker_container(
     }
     let env_keys: Vec<&str> = action_env.iter().map(|(k, _)| k.as_str()).collect();
     let container_name = ids.record_id.replace('-', "");
+    let network = host
+        .container
+        .and_then(|c| (!c.network.is_empty()).then_some(c.network.as_str()));
     let run_args = action_run_arguments(
         &ActionRunArgs {
             name: &container_name,
-            label: &container.label,
+            label: host.label,
             image,
             entrypoint,
-            network: (!container.network.is_empty()).then_some(container.network.as_str()),
+            network,
             env_keys: &env_keys,
             args: args_text,
             temp_dir: &temp_dir,
@@ -340,7 +361,7 @@ async fn execute_docker_container(
     let script_host = ScriptHost {
         docker: host.docker,
         directories: host.directories,
-        container: Some(container),
+        container: host.container,
         id: host.container_id,
         runtime_path: host.runtime_path,
         cwd: &host.settings.cwd,
@@ -373,7 +394,7 @@ async fn execute_docker_container(
 }
 
 fn build_action_container(
-    base: &JobContainer,
+    base: Option<&JobContainer>,
     home: &Path,
     workflow: &Path,
     file_commands: &Path,
@@ -390,7 +411,10 @@ fn build_action_container(
     .into_iter()
     .map(|(h, c)| (h.display().to_string(), c.to_owned()))
     .collect();
-    base.with_translations(pairs)
+    match base {
+        Some(container) => container.with_translations(pairs),
+        None => JobContainer::for_translations(pairs),
+    }
 }
 
 /// Removes ephemeral images built from local Dockerfiles during the job.

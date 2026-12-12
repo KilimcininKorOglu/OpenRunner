@@ -395,6 +395,8 @@ fn runner_host(
         ),
         node_locks: openrunner_worker::node::NodeLocks::default(),
         registration_limits: config.registration_limits.clone(),
+        execution_mode: config.execution_mode,
+        registration_execution_modes: config.registration_execution_modes.clone(),
         metrics: Rc::new(Metrics::new()),
     };
     Ok(Host {

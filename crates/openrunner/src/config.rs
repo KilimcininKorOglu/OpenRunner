@@ -79,6 +79,28 @@ pub struct ResourceLimits {
     pub memory: Option<String>,
 }
 
+/// How a macOS runner chooses between native host and Docker container execution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExecutionPolicy {
+    #[default]
+    Auto,
+    Host,
+    Container,
+}
+
+impl FromStr for ExecutionPolicy {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "host" => Ok(Self::Host),
+            "container" => Ok(Self::Container),
+            _ => Err("must be auto, host or container".to_owned()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     /// Holds registrations, caches and work directories.
@@ -90,12 +112,16 @@ pub struct Config {
     pub label: String,
     /// The image a job without a container runs in.
     pub default_image: String,
+    /// Default job execution mode (`auto`, `host`, or `container`).
+    pub execution_mode: ExecutionPolicy,
     /// Registration names whose fork pull request jobs are refused.
     pub fork_pull_requests_disabled: Vec<String>,
     /// Shared action and tool cache limit in bytes.
     pub cache_max_size: u64,
     /// Optional per-registration CPU and memory container limits.
     pub registration_limits: BTreeMap<String, ResourceLimits>,
+    /// Optional per-registration execution mode overrides.
+    pub registration_execution_modes: BTreeMap<String, ExecutionPolicy>,
     /// Optional TCP socket address for Prometheus `/metrics`.
     pub metrics_listen: Option<SocketAddr>,
     /// Base URL for release metadata queries during `update`.
@@ -108,6 +134,7 @@ pub struct Config {
 struct FileRegistrationLimits {
     cpus: Option<toml::Value>,
     memory: Option<String>,
+    execution_mode: Option<String>,
 }
 
 /// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
@@ -119,6 +146,7 @@ struct FileValues {
     log_level: Option<String>,
     label: Option<String>,
     default_image: Option<String>,
+    execution_mode: Option<String>,
     fork_pull_requests_disabled: Option<Vec<String>>,
     cache_max_size: Option<toml::Value>,
     registrations: Option<BTreeMap<String, FileRegistrationLimits>>,
@@ -159,12 +187,21 @@ impl Config {
         let (data_dir, reported_version, log_level, label, default_image) =
             parse_core_settings(&file, origin, env)?;
         let (update_url, bin_link) = parse_update_settings(&file, origin, env)?;
+        let execution_mode = parse_execution_mode(pick(
+            "execution_mode",
+            file.execution_mode.clone(),
+            origin,
+            env,
+        ))?;
+        let registration_execution_modes =
+            parse_registration_execution_modes(file.registrations.as_ref(), origin, env)?;
         Ok(Self {
             data_dir,
             reported_version,
             log_level,
             label,
             default_image,
+            execution_mode,
             fork_pull_requests_disabled: parse_fork_disabled(
                 file.fork_pull_requests_disabled,
                 origin,
@@ -172,6 +209,7 @@ impl Config {
             )?,
             cache_max_size: parse_cache_max_size(file.cache_max_size, origin, env)?,
             registration_limits: parse_registration_limits(file.registrations, origin, env)?,
+            registration_execution_modes,
             metrics_listen: parse_metrics_listen(pick(
                 "metrics_listen",
                 file.metrics_listen,
@@ -252,9 +290,75 @@ fn parse_registration_limits(
                 key: KEY,
                 reason: reason.to_owned(),
             })?;
-        out.insert(name, ResourceLimits { cpus, memory });
+        if cpus.is_some() || memory.is_some() {
+            out.insert(name, ResourceLimits { cpus, memory });
+        }
     }
     Ok(out)
+}
+
+fn parse_execution_mode((key, raw): (&'static str, Raw)) -> Result<ExecutionPolicy, ConfigError> {
+    match &raw.value {
+        None => Ok(ExecutionPolicy::Auto),
+        Some(value) => value
+            .parse()
+            .map_err(|reason: String| invalid(key, &raw, reason)),
+    }
+}
+
+fn parse_registration_execution_modes(
+    file_value: Option<&BTreeMap<String, FileRegistrationLimits>>,
+    file_origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<BTreeMap<String, ExecutionPolicy>, ConfigError> {
+    const KEY: &str = "registration_execution_modes";
+    const ENV_NAME: &str = "OPENRUNNER_REGISTRATION_EXECUTION_MODES";
+    if let Some(raw) = env(ENV_NAME) {
+        let origin = format!("environment variable {ENV_NAME}");
+        return parse_env_execution_modes(&raw).map_err(|reason| ConfigError::Invalid {
+            origin,
+            key: KEY,
+            reason,
+        });
+    }
+    let mut out = BTreeMap::new();
+    let Some(entries) = file_value else {
+        return Ok(out);
+    };
+    for (name, item) in entries {
+        check_reg_name(name).map_err(|reason| ConfigError::Invalid {
+            origin: file_origin.to_owned(),
+            key: KEY,
+            reason,
+        })?;
+        if let Some(raw) = &item.execution_mode {
+            let mode = raw.parse().map_err(|reason| ConfigError::Invalid {
+                origin: file_origin.to_owned(),
+                key: KEY,
+                reason,
+            })?;
+            out.insert(name.clone(), mode);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_env_execution_modes(raw: &str) -> Result<BTreeMap<String, ExecutionPolicy>, String> {
+    if raw.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut map = BTreeMap::new();
+    for entry in raw.split(',') {
+        let Some((name, mode_raw)) = entry.split_once('=') else {
+            return Err("entry must have form '<registration>=<auto|host|container>'".to_owned());
+        };
+        check_reg_name(name)?;
+        let mode: ExecutionPolicy = mode_raw.parse()?;
+        if map.insert(name.to_owned(), mode).is_some() {
+            return Err(format!("duplicate registration '{name}'"));
+        }
+    }
+    Ok(map)
 }
 
 fn check_reg_name(name: &str) -> Result<(), String> {
@@ -651,9 +755,11 @@ mod tests {
                 log_level: LogLevel::Info,
                 label: "openrunner".to_owned(),
                 default_image: "ubuntu:24.04".to_owned(),
+                execution_mode: ExecutionPolicy::Auto,
                 fork_pull_requests_disabled: Vec::new(),
                 cache_max_size: DEFAULT_CACHE_MAX_BYTES,
                 registration_limits: BTreeMap::new(),
+                registration_execution_modes: BTreeMap::new(),
                 metrics_listen: None,
                 update_url: DEFAULT_UPDATE_URL.to_owned(),
                 bin_link: PathBuf::from(DEFAULT_BIN_LINK),
@@ -1075,6 +1181,101 @@ mod tests {
                     })
                 ),
                 "{bad_link:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn execution_mode_reads_toml_env_and_refuses_invalid_values() {
+        let (_dir, path) = config_file("execution_mode = \"container\"\n");
+        let Ok(cfg) = Config::load(&path, true, &no_env) else {
+            panic!("valid toml execution_mode");
+        };
+        assert_eq!(cfg.execution_mode, ExecutionPolicy::Container);
+
+        let env = env_of(&[("OPENRUNNER_EXECUTION_MODE", "host")]);
+        let Ok(cfg_env) = Config::load(&path, true, &env) else {
+            panic!("valid env execution_mode");
+        };
+        assert_eq!(cfg_env.execution_mode, ExecutionPolicy::Host);
+
+        for bad in ["", "AUTO", "docker", "native"] {
+            let bad_env = env_of(&[("OPENRUNNER_EXECUTION_MODE", bad)]);
+            assert!(
+                matches!(
+                    Config::load(&path, true, &bad_env),
+                    Err(ConfigError::Invalid {
+                        key: "execution_mode",
+                        ..
+                    })
+                ),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn registration_execution_modes_reads_toml_env_and_refuses_invalid_values() {
+        let (_dir, path) = config_file(
+            "[registrations.mac-host]\nexecution_mode = \"host\"\n[registrations.mac-ctr]\ncpus = 2\nexecution_mode = \"container\"\n",
+        );
+        let Ok(cfg) = Config::load(&path, true, &no_env) else {
+            panic!("valid per-registration execution_mode");
+        };
+        assert_eq!(
+            cfg.registration_execution_modes.get("mac-host"),
+            Some(&ExecutionPolicy::Host)
+        );
+        assert_eq!(
+            cfg.registration_execution_modes.get("mac-ctr"),
+            Some(&ExecutionPolicy::Container)
+        );
+        assert_eq!(
+            cfg.registration_limits
+                .get("mac-ctr")
+                .and_then(|l| l.cpus.as_deref()),
+            Some("2")
+        );
+
+        let env = env_of(&[(
+            "OPENRUNNER_REGISTRATION_EXECUTION_MODES",
+            "mac-host=auto,other=container",
+        )]);
+        let Ok(cfg_env) = Config::load(&path, true, &env) else {
+            panic!("valid env registration execution modes");
+        };
+        assert_eq!(cfg_env.registration_execution_modes.len(), 2);
+        assert_eq!(
+            cfg_env.registration_execution_modes.get("mac-host"),
+            Some(&ExecutionPolicy::Auto)
+        );
+        assert_eq!(
+            cfg_env.registration_execution_modes.get("other"),
+            Some(&ExecutionPolicy::Container)
+        );
+
+        let clear = env_of(&[("OPENRUNNER_REGISTRATION_EXECUTION_MODES", "")]);
+        let Ok(cfg_clear) = Config::load(&path, true, &clear) else {
+            panic!("empty env clears registration execution modes");
+        };
+        assert!(cfg_clear.registration_execution_modes.is_empty());
+
+        for bad in [
+            "mac-host",
+            "../x=host",
+            "mac-host=native",
+            "mac-host=host,mac-host=auto",
+        ] {
+            let bad_env = env_of(&[("OPENRUNNER_REGISTRATION_EXECUTION_MODES", bad)]);
+            assert!(
+                matches!(
+                    Config::load(&path, true, &bad_env),
+                    Err(ConfigError::Invalid {
+                        key: "registration_execution_modes",
+                        ..
+                    })
+                ),
+                "{bad:?}"
             );
         }
     }

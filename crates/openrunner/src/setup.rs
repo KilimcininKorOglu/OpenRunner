@@ -28,7 +28,7 @@ use openrunner_protocol::vss;
 use openrunner_template::{ContainerCredentials, Contexts, Functions, JobContainerSpec, Templates};
 use openrunner_worker::cache::CacheManager;
 use openrunner_worker::container::{
-    ContainerOptions, Directories, JobContainer, Names, RegistryCredentials, ServiceSpec, Spec,
+    ContainerOptions, Directories, JobContainer, Names, RegistryCredentials, ServiceSpec,
 };
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
@@ -43,14 +43,14 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use tokio::sync::watch;
 
 use crate::actions::{self, ActionStore, PreStepSpec, PrepareActionError, PreparedActions};
-use crate::config::ResourceLimits;
+use crate::config::{ExecutionPolicy, ResourceLimits};
 use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
 use crate::job::{JobInputs, Stop, printable};
 use crate::listener::Output;
 use crate::metrics::Metrics;
 use crate::registrations;
-use crate::set_up::{ExecutionMode, Prepared, Registered, prepare_for_os};
+use crate::set_up::{ExecutionMode, Prepared, Registered, prepare_for_os, promote_to_container};
 use crate::steps::{self, RunPlan};
 
 const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
@@ -118,11 +118,24 @@ pub struct JobSettings {
     pub node_locks: NodeLocks,
     /// Optional per-registration CPU and memory limits applied to containers.
     pub registration_limits: BTreeMap<String, ResourceLimits>,
+    /// Default job execution mode (`auto`, `host`, or `container`).
+    pub execution_mode: ExecutionPolicy,
+    /// Optional per-registration execution mode overrides.
+    pub registration_execution_modes: BTreeMap<String, ExecutionPolicy>,
     /// Single-thread process metrics registry.
     pub metrics: Rc<Metrics>,
 }
 
 impl JobSettings {
+    /// Effective execution policy for registration `work_name`.
+    #[must_use]
+    pub fn execution_policy(&self, work_name: &str) -> ExecutionPolicy {
+        self.registration_execution_modes
+            .get(work_name)
+            .copied()
+            .unwrap_or(self.execution_mode)
+    }
+
     /// The value of the process variable `name`; the name matches with case.
     #[must_use]
     pub fn variable(&self, name: &str) -> Option<String> {
@@ -788,12 +801,20 @@ fn evaluate_job_containers<S: Sender, O>(
 ) -> Result<(), PrepareStepError> {
     let limits = inputs.settings.registration_limits.get(&inputs.work_name);
     timeline.debug(step_log, "Evaluating job container")?;
-    apply_primary_container(timeline, &inputs.settings, body, contexts, prepared, limits)?;
+    apply_primary_container(
+        timeline,
+        &inputs.settings,
+        &inputs.work_name,
+        body,
+        contexts,
+        prepared,
+        limits,
+    )?;
     timeline.debug(step_log, "Evaluating job service containers")?;
     apply_service_containers(
         timeline,
         step_log,
-        &inputs.settings,
+        (&inputs.settings, &inputs.work_name),
         body,
         contexts,
         prepared,
@@ -803,9 +824,17 @@ fn evaluate_job_containers<S: Sender, O>(
     Ok(())
 }
 
+fn ensure_container_allowed(prepared: &Prepared) -> Result<(), PrepareStepError> {
+    if prepared.mode == ExecutionMode::Host && !prepared.allow_docker_actions {
+        return Err(PrepareStepError::Step(CONTAINER_OPS_LINUX_ONLY.to_owned()));
+    }
+    Ok(())
+}
+
 fn apply_primary_container<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     settings: &JobSettings,
+    work_name: &str,
     body: &JobBody,
     contexts: &JobContexts,
     prepared: &mut Prepared,
@@ -815,29 +844,17 @@ fn apply_primary_container<S: Sender>(
         return Ok(());
     };
     mask_credentials(timeline, spec.credentials.as_ref())?;
-    if prepared.mode == ExecutionMode::Host {
-        return Err(PrepareStepError::Step(CONTAINER_OPS_LINUX_ONLY.to_owned()));
-    }
-    let names = Names::new(&spec.image).map_err(|err| PrepareStepError::Step(err.to_string()))?;
+    ensure_container_allowed(prepared)?;
     let image = spec.image.clone();
-    prepared.container = Some(JobContainer::with_options(
-        &Spec {
-            image: &image,
-            label: &prepared.label,
-            names: &names,
-            directories: &prepared.directories,
-            workspace: &prepared.workspace,
-            proxies: &settings.proxies,
-        },
-        to_container_options(spec, limits),
-    ));
-    Ok(())
+    let options = to_container_options(spec, limits);
+    promote_to_container(prepared, settings, work_name, Some((&image, options)))
+        .map_err(PrepareStepError::Step)
 }
 
 fn apply_service_containers<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     step_log: &mut StepRun,
-    settings: &JobSettings,
+    (settings, work_name): (&JobSettings, &str),
     body: &JobBody,
     contexts: &JobContexts,
     prepared: &mut Prepared,
@@ -856,8 +873,10 @@ fn apply_service_containers<S: Sender>(
             continue;
         };
         mask_credentials(timeline, spec.credentials.as_ref())?;
+        ensure_container_allowed(prepared)?;
         if prepared.mode == ExecutionMode::Host {
-            return Err(PrepareStepError::Step(CONTAINER_OPS_LINUX_ONLY.to_owned()));
+            promote_to_container(prepared, settings, work_name, None)
+                .map_err(PrepareStepError::Step)?;
         }
         push_service_container(settings, prepared, &alias, spec, limits)?;
     }

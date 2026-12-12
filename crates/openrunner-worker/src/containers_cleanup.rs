@@ -24,6 +24,7 @@ pub struct StaleCleanup<'a> {
     pub image: &'a str,
     pub selinux: bool,
     pub host_only: bool,
+    pub quiet_docker_errors: bool,
 }
 
 /// Summary of resources removed or warnings produced during startup cleanup.
@@ -83,6 +84,12 @@ pub(crate) async fn run_cleanup_stale<R: Run>(
     report
 }
 
+fn push_docker_warning(report: &mut CleanupReport, spec: &StaleCleanup<'_>, warning: String) {
+    if !spec.quiet_docker_errors {
+        report.warnings.push(warning);
+    }
+}
+
 async fn clean_stale_docker<R: Run>(
     runner: Option<(&mut R, &str)>,
     spec: &StaleCleanup<'_>,
@@ -94,10 +101,12 @@ async fn clean_stale_docker<R: Run>(
     if let Err(error) = validate_token(spec.label, "label") {
         report.warnings.push(error);
     } else if let Some((r, path)) = runner {
-        clean_containers(r, path, spec.label, report).await;
-        clean_networks(r, path, spec.label, report).await;
+        clean_containers(r, path, spec, report).await;
+        clean_networks(r, path, spec, report).await;
     } else {
-        report.warnings.push(
+        push_docker_warning(
+            report,
+            spec,
             "Docker CLI unavailable; skipped stale container and network cleanup.".to_owned(),
         );
     }
@@ -160,13 +169,13 @@ async fn run_code<R: Run>(
 async fn clean_containers<R: Run>(
     runner: &mut R,
     docker_path: &str,
-    label: &str,
+    spec: &StaleCleanup<'_>,
     report: &mut CleanupReport,
 ) {
-    let ids = match run_lines(runner, docker_path, &args::ps(Ps::Label(label))).await {
+    let ids = match run_lines(runner, docker_path, &args::ps(Ps::Label(spec.label))).await {
         Ok(ids) => ids,
         Err(warning) => {
-            report.warnings.push(warning);
+            push_docker_warning(report, spec, warning);
             return;
         }
     };
@@ -177,10 +186,12 @@ async fn clean_containers<R: Run>(
         }
         match run_code(runner, docker_path, &format!("rm --force {id}")).await {
             Ok(0) => report.containers_removed += 1,
-            Ok(code) => report
-                .warnings
-                .push(format!("Docker rm failed with exit code {code} for {id}.")),
-            Err(warning) => report.warnings.push(warning),
+            Ok(code) => push_docker_warning(
+                report,
+                spec,
+                format!("Docker rm failed with exit code {code} for {id}."),
+            ),
+            Err(warning) => push_docker_warning(report, spec, warning),
         }
     }
 }
@@ -188,14 +199,17 @@ async fn clean_containers<R: Run>(
 async fn clean_networks<R: Run>(
     runner: &mut R,
     docker_path: &str,
-    label: &str,
+    spec: &StaleCleanup<'_>,
     report: &mut CleanupReport,
 ) {
-    let query = format!("network ls --quiet --no-trunc --filter \"label={label}\"");
+    let query = format!(
+        "network ls --quiet --no-trunc --filter \"label={}\"",
+        spec.label
+    );
     let ids = match run_lines(runner, docker_path, &query).await {
         Ok(ids) => ids,
         Err(warning) => {
-            report.warnings.push(warning);
+            push_docker_warning(report, spec, warning);
             return;
         }
     };
@@ -206,10 +220,12 @@ async fn clean_networks<R: Run>(
         }
         match run_code(runner, docker_path, &format!("network rm {id}")).await {
             Ok(0) => report.networks_removed += 1,
-            Ok(code) => report.warnings.push(format!(
-                "Docker network rm failed with exit code {code} for {id}."
-            )),
-            Err(warning) => report.warnings.push(warning),
+            Ok(code) => push_docker_warning(
+                report,
+                spec,
+                format!("Docker network rm failed with exit code {code} for {id}."),
+            ),
+            Err(warning) => push_docker_warning(report, spec, warning),
         }
     }
 }
@@ -230,7 +246,7 @@ async fn clean_temp_dir<R: Run>(
     if let Some((r, docker_path)) = runner.as_mut()
         && let Err(warning) = run_fallback_clean(*r, docker_path, &temp, spec).await
     {
-        report.warnings.push(warning);
+        push_docker_warning(report, spec, warning);
     }
     match prepare::init_temp(&temp) {
         Ok(()) if matches!(prepare::is_dir_empty(&temp), Ok(true)) => {
@@ -291,7 +307,7 @@ async fn remove_workspace_entry<R: Run>(
     if let Some((r, docker_path)) = runner
         && let Err(warning) = run_fallback_clean(r, docker_path, path, spec).await
     {
-        report.warnings.push(warning);
+        push_docker_warning(report, spec, warning);
     }
     match remove_host_entry(path) {
         Ok(()) => report.workspaces_removed += 1,

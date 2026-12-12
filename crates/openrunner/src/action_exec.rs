@@ -43,8 +43,10 @@ pub enum Stage {
 }
 
 /// Host parameters needed when executing an action step inside the job container.
+#[derive(Clone, Copy)]
 pub struct ActionHost<'a> {
     pub docker: &'a str,
+    pub label: &'a str,
     pub directories: &'a Directories,
     pub container: Option<&'a JobContainer>,
     pub container_id: Option<&'a str>,
@@ -58,6 +60,7 @@ pub struct ActionHost<'a> {
     pub plan_id: &'a str,
     pub job_id: &'a str,
     pub selinux: bool,
+    pub allow_docker_actions: bool,
 }
 
 /// Post-execution lifecycle step synthesized when an action with a `post` hook runs.
@@ -323,9 +326,7 @@ async fn execute_non_composite_stage(
         }
         ActionRuns::Composite(_) => Outcome::Succeeded,
         ActionRuns::Docker(docker_runs) => {
-            if host.container.is_none() {
-                Outcome::Error("Container action is only supported on Linux".to_owned())
-            } else {
+            if host.allow_docker_actions {
                 crate::docker_action::run_docker_stage(
                     host,
                     job,
@@ -344,6 +345,8 @@ async fn execute_non_composite_stage(
                     &mut command_failed,
                 )
                 .await
+            } else {
+                Outcome::Error("Container action is only supported on Linux".to_owned())
             }
         }
         ActionRuns::Plugin(name) => Outcome::Error(format!("Unsupported action plugin '{name}'")),

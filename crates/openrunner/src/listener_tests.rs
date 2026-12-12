@@ -102,6 +102,8 @@ pub(crate) fn no_results() -> JobSettings {
         ),
         node_locks: openrunner_worker::node::NodeLocks::default(),
         registration_limits: std::collections::BTreeMap::new(),
+        execution_mode: crate::config::ExecutionPolicy::Auto,
+        registration_execution_modes: std::collections::BTreeMap::new(),
         metrics: Rc::new(crate::metrics::Metrics::new()),
     }
 }

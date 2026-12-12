@@ -53,6 +53,8 @@ fn settings(root: &Path) -> JobSettings {
         ),
         node_locks: openrunner_worker::node::NodeLocks::default(),
         registration_limits: std::collections::BTreeMap::new(),
+        execution_mode: crate::config::ExecutionPolicy::Auto,
+        registration_execution_modes: std::collections::BTreeMap::new(),
         metrics: std::rc::Rc::new(crate::metrics::Metrics::new()),
     }
 }
@@ -417,4 +419,35 @@ fn prepare_for_macos_canonicalizes_symlinked_work_paths() {
         prepared.workspace,
         canon_real.join("work/runner/hello-mac/hello-mac")
     );
+}
+
+#[test]
+fn prepare_for_macos_respects_execution_policy() {
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    add_docker(root.path());
+    let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello-mac" }]));
+    let label = Ok("abc123".to_owned());
+
+    let mut host_only = settings(root.path());
+    host_only.execution_mode = crate::config::ExecutionPolicy::Host;
+    let Ok(host_prep) = prepare_for_os(&host_only, &registered("runner", &label), &body, "macOS")
+    else {
+        panic!("host policy");
+    };
+    assert_eq!(host_prep.mode, ExecutionMode::Host);
+    assert!(!host_prep.allow_docker_actions);
+    assert!(host_prep.container.is_none());
+
+    let mut ctr_only = settings(root.path());
+    ctr_only.execution_mode = crate::config::ExecutionPolicy::Container;
+    let Ok(ctr_prep) = prepare_for_os(&ctr_only, &registered("runner", &label), &body, "macOS")
+    else {
+        panic!("container policy");
+    };
+    assert_eq!(ctr_prep.mode, ExecutionMode::Container);
+    assert!(ctr_prep.allow_docker_actions);
+    assert!(ctr_prep.container.is_some());
+    assert!(ctr_prep.docker.ends_with("/bin/docker"));
 }

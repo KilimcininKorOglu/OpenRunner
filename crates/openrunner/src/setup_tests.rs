@@ -99,6 +99,8 @@ pub(crate) fn settings(root: &Path) -> JobSettings {
         ),
         node_locks: openrunner_worker::node::NodeLocks::default(),
         registration_limits: std::collections::BTreeMap::new(),
+        execution_mode: crate::config::ExecutionPolicy::Auto,
+        registration_execution_modes: std::collections::BTreeMap::new(),
         metrics: std::rc::Rc::new(crate::metrics::Metrics::new()),
     }
 }
@@ -921,7 +923,7 @@ async fn macos_job_without_docker_sets_up_and_skips_initialize_containers() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn macos_job_refuses_job_container_and_service_containers() {
+async fn macos_host_policy_refuses_job_container_and_service_containers() {
     for (field, val) in [
         ("jobContainer", json!({ "type": 0, "lit": "alpine:3.20" })),
         (
@@ -943,7 +945,9 @@ async fn macos_job_refuses_job_container_and_service_containers() {
         let Ok(root) = TempDir::new() else {
             panic!("create temp dir");
         };
-        let mut host = hosting(settings(root.path()));
+        let mut job_settings = settings(root.path());
+        job_settings.execution_mode = crate::config::ExecutionPolicy::Host;
+        let mut host = hosting(job_settings);
         host.identity.os = "macOS".to_owned();
         host.identity.architecture = "ARM64".to_owned();
         let message = job_request(&tls);
@@ -969,6 +973,108 @@ async fn macos_job_refuses_job_container_and_service_containers() {
             "{field}: {log:?}"
         );
     }
+}
+
+async fn run_macos_container_setup_case(
+    field: Option<(&str, Value)>,
+    policy: crate::config::ExecutionPolicy,
+    install_docker: bool,
+) -> (Vec<String>, Vec<String>) {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    if let Some((key, val)) = field {
+        body[key] = val;
+    }
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let mut job_settings = if install_docker {
+        with_docker(root.path())
+    } else {
+        settings(root.path())
+    };
+    job_settings.execution_mode = policy;
+    let mut host = hosting(job_settings);
+    host.identity.os = "macOS".to_owned();
+    host.identity.architecture = "ARM64".to_owned();
+    let message = job_request(&tls);
+    let _ = with_host(
+        &tls,
+        &registration(&tls, false),
+        no_files(),
+        vss::CONNECTION,
+        host,
+        async |listener| {
+            let Ok(()) = listener.open().await else {
+                panic!("open listener");
+            };
+            handle_and_run(listener, &message, &mut AcquireThrottle::default()).await
+        },
+    )
+    .await;
+    let step_names = records(&tls).await.into_iter().map(|(n, _)| n).collect();
+    let log = uploaded(&tls, JOB_BLOB).await;
+    (step_names, log)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn macos_auto_promotes_job_container_and_service_containers() {
+    for (field, val) in [
+        ("jobContainer", json!({ "type": 0, "lit": "alpine:3.20" })),
+        (
+            "jobServiceContainers",
+            json!({
+                "type": 2,
+                "map": [{
+                    "Key": { "type": 0, "lit": "redis" },
+                    "Value": { "type": 0, "lit": "redis:7" }
+                }]
+            }),
+        ),
+    ] {
+        let (step_names, log) = run_macos_container_setup_case(
+            Some((field, val)),
+            crate::config::ExecutionPolicy::Auto,
+            true,
+        )
+        .await;
+        assert!(
+            step_names.contains(&"Initialize containers".to_owned()),
+            "{field}: {step_names:?} log={log:?}"
+        );
+        assert!(
+            step_names.contains(&"Stop containers".to_owned()),
+            "{field}: {step_names:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn macos_auto_job_container_without_docker_fails_with_command_not_found() {
+    let (step_names, log) = run_macos_container_setup_case(
+        Some(("jobContainer", json!({ "type": 0, "lit": "alpine:3.20" }))),
+        crate::config::ExecutionPolicy::Auto,
+        false,
+    )
+    .await;
+    assert!(!step_names.contains(&"Initialize containers".to_owned()));
+    assert!(
+        log.iter()
+            .any(|line| line.contains("docker: command not found")),
+        "{log:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn macos_container_policy_prepares_container_without_explicit_job_container() {
+    let (step_names, log) =
+        run_macos_container_setup_case(None, crate::config::ExecutionPolicy::Container, true).await;
+    assert!(
+        step_names.contains(&"Initialize containers".to_owned()),
+        "{step_names:?} log={log:?}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

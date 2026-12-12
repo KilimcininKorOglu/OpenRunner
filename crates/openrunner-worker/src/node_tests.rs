@@ -514,7 +514,7 @@ fn darwin_and_host_bundle_spec_cover_arm64_and_refuse_x64() {
     let Ok(n20) = darwin_bundle_spec(NodeMajor::Node20, NodeArch::Arm64) else {
         panic!("expected darwin node20 arm64 spec");
     };
-    assert_eq!(n20.dir_name, "node20");
+    assert_eq!(n20.dir_name, "node20_darwin");
     assert_eq!(n20.arch, NodeArch::Arm64);
     assert!(n20.url.contains("darwin-arm64.tar.gz"));
     assert_eq!(
@@ -525,7 +525,7 @@ fn darwin_and_host_bundle_spec_cover_arm64_and_refuse_x64() {
     let Ok(n24) = host_bundle_spec(NodeMajor::Node24, NodeArch::Arm64, None) else {
         panic!("expected darwin node24 arm64 spec");
     };
-    assert_eq!(n24.dir_name, "node24");
+    assert_eq!(n24.dir_name, "node24_darwin");
     assert!(n24.url.contains("darwin-arm64.tar.gz"));
     assert_eq!(
         n24.sha256,
@@ -537,6 +537,15 @@ fn darwin_and_host_bundle_spec_cover_arm64_and_refuse_x64() {
         panic!("expected linux node20 x64 spec");
     };
     assert!(linux.url.contains("linux-x64.tar.gz"));
+    assert_ne!(n20.dir_name, linux.dir_name);
+    let Ok(linux24) = host_bundle_spec(
+        NodeMajor::Node24,
+        NodeArch::Arm64,
+        Some(ContainerLibc::Glibc),
+    ) else {
+        panic!("expected linux node24 arm64 spec");
+    };
+    assert_ne!(n24.dir_name, linux24.dir_name);
 
     assert!(matches!(
         darwin_bundle_spec(NodeMajor::Node24, NodeArch::X64),

@@ -592,6 +592,31 @@ impl JobContainer {
         copy
     }
 
+    /// Creates a lightweight container descriptor holding only host-to-container path translations.
+    #[must_use]
+    pub fn for_translations(translations: Vec<(String, String)>) -> Self {
+        Self {
+            name: String::new(),
+            image: String::new(),
+            label: String::new(),
+            network: String::new(),
+            network_alias: String::new(),
+            is_job_container: false,
+            workdir: String::new(),
+            env: Vec::new(),
+            mounts: Vec::new(),
+            ports: Vec::new(),
+            options: String::new(),
+            entrypoint: None,
+            command_args: None,
+            credentials: None,
+            cpus: None,
+            memory: None,
+            translations,
+            variables: 0,
+        }
+    }
+
     /// The path a step uses in the container: `path` without the double
     /// quotes at its ends, translated.
     #[must_use]

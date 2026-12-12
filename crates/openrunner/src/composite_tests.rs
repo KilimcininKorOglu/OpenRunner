@@ -228,6 +228,7 @@ fn make_local_comp_step(id: &str, name: &str, rel_path: &str) -> Step {
 fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -> ActionHost<'a> {
     ActionHost {
         docker: fix.docker_bin.to_str().unwrap_or("docker"),
+        label: &fix.container.label,
         directories: &fix.dirs,
         container: Some(&fix.container),
         container_id: Some("cid-1"),
@@ -241,6 +242,7 @@ fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -> ActionHos
         plan_id: "22222222-2222-2222-2222-222222222222",
         job_id: "33333333-3333-3333-3333-333333333333",
         selinux: false,
+        allow_docker_actions: true,
     }
 }
 
@@ -578,6 +580,7 @@ async fn host_mode_runs_composite_script_and_refuses_docker_action() {
     let mut host = make_host(&fix, &client);
     host.container = None;
     host.container_id = None;
+    host.allow_docker_actions = false;
     let mut script_job = new_script_job(&body);
     let mut libc = None;
     let pend = pin!(std::future::pending::<()>());
@@ -649,4 +652,118 @@ async fn host_mode_runs_composite_script_and_refuses_docker_action() {
         ran_docker.ran.outcome,
         Outcome::Error("Container action is only supported on Linux".to_owned())
     );
+}
+
+fn setup_fake_docker_cli(root: &Path, calls_file: &Path) -> PathBuf {
+    let bin_dir = root.join("host-docker-bin");
+    assert!(fs::create_dir_all(&bin_dir).is_ok());
+    let bin = bin_dir.join("docker");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = \"run\" ]; then printf 'docker-host-ok\\n'; fi\nexit 0\n",
+        calls_file.display()
+    );
+    assert!(fs::write(&bin, script).is_ok());
+    assert!(fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).is_ok());
+    bin_dir
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn host_auto_runs_docker_and_dockerfile_actions_and_errors_without_docker() {
+    let Ok(root) = TempDir::new() else {
+        panic!("tempdir");
+    };
+    let (mut fix, mut store) = setup_comp_fixture(root.path(), "");
+    let calls_file = root.path().join("docker_cli.calls");
+    let bin_dir = setup_fake_docker_cli(root.path(), &calls_file);
+    fix.settings.env = vec![("PATH".to_owned(), bin_dir.display().to_string())];
+    assert!(fs::create_dir_all(fix.ws.join("df-act")).is_ok());
+    assert!(fs::write(fix.ws.join("df-act/Dockerfile"), "FROM alpine:3.20\n").is_ok());
+    let Ok(df_manifest) = parse_action_manifest(
+        "name: DfAct\nruns:\n  using: docker\n  image: Dockerfile\n",
+        None,
+    ) else {
+        panic!("parse dockerfile manifest");
+    };
+    let body = composite_body(None);
+    let Ok(mut contexts) = JobContexts::from_message(&body) else {
+        panic!("contexts");
+    };
+    contexts.set_github(
+        "workspace",
+        Some(ContextData::String(fix.ws.display().to_string())),
+    );
+    let client = reqwest::Client::new();
+    let mut host = make_host(&fix, &client);
+    host.docker = "";
+    host.container = None;
+    host.container_id = None;
+    let mut script_job = new_script_job(&body);
+    let mut libc = None;
+    let pend = pin!(std::future::pending::<()>());
+    let mut cancel = Cancel::new(pend);
+    let mut sink = CaptureSink::default();
+    let df_loaded = LoadedAction {
+        action_dir: fix.ws.join("df-act"),
+        manifest: df_manifest,
+        repo_name: None,
+        git_ref: None,
+        is_local: true,
+    };
+    let df_step = make_local_comp_step("df-id", "df_act", "./df-act");
+    let ran = run_action_at_depth(
+        &host,
+        &mut script_job,
+        &mut store,
+        &mut contexts,
+        &df_step,
+        Stage::Main,
+        StepIds {
+            record_id: "df-id",
+            state_id: "df-id",
+            base_display_name: "Run ./df-act",
+        },
+        &df_loaded,
+        &mut libc,
+        &mut cancel,
+        &mut sink,
+        0,
+    )
+    .await;
+    assert_eq!(ran.ran.outcome, Outcome::Succeeded, "{:?}", sink.errors);
+    assert_eq!(store.built_docker_images.len(), 1);
+    let logged_calls = fs::read_to_string(&calls_file).unwrap_or_default();
+    assert!(
+        logged_calls.contains(&format!("build -t {}:", fix.container.label)),
+        "{logged_calls}"
+    );
+    assert!(logged_calls.contains("run --name "), "{logged_calls}");
+
+    fix.settings.env = vec![("PATH".to_owned(), "/nonexistent-docker-bin".to_owned())];
+    host = make_host(&fix, &client);
+    host.docker = "";
+    host.container = None;
+    host.container_id = None;
+    let ran_missing = run_action_at_depth(
+        &host,
+        &mut script_job,
+        &mut store,
+        &mut contexts,
+        &df_step,
+        Stage::Main,
+        StepIds {
+            record_id: "df-missing",
+            state_id: "df-missing",
+            base_display_name: "Run ./df-act",
+        },
+        &df_loaded,
+        &mut libc,
+        &mut cancel,
+        &mut sink,
+        0,
+    )
+    .await;
+    assert!(matches!(
+        ran_missing.ran.outcome,
+        Outcome::Error(ref msg) if msg.contains("docker: command not found")
+    ));
 }

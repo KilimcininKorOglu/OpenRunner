@@ -1727,6 +1727,7 @@ fn cleanup_spec<'a>(
         image: "ubuntu:24.04",
         selinux: false,
         host_only: false,
+        quiet_docker_errors: false,
     }
 }
 
@@ -1882,4 +1883,45 @@ async fn cleanup_stale_host_only_cleans_temp_and_workspaces_without_docker_warni
     );
     assert!(work.join("_actions/org/act/main.js").is_file());
     assert!(work.join("_tool/node/20/bin").is_file());
+}
+
+#[tokio::test]
+async fn cleanup_stale_quiet_docker_errors_cleans_when_up_and_suppresses_warnings_when_down() {
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("temp dir");
+    };
+    let work = dir.path();
+    assert!(std::fs::create_dir_all(work.join("_temp/a")).is_ok());
+    assert!(std::fs::create_dir_all(work.join("stale-repo")).is_ok());
+
+    let mut missing = cleanup_spec("714225", work, None);
+    missing.quiet_docker_errors = true;
+    let report_missing = cleanup::run_cleanup_stale::<&Script>(None, &missing).await;
+    assert_eq!(report_missing.warnings, [] as [String; 0]);
+    assert!(report_missing.temp_cleaned);
+    assert_eq!(report_missing.workspaces_removed, 1);
+
+    let failing = Script::new(vec![
+        err(&["Cannot connect to the Docker daemon"], 1),
+        err(&["Cannot connect to the Docker daemon"], 1),
+    ]);
+    let mut failing_runner = &failing;
+    let mut down = cleanup_spec("714225", work, Some(DOCKER));
+    down.quiet_docker_errors = true;
+    let report_down = cleanup::run_cleanup_stale(Some((&mut failing_runner, DOCKER)), &down).await;
+    assert_eq!(report_down.warnings, [] as [String; 0]);
+
+    let working = Script::new(vec![
+        out(&["ctr-mac"], 0),
+        out(&[], 0),
+        out(&["net-mac"], 0),
+        out(&[], 0),
+    ]);
+    let mut working_runner = &working;
+    let mut up = cleanup_spec("714225", work, Some(DOCKER));
+    up.quiet_docker_errors = true;
+    let report_up = cleanup::run_cleanup_stale(Some((&mut working_runner, DOCKER)), &up).await;
+    assert_eq!(report_up.containers_removed, 1);
+    assert_eq!(report_up.networks_removed, 1);
+    assert_eq!(report_up.warnings, [] as [String; 0]);
 }

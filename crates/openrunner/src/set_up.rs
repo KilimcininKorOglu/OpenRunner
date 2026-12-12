@@ -8,10 +8,11 @@
 use std::path::PathBuf;
 
 use openrunner_protocol::job_message::{ContextData, JobBody};
-use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
+use openrunner_worker::container::{ContainerOptions, Directories, JobContainer, Names, Spec};
 use openrunner_worker::prepare;
 use openrunner_worker::which;
 
+use crate::config::ExecutionPolicy;
 use crate::registrations;
 use crate::setup::JobSettings;
 
@@ -30,14 +31,20 @@ pub enum ExecutionMode {
 }
 
 impl ExecutionMode {
-    /// Selects `Host` for macOS runners and `Container` for Linux runners.
+    /// Selects the initial execution mode for runner `os` under `policy`.
     #[must_use]
-    pub fn for_os(os: &str) -> Self {
-        if os.eq_ignore_ascii_case("macOS") {
+    pub fn for_os_and_policy(os: &str, policy: ExecutionPolicy) -> Self {
+        if os.eq_ignore_ascii_case("macOS") && policy != ExecutionPolicy::Container {
             Self::Host
         } else {
             Self::Container
         }
+    }
+
+    /// Selects `Host` for macOS runners and `Container` for Linux runners.
+    #[must_use]
+    pub fn for_os(os: &str) -> Self {
+        Self::for_os_and_policy(os, ExecutionPolicy::Auto)
     }
 }
 
@@ -54,6 +61,8 @@ pub struct Prepared {
     pub container: Option<JobContainer>,
     pub services: Vec<JobContainer>,
     pub directories: Directories,
+    /// Whether Docker/Dockerfile actions are allowed inside a host job.
+    pub allow_docker_actions: bool,
 }
 
 /// What a registration gives the set up of its job.
@@ -88,7 +97,9 @@ pub fn prepare_for_os(
     body: &JobBody,
     os: &str,
 ) -> Result<Prepared, String> {
-    let mode = ExecutionMode::for_os(os);
+    let policy = settings.execution_policy(registered.work_name);
+    let mode = ExecutionMode::for_os_and_policy(os, policy);
+    let allow_docker_actions = mode == ExecutionMode::Container || policy != ExecutionPolicy::Host;
     registrations::check_name(registered.work_name).map_err(|_| WORK_NAME.to_owned())?;
     check_fork_allowed(settings, registered.work_name, body)?;
     let variable = |name: &str| settings.variable(name);
@@ -102,13 +113,31 @@ pub fn prepare_for_os(
         .map_err(|error| error.to_string())?;
     let mut pipeline_dir = directories.work.join(name);
     let mut workspace = prepare::set_up(&directories, name).map_err(|error| error.to_string())?;
-    if mode == ExecutionMode::Host {
+    if os.eq_ignore_ascii_case("macOS") {
         canonicalize_host_paths(&mut directories, &mut pipeline_dir, &mut workspace);
-        let label = registered
-            .label
-            .as_deref()
-            .map_err(Clone::clone)?
-            .to_owned();
+    }
+    prepare_with_mode(
+        settings,
+        registered,
+        mode,
+        allow_docker_actions,
+        directories,
+        pipeline_dir,
+        workspace,
+    )
+}
+
+fn prepare_with_mode(
+    settings: &JobSettings,
+    registered: &Registered<'_>,
+    mode: ExecutionMode,
+    allow_docker_actions: bool,
+    directories: Directories,
+    pipeline_dir: PathBuf,
+    workspace: PathBuf,
+) -> Result<Prepared, String> {
+    if mode == ExecutionMode::Host {
+        let label = resolve_label(registered)?;
         return Ok(Prepared {
             mode,
             docker: String::new(),
@@ -118,33 +147,21 @@ pub fn prepare_for_os(
             container: None,
             services: Vec::new(),
             directories,
+            allow_docker_actions,
         });
     }
-    let docker = which::find_docker(
-        settings.variable("PATH").as_deref(),
-        &settings.cwd,
-        &variable,
-    )
-    .map_err(|error| error.to_string())?;
-    let label = registered
-        .label
-        .as_deref()
-        .map_err(Clone::clone)?
-        .to_owned();
-    let names = Names::new(&settings.image).map_err(|error| error.to_string())?;
-    let limits = settings.registration_limits.get(registered.work_name);
-    let container = JobContainer::new(&Spec {
-        image: &settings.image,
-        label: &label,
-        names: &names,
-        directories: &directories,
-        workspace: &workspace,
-        proxies: &settings.proxies,
-    })
-    .with_limits(
-        limits.and_then(|entry| entry.cpus.clone()),
-        limits.and_then(|entry| entry.memory.clone()),
-    );
+    let docker = find_docker_path(settings)?;
+    let label = resolve_label(registered)?;
+    let options =
+        with_registration_limits(ContainerOptions::default(), settings, registered.work_name);
+    let container = build_job_container(
+        &settings.image,
+        &label,
+        &directories,
+        &workspace,
+        settings,
+        options,
+    )?;
     Ok(Prepared {
         mode,
         docker,
@@ -154,7 +171,97 @@ pub fn prepare_for_os(
         container: Some(container),
         services: Vec::new(),
         directories,
+        allow_docker_actions,
     })
+}
+
+fn resolve_label(registered: &Registered<'_>) -> Result<String, String> {
+    registered
+        .label
+        .as_deref()
+        .map_err(Clone::clone)
+        .map(str::to_owned)
+}
+
+/// Promotes `prepared` from host execution to Docker container execution.
+///
+/// # Errors
+///
+/// Returns the Docker lookup or container name validation error text.
+pub(crate) fn promote_to_container(
+    prepared: &mut Prepared,
+    settings: &JobSettings,
+    work_name: &str,
+    primary: Option<(&str, ContainerOptions)>,
+) -> Result<(), String> {
+    if prepared.docker.is_empty() {
+        prepared.docker = find_docker_path(settings)?;
+    }
+    prepared.mode = ExecutionMode::Container;
+    if let Some((image, options)) = primary {
+        prepared.container = Some(build_job_container(
+            image,
+            &prepared.label,
+            &prepared.directories,
+            &prepared.workspace,
+            settings,
+            options,
+        )?);
+    } else if prepared.container.is_none() {
+        let options = with_registration_limits(ContainerOptions::default(), settings, work_name);
+        prepared.container = Some(build_job_container(
+            &settings.image,
+            &prepared.label,
+            &prepared.directories,
+            &prepared.workspace,
+            settings,
+            options,
+        )?);
+    }
+    Ok(())
+}
+
+fn find_docker_path(settings: &JobSettings) -> Result<String, String> {
+    which::find_docker(
+        settings.variable("PATH").as_deref(),
+        &settings.cwd,
+        &|name| settings.variable(name),
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn with_registration_limits(
+    mut options: ContainerOptions,
+    settings: &JobSettings,
+    work_name: &str,
+) -> ContainerOptions {
+    if let Some(limits) = settings.registration_limits.get(work_name) {
+        options.cpus.clone_from(&limits.cpus);
+        options.memory.clone_from(&limits.memory);
+    }
+    options
+}
+
+fn build_job_container(
+    image: &str,
+    label: &str,
+    directories: &Directories,
+    workspace: &PathBuf,
+    settings: &JobSettings,
+    options: ContainerOptions,
+) -> Result<JobContainer, String> {
+    let names = Names::new(image).map_err(|error| error.to_string())?;
+    Ok(JobContainer::with_options(
+        &Spec {
+            image,
+            label,
+            names: &names,
+            directories,
+            workspace,
+            proxies: &settings.proxies,
+        },
+        options,
+    ))
 }
 
 fn canonicalize_dir(path: &mut PathBuf) {

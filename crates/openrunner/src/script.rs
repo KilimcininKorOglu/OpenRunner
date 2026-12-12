@@ -217,27 +217,33 @@ fn resolve_hook_shell(
                 exec_format: text::arguments_format("pwsh"),
             })
         }
-        Some("js") => {
-            let version = lookup_env(host.env, FORCED_INTERNAL_NODE_VERSION)
-                .filter(|v| matches!(v.as_str(), "node20" | "node24"))
-                .unwrap_or_else(|| "node24".to_owned());
-            let node = host
-                .directories
-                .externals
-                .join(version)
-                .join("bin")
-                .join("node");
-            let program = find_host_cmd(host, path_ref, &node.to_string_lossy())?;
-            Ok(HookShell {
-                program,
-                details_format: "{0}",
-                exec_format: "{0}",
-            })
-        }
+        Some("js") => resolve_js_hook(host, path_ref),
         _ => Err(error(&format!(
             "{script_path} is not a valid path to a script. Make sure it ends in '.sh', '.ps1' or '.js'."
         ))),
     }
+}
+
+fn resolve_js_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookShell, Outcome> {
+    let version = lookup_env(host.env, FORCED_INTERNAL_NODE_VERSION)
+        .filter(|v| matches!(v.as_str(), "node20" | "node24"))
+        .unwrap_or_else(|| "node24".to_owned());
+    let externals = &host.directories.externals;
+    let darwin_node = externals
+        .join(format!("{version}_darwin"))
+        .join("bin")
+        .join("node");
+    let candidate = if cfg!(target_os = "macos") && darwin_node.exists() {
+        darwin_node
+    } else {
+        externals.join(version).join("bin").join("node")
+    };
+    let program = find_host_cmd(host, path_ref, &candidate.to_string_lossy())?;
+    Ok(HookShell {
+        program,
+        details_format: "{0}",
+        exec_format: "{0}",
+    })
 }
 
 fn resolve_sh_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookShell, Outcome> {

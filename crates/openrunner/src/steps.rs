@@ -333,16 +333,12 @@ async fn execute_job_phases<S: Sender>(
     )
     .await?;
     run_post_steps(timeline, container_job.prepared, settings, body, state).await?;
-    if container_job.prepared.mode == ExecutionMode::Container {
-        crate::docker_action::remove_built_images(
-            &container_job.prepared.docker,
-            &container_job.prepared.directories.work,
-            &settings.env,
-            settings.docker_waits,
-            &state.actions.built_docker_images,
-        )
-        .await;
-    }
+    cleanup_built_docker_images(
+        container_job.prepared,
+        settings,
+        &state.actions.built_docker_images,
+    )
+    .await;
     finish_job_phases(
         timeline,
         container_job,
@@ -355,6 +351,34 @@ async fn execute_job_phases<S: Sender>(
         state,
     )
     .await
+}
+
+async fn cleanup_built_docker_images(prepared: &Prepared, settings: &JobSettings, tags: &[String]) {
+    if tags.is_empty() {
+        return;
+    }
+    let found;
+    let docker = if prepared.docker.is_empty() {
+        let Ok(path) = openrunner_worker::which::find_docker(
+            settings.variable("PATH").as_deref(),
+            &settings.cwd,
+            &|name| settings.variable(name),
+        ) else {
+            return;
+        };
+        found = path;
+        found.as_str()
+    } else {
+        prepared.docker.as_str()
+    };
+    crate::docker_action::remove_built_images(
+        docker,
+        &prepared.directories.work,
+        &settings.env,
+        settings.docker_waits,
+        tags,
+    )
+    .await;
 }
 
 fn host_can_start<S: Sender>(
@@ -1202,6 +1226,7 @@ async fn run_action_step<S: Sender>(
     let job_id = state.job_id.clone();
     let host = ActionHost {
         docker: &env.prepared.docker,
+        label: &env.prepared.label,
         directories: &env.prepared.directories,
         container: env.prepared.container.as_ref(),
         container_id: container_id.as_deref(),
@@ -1215,6 +1240,7 @@ async fn run_action_step<S: Sender>(
         plan_id: &plan_id,
         job_id: &job_id,
         selinux: state.selinux,
+        allow_docker_actions: env.prepared.allow_docker_actions,
     };
     let action_ran = execute_action_with_cancel(
         timeline,
@@ -1855,7 +1881,11 @@ async fn start(
 ) -> Result<(), ContainerError> {
     let settings = job.settings;
     let read = |error: prepare::PrepareError| ContainerError::Mount(error.to_string());
-    let cgroup = prepare::cgroup(fs::read(&settings.cgroup)).map_err(read)?;
+    let cgroup = if cfg!(target_os = "macos") && !settings.cgroup.exists() {
+        Vec::new()
+    } else {
+        prepare::cgroup(fs::read(&settings.cgroup)).map_err(read)?
+    };
     let selinux = prepare::enforces(fs::read(&settings.selinux_enforce)).map_err(read)?;
     *selinux_out = selinux;
     let prepared = job.prepared;
