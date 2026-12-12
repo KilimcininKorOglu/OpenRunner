@@ -23,6 +23,7 @@ use crate::command::{CommandSettings, Terminal};
 use crate::config::{Config, ConfigError};
 use crate::config_store::ConfigStore;
 use crate::configure::{Configure, ConfigureError};
+use crate::crash_cleanup;
 use crate::host::{self, HostError};
 use crate::listener::{Host, Identity};
 use crate::registration::{RegistrationDir, RegistrationError};
@@ -390,6 +391,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
     terminal: &Rc<RefCell<T>>,
 ) -> Result<u8, AppError> {
     runtime()?.block_on(async {
+        let _cleanup = crash_cleanup::run(&served, &host.jobs, terminal).await?;
         let (stop, shutdown) = watch::channel(false);
         let serving = serve_all(
             served,

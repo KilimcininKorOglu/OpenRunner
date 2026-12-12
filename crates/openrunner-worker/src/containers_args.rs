@@ -165,20 +165,37 @@ pub(super) fn clean_workspace_exec_arguments(container_id: &str, workdir: &str) 
     )
 }
 
+/// Removes every entry under a mounted directory in a fallback root container.
+pub(super) fn clean_dir_run_arguments(
+    label: &str,
+    image: &str,
+    host_dir: &str,
+    workdir: &str,
+    selinux: bool,
+) -> String {
+    let suffix = if selinux { ":z" } else { "" };
+    format!(
+        "run --rm --user 0 --label {} -v \"{}\":\"{}\"{suffix} --entrypoint sh {} -c \"find \\\"$1\\\" -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +\" _ {}",
+        label,
+        host_dir.replace('"', "\\\""),
+        workdir.replace('"', "\\\""),
+        image,
+        escape(workdir)
+    )
+}
+
 /// Removes every entry under the mounted workspace in a fallback root container.
 pub(super) fn clean_workspace_run_arguments(
     container: &JobContainer,
     host_workspace: &str,
     selinux: bool,
 ) -> String {
-    let suffix = if selinux { ":z" } else { "" };
-    format!(
-        "run --rm --user 0 --label {} -v \"{}\":\"{}\"{suffix} --entrypoint sh {} -c \"find \\\"$1\\\" -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +\" _ {}",
-        container.label,
-        host_workspace.replace('"', "\\\""),
-        container.workdir.replace('"', "\\\""),
-        container.image,
-        escape(&container.workdir)
+    clean_dir_run_arguments(
+        &container.label,
+        &container.image,
+        host_workspace,
+        &container.workdir,
+        selinux,
     )
 }
 

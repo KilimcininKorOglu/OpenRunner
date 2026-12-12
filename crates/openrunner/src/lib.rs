@@ -14,6 +14,7 @@ pub mod config_store;
 pub mod configure;
 pub mod console;
 pub mod contexts;
+pub mod crash_cleanup;
 pub mod dispatch;
 pub mod display_name;
 pub mod docker_action;

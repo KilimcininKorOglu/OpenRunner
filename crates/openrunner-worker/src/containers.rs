@@ -19,6 +19,8 @@ use crate::process::{self, Cancel, Command, Ended, ProcessError, Stream, Waits};
 
 #[path = "containers_args.rs"]
 pub(super) mod args;
+#[path = "containers_cleanup.rs"]
+mod cleanup;
 #[path = "containers_services.rs"]
 mod services;
 
@@ -28,6 +30,7 @@ pub use args::{
     healthcheck_inspect_arguments, is_dockerfile, login_arguments, port_arguments, pull_arguments,
 };
 use args::{Ps, VersionPart};
+pub use cleanup::{CleanupReport, StaleCleanup, cleanup_stale};
 
 /// The writer of the step's log lines.
 pub trait Log {

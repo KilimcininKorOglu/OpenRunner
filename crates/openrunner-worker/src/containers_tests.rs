@@ -1711,3 +1711,143 @@ async fn start_warns_on_root_mount_and_rejects_hostile_inputs() {
             .contains_warning("is going to mount '/' into the container")
     );
 }
+
+fn cleanup_spec<'a>(
+    label: &'a str,
+    reg_work: &'a Path,
+    docker: Option<&'a str>,
+) -> StaleCleanup<'a> {
+    StaleCleanup {
+        docker,
+        cwd: reg_work,
+        env: &[],
+        waits: Waits::default(),
+        label,
+        reg_work,
+        image: "ubuntu:24.04",
+        selinux: false,
+    }
+}
+
+#[tokio::test]
+async fn cleanup_stale_removes_containers_networks_temp_and_workspaces_keeping_cache_dirs() {
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("temp dir");
+    };
+    let work = dir.path();
+    assert!(std::fs::create_dir_all(work.join("_temp/sub")).is_ok());
+    assert!(std::fs::write(work.join("_temp/sub/leftover.sh"), "sleep").is_ok());
+    assert!(std::fs::create_dir_all(work.join("_actions/act/v1")).is_ok());
+    assert!(std::fs::write(work.join("_actions/act/v1/index.js"), "ok").is_ok());
+    assert!(std::fs::create_dir_all(work.join("_tool/node/20")).is_ok());
+    assert!(std::fs::write(work.join("_tool/node/20/bin"), "ok").is_ok());
+    assert!(std::fs::create_dir_all(work.join("my-repo/my-repo")).is_ok());
+    assert!(std::fs::write(work.join("my-repo/my-repo/file.txt"), "stale").is_ok());
+
+    let script = Script::new(vec![
+        out(&["ctr-1", "ctr-2"], 0),
+        out(&[], 0),
+        out(&[], 0),
+        out(&["net-1"], 0),
+        out(&[], 0),
+    ]);
+    let mut runner = &script;
+    let spec = cleanup_spec("714225", work, Some(DOCKER));
+    let report = cleanup::run_cleanup_stale(Some((&mut runner, DOCKER)), &spec).await;
+
+    assert_eq!(report.containers_removed, 2);
+    assert_eq!(report.networks_removed, 1);
+    assert_eq!(report.workspaces_removed, 1);
+    assert!(report.temp_cleaned);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(
+        script.texts(),
+        [
+            "ps --all --quiet --no-trunc --filter \"label=714225\"",
+            "rm --force ctr-1",
+            "rm --force ctr-2",
+            "network ls --quiet --no-trunc --filter \"label=714225\"",
+            "network rm net-1",
+        ]
+    );
+    assert!(work.join("_temp").is_dir());
+    assert_eq!(
+        crate::prepare::is_dir_empty(&work.join("_temp")).ok(),
+        Some(true)
+    );
+    assert!(!work.join("my-repo").exists());
+    assert_eq!(
+        std::fs::read_to_string(work.join("_actions/act/v1/index.js"))
+            .ok()
+            .as_deref(),
+        Some("ok")
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("_tool/node/20/bin"))
+            .ok()
+            .as_deref(),
+        Some("ok")
+    );
+}
+
+#[tokio::test]
+async fn cleanup_stale_uses_fallback_container_on_locked_workspace_and_handles_missing_docker() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("temp dir");
+    };
+    let work = dir.path();
+    let locked = work.join("locked-repo/sub");
+    assert!(std::fs::create_dir_all(&locked).is_ok());
+    assert!(std::fs::write(locked.join("rootfile"), "x").is_ok());
+    assert!(std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).is_ok());
+
+    let script = Script::new(vec![out(&[], 0), out(&[], 0), out(&[], 0)]);
+    let mut runner = &script;
+    let spec = cleanup_spec("714225", work, Some(DOCKER));
+    let report = cleanup::run_cleanup_stale(Some((&mut runner, DOCKER)), &spec).await;
+    assert!(std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).is_ok());
+
+    assert!(
+        script
+            .texts()
+            .iter()
+            .any(|cmd| cmd.starts_with("run --rm --user 0 --label 714225")),
+        "{:?}",
+        script.texts()
+    );
+    assert!(
+        !report.warnings.is_empty(),
+        "still-unremovable dir after fake script fallback should warn"
+    );
+
+    let Ok(no_docker_dir) = tempfile::tempdir() else {
+        panic!("temp dir");
+    };
+    let work2 = no_docker_dir.path();
+    assert!(std::fs::create_dir_all(work2.join("_temp/a")).is_ok());
+    assert!(std::fs::create_dir_all(work2.join("stale-ws")).is_ok());
+    let no_docker = cleanup_spec("714225", work2, None);
+    let report2 = cleanup::run_cleanup_stale::<&Script>(None, &no_docker).await;
+    assert!(report2.temp_cleaned);
+    assert_eq!(report2.workspaces_removed, 1);
+    assert!(!work2.join("stale-ws").exists());
+    assert_ne!(report2.warnings, [] as [String; 0]);
+
+    let hostile = Script::new(Vec::new());
+    let mut hostile_runner = &hostile;
+    for bad in ["", "714 225", "714\"225", "714\nrm"] {
+        let spec_bad = cleanup_spec(bad, work2, Some(DOCKER));
+        let report_bad =
+            cleanup::run_cleanup_stale(Some((&mut hostile_runner, DOCKER)), &spec_bad).await;
+        assert!(
+            hostile.texts().is_empty(),
+            "bad label {bad:?} invoked docker"
+        );
+        assert!(
+            !report_bad.warnings.is_empty(),
+            "bad label {bad:?} should warn"
+        );
+    }
+}

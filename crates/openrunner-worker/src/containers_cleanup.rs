@@ -1,0 +1,321 @@
+//! Startup cleanup of stale containers, networks, temporary directories and
+//! leftover workspaces from crashed runs.
+
+use std::fs;
+use std::path::Path;
+use std::pin::pin;
+
+use super::Run;
+use super::args::{self, Ps};
+use crate::containers::Cli;
+use crate::prepare;
+use crate::process::{Cancel, Ended, Stream, Waits};
+
+const CLEANUP_WORKDIR: &str = "/__cleanup";
+
+/// Inputs for cleaning up stale runner resources for one registration.
+pub struct StaleCleanup<'a> {
+    pub docker: Option<&'a str>,
+    pub cwd: &'a Path,
+    pub env: &'a [(String, String)],
+    pub waits: Waits,
+    pub label: &'a str,
+    pub reg_work: &'a Path,
+    pub image: &'a str,
+    pub selinux: bool,
+}
+
+/// Summary of resources removed or warnings produced during startup cleanup.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CleanupReport {
+    pub containers_removed: u64,
+    pub networks_removed: u64,
+    pub workspaces_removed: u64,
+    pub temp_cleaned: bool,
+    pub warnings: Vec<String>,
+}
+
+/// Cleans stale Docker containers, networks, `_temp` contents and leftover
+/// repository workspaces under `spec.reg_work`, while preserving `_actions` and
+/// `_tool`.
+pub async fn cleanup_stale(spec: &StaleCleanup<'_>) -> CleanupReport {
+    match spec.docker {
+        Some(docker) => {
+            let pending = pin!(std::future::pending::<()>());
+            let mut cancel = Cancel::new(pending);
+            let mut cli = Cli {
+                docker,
+                directory: spec.cwd,
+                env: spec.env,
+                waits: spec.waits,
+                cancel: &mut cancel,
+            };
+            run_cleanup_stale(Some((&mut cli, docker)), spec).await
+        }
+        None => run_cleanup_stale::<Cli<'_, '_>>(None, spec).await,
+    }
+}
+
+pub(crate) async fn run_cleanup_stale<R: Run>(
+    mut runner: Option<(&mut R, &str)>,
+    spec: &StaleCleanup<'_>,
+) -> CleanupReport {
+    let mut report = CleanupReport::default();
+    if let Err(error) = validate_token(spec.label, "label") {
+        report.warnings.push(error);
+    } else if let Some((r, path)) = runner.as_mut() {
+        clean_containers(*r, path, spec.label, &mut report).await;
+        clean_networks(*r, path, spec.label, &mut report).await;
+    } else {
+        report.warnings.push(
+            "Docker CLI unavailable; skipped stale container and network cleanup.".to_owned(),
+        );
+    }
+    clean_temp_dir(
+        runner.as_mut().map(|(r, path)| (&mut **r, *path)),
+        spec,
+        &mut report,
+    )
+    .await;
+    clean_workspaces(
+        runner.as_mut().map(|(r, path)| (&mut **r, *path)),
+        spec,
+        &mut report,
+    )
+    .await;
+    report
+}
+
+fn validate_token(value: &str, kind: &str) -> Result<(), String> {
+    let valid = !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("Invalid Docker {kind}; skipped cleanup filter."))
+    }
+}
+
+async fn run_lines<R: Run>(
+    runner: &mut R,
+    docker_path: &str,
+    arguments: &str,
+) -> Result<Vec<String>, String> {
+    let mut kept = Vec::new();
+    let ended = runner
+        .run(arguments, false, &mut |stream, line| {
+            if !line.is_empty() && stream == Stream::Stdout {
+                kept.push(line);
+            }
+        })
+        .await
+        .map_err(|error| format!("{docker_path} {arguments}: {error}"))?;
+    match ended {
+        Ended::Exited(0) => Ok(kept),
+        Ended::Exited(code) => Err(format!(
+            "Docker command '{docker_path} {arguments}' exited with code {code}."
+        )),
+        Ended::Canceled => Err(format!(
+            "Docker command '{docker_path} {arguments}' canceled."
+        )),
+    }
+}
+
+async fn run_code<R: Run>(
+    runner: &mut R,
+    docker_path: &str,
+    arguments: &str,
+) -> Result<i32, String> {
+    let ended = runner
+        .run(arguments, false, &mut |_, _| {})
+        .await
+        .map_err(|error| format!("{docker_path} {arguments}: {error}"))?;
+    match ended {
+        Ended::Exited(code) => Ok(code),
+        Ended::Canceled => Err(format!(
+            "Docker command '{docker_path} {arguments}' canceled."
+        )),
+    }
+}
+
+async fn clean_containers<R: Run>(
+    runner: &mut R,
+    docker_path: &str,
+    label: &str,
+    report: &mut CleanupReport,
+) {
+    let ids = match run_lines(runner, docker_path, &args::ps(Ps::Label(label))).await {
+        Ok(ids) => ids,
+        Err(warning) => {
+            report.warnings.push(warning);
+            return;
+        }
+    };
+    for id in ids {
+        if let Err(warning) = validate_token(&id, "container id") {
+            report.warnings.push(warning);
+            continue;
+        }
+        match run_code(runner, docker_path, &format!("rm --force {id}")).await {
+            Ok(0) => report.containers_removed += 1,
+            Ok(code) => report
+                .warnings
+                .push(format!("Docker rm failed with exit code {code} for {id}.")),
+            Err(warning) => report.warnings.push(warning),
+        }
+    }
+}
+
+async fn clean_networks<R: Run>(
+    runner: &mut R,
+    docker_path: &str,
+    label: &str,
+    report: &mut CleanupReport,
+) {
+    let query = format!("network ls --quiet --no-trunc --filter \"label={label}\"");
+    let ids = match run_lines(runner, docker_path, &query).await {
+        Ok(ids) => ids,
+        Err(warning) => {
+            report.warnings.push(warning);
+            return;
+        }
+    };
+    for id in ids {
+        if let Err(warning) = validate_token(&id, "network id") {
+            report.warnings.push(warning);
+            continue;
+        }
+        match run_code(runner, docker_path, &format!("network rm {id}")).await {
+            Ok(0) => report.networks_removed += 1,
+            Ok(code) => report.warnings.push(format!(
+                "Docker network rm failed with exit code {code} for {id}."
+            )),
+            Err(warning) => report.warnings.push(warning),
+        }
+    }
+}
+
+async fn clean_temp_dir<R: Run>(
+    mut runner: Option<(&mut R, &str)>,
+    spec: &StaleCleanup<'_>,
+    report: &mut CleanupReport,
+) {
+    let temp = spec.reg_work.join("_temp");
+    if fs::symlink_metadata(&temp).is_err() {
+        return;
+    }
+    if prepare::init_temp(&temp).is_ok() && matches!(prepare::is_dir_empty(&temp), Ok(true)) {
+        report.temp_cleaned = true;
+        return;
+    }
+    if let Some((r, docker_path)) = runner.as_mut()
+        && let Err(warning) = run_fallback_clean(*r, docker_path, &temp, spec).await
+    {
+        report.warnings.push(warning);
+    }
+    match prepare::init_temp(&temp) {
+        Ok(()) if matches!(prepare::is_dir_empty(&temp), Ok(true)) => {
+            report.temp_cleaned = true;
+        }
+        Ok(()) => report.warnings.push(format!(
+            "Temporary directory '{}' still has entries.",
+            temp.display()
+        )),
+        Err(error) => report.warnings.push(error.to_string()),
+    }
+}
+
+async fn clean_workspaces<R: Run>(
+    mut runner: Option<(&mut R, &str)>,
+    spec: &StaleCleanup<'_>,
+    report: &mut CleanupReport,
+) {
+    let entries = match fs::read_dir(spec.reg_work) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            report.warnings.push(format!(
+                "Cannot list work directory '{}': {error}",
+                spec.reg_work.display()
+            ));
+            return;
+        }
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name();
+        if matches!(name.to_str(), Some("_temp" | "_actions" | "_tool")) {
+            continue;
+        }
+        remove_workspace_entry(
+            &entry.path(),
+            runner.as_mut().map(|(r, path)| (&mut **r, *path)),
+            spec,
+            report,
+        )
+        .await;
+    }
+}
+
+async fn remove_workspace_entry<R: Run>(
+    path: &Path,
+    runner: Option<(&mut R, &str)>,
+    spec: &StaleCleanup<'_>,
+    report: &mut CleanupReport,
+) {
+    if remove_host_entry(path).is_ok() {
+        report.workspaces_removed += 1;
+        return;
+    }
+    if let Some((r, docker_path)) = runner
+        && let Err(warning) = run_fallback_clean(r, docker_path, path, spec).await
+    {
+        report.warnings.push(warning);
+    }
+    match remove_host_entry(path) {
+        Ok(()) => report.workspaces_removed += 1,
+        Err(error) => report.warnings.push(format!(
+            "Cannot remove stale workspace '{}': {error}",
+            path.display()
+        )),
+    }
+}
+
+fn remove_host_entry(path: &Path) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return fs::remove_file(path);
+    }
+    fs::remove_dir_all(path)
+}
+
+async fn run_fallback_clean<R: Run>(
+    runner: &mut R,
+    docker_path: &str,
+    host_dir: &Path,
+    spec: &StaleCleanup<'_>,
+) -> Result<(), String> {
+    if validate_token(spec.label, "label").is_err() || spec.image.trim().is_empty() {
+        return Err("Skipped fallback cleanup container due to invalid label or image.".to_owned());
+    }
+    let host_ws = host_dir.to_string_lossy();
+    let args = args::clean_dir_run_arguments(
+        spec.label,
+        spec.image,
+        &host_ws,
+        CLEANUP_WORKDIR,
+        spec.selinux,
+    );
+    let code = run_code(runner, docker_path, &args).await?;
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Fallback workspace cleanup container exited with code {code}."
+        ))
+    }
+}
