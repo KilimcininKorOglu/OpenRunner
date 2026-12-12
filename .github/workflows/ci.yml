@@ -135,3 +135,29 @@ jobs:
       - run: uv sync --locked --directory tools/capture
       - run: npm install --global "pyright@${PYRIGHT_VERSION}"
       - run: make capture-check
+
+  openrunner-self-hosted:
+    name: OpenRunner self-hosted verification
+    needs: changes
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, openrunner]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Smoke check workspace, env, output and masking
+        id: check
+        env:
+          SMOKE_SECRET: ci-smoke-secret-value
+        run: |
+          test -f Cargo.toml
+          test -f crates/openrunner/src/main.rs
+          echo "::add-mask::$SMOKE_SECRET"
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+          echo "OPENRUNNER_CI_SMOKE=ok" >> "$GITHUB_ENV"
+          echo "::notice::OpenRunner self-hosted smoke check passed"
+      - name: Verify step outputs and env
+        run: |
+          test "${{ steps.check.outputs.verified }}" = "true"
+          test "$OPENRUNNER_CI_SMOKE" = "ok"
