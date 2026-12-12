@@ -9,9 +9,11 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aws-lc-rs = "1.19"
 
 [dev-dependencies]
 serde_json = "1.0"
+tempfile = "3.27"
 
 [lints]
 workspace = true

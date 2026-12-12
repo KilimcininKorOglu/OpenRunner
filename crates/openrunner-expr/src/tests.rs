@@ -243,7 +243,8 @@ fn exception(error: &EvalError) -> &'static str {
     match error {
         EvalError::Memory(_)
         | EvalError::CasePredicateNotBoolean
-        | EvalError::CaseEvenParameters => "InvalidOperationException",
+        | EvalError::CaseEvenParameters
+        | EvalError::HashFiles(_) => "InvalidOperationException",
         EvalError::FormatString(_)
         | EvalError::FormatArgIndex(_)
         | EvalError::FormatSpecifiers(..) => "FormatException",
@@ -703,5 +704,167 @@ fn format_display_simplifies_single_parenthesized_container_parameters() {
             )
         });
         assert_eq!(actual, expected, "{expr}");
+    }
+}
+
+#[cfg(unix)]
+mod hash_files_tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use tempfile::TempDir;
+
+    use super::{JsonData, TestJson};
+    use crate::{Function, JobStatus, parse};
+
+    fn make_tree() -> TempDir {
+        let Ok(dir) = TempDir::new() else {
+            panic!("create tempdir");
+        };
+        let root = dir.path();
+        assert!(fs::create_dir_all(root.join("sub/deep")).is_ok());
+        assert!(fs::create_dir_all(root.join("ignored")).is_ok());
+        assert!(fs::write(root.join("a.txt"), b"hello").is_ok());
+        assert!(fs::write(root.join("sub/b.txt"), b"world").is_ok());
+        assert!(fs::write(root.join("sub/deep/c.txt"), b"deep").is_ok());
+        assert!(fs::write(root.join("ignored/d.txt"), b"skip").is_ok());
+        dir
+    }
+
+    fn eval_hash(
+        workspace: &str,
+        host_workspace: Option<&str>,
+        expr: &str,
+    ) -> Result<String, String> {
+        let mut github_entries = vec![(
+            "workspace".to_owned(),
+            TestJson::String(workspace.to_owned()),
+        )];
+        if let Some(host) = host_workspace {
+            github_entries.push((
+                "host-workspace".to_owned(),
+                TestJson::String(host.to_owned()),
+            ));
+        }
+        let root = TestJson::Object(vec![(
+            "github".to_owned(),
+            TestJson::Object(github_entries),
+        )]);
+        let TestJson::Object(entries) = &root else {
+            panic!("object root");
+        };
+        let contexts: Vec<(&str, JsonData<'_>)> = entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), JsonData(Some(v))))
+            .collect();
+        let Ok(Some(tree)) = parse(expr, &["github"], &[Function::HashFiles]) else {
+            panic!("parse {expr}");
+        };
+        tree.evaluate(&contexts, Some(JobStatus::Success), 0)
+            .map(|v| v.to_text().into_owned())
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn hashes_match_recorded_sha256_values() {
+        let dir = make_tree();
+        let ws = dir.path().to_string_lossy();
+        let cases = [
+            (
+                "hashFiles('a.txt')",
+                "9595c9df90075148eb06860365df33584b75bff782a510c6cd4883a419833d50",
+            ),
+            (
+                "hashFiles('**/*.txt')",
+                "75852f3453cd431c798f10606c3549752e80841f957deb52b18eb81bfdafbb91",
+            ),
+            (
+                "hashFiles('**/*.txt', '!ignored/**')",
+                "494a88dd012178b5f83f3c4c9d9d3d521e2c9d7138e104f8384292f60d90f1bb",
+            ),
+            (
+                "hashFiles('sub')",
+                "5db208b332057a536ce3801c8356772356a5ca99fa3a9b19f72482cd3492ac86",
+            ),
+            ("hashFiles('*.missing')", ""),
+        ];
+        for (expr, expected) in cases {
+            assert_eq!(
+                eval_hash(&ws, None, expr),
+                Ok(expected.to_owned()),
+                "{expr}"
+            );
+        }
+    }
+
+    #[test]
+    fn uses_host_workspace_over_container_workspace_and_confines_root() {
+        let dir = make_tree();
+        let host_ws = dir.path().to_string_lossy();
+        let expected = "9595c9df90075148eb06860365df33584b75bff782a510c6cd4883a419833d50";
+        assert_eq!(
+            eval_hash("/__w/repo/repo", Some(&host_ws), "hashFiles('a.txt')"),
+            Ok(expected.to_owned())
+        );
+        // Outside paths matched by absolute path are ignored cleanly.
+        assert_eq!(
+            eval_hash(&host_ws, None, "hashFiles('/etc/hosts')"),
+            Ok(String::new())
+        );
+    }
+
+    #[test]
+    fn follows_symlinks_detects_cycles_and_refuses_broken_links_by_default() {
+        let dir = make_tree();
+        let root = dir.path();
+        let ws = root.to_string_lossy();
+        assert!(symlink(root.join("a.txt"), root.join("link.txt")).is_ok());
+        assert!(symlink(root.join("sub"), root.join("sub_link")).is_ok());
+        assert!(symlink(root.join("sub"), root.join("sub/cycle")).is_ok());
+
+        let with_follow = eval_hash(
+            &ws,
+            None,
+            "hashFiles('--follow-symbolic-links', 'sub_link/*.txt')",
+        );
+        assert!(with_follow.is_ok_and(|h| h.len() == 64));
+
+        // Add a broken symlink: skipped with --follow-symbolic-links, error without it.
+        assert!(symlink(Path::new("does-not-exist"), root.join("broken.txt")).is_ok());
+        assert_eq!(
+            eval_hash(
+                &ws,
+                None,
+                "hashFiles('--follow-symbolic-links', 'broken.txt')"
+            ),
+            Ok(String::new())
+        );
+        assert!(eval_hash(&ws, None, "hashFiles('broken.txt')").is_err());
+    }
+
+    #[test]
+    fn refuses_bad_flag_parent_traversal_and_missing_workspace() {
+        let dir = make_tree();
+        let ws = dir.path().to_string_lossy();
+        let bad_flag = eval_hash(&ws, None, "hashFiles('--unknown', '*.txt')");
+        assert_eq!(
+            bad_flag,
+            Err(
+                "Invalid glob option --unknown, avaliable option: '--follow-symbolic-links'."
+                    .to_owned()
+            )
+        );
+        assert!(eval_hash(&ws, None, "hashFiles('../a.txt')").is_err());
+        assert!(eval_hash("", None, "hashFiles('a.txt')").is_err());
+
+        let root = TestJson::Object(Vec::new());
+        let Ok(Some(tree)) = parse("hashFiles('a.txt')", &["github"], &[Function::HashFiles])
+        else {
+            panic!("parse");
+        };
+        let _ = root;
+        let err = tree.evaluate(&[] as &[(&str, JsonData<'_>)], None, 0);
+        assert!(err.is_err());
     }
 }

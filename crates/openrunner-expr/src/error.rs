@@ -84,6 +84,8 @@ pub enum EvalError {
     CaseEvenParameters,
     /// A `fromJson` call whose input could not be read as JSON.
     InvalidJson(String),
+    /// A `hashFiles` call that received an invalid option, pattern, or path error.
+    HashFiles(String),
     /// A function this crate reads but does not evaluate yet.
     Unsupported(String),
     /// A status function evaluated where no job status is given.
@@ -118,7 +120,7 @@ impl Display for EvalError {
             EvalError::CaseEvenParameters => {
                 f.write_str("case requires an odd number of arguments")
             }
-            EvalError::InvalidJson(message) => f.write_str(message),
+            EvalError::InvalidJson(message) | EvalError::HashFiles(message) => f.write_str(message),
             EvalError::Unsupported(name) => write!(
                 f,
                 "The function '{name}' is not supported by OpenRunner yet"
@@ -141,6 +143,7 @@ impl Debug for EvalError {
             EvalError::CasePredicateNotBoolean => "CasePredicateNotBoolean",
             EvalError::CaseEvenParameters => "CaseEvenParameters",
             EvalError::InvalidJson(_) => "InvalidJson",
+            EvalError::HashFiles(_) => "HashFiles",
             EvalError::Unsupported(_) => "Unsupported",
             EvalError::NoStatus => "NoStatus",
         };

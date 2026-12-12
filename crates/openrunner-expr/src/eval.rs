@@ -113,7 +113,7 @@ impl Counter<'_> {
 
 pub(crate) struct Evaluator<'v, 'c, D> {
     root: &'v Node,
-    contexts: &'c [(&'c str, D)],
+    pub(crate) contexts: &'c [(&'c str, D)],
     status: Option<JobStatus>,
     max: usize,
     /// The memory of each depth level, up to the deepest active one.
@@ -253,18 +253,42 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         arguments: &'v [Node],
         level: usize,
     ) -> Result<Evaluated<'v, D>, EvalError> {
-        let value = match call {
-            Call::FromJson => return self.eval_from_json(arguments, level),
-            Call::Case => self.case(arguments, level)?,
-            Call::Contains => self.contains(arguments, level)?,
-            Call::StartsWith => self.text_match(TextMatch::StartsWith, arguments, level)?,
-            Call::EndsWith => self.text_match(TextMatch::EndsWith, arguments, level)?,
-            Call::Join => self.join(node, arguments, level)?,
-            Call::ToJson => self.eval_to_json(node, arguments, level)?,
-            Call::Format => self.format(node, arguments, level)?,
-            _ => self.call_status(name, call, arguments, level)?,
-        };
-        Ok(Evaluated::plain(value))
+        match call {
+            Call::FromJson => self.eval_from_json(arguments, level),
+            Call::Case
+            | Call::Contains
+            | Call::StartsWith
+            | Call::EndsWith
+            | Call::Join
+            | Call::ToJson
+            | Call::HashFiles
+            | Call::Format => self
+                .call_function(node, call, arguments, level)
+                .map(Evaluated::plain),
+            _ => self
+                .call_status(name, call, arguments, level)
+                .map(Evaluated::plain),
+        }
+    }
+
+    fn call_function(
+        &mut self,
+        node: &'v Node,
+        call: Call,
+        arguments: &'v [Node],
+        level: usize,
+    ) -> Result<Value<'v, D>, EvalError> {
+        match call {
+            Call::Case => self.case(arguments, level),
+            Call::Contains => self.contains(arguments, level),
+            Call::StartsWith => self.text_match(TextMatch::StartsWith, arguments, level),
+            Call::EndsWith => self.text_match(TextMatch::EndsWith, arguments, level),
+            Call::Join => self.join(node, arguments, level),
+            Call::ToJson => self.eval_to_json(node, arguments, level),
+            Call::HashFiles => self.eval_hash_files(arguments, level),
+            Call::Format => self.format(node, arguments, level),
+            _ => Ok(Value::Null),
+        }
     }
 
     fn call_status(

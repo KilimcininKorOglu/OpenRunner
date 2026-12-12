@@ -1,12 +1,13 @@
 //! Reading and evaluating the GitHub Actions expression language: the lexer,
-//! the parser, the
-//! comparison and conversion rules, `format` and the step status functions.
-//! Other functions are read and refused when evaluated.
+//! the parser, comparison and conversion rules, built-in functions,
+//! step status functions and `hashFiles`.
 
 mod casing;
 mod error;
 mod eval;
 mod functions;
+mod glob;
+mod hash_files;
 mod json;
 mod lexer;
 mod node;

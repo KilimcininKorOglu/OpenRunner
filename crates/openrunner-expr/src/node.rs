@@ -22,6 +22,7 @@ pub(crate) enum Call {
     EndsWith,
     Format,
     FromJson,
+    HashFiles,
     Join,
     StartsWith,
     ToJson,

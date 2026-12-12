@@ -61,7 +61,7 @@ const fn extension(function: Function) -> Info {
         Function::Cancelled => info("cancelled", 0, 0, Call::Cancelled),
         Function::Failure => info("failure", 0, 0, Call::Failure),
         Function::Success => info("success", 0, 0, Call::Success),
-        Function::HashFiles => info("hashFiles", 1, 255, Call::Unsupported),
+        Function::HashFiles => info("hashFiles", 1, 255, Call::HashFiles),
         Function::Ignored(name) => info(name, 0, usize::MAX, Call::Ignored),
     }
 }

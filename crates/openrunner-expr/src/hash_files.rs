@@ -1,0 +1,163 @@
+//! Hashing workspace files matching glob patterns with SHA-256.
+
+use std::borrow::Cow;
+use std::fs::{self, File};
+use std::io::Read;
+use std::time::{Duration, Instant};
+
+use aws_lc_rs::digest::{Context, SHA256};
+
+use crate::casing::eq_ignore_case;
+use crate::error::EvalError;
+use crate::eval::Evaluator;
+use crate::glob::{GlobOptions, glob_paths};
+use crate::node::Node;
+use crate::value::{Data, DataKind, Value};
+
+const HASH_TIMEOUT: Duration = Duration::from_secs(120);
+const CHUNK_BYTES: usize = 65_536;
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
+    /// Evaluates `hashFiles(pattern, ...)` over files under `github.workspace`.
+    pub(crate) fn eval_hash_files(
+        &mut self,
+        arguments: &'v [Node],
+        level: usize,
+    ) -> Result<Value<'v, D>, EvalError> {
+        let workspace = self.workspace_root()?;
+        let (follow_symlinks, patterns) = self.read_hash_args(arguments, level)?;
+        let digest = hash_workspace(&workspace, follow_symlinks, &patterns)?;
+        Ok(Value::String(Cow::Owned(digest)))
+    }
+
+    fn workspace_root(&self) -> Result<String, EvalError> {
+        let github = self
+            .contexts
+            .iter()
+            .find(|(name, _)| eq_ignore_case(name, "github"))
+            .map(|&(_, data)| data)
+            .ok_or_else(|| EvalError::HashFiles("missing github context".to_owned()))?;
+        let candidate = match github.member("host-workspace")? {
+            Some(host) => Some(host),
+            None => github.member("workspace")?,
+        };
+        let Some(ws) = candidate else {
+            return Err(EvalError::HashFiles("missing github.workspace".to_owned()));
+        };
+        match ws.kind() {
+            DataKind::String(text) if !text.is_empty() => Ok(text.to_owned()),
+            _ => Err(EvalError::HashFiles("invalid github.workspace".to_owned())),
+        }
+    }
+
+    fn read_hash_args(
+        &mut self,
+        arguments: &'v [Node],
+        level: usize,
+    ) -> Result<(bool, Vec<String>), EvalError> {
+        let mut follow_symlinks = false;
+        let mut patterns = Vec::with_capacity(arguments.len());
+        for (idx, arg) in arguments.iter().enumerate() {
+            let text = self.evaluate(arg, level)?.value.to_text().into_owned();
+            if idx == 0 && text.starts_with("--") {
+                if eq_ignore_case(&text, "--follow-symbolic-links") {
+                    follow_symlinks = true;
+                    continue;
+                }
+                return Err(EvalError::HashFiles(format!(
+                    "Invalid glob option {text}, avaliable option: '--follow-symbolic-links'."
+                )));
+            }
+            patterns.push(text);
+        }
+        Ok((follow_symlinks, patterns))
+    }
+}
+
+fn hash_workspace(
+    workspace: &str,
+    follow_symlinks: bool,
+    patterns: &[String],
+) -> Result<String, EvalError> {
+    let deadline = Instant::now() + HASH_TIMEOUT;
+    let options = GlobOptions {
+        follow_symlinks,
+        root: workspace.to_owned(),
+        home: std::env::var("HOME").ok(),
+    };
+    let joined = patterns.join("\n");
+    let boundary = if workspace.ends_with('/') {
+        workspace.to_owned()
+    } else {
+        format!("{workspace}/")
+    };
+    let paths = glob_paths(&joined, &options)?;
+    let mut outer = Context::new(&SHA256);
+    let mut count = 0_usize;
+    let mut buffer = vec![0_u8; CHUNK_BYTES];
+    for file in paths {
+        if Instant::now() > deadline {
+            return Err(timeout_error(patterns));
+        }
+        if !file.starts_with(&boundary) {
+            continue;
+        }
+        if hash_one_file(&file, &mut buffer, &mut outer, workspace, patterns)? {
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Ok(String::new());
+    }
+    Ok(hex_lower(outer.finish().as_ref()))
+}
+
+fn hash_one_file(
+    path: &str,
+    buffer: &mut [u8],
+    outer: &mut Context,
+    workspace: &str,
+    patterns: &[String],
+) -> Result<bool, EvalError> {
+    let meta = fs::metadata(path).map_err(|_| fail_error(patterns, workspace))?;
+    if meta.is_dir() {
+        return Ok(false);
+    }
+    let mut file = File::open(path).map_err(|_| fail_error(patterns, workspace))?;
+    let mut inner = Context::new(&SHA256);
+    loop {
+        let read = file
+            .read(buffer)
+            .map_err(|_| fail_error(patterns, workspace))?;
+        if read == 0 {
+            break;
+        }
+        inner.update(&buffer[..read]);
+    }
+    outer.update(inner.finish().as_ref());
+    Ok(true)
+}
+
+fn fail_error(patterns: &[String], workspace: &str) -> EvalError {
+    let joined = patterns.join(", ").replace('\'', "''");
+    EvalError::HashFiles(format!(
+        "hashFiles('{joined}') failed. Fail to hash files under directory '{workspace}'"
+    ))
+}
+
+fn timeout_error(patterns: &[String]) -> EvalError {
+    let joined = patterns.join(", ").replace('\'', "''");
+    EvalError::HashFiles(format!(
+        "hashFiles('{joined}') couldn't finish within 120 seconds."
+    ))
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+    }
+    out
+}
