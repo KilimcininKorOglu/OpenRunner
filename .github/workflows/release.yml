@@ -101,6 +101,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
+            -R "$GITHUB_REPOSITORY" \
             dist/openrunner-linux-x64 \
             dist/openrunner-linux-x64.minisig \
             dist/openrunner-linux-arm64 \
