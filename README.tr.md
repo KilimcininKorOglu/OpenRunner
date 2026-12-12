@@ -82,6 +82,8 @@ minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDa
 sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <sürüm> --apply
 ```
 
+SELinux enforcing çalışan sistemlerde `deploy/install.sh`, `systemd`'nin sürüm dizinindeki binary'leri çalıştırabilmesi için `<data_dir>/versions` dizinini `bin_t` olarak etiketler (`policycoreutils-python-utils` kuruluysa `semanage fcontext` ve `restorecon` ile kalıcı olarak, değilse `chcon` ile).
+
 Bir veya daha fazla repository, organization ya da enterprise kaydı ekleyip servisi başlatın:
 
 ```sh

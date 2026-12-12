@@ -208,6 +208,36 @@ update_symlink_atomic() {
     mv -f "$stage_dir/openrunner" "$link_path"
 }
 
+escape_selinux_regex() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/[.^$*+?(){}|]/\\&/g; s/\[/\\[/g; s/\]/\\]/g'
+}
+
+apply_selinux_fcontext() {
+    local versions_dir="$1"
+    local pattern
+    pattern="$(escape_selinux_regex "$versions_dir")(/.*)?"
+    if [[ "$APPLY" -eq 0 ]]; then
+        run_or_plan semanage fcontext -a -t bin_t "$pattern"
+    elif ! semanage fcontext -a -t bin_t "$pattern" 2>/dev/null; then
+        semanage fcontext -m -t bin_t "$pattern"
+    fi
+    run_or_plan restorecon -RF "$versions_dir"
+}
+
+label_selinux_versions() {
+    local versions_dir="$1"
+    if ! command -v selinuxenabled >/dev/null 2>&1 || ! selinuxenabled; then
+        return 0
+    fi
+    if [[ "$(id -u)" -eq 0 ]] && command -v semanage >/dev/null 2>&1 && command -v restorecon >/dev/null 2>&1; then
+        apply_selinux_fcontext "$versions_dir"
+        return 0
+    fi
+    if command -v chcon >/dev/null 2>&1; then
+        run_or_plan chcon -R -t bin_t "$versions_dir"
+    fi
+}
+
 main() {
     parse_args "$@"
     [[ -n "$BINARY" ]] || die "--binary is required"
@@ -244,6 +274,7 @@ main() {
     fi
 
     install_atomic_file "$BINARY" "$installed_bin" "0755" "1"
+    label_selinux_versions "$DATA_DIR/versions"
     update_symlink_atomic "$installed_bin" "$BIN_LINK"
     install_default_config
 

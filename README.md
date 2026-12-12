@@ -82,6 +82,8 @@ Install the `openrunner` system user, `/etc/openrunner`, `/var/lib/openrunner/ve
 sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <version> --apply
 ```
 
+On SELinux-enforcing hosts, `deploy/install.sh` labels `<data_dir>/versions` as `bin_t` (persistently via `semanage fcontext` and `restorecon` when `policycoreutils-python-utils` is installed, or via `chcon` otherwise) so `systemd` can execute versioned binaries.
+
 Add one or more repository, organization, or enterprise registrations, then enable and start the service:
 
 ```sh
