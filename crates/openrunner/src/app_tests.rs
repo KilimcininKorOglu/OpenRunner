@@ -328,3 +328,74 @@ fn remove_runs_on_the_registrations_of_the_data_directory() {
         "Does not exist. Skipping Removing .credentials\nDoes not exist. Skipping Removing .runner\n"
     );
 }
+
+#[test]
+fn metrics_endpoint_responds_while_serving() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let Ok(rt) = runtime() else {
+        panic!("runtime");
+    };
+    let result = rt.block_on(async {
+        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            panic!("bind loopback");
+        };
+        let Ok(addr) = listener.local_addr() else {
+            panic!("local addr");
+        };
+        let metrics = Rc::new(Metrics::new());
+        metrics.add_crash_cleanups(2);
+        let (stop, shutdown) = watch::channel(false);
+
+        let mut serve_shutdown = shutdown.clone();
+        let serving = async move {
+            let _ = serve_shutdown.wait_for(|done| *done).await;
+            0_u8
+        };
+        let client = async {
+            let Ok(mut stream) = tokio::net::TcpStream::connect(addr).await else {
+                stop.send_replace(true);
+                panic!("connect");
+            };
+            assert!(
+                stream
+                    .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    .await
+                    .is_ok()
+            );
+            let mut buf = Vec::new();
+            let read_res = tokio::time::timeout(
+                std::time::Duration::from_millis(300),
+                stream.read_to_end(&mut buf),
+            )
+            .await;
+            stop.send_replace(true);
+            let Ok(read_res) = read_res else {
+                panic!("metrics endpoint timed out while serving");
+            };
+            assert!(read_res.is_ok());
+            String::from_utf8_lossy(&buf).into_owned()
+        };
+        tokio::join!(
+            run_serving_and_metrics(
+                serving,
+                std::future::pending::<io::Result<()>>(),
+                Some(listener),
+                Rc::clone(&metrics),
+                &stop,
+                &shutdown,
+            ),
+            client
+        )
+    });
+    let Ok(code) = result.0 else {
+        panic!("run_serving_and_metrics error");
+    };
+    assert_eq!(code, 0);
+    assert!(result.1.starts_with("HTTP/1.1 200 OK\r\n"), "{}", result.1);
+    assert!(
+        result.1.contains("openrunner_crash_cleanups_total 2\n"),
+        "{}",
+        result.1
+    );
+}

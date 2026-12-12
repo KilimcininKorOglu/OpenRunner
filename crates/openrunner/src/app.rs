@@ -422,35 +422,54 @@ fn serve_until_stopped<T: Terminal + 'static>(
             &shutdown,
             |w| w,
         );
-        let metrics_task = async {
-            if let Some(listener) = metrics_listener {
-                let local = LocalSet::new();
-                local
-                    .run_until(metrics::serve(
-                        listener,
-                        Rc::clone(&host.jobs.metrics),
-                        shutdown.clone(),
-                    ))
-                    .await;
-            }
-        };
-        tokio::pin!(serving);
-        tokio::pin!(metrics_task);
-        let code = tokio::select! {
-            code = &mut serving => {
-                stop.send_replace(true);
-                metrics_task.await;
-                return Ok(code);
-            }
-            signal = stop_signal(terminal) => {
-                signal?;
-                stop.send_replace(true);
-                let (code, ()) = tokio::join!(serving, metrics_task);
-                code
-            }
-        };
-        Ok(code)
+        run_serving_and_metrics(
+            serving,
+            stop_signal(terminal),
+            metrics_listener,
+            Rc::clone(&host.jobs.metrics),
+            &stop,
+            &shutdown,
+        )
+        .await
     })
+}
+
+async fn run_serving_and_metrics<F, S>(
+    serving: F,
+    stop_sig: S,
+    metrics_listener: Option<TcpListener>,
+    metrics: Rc<Metrics>,
+    stop: &watch::Sender<bool>,
+    shutdown: &watch::Receiver<bool>,
+) -> Result<u8, AppError>
+where
+    F: std::future::Future<Output = u8>,
+    S: std::future::Future<Output = io::Result<()>>,
+{
+    let run_serve = async {
+        let code = serving.await;
+        stop.send_replace(true);
+        code
+    };
+    let metrics_task = async {
+        if let Some(listener) = metrics_listener {
+            let local = LocalSet::new();
+            local
+                .run_until(metrics::serve(listener, metrics, shutdown.clone()))
+                .await;
+        }
+    };
+    let run_both = async {
+        let (code, ()) = tokio::join!(run_serve, metrics_task);
+        code
+    };
+    tokio::pin!(run_both);
+    tokio::select! {
+        code = &mut run_both => return Ok(code),
+        signal = stop_sig => signal?,
+    }
+    stop.send_replace(true);
+    Ok(run_both.await)
 }
 
 /// The registration of `--jitconfig` alone, else every registration of the
