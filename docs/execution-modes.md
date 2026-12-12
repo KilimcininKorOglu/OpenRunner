@@ -1,0 +1,66 @@
+# Execution Modes
+
+OpenRunner controls whether jobs execute directly on the host or inside Docker containers through `execution_mode` (`auto`, `host`, or `container`).
+
+## Mode Overview
+
+- **`auto` (default)**: Starts in host execution mode so plain jobs run natively on Linux (`x64`/`arm64`) or Apple Silicon macOS (`arm64`) without needing Docker. If a job defines a `container:`, defines `services:`, or reaches a Docker registry / Dockerfile action step, OpenRunner promotes or runs that container workload through Docker.
+- **`host`**: Forces all jobs to execute directly on the host and forbids Docker container execution. Jobs defining `container:` or `services:` fail during job setup, and Docker/Dockerfile actions fail with an explicit error.
+- **`container`**: Always runs jobs inside a Docker container on Linux (`x64`/`arm64`) or macOS (`arm64`). If a job omits `container:`, OpenRunner launches `default_image` (default `ubuntu:24.04`) and mounts work, workspace, temp, actions, tool cache, and externals directories into the container.
+
+## Decision Matrix
+
+| Job Definition | `execution_mode = "auto"` | `execution_mode = "host"` | `execution_mode = "container"` |
+| --- | --- | --- | --- |
+| Plain steps and JavaScript/composite actions | Runs directly on the host | Runs directly on the host | Runs in `default_image` container |
+| Job with `container:` | Promoted to Docker container (Linux only if OS is Linux; refused on macOS runners if unsupported) | Refused in Set up job | Runs in specified container |
+| Job with `services:` (without `container:`) | Promoted to `default_image` + service containers on a shared Docker network | Refused in Set up job | Runs in `default_image` + service containers |
+| Docker registry or Dockerfile action | Runs via `docker build` / `docker run` | Refused (`Container action is disabled in host execution mode` on Linux, `Container action is only supported on Linux` on macOS) | Runs as sibling container on Docker socket |
+
+When `services:` or `container:` runs on Linux, created containers and per-job Docker networks are removed when the job finishes.
+
+!!! note "macOS container behavior"
+    In `Set up job`, OpenRunner checks the runner OS reported by the registration (`macOS` vs `Linux`). When the reported runner OS is `macOS`, `container:` and `services:` blocks are rejected with `Container operations are only supported on Linux runners`, and Docker actions in `host` mode report `Container action is only supported on Linux`. Under `auto` on macOS, plain jobs execute natively using `darwin-arm64` Node.js bundles, and jobs that reach Docker/Dockerfile actions require a working `docker` CLI on Linux or a host Docker runtime where permitted.
+
+## Running Without Docker
+
+If Docker is not installed on the host:
+
+- Keep the default `execution_mode = "auto"` or set `execution_mode = "host"`.
+- Startup crash cleanup skips Docker container/network queries when all registrations use `host` mode, and treats Docker absence silently in `auto` mode.
+- Any job that does not declare `container:`, `services:`, or Docker actions runs normally on the host without Docker.
+- Only jobs that actually request containers fail if Docker is unavailable in `PATH`.
+
+## Automatic Node.js `externals` Provisioning
+
+OpenRunner downloads and verifies pinned Node.js runtimes automatically into `<data_dir>/externals` when executing JavaScript actions or JavaScript hooks:
+
+| Execution Target | `externals` Directory | Source Architecture / Libc |
+| --- | --- | --- |
+| Linux `glibc` host or container | `node20`, `node24` | Linux `x64` / `arm64` official glibc build |
+| Linux `musl` (Alpine) host or container | `node20_alpine`, `node24_alpine` | Linux `x64` / `arm64` musl build (includes pinned `libgcc_s.so.1` on `arm64`) |
+| Apple Silicon macOS host | `node20_darwin`, `node24_darwin` | macOS `darwin-arm64` official build |
+
+OpenRunner detects host libc (`/lib/ld-musl-*.so.*`) and container libc (`ldd --version` inside the running container), verifies SHA-256 checksums of the downloaded archives, and caches them under `<data_dir>/externals/<dir_name>`.
+
+Runtime Node environment flags supported in workflows:
+
+- `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`: Run Node 20 JavaScript actions with Node 24.
+- `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION`: Permit older JavaScript action runtimes where configured.
+- `ACTIONS_RUNNER_DISABLE_NODE_MAGLEV`: Disable V8 Maglev JIT in Node 20/24 action subprocesses.
+
+## Mixing Modes Per Registration
+
+Assign stricter isolation to public or untrusted repositories while keeping fast host execution for trusted internal repositories:
+
+```toml
+execution_mode = "auto"
+
+[registrations.public-ci]
+execution_mode = "container"
+cpus = 2
+memory = "4GB"
+
+[registrations.trusted-deploy]
+execution_mode = "host"
+```

@@ -1,0 +1,97 @@
+# Configuration
+
+OpenRunner loads settings from a TOML configuration file and environment variables.
+
+## Configuration File Path and Precedence
+
+- **Linux (`systemd`) default**: `/etc/openrunner/config.toml`
+- **macOS (`LaunchAgent`) default**: `$HOME/.config/openrunner/config.toml` (passed via `OPENRUNNER_CONFIG`)
+- **Custom path**: Set `OPENRUNNER_CONFIG=/path/to/config.toml`
+
+If the config file does not exist (and `OPENRUNNER_CONFIG` was not explicitly pointed at a missing file), OpenRunner uses built-in defaults. Unknown TOML keys are ignored so configuration files written for newer releases continue to load.
+
+Every TOML key can be overridden by an uppercase environment variable named `OPENRUNNER_<KEY>`. Environment variables always override the TOML file.
+
+## Global Settings
+
+| TOML Key | Environment Variable | Default | Valid Values and Constraints |
+| --- | --- | --- | --- |
+| `data_dir` | `OPENRUNNER_DATA_DIR` | `/var/lib/openrunner` | Absolute path holding `versions/`, `registrations/`, `_work/`, `_actions/`, and `externals/` (`deploy/install-macos.sh` sets `$HOME/.local/share/openrunner`) |
+| `execution_mode` | `OPENRUNNER_EXECUTION_MODE` | `auto` | `auto`, `host`, or `container` |
+| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | `ubuntu:24.04` | Image for `container`-mode or service-only jobs with no `container:` key; non-empty, no spaces, tabs, double quotes, or leading `-` |
+| `label` | `OPENRUNNER_LABEL` | `openrunner` | Non-empty system label added to registrations; max 256 UTF-16 code units, no commas or surrounding spaces |
+| `log_level` | `OPENRUNNER_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace` |
+| `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | `10 GiB` | Non-negative integer byte count or size string (`B`, `KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`) |
+| `fork_pull_requests_disabled` | `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED` | `[]` | Array of registration names in TOML, or comma-separated names in env (empty env clears the list) |
+| `metrics_listen` | `OPENRUNNER_METRICS_LISTEN` | Disabled | `ip:port` socket address (for example `127.0.0.1:9090` or `[::1]:9100`); empty disables `/metrics` |
+| `reported_version` | `OPENRUNNER_REPORTED_VERSION` | `"3.0.0"` | `MAJOR.MINOR.PATCH` version string sent in protocol registration messages |
+| `update_url` | `OPENRUNNER_UPDATE_URL` | `https://api.github.com/repos/KilimcininKorOglu/OpenRunner/releases` | Base `https://` URL without query string or fragment |
+| `bin_link` | `OPENRUNNER_BIN_LINK` | `/usr/local/bin/openrunner` | Non-root absolute symlink path replaced by `openrunner update` (`deploy/install-macos.sh` sets `$HOME/.local/bin/openrunner`) |
+
+## Per-Registration Overrides
+
+You can restrict container CPU and memory resources or override `execution_mode` for individual registrations using `[registrations.<name>]` sections in `config.toml`:
+
+```toml
+[registrations.repo-a]
+execution_mode = "host"
+
+[registrations.org-ci]
+execution_mode = "container"
+cpus = 2
+memory = "4GB"
+```
+
+Constraints for resource limits:
+
+- `cpus`: Positive integer, float, or decimal string (passed to `docker create --cpus`).
+- `memory`: Positive number with unit suffix (`B`, `K`/`KB`/`KIB`, `M`/`MB`/`MIB`, `G`/`GB`/`GIB`, `T`/`TB`/`TIB`; passed to `docker create --memory`).
+- `execution_mode`: `auto`, `host`, or `container`.
+
+When using environment variables instead of TOML:
+
+- `OPENRUNNER_REGISTRATION_LIMITS="<reg>:cpus=<n>;memory=<size>,<reg2>:memory=<size>"`
+- `OPENRUNNER_REGISTRATION_EXECUTION_MODES="<reg>=<auto|host|container>,<reg2>=host"`
+
+Setting either environment variable replaces all matching entries from `config.toml` (an empty value clears the map).
+
+## Example `config.toml`
+
+```toml
+data_dir = "/var/lib/openrunner"
+bin_link = "/usr/local/bin/openrunner"
+execution_mode = "auto"
+default_image = "ubuntu:24.04"
+label = "openrunner"
+log_level = "info"
+cache_max_size = "10GB"
+fork_pull_requests_disabled = ["public-repo"]
+metrics_listen = "127.0.0.1:9090"
+
+[registrations.public-repo]
+execution_mode = "container"
+cpus = "2"
+memory = "4GB"
+
+[registrations.internal-mac]
+execution_mode = "host"
+```
+
+## HTTP Proxy Support
+
+OpenRunner reads standard proxy environment variables when present:
+
+- `https_proxy` or `HTTPS_PROXY`
+- `http_proxy` or `HTTP_PROXY`
+- `no_proxy` or `NO_PROXY`
+
+Lowercase variable names take precedence over uppercase names when both are set. Loopback addresses always bypass the proxy, and proxy credentials in URLs are masked in logs. `ALL_PROXY` / `all_proxy` is intentionally ignored.
+
+## HTTP Retry and Timeout Tuning
+
+OpenRunner honors the official runner HTTP tuning variables on runner, broker, and results requests:
+
+| Environment Variable | Range | Default | Purpose |
+| --- | --- | --- | --- |
+| `GITHUB_ACTIONS_RUNNER_HTTP_RETRY` | `3` to `10` | `3` | Retry count on transient HTTP errors |
+| `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` | `100` to `1200` | `100` | Request timeout in seconds |

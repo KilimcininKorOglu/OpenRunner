@@ -1,0 +1,95 @@
+# Updating and Troubleshooting
+
+OpenRunner updates itself from signed GitHub Releases using an embedded public key and atomic symlink replacement.
+
+## Updating OpenRunner
+
+### Update Commands
+
+```sh
+openrunner update --check
+openrunner update
+openrunner update --version <version>
+```
+
+Available flags:
+
+- `--check`: Queries `update_url` and prints the latest release tag without writing files.
+- `--version <version>`: Installs a specific release tag instead of the latest release.
+- `--bin-link <path>`: Overrides `bin_link` from `config.toml` for this run.
+- `--force`: Permits reinstalling the same version or downgrading to an older version.
+
+On macOS `LaunchAgent` installs, ensure `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` is exported so `update` reads your user `data_dir` and `bin_link`.
+
+### Signature and Binary Verification Chain
+
+Before touching `bin_link`, `openrunner update` performs every check below:
+
+1. Validates that `update_url` and all release asset URLs use `https://` and follows at most 5 redirects.
+2. Enforces download caps (`1 MiB` metadata JSON, `64 KiB` `SHA256SUMS`, `8 KiB` `.minisig`, `64 MiB` binary).
+3. Verifies `SHA256SUMS.minisig` against the embedded public key (`RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy`).
+4. Verifies the target asset digest in `SHA256SUMS` and verifies `<asset>.minisig`.
+5. Checks the executable header (ELF magic on Linux; 64-bit Mach-O magic on Apple Silicon macOS).
+6. Refuses downgrades to an equal or older version unless `--force` is passed.
+7. Installs the executable atomically into `<data_dir>/versions/<version>/openrunner` (`0755`) and atomically swaps the `bin_link` symlink.
+
+### Restarting the Service After Update
+
+`openrunner update` swaps the binary on disk without killing running jobs. Restart the service when idle to switch to the updated binary:
+
+=== "Linux (`systemd`)"
+
+    ```sh
+    sudo systemctl restart openrunner
+    ```
+
+=== "macOS (`LaunchAgent`)"
+
+    ```sh
+    launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
+    ```
+
+## Troubleshooting
+
+### `Container operations are disabled in host execution mode` or `Container operations are only supported on Linux runners`
+
+- **Cause**: A job declared `container:` or `services:`, or used a Docker action while `execution_mode = "host"` is active, or on a `macOS` registration where Linux container isolation is unavailable.
+- **Fix**: Set `execution_mode = "auto"` or `"container"` on Linux (globally or under `[registrations.<name>]`) if Docker is installed, or target a Linux runner label (`[self-hosted, Linux, openrunner]`) for container workloads.
+
+### Docker permission errors (`permission denied` on Docker socket)
+
+- **Cause**: On Linux, the `openrunner` user is not in the `docker` group or the Docker daemon was installed after `deploy/install.sh`.
+- **Fix**: Add the user and restart both groups/services:
+  ```sh
+  sudo usermod -aG docker openrunner
+  sudo systemctl restart openrunner
+  ```
+
+### SELinux denies executing the binary from `systemd`
+
+- **Cause**: On SELinux-enforcing hosts, `<data_dir>/versions` lacks the `bin_t` label (for example after moving `data_dir` to a custom directory).
+- **Fix**: Apply persistent `bin_t` labeling:
+  ```sh
+  sudo semanage fcontext -a -t bin_t '/var/lib/openrunner/versions(/.*)?'
+  sudo restorecon -RF /var/lib/openrunner/versions
+  ```
+
+### Registration fails with existing name
+
+- **Cause**: A runner with the same name already exists in GitHub for that target.
+- **Fix**: Pass `--replace` to `openrunner configure`, or specify a unique `--name <runner-name>` and `--registration <dir-name>`.
+
+### Proxy is ignored for `ALL_PROXY`
+
+- **Cause**: OpenRunner reads `https_proxy`/`HTTPS_PROXY`, `http_proxy`/`HTTP_PROXY`, and `no_proxy`/`NO_PROXY`, and intentionally ignores `ALL_PROXY`.
+- **Fix**: Export `https_proxy` and `http_proxy` (plus `no_proxy` if needed) in the service environment.
+
+### `LaunchAgent` ignores manual `config.toml` edits
+
+- **Cause**: `openrunner` was run interactively without `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"`, so the CLI fell back to `/etc/openrunner/config.toml` defaults instead of the user `LaunchAgent` config.
+- **Fix**: Always pass `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` when running `configure`, `remove`, or `update` for a macOS `LaunchAgent` install.
+
+### `Fork pull request jobs are disabled for this registration.`
+
+- **Cause**: The registration name is listed in `fork_pull_requests_disabled` (`OPENRUNNER_FORK_PULL_REQUESTS_DISABLED`) and a pull request originated from a fork.
+- **Fix**: This protection is working as configured. Only remove the registration from `fork_pull_requests_disabled` if you trust external fork workflows on that runner.

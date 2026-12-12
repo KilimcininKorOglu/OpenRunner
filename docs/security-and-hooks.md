@@ -1,0 +1,84 @@
+# Security and Hooks
+
+OpenRunner enforces strict credential permissions, TLS verification, secret masking, fork pull request controls, and pre/post-job host hooks.
+
+## Fork Pull Request Protection
+
+Public repositories registered on self-hosted runners should reject untrusted pull requests from forks. List registration names in `fork_pull_requests_disabled` (or `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED`):
+
+```toml
+fork_pull_requests_disabled = ["public-repo"]
+```
+
+When a job's event payload originates from a fork repository on a listed registration, `Set up job` fails before executing any step with:
+
+```text
+Fork pull request jobs are disabled for this registration.
+```
+
+## Credential Storage and File Permissions
+
+- All registration state files (`.runner`, `.credentials`, `.credentials_rsaparams`, `.service`, session keys) and installer-created `config.toml` files are written atomically via temporary files with mode `0600`.
+- RSA registration keys are stored only per registration under `<data_dir>/registrations/<name>` with mode `0600`.
+- Directory creation uses mode `0750` under `deploy/install.sh` (`openrunner:openrunner`).
+
+## Secret Masking
+
+OpenRunner automatically masks:
+
+- Job secrets from the job message, including multiline secret values.
+- OAuth tokens and GitHub token inputs.
+- Proxy credentials when a proxy URL contains userinfo.
+- Values added dynamically during step execution via `::add-mask::<secret>`.
+
+Masked values are replaced with `***` before log blocks are uploaded or streamed to live logs. `ACTIONS_STEP_DEBUG` and `ACTIONS_RUNNER_DEBUG` values are intentionally excluded from masking when explicitly enabled for diagnostics.
+
+## Transport Layer Security (TLS)
+
+- Uses `rustls` with `aws-lc-rs` cryptography and the operating system certificate store (`rustls-platform-verifier`).
+- TLS session resumption is disabled.
+- `update_url` strictly requires `https://` and refuses query strings or fragments. Release asset download URLs are also checked to require `https://`.
+- HTTP requests refuse redirects that downgrade HTTPS or exceed 5 redirects during self-update.
+
+## Host and Service Hardening
+
+### Linux (`systemd`)
+
+The unit file `deploy/openrunner.service` runs under the unprivileged `openrunner` user with systemd sandboxing directives:
+
+- `ProtectSystem=strict`
+- `ProtectHome=true`
+- `ReadWritePaths=/var/lib/openrunner`
+- `NoNewPrivileges=true`
+- `PrivateTmp=true`
+- `ProtectKernelTunables=true`
+- `ProtectControlGroups=true`
+- `LockPersonality=true`
+- `RestrictRealtime=true`
+
+On SELinux-enforcing distributions, `deploy/install.sh` labels `<data_dir>/versions` as `bin_t` so `systemd` can execute the binary without relaxing SELinux policy.
+
+### Prometheus Endpoint Binding
+
+Bind `metrics_listen` to a loopback address (`127.0.0.1:9090` or `[::1]:9090`) so `/metrics` is not exposed directly on external network interfaces.
+
+## Job Lifecycle Hooks
+
+OpenRunner runs custom host scripts before and after every job when configured via environment variables in the runner environment (such as in the `systemd` unit override, `LaunchAgent` plist, or an `/etc/openrunner` env file).
+
+| Environment Variable | Stage Name | When It Runs |
+| --- | --- | --- |
+| `ACTIONS_RUNNER_HOOK_JOB_STARTED` | `Set up runner` | Before job container startup and workflow steps |
+| `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` | `Complete runner` | After workflow steps and container teardown |
+
+### Supported Hook Script Extensions
+
+Hook paths must point to an existing file with one of the supported extensions:
+
+- `.sh`: Executed via `sh` / `bash` on the host.
+- `.ps1`: Executed via PowerShell (`pwsh`) when available.
+- `.js`: Executed via OpenRunner's provisioned Node.js runtime (`<data_dir>/externals`).
+
+By default, `.js` hooks prefer `node24` (or `node20` if forced). Set `ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION` to `node20` or `node24` to pin the internal Node version used for `.js` hooks.
+
+Hook scripts can write workflow commands (`GITHUB_ENV`, `GITHUB_PATH`, `::add-mask::`, `::warning::`, `::error::`) just like job steps. If a pre-job hook exits non-zero, the job fails cleanly without running workflow steps.

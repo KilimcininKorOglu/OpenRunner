@@ -1,0 +1,84 @@
+# Güvenlik ve Hook'lar
+
+OpenRunner; katı dosya izinleri, TLS doğrulaması, secret maskeleme, fork pull request engelleme ve job yaşam döngüsü hook'ları sunar.
+
+## Fork Pull Request Koruması
+
+Herkese açık repository'lere bağlı self-hosted runner'lar güvenilmeyen fork pull request'lerini reddetmelidir. Etkilenecek kayıt adlarını `fork_pull_requests_disabled` (veya `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED`) içinde listeleyin:
+
+```toml
+fork_pull_requests_disabled = ["public-repo"]
+```
+
+Listedeki bir kayda fork repository kaynaklı bir job geldiğinde `Set up job` hiçbir adım çalıştırmadan şu hatayla durur:
+
+```text
+Fork pull request jobs are disabled for this registration.
+```
+
+## Kimlik Bilgisi Saklama ve Dosya İzinleri
+
+- Tüm kayıt dosyaları (`.runner`, `.credentials`, `.credentials_rsaparams`, `.service`, session key'leri) ve installer tarafından oluşturulan `config.toml` dosyaları geçici dosya üzerinden atomik olarak `0600` izniyle yazılır.
+- RSA kayıt anahtarları yalnızca ilgili `<data_dir>/registrations/<ad>` dizini içinde `0600` izniyle tutulur.
+- `deploy/install.sh` veri ve config dizinlerini `0750` izniyle (`openrunner:openrunner`) oluşturur.
+
+## Secret Maskeleme
+
+OpenRunner aşağıdaki değerleri otomatik maskeler:
+
+- Çok satırlı secret'lar dahil job mesajından gelen tüm job secret'ları.
+- OAuth token'ları ve GitHub token girişleri.
+- Proxy URL'sinde kullanıcı bilgisi varsa proxy kimlik bilgileri.
+- Step sırasında `::add-mask::<secret>` komutuyla dinamik eklenen değerler.
+
+Maskelenen değerler log blokları yüklenmeden veya canlı log akışına gönderilmeden önce `***` ile değiştirilir. `ACTIONS_STEP_DEBUG` ve `ACTIONS_RUNNER_DEBUG` tanılama flag değerleri bilinçli olarak maskeleme dışında bırakılır.
+
+## Taşıma Katmanı Güvenliği (TLS)
+
+- `rustls` + `aws-lc-rs` kriptografi altyapısını ve işletim sistemi sertifika deposunu (`rustls-platform-verifier`) kullanır.
+- TLS session resumption kapalıdır.
+- `update_url` kesin olarak `https://` şeması ister; query string veya fragment içeren URL'leri reddeder. İndirilen release artifact URL'leri için de `https://` zorunludur.
+- Kendi kendini güncelleme sırasında HTTPS'den düşüren yönlendirmeler ve 5'ten fazla yönlendirme reddedilir.
+
+## Host ve Servis Sertleştirme
+
+### Linux (`systemd`)
+
+`deploy/openrunner.service` unit dosyası ayrıcalıksız `openrunner` kullanıcısı ve systemd sandbox kurallarıyla çalışır:
+
+- `ProtectSystem=strict`
+- `ProtectHome=true`
+- `ReadWritePaths=/var/lib/openrunner`
+- `NoNewPrivileges=true`
+- `PrivateTmp=true`
+- `ProtectKernelTunables=true`
+- `ProtectControlGroups=true`
+- `LockPersonality=true`
+- `RestrictRealtime=true`
+
+SELinux enforcing sistemlerde `deploy/install.sh`, SELinux politikasını gevşetmeye gerek kalmadan `systemd`'nin binary çalıştırabilmesi için `<data_dir>/versions` dizinini `bin_t` olarak etiketler.
+
+### Prometheus Endpoint Bağlaması
+
+`/metrics` endpoint'ini dış ağ arayüzlerine açmamak için `metrics_listen` ayarını loopback adresine (`127.0.0.1:9090` veya `[::1]:9090`) bağlayın.
+
+## Job Yaşam Döngüsü Hook'ları
+
+Runner ortamında ilgili environment variable'lar tanımlandığında OpenRunner her job'ın başında ve sonunda özel host script'leri çalıştırır.
+
+| Environment Variable | Adım Adı | Ne Zaman Çalışır |
+| --- | --- | --- |
+| `ACTIONS_RUNNER_HOOK_JOB_STARTED` | `Set up runner` | Job container başlatılmadan ve workflow adımlarından önce |
+| `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` | `Complete runner` | Workflow adımları ve container temizliğinden sonra |
+
+### Desteklenen Hook Script Uzantıları
+
+Hook yolları mevcut bir dosyayı göstermeli ve desteklenen uzantılardan birine sahip olmalıdır:
+
+- `.sh`: Host üzerinde `sh` / `bash` ile çalıştırılır.
+- `.ps1`: Kuruluysa PowerShell (`pwsh`) ile çalıştırılır.
+- `.js`: OpenRunner'ın `<data_dir>/externals` altındaki Node.js runtime'ı ile çalıştırılır.
+
+`.js` hook'ları varsayılan olarak `node24` (veya zorlandığında `node20`) kullanır. Dahili Node sürümünü sabitlemek için `ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION` değerini `node20` veya `node24` olarak ayarlayın.
+
+Hook script'leri de normal adımlar gibi workflow komutlarını (`GITHUB_ENV`, `GITHUB_PATH`, `::add-mask::`, `::warning::`, `::error::`) kullanabilir. Ön hook sıfır dışında çıkış kodu döndürürse workflow adımları çalıştırılmadan job hata ile sonlanır.

@@ -1,0 +1,66 @@
+# Çalışma Modları
+
+OpenRunner, job'ların doğrudan host üzerinde mi yoksa Docker container'ları içinde mi çalışacağını `execution_mode` (`auto`, `host` veya `container`) ayarıyla yönetir.
+
+## Mod Özeti
+
+- **`auto` (varsayılan)**: Host çalışma modunda başlar; böylece düz job'lar Linux (`x64`/`arm64`) veya Apple Silicon macOS (`arm64`) üzerinde Docker gerekmeden doğal olarak çalışır. Job bir `container:`, `services:`, Docker registry action veya Dockerfile action adımı kullanıyorsa OpenRunner işi Docker üzerinden yürütür.
+- **`host`**: Tüm job'ları host üzerinde zorlar ve Docker kullanımını yasaklar. `container:` veya `services:` tanımlayan job'lar `Set up job` aşamasında reddedilir; Docker/Dockerfile action adımları açık bir hata döndürür.
+- **`container`**: Job'ları her zaman bir Docker container içinde çalıştırır. Job `container:` tanımlamıyorsa `default_image` (varsayılan `ubuntu:24.04`) başlatılır ve work, workspace, temp, actions, tool cache ve externals dizinleri container içine mount edilir.
+
+## Karar Matrisi
+
+| Job Tanımı | `execution_mode = "auto"` | `execution_mode = "host"` | `execution_mode = "container"` |
+| --- | --- | --- | --- |
+| Düz step'ler ve JavaScript/composite action'lar | Doğrudan host üzerinde çalışır | Doğrudan host üzerinde çalışır | `default_image` container içinde çalışır |
+| `container:` tanımlı job | Docker container moduna yükseltilir | `Set up job` aşamasında reddedilir | Belirtilen container içinde çalışır |
+| `services:` tanımlı job (`container:` yok) | Ortak Docker ağı üzerinde `default_image` + service container'ları ile çalışır | `Set up job` aşamasında reddedilir | `default_image` + service container'ları ile çalışır |
+| Docker registry veya Dockerfile action | `docker build` / `docker run` ile çalışır | Reddedilir (Linux'ta `Container action is disabled in host execution mode`, macOS'ta `Container action is only supported on Linux`) | Docker socket üzerinden sibling container olarak çalışır |
+
+Container veya service kullanan job'larda açılan tüm container'lar ve job'a özel Docker ağları job bitince temizlenir.
+
+!!! note "macOS container davranışı"
+    `Set up job` aşaması kaydın bildirdiği işletim sistemini (`macOS` / `Linux`) kontrol eder. Kayıt işletim sistemi `macOS` olduğunda `container:` ve `services:` blokları `Container operations are only supported on Linux runners` mesajıyla reddedilir; `host` modunda Docker action adımları `Container action is only supported on Linux` hatası verir. macOS üzerinde `auto` modunda düz job'lar `darwin-arm64` Node.js paketleriyle doğal olarak çalışır.
+
+## Docker Olmayan Makinelerde Çalıştırma
+
+Host üzerinde Docker kurulu değilse:
+
+- Varsayılan `execution_mode = "auto"` ayarını bırakın veya `execution_mode = "host"` tanımlayın.
+- Tüm kayıtlar `host` modundaysa açılıştaki crash cleanup Docker sorgusu yapmaz; `auto` modunda ise Docker yokluğunu sessizce atlar.
+- `container:`, `services:` veya Docker action içermeyen tüm job'lar Docker olmadan host üzerinde çalışır.
+- Yalnız gerçekten container isteyen bir job geldiğinde `PATH` içinde `docker` bulunamadığı raporlanır.
+
+## Otomatik Node.js `externals` Yönetimi
+
+OpenRunner, JavaScript action veya `.js` hook çalıştırırken sabitlenmiş Node.js runtime paketlerini `<data_dir>/externals` altına otomatik indirir ve doğrular:
+
+| Çalışma Hedefi | `externals` Dizini | Mimari / Libc |
+| --- | --- | --- |
+| Linux `glibc` host veya container | `node20`, `node24` | Resmi Linux `x64` / `arm64` glibc paketi |
+| Linux `musl` (Alpine) host veya container | `node20_alpine`, `node24_alpine` | Linux `x64` / `arm64` musl paketi (`arm64` için sabitlenmiş `libgcc_s.so.1` içerir) |
+| Apple Silicon macOS host | `node20_darwin`, `node24_darwin` | Resmi macOS `darwin-arm64` paketi |
+
+OpenRunner host libc (`/lib/ld-musl-*.so.*`) ve container libc (`ldd --version`) bilgisini tespit eder, indirilen paketlerin SHA-256 özetini doğrular ve `<data_dir>/externals/<dizin>` altında saklar.
+
+Workflow'larda desteklenen Node runtime environment flag'leri:
+
+- `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`: Node 20 hedefleyen JavaScript action'larını Node 24 ile çalıştırır.
+- `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION`: Yapılandırıldığında eski JavaScript action runtime'larına izin verir.
+- `ACTIONS_RUNNER_DISABLE_NODE_MAGLEV`: Node 20/24 action alt süreçlerinde V8 Maglev JIT özelliğini kapatır.
+
+## Kayıt Bazında Mod Karıştırma
+
+Hassas veya herkese açık repository'leri container izolasyonuna alıp güvenilir iç repository'leri host üzerinde hızlı çalıştırabilirsiniz:
+
+```toml
+execution_mode = "auto"
+
+[registrations.public-ci]
+execution_mode = "container"
+cpus = 2
+memory = "4GB"
+
+[registrations.trusted-deploy]
+execution_mode = "host"
+```

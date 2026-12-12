@@ -1,0 +1,132 @@
+# CLI Reference
+
+OpenRunner provides four subcommands: `configure`, `remove`, `run`, and `update`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
+
+## Global Options
+
+| Flag | Description |
+| --- | --- |
+| `--help`, `/?` | Print command usage and exit |
+| `--version` | Print the OpenRunner binary version |
+
+## `openrunner configure`
+
+Registers a repository, organization, or enterprise target into `<data_dir>/registrations/<name>` with file mode `0600`.
+
+```sh
+openrunner configure --unattended --url https://github.com/<org>/<repo> --token <token> --registration <name>
+```
+
+### `configure` Options
+
+| Option | Type | Description |
+| --- | --- | --- |
+| `--unattended` | Flag | Disable interactive prompts; apply defaults for omitted options |
+| `--url <url>` | String | Target repository, organization, or enterprise URL (required when `--unattended`) |
+| `--token <token>` | String | Registration token from GitHub (required with `--unattended` unless `--pat` is given) |
+| `--pat <token>` | String | GitHub personal access token used instead of `--token` to request a registration token |
+| `--name <name>` | String | Runner name visible in GitHub UI (defaults to hostname) |
+| `--runnergroup <group>` | String | Target runner group name (defaults to the default group) |
+| `--labels <L1,L2,...>` | String | Comma-separated custom labels (required when `--no-default-labels` is used) |
+| `--no-default-labels` | Flag | Omit default labels (`self-hosted`, `<os>`, `<arch>`, and `openrunner`) |
+| `--work <dir>` | String | Relative runner work folder name (default `_work`) |
+| `--replace` | Flag | Replace any existing runner registered with the same name |
+| `--disableupdate` | Flag | Mark the registration to disable automatic runner updates |
+| `--ephemeral` | Flag | Configure the runner for one job and exit/unconfigure afterward |
+| `--registration <name>` | String | Registration directory name under `<data_dir>/registrations/` (defaults to runner name) |
+
+### Script Compatibility Options
+
+The options below are accepted silently by `configure` so existing provisioning scripts written for the official runner continue to run without errors. They do not alter OpenRunner service installation:
+
+- `--auth`
+- `--generateServiceConfig`
+- `--monitorsocketaddress`
+- `--runasservice`
+- `--username`
+- `--windowslogonaccount`
+- `--windowslogonpassword`
+
+## `openrunner remove`
+
+Unregisters a runner from GitHub (unless `--local` is passed) and deletes its local registration state.
+
+```sh
+openrunner remove --token <token> --registration <name>
+```
+
+### `remove` Options
+
+| Option | Type | Description |
+| --- | --- | --- |
+| `--token <token>` | String | Removal token from GitHub |
+| `--pat <token>` | String | Personal access token used to fetch a removal token |
+| `--local` | Flag | Remove only the local registration files without calling GitHub |
+| `--registration <name>` | String | Registration directory name (optional when only one registration exists) |
+
+## `openrunner run`
+
+Starts the runner loop. When invoked without `--jitconfig`, OpenRunner loads all configured registrations under `<data_dir>/registrations/` and runs them concurrently in one process.
+
+```sh
+openrunner run
+```
+
+### `run` Options
+
+| Option | Type | Description |
+| --- | --- | --- |
+| `--jitconfig <base64>` | String | Run a single ephemeral job from an encoded Just-In-Time (JIT) configuration payload |
+| `--startuptype <value>` | String | Accepted for compatibility with official service scripts |
+
+!!! note "`--once` is intentionally rejected"
+    OpenRunner does not support `--once`. Use `configure --ephemeral` or `run --jitconfig` for single-job ephemeral runners.
+
+## `openrunner update`
+
+Checks for or installs a signed OpenRunner release into `<data_dir>/versions/<version>/openrunner` and atomically replaces `bin_link`.
+
+```sh
+openrunner update --check
+openrunner update
+openrunner update --version <version>
+```
+
+### `update` Options
+
+| Option | Type | Description |
+| --- | --- | --- |
+| `--check` | Flag | Query release metadata and report whether a newer version exists without changing files |
+| `--version <version>` | String | Download and install a specific version (for example `<version>`) |
+| `--bin-link <path>` | Path | Override `bin_link` from config for this update invocation |
+| `--force` | Flag | Install even when the target version matches or is older than the running binary |
+
+## Environment Inputs (`ACTIONS_RUNNER_INPUT_*`)
+
+OpenRunner reads `ACTIONS_RUNNER_INPUT_<NAME>` environment variables for `configure` and `run`, matching official runner provisioning scripts:
+
+| Variable | Equivalent CLI Option |
+| --- | --- |
+| `ACTIONS_RUNNER_INPUT_URL` | `--url` |
+| `ACTIONS_RUNNER_INPUT_TOKEN` | `--token` |
+| `ACTIONS_RUNNER_INPUT_PAT` | `--pat` |
+| `ACTIONS_RUNNER_INPUT_NAME` | `--name` |
+| `ACTIONS_RUNNER_INPUT_RUNNERGROUP` | `--runnergroup` |
+| `ACTIONS_RUNNER_INPUT_LABELS` | `--labels` |
+| `ACTIONS_RUNNER_INPUT_WORK` | `--work` |
+| `ACTIONS_RUNNER_INPUT_REPLACE` | `--replace` |
+| `ACTIONS_RUNNER_INPUT_EPHEMERAL` | `--ephemeral` |
+| `ACTIONS_RUNNER_INPUT_JITCONFIG` | `--jitconfig` |
+| `ACTIONS_RUNNER_INPUT_REGISTRATION` | `--registration` |
+
+## Multi-Registration Workflow
+
+Give each repository, organization, or enterprise registration a distinct `--registration` name:
+
+```sh
+sudo -u openrunner openrunner configure --unattended --url https://github.com/<org>/<repo-a> --token <token-a> --registration repo-a
+sudo -u openrunner openrunner configure --unattended --url https://github.com/<org> --token <token-b> --registration org-b
+sudo systemctl restart openrunner
+```
+
+On macOS `LaunchAgent` installs, prefix the commands with `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` and restart with `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"`. Each registration stores its own credentials in `<data_dir>/registrations/<name>` and isolates its job workspaces in `<data_dir>/_work/<name>`.

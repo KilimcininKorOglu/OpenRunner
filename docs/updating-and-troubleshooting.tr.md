@@ -1,0 +1,95 @@
+# Güncelleme ve Sorun Giderme
+
+OpenRunner, gömülü public key ve atomik symlink değişimi kullanarak kendini imzalı GitHub Releases paketlerinden günceller.
+
+## OpenRunner Güncelleme
+
+### Güncelleme Komutları
+
+```sh
+openrunner update --check
+openrunner update
+openrunner update --version <sürüm>
+```
+
+Mevcut flag'ler:
+
+- `--check`: Dosyaları değiştirmeden `update_url` adresini sorgular ve en yeni release etiketini bildirir.
+- `--version <sürüm>`: En son sürüm yerine belirli bir release etiketini indirip kurar.
+- `--bin-link <yol>`: Bu komut çağrısı için `config.toml` içindeki `bin_link` yolunu geçersiz kılar.
+- `--force`: Mevcut sürümle aynı veya daha eski bir sürüme geçmeye izin verir.
+
+macOS `LaunchAgent` kurulumlarında `update` komutunun kullanıcı `data_dir` ve `bin_link` yollarını okuması için `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` ayarını verin.
+
+### İmza ve Binary Doğrulama Zinciri
+
+`bin_link` değişmeden önce `openrunner update` şu adımların tamamını doğrular:
+
+1. `update_url` ve tüm asset URL'lerinin `https://` kullandığını denetler ve en fazla 5 yönlendirme izler.
+2. İndirme boyut sınırlarını uygular (`1 MiB` metadata JSON, `64 KiB` `SHA256SUMS`, `8 KiB` `.minisig`, `64 MiB` binary).
+3. `SHA256SUMS.minisig` imzasını gömülü public key (`RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy`) ile doğrular.
+4. Hedef dosyanın `SHA256SUMS` özetini ve `<asset>.minisig` imzasını doğrular.
+5. Çalıştırılabilir dosya başlığını denetler (Linux'ta ELF, Apple Silicon macOS'ta 64-bit Mach-O).
+6. `--force` verilmedikçe aynı veya daha eski sürüme düşürmeyi reddeder.
+7. Binary'yi atomik olarak `<data_dir>/versions/<sürüm>/openrunner` (`0755`) yoluna yazar ve `bin_link` symlink'ini atomik değiştirir.
+
+### Güncellemeden Sonra Servisi Yeniden Başlatma
+
+`openrunner update` çalışan job'ları kesmemek için servisi otomatik yeniden başlatmaz. Yeni sürüme geçmek için servis boştayken yeniden başlatın:
+
+=== "Linux (`systemd`)"
+
+    ```sh
+    sudo systemctl restart openrunner
+    ```
+
+=== "macOS (`LaunchAgent`)"
+
+    ```sh
+    launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
+    ```
+
+## Sorun Giderme
+
+### `Container operations are disabled in host execution mode` veya `Container operations are only supported on Linux runners`
+
+- **Neden**: `execution_mode = "host"` aktifken veya `macOS` kaydında job bir `container:`, `services:` ya da Docker action adımı kullanmıştır.
+- **Çözüm**: Docker kurulu Linux sistemlerde (global veya `[registrations.<ad>]` altında) `execution_mode = "auto"` ya da `"container"` ayarlayın; container işleri için workflow'da Linux runner label'ı (`[self-hosted, Linux, openrunner]`) hedefleyin.
+
+### Docker soket izin hatası (`permission denied`)
+
+- **Neden**: Linux'ta `openrunner` kullanıcısı `docker` grubunda değildir veya Docker `deploy/install.sh` çalıştırıldıktan sonra kurulmuştur.
+- **Çözüm**: Kullanıcıyı gruba ekleyip servisi yeniden başlatın:
+  ```sh
+  sudo usermod -aG docker openrunner
+  sudo systemctl restart openrunner
+  ```
+
+### SELinux `systemd` üzerinden binary çalıştırmayı engelliyor
+
+- **Neden**: SELinux enforcing sistemlerde `<data_dir>/versions` dizini `bin_t` etiketine sahip değildir (örneğin `data_dir` özel bir dizine taşınmışsa).
+- **Çözüm**: Kalıcı `bin_t` etiketi uygulayın:
+  ```sh
+  sudo semanage fcontext -a -t bin_t '/var/lib/openrunner/versions(/.*)?'
+  sudo restorecon -RF /var/lib/openrunner/versions
+  ```
+
+### Kayıt sırasında aynı runner adı zaten var hatası
+
+- **Neden**: GitHub üzerinde aynı hedef altında aynı isimle aktif bir runner kaydı bulunmaktadır.
+- **Çözüm**: `openrunner configure` komutuna `--replace` verin veya benzersiz bir `--name <runner-adı>` ve `--registration <dizin-adı>` kullanın.
+
+### `ALL_PROXY` ayarının okunmaması
+
+- **Neden**: OpenRunner `https_proxy`/`HTTPS_PROXY`, `http_proxy`/`HTTP_PROXY` ve `no_proxy`/`NO_PROXY` değişkenlerini okur; `ALL_PROXY` değişkenini bilinçli olarak yok sayar.
+- **Çözüm**: Servis ortamında `https_proxy` ve `http_proxy` (gerekirse `no_proxy`) tanımlayın.
+
+### `LaunchAgent` manuel `config.toml` değişikliklerini görmüyor
+
+- **Neden**: CLI komutları `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` verilmeden çalıştırılmıştır; bu durumda CLI varsayılan `/etc/openrunner/config.toml` yolunu okur.
+- **Çözüm**: macOS `LaunchAgent` kurulumlarında `configure`, `remove` ve `update` çalıştırırken her zaman `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` belirtin.
+
+### `Fork pull request jobs are disabled for this registration.`
+
+- **Neden**: Kayıt adı `fork_pull_requests_disabled` (`OPENRUNNER_FORK_PULL_REQUESTS_DISABLED`) listesindedir ve tetiklenen pull request bir fork üzerinden gelmektedir.
+- **Çözüm**: Bu koruma yapılandırıldığı gibi çalışmaktadır. Yalnızca o kayıtta dış fork workflow'larına güveniyorsanız kayıt adını listeden çıkarın.

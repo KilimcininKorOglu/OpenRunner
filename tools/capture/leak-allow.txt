@@ -212,3 +212,6 @@ downloads
 Getting action download info
 Post job cleanup.
 RUNNER
+
+# Standard MkDocs static i18n configuration key (`mkdocs.yml`) and GitHub API resource name.
+languages

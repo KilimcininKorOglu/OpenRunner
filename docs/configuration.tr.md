@@ -1,0 +1,97 @@
+# Yapılandırma
+
+OpenRunner ayarları bir TOML yapılandırma dosyasından ve environment variable'lardan okur.
+
+## Dosya Yolu ve Öncelik Sırası
+
+- **Linux (`systemd`) varsayılanı**: `/etc/openrunner/config.toml`
+- **macOS (`LaunchAgent`) varsayılanı**: `$HOME/.config/openrunner/config.toml` (`OPENRUNNER_CONFIG` ile verilir)
+- **Özel yol**: `OPENRUNNER_CONFIG=/yol/config.toml` ayarlayın
+
+Config dosyası yoksa (ve `OPENRUNNER_CONFIG` özellikle bulunmayan bir dosyaya işaret edilmediyse) OpenRunner yerleşik varsayılanlarla çalışır. Bilinmeyen TOML key'leri yok sayılır; böylece daha yeni bir sürüme ait config dosyaları sorunsuz yüklenir.
+
+Her TOML key'i `OPENRUNNER_<KEY>` biçimindeki büyük harfli environment variable ile geçersiz kılınabilir. Environment variable her zaman TOML dosyasına göre önceliklidir.
+
+## Genel Ayarlar
+
+| TOML Key | Environment Variable | Varsayılan | Geçerli Değerler ve Kısıtlamalar |
+| --- | --- | --- | --- |
+| `data_dir` | `OPENRUNNER_DATA_DIR` | `/var/lib/openrunner` | `versions/`, `registrations/`, `_work/`, `_actions/` ve `externals/` dizinlerini tutan mutlak yol (`deploy/install-macos.sh` `$HOME/.local/share/openrunner` ayarlar) |
+| `execution_mode` | `OPENRUNNER_EXECUTION_MODE` | `auto` | `auto`, `host` veya `container` |
+| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | `ubuntu:24.04` | `container:` içermeyen `container`-modu veya yalnız servis tanımlı job'ların image'ı; boş, boşluklu, tırnaklı veya `-` ile başlayan değer reddedilir |
+| `label` | `OPENRUNNER_LABEL` | `openrunner` | Kayıtlara eklenen sistem label'ı; en fazla 256 UTF-16 birimi, virgül ve kenar boşluğu içeremez |
+| `log_level` | `OPENRUNNER_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` veya `trace` |
+| `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | `10 GiB` | Negatif olmayan byte tam sayısı veya boyut metni (`B`, `KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`) |
+| `fork_pull_requests_disabled` | `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED` | `[]` | TOML içinde kayıt adı dizisi veya env içinde virgülle ayrılmış liste (boş env listeyi temizler) |
+| `metrics_listen` | `OPENRUNNER_METRICS_LISTEN` | Kapalı | `ip:port` soket adresi (örneğin `127.0.0.1:9090` veya `[::1]:9100`); boş değer `/metrics`'i kapatır |
+| `reported_version` | `OPENRUNNER_REPORTED_VERSION` | `"3.0.0"` | Protokol kayıt isteklerinde bildirilen `MAJOR.MINOR.PATCH` sürüm değeri |
+| `update_url` | `OPENRUNNER_UPDATE_URL` | `https://api.github.com/repos/KilimcininKorOglu/OpenRunner/releases` | Query veya fragment içermeyen temel `https://` URL'si |
+| `bin_link` | `OPENRUNNER_BIN_LINK` | `/usr/local/bin/openrunner` | `openrunner update` komutunun değiştirdiği kök olmayan mutlak symlink yolu (`deploy/install-macos.sh` `$HOME/.local/bin/openrunner` ayarlar) |
+
+## Kayıt Bazlı Geçersiz Kılmalar
+
+`config.toml` içinde `[registrations.<ad>]` bölümleri kullanarak belirli kayıtlar için container CPU/bellek sınırları veya `execution_mode` değeri tanımlayabilirsiniz:
+
+```toml
+[registrations.repo-a]
+execution_mode = "host"
+
+[registrations.org-ci]
+execution_mode = "container"
+cpus = 2
+memory = "4GB"
+```
+
+Kaynak sınırı kuralları:
+
+- `cpus`: Pozitif tam sayı, ondalık sayı veya sayı metni (`docker create --cpus` parametresine aktarılır).
+- `memory`: Birim son ekli pozitif sayı (`B`, `K`/`KB`/`KIB`, `M`/`MB`/`MIB`, `G`/`GB`/`GIB`, `T`/`TB`/`TIB`; `docker create --memory` parametresine aktarılır).
+- `execution_mode`: `auto`, `host` veya `container`.
+
+TOML yerine environment variable kullanırken:
+
+- `OPENRUNNER_REGISTRATION_LIMITS="<kayıt>:cpus=<n>;memory=<boyut>,<kayıt2>:memory=<boyut>"`
+- `OPENRUNNER_REGISTRATION_EXECUTION_MODES="<kayıt>=<auto|host|container>,<kayıt2>=host"`
+
+Bu environment variable'lar tanımlandığında TOML içindeki ilgili kayıt ayarlarının tamamını ezer (boş değer eşlemeyi temizler).
+
+## Örnek `config.toml`
+
+```toml
+data_dir = "/var/lib/openrunner"
+bin_link = "/usr/local/bin/openrunner"
+execution_mode = "auto"
+default_image = "ubuntu:24.04"
+label = "openrunner"
+log_level = "info"
+cache_max_size = "10GB"
+fork_pull_requests_disabled = ["public-repo"]
+metrics_listen = "127.0.0.1:9090"
+
+[registrations.public-repo]
+execution_mode = "container"
+cpus = "2"
+memory = "4GB"
+
+[registrations.internal-mac]
+execution_mode = "host"
+```
+
+## HTTP Proxy Desteği
+
+OpenRunner tanımlı olduğunda standart proxy environment variable'larını okur:
+
+- `https_proxy` veya `HTTPS_PROXY`
+- `http_proxy` veya `HTTP_PROXY`
+- `no_proxy` veya `NO_PROXY`
+
+İkisi birlikte ayarlandığında küçük harfli değişkenler önceliklidir. Loopback adresleri her zaman proxy'yi atlar ve URL içindeki proxy kimlik bilgileri loglarda maskelenir. `ALL_PROXY` / `all_proxy` bilinçli olarak okunmaz.
+
+## HTTP Retry ve Timeout Ayarları
+
+OpenRunner runner, broker ve results isteklerinde resmi HTTP ayar değişkenlerini destekler:
+
+| Environment Variable | Aralık | Varsayılan | Amaç |
+| --- | --- | --- | --- |
+| `GITHUB_ACTIONS_RUNNER_HTTP_RETRY` | `3` - `10` | `3` | Geçici HTTP hatalarında yeniden deneme sayısı |
+| `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` | `100` - `1200` | `100` | Saniye cinsinden istek timeout süresi |

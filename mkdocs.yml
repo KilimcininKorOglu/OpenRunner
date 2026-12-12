@@ -1,0 +1,101 @@
+site_name: OpenRunner
+site_url: https://kilimcininkoroglu.github.io/OpenRunner/
+site_description: Open-source self-hosted GitHub Actions runner written in Rust
+repo_url: https://github.com/KilimcininKorOglu/OpenRunner
+repo_name: KilimcininKorOglu/OpenRunner
+edit_uri: edit/main/docs/
+
+hooks:
+  - tools/mkdocs_hooks.py
+
+validation:
+  links:
+    not_found: warn
+    absolute_links: warn
+    unrecognized_links: ignore
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: slate
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: slate
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - toc:
+      permalink: true
+
+plugins:
+  - search
+  - i18n:
+      docs_structure: suffix
+      fallback_to_default: true
+      reconfigure_material: true
+      reconfigure_search: true
+      languages:
+        - locale: en
+          default: true
+          name: English
+          build: true
+        - locale: tr
+          name: Türkçe
+          build: true
+          nav_translations:
+            Home: Ana Sayfa
+            Getting Started: Başlangıç
+            Quick Start: Hızlı Başlangıç
+            Installation: Kurulum
+            User Guide: Kullanıcı Kılavuzu
+            CLI Reference: CLI Referansı
+            Configuration: Yapılandırma
+            Execution Modes: Çalışma Modları
+            Security and Hooks: Güvenlik ve Hook'lar
+            Observability and Maintenance: Gözlemlenebilirlik ve Bakım
+            Updating and Troubleshooting: Güncelleme ve Sorun Giderme
+            Reference: Referans
+            Benchmarks: Performans Karşılaştırmaları
+            Runner Protocol: Runner Protokolü
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - Quick Start: getting-started.md
+      - Installation: installation.md
+  - User Guide:
+      - CLI Reference: cli.md
+      - Configuration: configuration.md
+      - Execution Modes: execution-modes.md
+      - Security and Hooks: security-and-hooks.md
+      - Observability and Maintenance: observability-and-maintenance.md
+      - Updating and Troubleshooting: updating-and-troubleshooting.md
+  - Reference:
+      - Benchmarks: benchmarks.md
+      - Runner Protocol: protocol.md

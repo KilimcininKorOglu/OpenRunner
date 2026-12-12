@@ -1,0 +1,143 @@
+# Installation
+
+OpenRunner ships prebuilt release binaries for Linux and Apple Silicon macOS, deployment scripts for `systemd` and `LaunchAgent`, and reproducible build targets for compiling from source.
+
+## Release Artifacts
+
+Each GitHub Release publishes:
+
+| File | Target | Notes |
+| --- | --- | --- |
+| `openrunner-linux-x64` | Linux `x86_64` | Static `musl` ELF binary |
+| `openrunner-linux-arm64` | Linux `aarch64` | Static `musl` ELF binary |
+| `openrunner-darwin-arm64` | macOS `arm64` | Apple Silicon 64-bit Mach-O binary |
+| `openrunner-<target>.minisig` | Signature | Minisign signature for each binary |
+| `SHA256SUMS` | Checksums | SHA-256 digests for all published binaries |
+| `SHA256SUMS.minisig` | Signature | Minisign signature for `SHA256SUMS` |
+
+### Verifying Downloads
+
+Always verify both `SHA256SUMS` and the target binary signature against the embedded OpenRunner release public key (`RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy`):
+
+```sh
+minisign -Vm SHA256SUMS -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+sha256sum -c SHA256SUMS --ignore-missing
+minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+```
+
+On macOS, replace `sha256sum` with `shasum -a 256` and replace `openrunner-linux-x64` with `openrunner-darwin-arm64`.
+
+## Linux (`systemd`)
+
+Use `deploy/install.sh` to install the binary, directories, configuration file, and `systemd` unit. The script defaults to dry-run mode and only writes files when `--apply` is passed.
+
+```sh
+sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <version> --apply
+```
+
+### `deploy/install.sh` Options
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--apply` | Off (dry-run) | Apply filesystem, user, SELinux, and `systemd` changes |
+| `--binary PATH` | Required | Path to the compiled executable `openrunner` binary |
+| `--version VERSION` | Script default | Subdirectory name under `<data_dir>/versions/` (`A-Za-z0-9._-`) |
+| `--config-dir DIR` | `/etc/openrunner` | Directory holding `config.toml` (`0750`, config written with `0600`) |
+| `--data-dir DIR` | `/var/lib/openrunner` | Directory for `versions/`, `registrations/`, `_work/`, `_actions/`, and `externals/` |
+| `--bin-link PATH` | `/usr/local/bin/openrunner` | Symlink updated atomically to `<data_dir>/versions/<version>/openrunner` |
+| `--unit-dir DIR` | `/etc/systemd/system` | Target directory for `openrunner.service` |
+| `--no-user` | Off | Skip creating the `openrunner` user or running `chown` |
+| `--no-systemd` | Off | Skip copying `openrunner.service` and running `systemctl daemon-reload` |
+
+### What `deploy/install.sh` Does
+
+1. Creates the system user and group `openrunner` (home directory `<data_dir>`, shell `/usr/sbin/nologin`) unless `--no-user` is passed.
+2. If the `docker` group exists on the host, adds `openrunner` to `docker`. Docker is optional; hosts without Docker can still run native jobs under `auto` or `host` mode.
+3. Creates `<config_dir>`, `<data_dir>`, `<data_dir>/versions`, and `<data_dir>/versions/<version>` with mode `0750`.
+4. Atomically installs the binary at `<data_dir>/versions/<version>/openrunner` (`0755`) and writes a starter `<config_dir>/config.toml` (`0600`) if one does not already exist.
+5. On SELinux-enforcing systems (`selinuxenabled` succeeds), labels `<data_dir>/versions` as `bin_t` so `systemd` can execute versioned binaries. When running as `root` with `semanage` and `restorecon` available (`policycoreutils-python-utils`), it installs a persistent file context rule and runs `restorecon -RF`; otherwise it falls back to `chcon -R -t bin_t`.
+6. Atomically links `--bin-link` to the installed binary.
+7. Installs `deploy/openrunner.service` into `--unit-dir` and reloads `systemd` unless `--no-systemd` is passed.
+
+### Configuring and Enabling on Linux
+
+Register one or more targets as the `openrunner` user, then enable and start the unit:
+
+```sh
+sudo -u openrunner openrunner configure --unattended --url https://github.com/<org>/<repo> --token <token> --registration <name>
+sudo systemctl enable --now openrunner
+```
+
+The unit runs `ExecStart=/usr/local/bin/openrunner run` as `openrunner:openrunner` with `ProtectSystem=strict`, `ProtectHome=true`, `ReadWritePaths=/var/lib/openrunner`, `NoNewPrivileges=true`, and `PrivateTmp=true`. If you change `--data-dir` or `--bin-link` to custom paths, adjust the installed `openrunner.service` accordingly.
+
+## macOS (Apple Silicon, `LaunchAgent`)
+
+Use `deploy/install-macos.sh` to install OpenRunner as a per-user `LaunchAgent`. The script runs in dry-run mode unless `--apply` is passed.
+
+```sh
+deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <version> --apply
+```
+
+### `deploy/install-macos.sh` Options
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--apply` | Off (dry-run) | Write binary, config, symlink, plist, and load agent via `launchctl` |
+| `--binary PATH` | Required | Path to the Apple Silicon `openrunner` binary |
+| `--version VERSION` | Script default | Subdirectory name under `<data_dir>/versions/` |
+| `--config-dir DIR` | `$HOME/.config/openrunner` | Directory holding `config.toml` (`0600`) |
+| `--data-dir DIR` | `$HOME/.local/share/openrunner` | Runner data directory |
+| `--bin-link PATH` | `$HOME/.local/bin/openrunner` | Symlink target updated by `openrunner update` |
+| `--agent-dir DIR` | `$HOME/Library/LaunchAgents` | Destination directory for `<label>.plist` |
+| `--log-dir DIR` | `$HOME/Library/Logs/openrunner` | Directory for `openrunner.out.log` and `openrunner.err.log` |
+| `--label LABEL` | `com.openrunner.agent` | `LaunchAgent` label |
+| `--no-launchctl` | Off | Skip `launchctl bootout` and `launchctl bootstrap` |
+
+### Configuring and Managing on macOS
+
+Because `deploy/install-macos.sh` sets `data_dir` and `bin_link` inside `$HOME/.config/openrunner/config.toml` and passes `OPENRUNNER_CONFIG` to the `LaunchAgent`, pass the same config path when running CLI commands manually:
+
+```sh
+OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" configure \
+  --unattended \
+  --url https://github.com/<org>/<repo> \
+  --token <token> \
+  --registration <name>
+launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
+```
+
+Useful `LaunchAgent` commands:
+
+- Restart after config or binary updates: `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"`
+- Unload agent: `launchctl bootout "gui/$(id -u)/com.openrunner.agent"`
+- View logs: `tail -f "$HOME/Library/Logs/openrunner/openrunner.out.log" "$HOME/Library/Logs/openrunner/openrunner.err.log"`
+
+## Building from Source
+
+OpenRunner pins its Rust toolchain in `rust-toolchain.toml` and builds a static ICU4C library (`crates/openrunner-icu`) during compilation.
+
+### Host Build and Test Suite
+
+```sh
+make build
+make check
+```
+
+`make check` runs formatting (`cargo fmt --all --check`), Clippy (`-D warnings`), all workspace tests, cyclomatic complexity checks (`lizard -C 10`), and capture tool checks (`ruff`, Python `unittest`, `pyright`).
+
+### Static Linux Release Binaries (`x64` and `arm64`)
+
+```sh
+make musl
+```
+
+`make musl` requires `cargo-zigbuild` and the pinned `zig` version specified by `zig_pin` in `tools/icu/build.sh` (`uv tool install ziglang==<zig_pin>`, or point `ZIG_PYTHON` to a Python environment with that package). Always use the pinned Zig version, because newer Zig allocators for musl retain freed heap pages and cause RSS growth across jobs.
+
+### Apple Silicon macOS Release Binary
+
+Run directly on Apple Silicon macOS:
+
+```sh
+tools/icu/build.sh aarch64-apple-darwin
+cargo build --release --target aarch64-apple-darwin
+```
