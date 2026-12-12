@@ -16,10 +16,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io;
+use std::pin::Pin;
 use std::time::{Duration, SystemTime};
 
 use openrunner_protocol::feed::FeedError;
 use openrunner_protocol::results::{ResultsError, Step, StepConclusion, StepStatus};
+use tokio::sync::Notify;
 
 use crate::feed;
 use crate::log::Block;
@@ -36,6 +38,9 @@ pub const FEED_DRAIN_BATCHES: usize = 2;
 
 /// The limit on each feed message.
 pub const FEED_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Extra time given to an in-flight feed connect after the job finishes.
+pub const FEED_STOP_GRACE: Duration = Duration::from_secs(2);
 
 /// Passes of the line loop that wait [`FEED_FAST_DELAY`]; later ones wait
 /// [`FEED_DELAY`].
@@ -186,6 +191,8 @@ pub struct Queues<S> {
     uploads: RefCell<VecDeque<Upload>>,
     records: RefCell<VecDeque<Record>>,
     stopping: Cell<bool>,
+    stopped: Notify,
+    feed_aborted: Cell<bool>,
 }
 
 impl<S: Sender> Queues<S> {
@@ -196,6 +203,8 @@ impl<S: Sender> Queues<S> {
             uploads: RefCell::new(VecDeque::new()),
             records: RefCell::new(VecDeque::new()),
             stopping: Cell::new(false),
+            stopped: Notify::new(),
+            feed_aborted: Cell::new(false),
         }
     }
 
@@ -247,15 +256,23 @@ impl<S: Sender> Queues<S> {
         value
     }
 
-    /// Marks the job as done: the loops end after their delay.
+    /// Marks the job as done: an unfinished feed connect gets at most
+    /// [`FEED_STOP_GRACE`] before being dropped, and the running loops end
+    /// after their delay.
     pub fn stop(&self) {
         self.stopping.set(true);
+        self.stopped.notify_waiters();
     }
 
-    /// The drain once `run` has ended: the live lines, every log block,
+    /// The drain once `run` has ended: the live lines (skipped if the
+    /// feed connect timed out past [`FEED_STOP_GRACE`]), every log block,
     /// every record, and last the close of the live feed.
     pub async fn drain(&self) {
-        self.feed_pass(true).await;
+        if self.feed_aborted.get() {
+            self.lines.borrow_mut().clear();
+        } else {
+            self.feed_pass(true).await;
+        }
         self.upload_pass(None).await;
         self.record_pass(None).await;
         if let Some(error) = self.sender.close_feed() {
@@ -263,9 +280,51 @@ impl<S: Sender> Queues<S> {
         }
     }
 
-    async fn feed_loop(&self) {
-        for error in self.sender.start_feed().await {
+    async fn wait_stop(&self) {
+        let notified = self.stopped.notified();
+        if self.stopping.get() {
+            return;
+        }
+        notified.await;
+    }
+
+    fn report_all(&self, errors: Vec<QueueError>) {
+        for error in errors {
             self.sender.failed(&error);
+        }
+    }
+
+    async fn finish_start_with_grace(
+        &self,
+        start: Pin<&mut impl Future<Output = Vec<QueueError>>>,
+    ) -> bool {
+        if let Ok(errors) = tokio::time::timeout(FEED_STOP_GRACE, start).await {
+            self.report_all(errors);
+            true
+        } else {
+            self.feed_aborted.set(true);
+            false
+        }
+    }
+
+    /// Starts the live feed, giving an in-flight connect [`FEED_STOP_GRACE`]
+    /// once [`Self::stop`] fires.
+    async fn start_feed_until_stop(&self) -> bool {
+        let start = self.sender.start_feed();
+        tokio::pin!(start);
+        tokio::select! {
+            biased;
+            errors = &mut start => {
+                self.report_all(errors);
+                true
+            }
+            () = self.wait_stop() => self.finish_start_with_grace(start).await,
+        }
+    }
+
+    async fn feed_loop(&self) {
+        if !self.start_feed_until_stop().await {
+            return;
         }
         let mut passes: u32 = 0;
         while !self.stopping.get() {

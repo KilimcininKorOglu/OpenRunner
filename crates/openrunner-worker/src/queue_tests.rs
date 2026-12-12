@@ -563,3 +563,101 @@ fn states_and_results_map_to_their_wire_values() {
     let updates = step_updates(&pending);
     assert_eq!(updates[0].1[0].conclusion, StepConclusion::Unknown);
 }
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn stop_cancels_a_slow_feed_connect_without_waiting_for_its_timeout() {
+    let mut fake = Fake::new(vec![START]);
+    fake.connecting = Duration::from_secs(90);
+    let queues = Queues::new(fake);
+    let started = Instant::now();
+    queues
+        .serve(async {
+            sleep(Duration::from_secs(1)).await;
+            queues.queue_line("step", "hello", 1);
+            queues.queue_upload(upload("u1"));
+            queues.queue_record(task("r1", "job"));
+        })
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(queues.sender.failure_count(), 0);
+    let sent_items = sent(queues);
+    assert!(
+        !sent_items
+            .iter()
+            .any(|(_, item)| matches!(item, Sent::Feed(..)))
+    );
+    assert!(
+        sent_items
+            .iter()
+            .any(|(_, item)| matches!(item, Sent::Upload(id) if id == "u1"))
+    );
+    assert!(
+        sent_items
+            .iter()
+            .any(|(_, item)| matches!(item, Sent::Update(parent, _) if parent == "job"))
+    );
+    assert_eq!(
+        sent_items.last().map(|(_, item)| item),
+        Some(&Sent::CloseFeed)
+    );
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn stop_before_connect_finishes_skips_late_feed_lines_even_when_connect_never_resolves() {
+    let mut fake = Fake::new(vec![]);
+    fake.connecting = Duration::from_secs(3600);
+    let queues = Queues::new(fake);
+    let started = Instant::now();
+    queues
+        .serve(async {
+            sleep(Duration::from_millis(100)).await;
+            queues.queue_line("step", "late line", 1);
+            queues.queue_upload(upload("u1"));
+            queues.queue_record(task("r1", "job"));
+        })
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(queued(&queues), []);
+    let sent_items = sent(queues);
+    assert!(
+        !sent_items
+            .iter()
+            .any(|(_, item)| matches!(item, Sent::Feed(..)))
+    );
+    assert!(
+        sent_items
+            .iter()
+            .any(|(_, item)| matches!(item, Sent::Upload(id) if id == "u1"))
+    );
+    assert!(
+        sent_items
+            .iter()
+            .any(|(_, item)| matches!(item, Sent::Update(parent, _) if parent == "job"))
+    );
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn stop_allows_a_fast_feed_connect_within_grace_to_finish_and_drain_lines() {
+    let mut fake = Fake::new(vec![]);
+    fake.connecting = Duration::from_millis(500);
+    let queues = Queues::new(fake);
+    let started = Instant::now();
+    queues
+        .serve(async {
+            sleep(Duration::from_millis(100)).await;
+            queues.queue_line("step", "within grace", 1);
+        })
+        .await;
+    // upload_loop waits UPLOAD_DELAY (1000 ms) before run() returns and drain() runs.
+    let at = UPLOAD_DELAY.as_millis();
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(queues.sender.failure_count(), 0);
+    assert_eq!(queued(&queues), []);
+    assert_eq!(
+        sent(queues),
+        [
+            feed_sent(at, "step", &["within grace".to_owned()], 1),
+            (at, Sent::CloseFeed),
+        ]
+    );
+}
