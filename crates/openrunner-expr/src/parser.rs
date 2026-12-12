@@ -42,8 +42,8 @@ const WELL_KNOWN: &[Info] = &[
     info("format", 1, 255, Call::Format),
     info("join", 1, 2, Call::Join),
     info("startsWith", 2, 2, Call::StartsWith),
-    info("toJson", 1, 1, Call::Unsupported),
-    info("fromJson", 1, 1, Call::Unsupported),
+    info("toJson", 1, 1, Call::ToJson),
+    info("fromJson", 1, 1, Call::FromJson),
 ];
 
 const fn info(name: &'static str, min: usize, max: usize, call: Call) -> Info {

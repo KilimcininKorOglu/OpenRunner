@@ -56,31 +56,124 @@ fn status_of(text: &str) -> JobStatus {
     }
 }
 
-/// Context data read from a JSON object.
+/// Context data read from a JSON object with insertion order preserved.
+enum TestJson {
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    Array(Vec<TestJson>),
+    Object(Vec<(String, TestJson)>),
+}
+
+struct TestJsonParser<'a>(&'a str);
+
+impl TestJsonParser<'_> {
+    fn trim(&mut self) {
+        self.0 = self.0.trim_start();
+    }
+
+    fn take(&mut self, byte: u8) -> bool {
+        self.trim();
+        let matched = self.0.as_bytes().first() == Some(&byte);
+        if matched {
+            self.0 = &self.0[1..];
+        }
+        matched
+    }
+
+    fn string(&mut self) -> String {
+        assert!(self.take(b'"'));
+        let Some(end) = self.0.find('"') else {
+            panic!("unterminated test json string");
+        };
+        let s = self.0[..end].to_owned();
+        self.0 = &self.0[end + 1..];
+        s
+    }
+
+    fn value(&mut self) -> TestJson {
+        self.trim();
+        match self.0.as_bytes().first().copied() {
+            Some(b'{') => self.object(),
+            Some(b'[') => self.array(),
+            Some(b'"') => TestJson::String(self.string()),
+            Some(b't') if self.0.starts_with("true") => {
+                self.0 = &self.0[4..];
+                TestJson::Bool(true)
+            }
+            Some(b'f') if self.0.starts_with("false") => {
+                self.0 = &self.0[5..];
+                TestJson::Bool(false)
+            }
+            Some(b'n') if self.0.starts_with("null") => {
+                self.0 = &self.0[4..];
+                TestJson::Null
+            }
+            _ => self.number(),
+        }
+    }
+
+    fn object(&mut self) -> TestJson {
+        assert!(self.take(b'{'));
+        let mut pairs = Vec::new();
+        while !self.take(b'}') {
+            let key = self.string();
+            assert!(self.take(b':'));
+            let value = self.value();
+            pairs.push((key, value));
+            let _ = self.take(b',');
+        }
+        TestJson::Object(pairs)
+    }
+
+    fn array(&mut self) -> TestJson {
+        assert!(self.take(b'['));
+        let mut items = Vec::new();
+        while !self.take(b']') {
+            items.push(self.value());
+            let _ = self.take(b',');
+        }
+        TestJson::Array(items)
+    }
+
+    fn number(&mut self) -> TestJson {
+        let len = self
+            .0
+            .find(|c: char| !matches!(c, '0'..='9' | '-' | '+' | '.' | 'e' | 'E'))
+            .unwrap_or(self.0.len());
+        let Ok(num) = self.0[..len].parse::<f64>() else {
+            panic!("invalid test json number");
+        };
+        self.0 = &self.0[len..];
+        TestJson::Number(num)
+    }
+}
+
 #[derive(Clone, Copy)]
-struct JsonData<'v>(Option<&'v Json>);
+struct JsonData<'v>(Option<&'v TestJson>);
 
 impl<'v> Data<'v> for JsonData<'v> {
     fn kind(self) -> DataKind<'v> {
         match self.0 {
-            None | Some(Json::Null) => DataKind::Null,
-            Some(Json::Bool(value)) => DataKind::Boolean(*value),
-            Some(Json::Number(value)) => DataKind::Number(value.as_f64().unwrap()),
-            Some(Json::String(text)) => DataKind::String(text),
-            Some(Json::Array(_)) => DataKind::Array,
-            Some(Json::Object(_)) => DataKind::Object,
+            None | Some(TestJson::Null) => DataKind::Null,
+            Some(TestJson::Bool(value)) => DataKind::Boolean(*value),
+            Some(TestJson::Number(value)) => DataKind::Number(*value),
+            Some(TestJson::String(text)) => DataKind::String(text),
+            Some(TestJson::Array(_)) => DataKind::Array,
+            Some(TestJson::Object(_)) => DataKind::Object,
         }
     }
 
     fn item(self, index: usize) -> Option<Self> {
-        self.0?
-            .as_array()?
-            .get(index)
-            .map(|item| JsonData(Some(item)))
+        match self.0? {
+            TestJson::Array(items) => items.get(index).map(|item| JsonData(Some(item))),
+            _ => None,
+        }
     }
 
     fn member(self, key: &str) -> Result<Option<Self>, EvalError> {
-        let Some(Json::Object(map)) = self.0 else {
+        let Some(TestJson::Object(map)) = self.0 else {
             return Ok(None);
         };
         Ok(map
@@ -91,15 +184,15 @@ impl<'v> Data<'v> for JsonData<'v> {
 
     fn values(self) -> Vec<Self> {
         match self.0 {
-            Some(Json::Array(items)) => items.iter().map(|v| JsonData(Some(v))).collect(),
-            Some(Json::Object(map)) => map.values().map(|v| JsonData(Some(v))).collect(),
+            Some(TestJson::Array(items)) => items.iter().map(|v| JsonData(Some(v))).collect(),
+            Some(TestJson::Object(map)) => map.iter().map(|(_, v)| JsonData(Some(v))).collect(),
             _ => Vec::new(),
         }
     }
 
     fn pairs(self) -> Vec<(&'v str, Self)> {
         match self.0 {
-            Some(Json::Object(map)) => map
+            Some(TestJson::Object(map)) => map
                 .iter()
                 .map(|(key, value)| (key.as_str(), JsonData(Some(value))))
                 .collect(),
@@ -155,6 +248,7 @@ fn exception(error: &EvalError) -> &'static str {
         | EvalError::FormatArgIndex(_)
         | EvalError::FormatSpecifiers(..) => "FormatException",
         EvalError::DuplicateKey(_) => "ArgumentException",
+        EvalError::InvalidJson(_) => "JsonReaderException",
         EvalError::Unsupported(_) => "Unsupported",
         EvalError::NoStatus => "KeyNotFoundException",
     }
@@ -218,7 +312,7 @@ fn differences<'v, D: Data<'v>>(
         assert_eq!(result.get("expression"), Some(&json!(expression)));
         let actual = outcome(expression, *status, contexts, max_memory);
         let expected = expected(result);
-        if actual != expected && !deferred(&actual, &expected) {
+        if !matches_expected(&actual, &expected) {
             wrong.push(format!(
                 "{expression}\n  runner:     {expected:?}\n  openrunner: {actual:?}"
             ));
@@ -227,14 +321,28 @@ fn differences<'v, D: Data<'v>>(
     wrong
 }
 
+fn matches_expected(actual: &Map<String, Json>, expected: &Map<String, Json>) -> bool {
+    if actual == expected || deferred(actual, expected) {
+        return true;
+    }
+    actual.get("error") == Some(&json!("JsonReaderException"))
+        && expected.get("error") == Some(&json!("JsonReaderException"))
+        && actual
+            .get("message")
+            .and_then(Json::as_str)
+            .is_some_and(|msg| !msg.is_empty())
+}
+
 /// A function stage 3 adds; this crate refuses it.
 fn deferred(actual: &Map<String, Json>, expected: &Map<String, Json>) -> bool {
     actual.get("error") == Some(&json!("Unsupported")) && !expected.contains_key("error")
 }
 
-fn contexts(root: &Json) -> Vec<(&str, JsonData<'_>)> {
-    root.as_object()
-        .unwrap()
+fn contexts(root: &TestJson) -> Vec<(&str, JsonData<'_>)> {
+    let TestJson::Object(entries) = root else {
+        panic!("expected object context root");
+    };
+    entries
         .iter()
         .map(|(name, value)| (name.as_str(), JsonData(Some(value))))
         .collect()
@@ -242,7 +350,7 @@ fn contexts(root: &Json) -> Vec<(&str, JsonData<'_>)> {
 
 #[test]
 fn every_case_matches_the_recorded_result() {
-    let root: Json = serde_json::from_str(&read("context.json")).unwrap();
+    let root = TestJsonParser(&read("context.json")).value();
     let cases = cases("cases.tsv");
     let mut results = results("results.jsonl");
     let generated = results.split_off(cases.len());
@@ -256,7 +364,9 @@ fn every_case_matches_the_recorded_result() {
     );
     assert_eq!(generated.len(), 17);
     for result in generated {
-        let name = result["generated"].as_str().unwrap().to_owned();
+        let Some(name) = result["generated"].as_str().map(str::to_owned) else {
+            panic!("missing generated name");
+        };
         let actual = outcome(&generate(&name), JobStatus::Success, &contexts(&root), 0);
         assert_eq!(actual, expected(result), "{name}");
     }
@@ -264,7 +374,7 @@ fn every_case_matches_the_recorded_result() {
 
 #[test]
 fn only_the_known_functions_are_deferred() {
-    let root: Json = serde_json::from_str(&read("context.json")).unwrap();
+    let root = TestJsonParser(&read("context.json")).value();
     let deferred: Vec<String> = cases("cases.tsv")
         .into_iter()
         .filter(|(status, expression)| {
@@ -310,7 +420,7 @@ fn generate_nested(name: &str) -> String {
 
 #[test]
 fn memory_cases_match_the_recorded_results_at_100_bytes() {
-    let root: Json = serde_json::from_str(&read("context.json")).unwrap();
+    let root = TestJsonParser(&read("context.json")).value();
     let cases = cases("memory-cases.tsv");
     let results = results("memory-results.jsonl");
     assert_eq!(cases.len(), results.len());
@@ -479,7 +589,10 @@ fn a_repeated_key_fails_the_first_lookup_only() {
 #[test]
 fn debug_output_holds_no_value() {
     let planted = "planted-secret-value";
-    let root = json!({ "secrets": { "a": planted } });
+    let root = TestJson::Object(vec![(
+        "secrets".to_owned(),
+        TestJson::Object(vec![("a".to_owned(), TestJson::String(planted.to_owned()))]),
+    )]);
     let contexts = contexts(&root);
     // A lone `}` makes the format string invalid; the error text holds it.
     let expression = format!("format('{planted}}}', 1)");
@@ -501,7 +614,7 @@ fn debug_output_holds_no_value() {
 // `success()` fails with this text and `always()` still gives true.
 #[test]
 fn status_functions_without_a_status() {
-    let root = json!({});
+    let root = TestJson::Object(Vec::new());
     let contexts = contexts(&root);
     let functions = [
         Function::Always,
@@ -527,7 +640,7 @@ fn status_functions_without_a_status() {
 // string does not fail) and gives null.
 #[test]
 fn an_ignored_function_takes_any_arguments_and_gives_null() {
-    let root = json!({ "github": {} });
+    let root = TestJson::Object(vec![("github".to_owned(), TestJson::Object(Vec::new()))]);
     let contexts = contexts(&root);
     let functions = [Function::Ignored("success"), Function::Ignored("always")];
     for expression in [

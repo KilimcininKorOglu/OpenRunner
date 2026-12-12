@@ -31,9 +31,6 @@ const OWNER_TEXTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Cases whose expression functions come with the full expression language.
-const LATER_CASES: &[&str] = &["if-nan"];
-
 /// The most bytes the search rows were measured with.
 const SEARCH_BYTES: i64 = 2_147_483_647;
 
@@ -261,10 +258,9 @@ fn every_recorded_case_gives_the_recorded_result() {
     let results = named_rows();
     let mut differences = Vec::new();
     for case in rows(CASES).iter().filter(|case| !is_size_search(case)) {
-        let name = case["name"].as_str().unwrap();
-        if LATER_CASES.contains(&name) {
-            continue;
-        }
+        let Some(name) = case["name"].as_str() else {
+            panic!("case missing name");
+        };
         let want = compared(name, result_row(&results, name));
         let got = case_outcome(&contexts, case);
         if got != want {
@@ -611,4 +607,36 @@ fn job_outputs_evaluates_steps_preserves_first_key_casing_and_refuses_bad_shapes
         matches!(refused_empty, Outcome::Invalid(_)),
         "{refused_empty:?}"
     );
+}
+
+#[test]
+fn from_json_expands_into_template_sequences_mappings_and_reports_parse_errors() {
+    let body = recorded_context();
+    let contexts = contexts_of(&body);
+
+    let Ok(Some(mapping_token)) =
+        read_token(r#"{"type":3,"expr":"fromJSON('{\"A\":\"1\",\"B\":\"2\"}')"}"#)
+    else {
+        panic!("invalid mapping token");
+    };
+    assert_eq!(
+        Run::plain("env").outcome(&contexts, Some(&mapping_token)),
+        Outcome::Value(json!([["A", "1"], ["B", "2"]]))
+    );
+
+    let Ok(Some(seq_token)) = read_token(r#"{"type":3,"expr":"fromJSON('[1, 2]')"}"#) else {
+        panic!("invalid sequence token");
+    };
+    assert_eq!(
+        Run::plain("if").outcome(&contexts, Some(&seq_token)),
+        Outcome::Value(json!(true))
+    );
+
+    let Ok(Some(empty_token)) = read_token(r#"{"type":3,"expr":"fromJSON('')"}"#) else {
+        panic!("invalid empty token");
+    };
+    assert!(matches!(
+        Run::plain("name").outcome(&contexts, Some(&empty_token)),
+        Outcome::Invalid(_)
+    ));
 }

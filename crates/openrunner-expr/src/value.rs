@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::fmt::{self, Debug, Formatter};
 use std::mem::discriminant;
 use std::num::FpCategory;
+use std::rc::Rc;
 
 use crate::casing::{compare_ignore_case, eq_ignore_case};
 use crate::error::EvalError;
@@ -48,6 +49,24 @@ pub trait Data<'v>: Copy {
     fn same(self, other: Self) -> bool;
 }
 
+/// An owned value produced by parsing JSON during evaluation.
+#[derive(Clone, Debug)]
+pub enum Owned {
+    Null,
+    Boolean(bool),
+    Number(f64),
+    String(String),
+    Array(Rc<Vec<Owned>>),
+    Object(Rc<Vec<(String, Owned)>>),
+}
+
+/// An element of a filtered array, either borrowed from context data or owned.
+#[derive(Clone)]
+pub enum Item<D> {
+    Borrowed(D),
+    Owned(Owned),
+}
+
 /// The result of an expression or of one of its nodes.
 pub enum Value<'v, D> {
     Null,
@@ -56,14 +75,38 @@ pub enum Value<'v, D> {
     String(Cow<'v, str>),
     Array(D),
     Object(D),
+    OwnedArray(Rc<Vec<Owned>>),
+    OwnedObject(Rc<Vec<(String, Owned)>>),
     /// The array a `*` builds; it equals nothing.
-    Filtered(Vec<D>),
+    Filtered(Vec<Item<D>>),
 }
 
 impl<D> Debug for Value<'_, D> {
     /// Names only the kind: a value can hold a secret.
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "Value::{}", self.kind_name())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CollectionRef<'s, D> {
+    Borrowed(D),
+    OwnedArray(&'s Rc<Vec<Owned>>),
+    OwnedObject(&'s Rc<Vec<(String, Owned)>>),
+    Filtered,
+}
+
+impl<D: Copy> CollectionRef<'_, D> {
+    fn same<'d>(self, other: Self) -> bool
+    where
+        D: Data<'d>,
+    {
+        match (self, other) {
+            (CollectionRef::Borrowed(a), CollectionRef::Borrowed(b)) => a.same(b),
+            (CollectionRef::OwnedArray(a), CollectionRef::OwnedArray(b)) => Rc::ptr_eq(a, b),
+            (CollectionRef::OwnedObject(a), CollectionRef::OwnedObject(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
@@ -74,9 +117,8 @@ enum Operand<'s, D> {
     Boolean(bool),
     Number(f64),
     String(&'s str),
-    Object(D),
-    /// `None` for a filtered array.
-    Array(Option<D>),
+    Object(CollectionRef<'s, D>),
+    Array(CollectionRef<'s, D>),
 }
 
 /// The canonical value of context data and whether it is raw, that is a
@@ -93,6 +135,27 @@ pub(crate) fn from_data<'a, 'd: 'a, D: Data<'d>>(data: D) -> (Value<'a, D>, bool
     }
 }
 
+/// The canonical value of an owned JSON node and whether it wraps a primitive.
+pub(crate) fn from_owned<'a, D>(owned: &Owned) -> (Value<'a, D>, bool) {
+    match owned {
+        Owned::Null => (Value::Null, false),
+        Owned::Boolean(value) => (Value::Boolean(*value), true),
+        Owned::Number(value) => (Value::Number(*value), true),
+        Owned::String(text) => (Value::String(Cow::Owned(text.clone())), true),
+        Owned::Array(items) => (Value::OwnedArray(Rc::clone(items)), false),
+        Owned::Object(pairs) => (Value::OwnedObject(Rc::clone(pairs)), false),
+    }
+}
+
+/// The canonical value of a filtered array item and whether it wraps a
+/// primitive.
+pub(crate) fn from_item<'a, 'd: 'a, D: Data<'d>>(item: &Item<D>) -> (Value<'a, D>, bool) {
+    match item {
+        Item::Borrowed(data) => from_data(*data),
+        Item::Owned(owned) => from_owned(owned),
+    }
+}
+
 impl<D: Copy> Value<'_, D> {
     fn operand(&self) -> Operand<'_, D> {
         match self {
@@ -100,9 +163,11 @@ impl<D: Copy> Value<'_, D> {
             Value::Boolean(value) => Operand::Boolean(*value),
             Value::Number(value) => Operand::Number(*value),
             Value::String(text) => Operand::String(text),
-            Value::Object(data) => Operand::Object(*data),
-            Value::Array(data) => Operand::Array(Some(*data)),
-            Value::Filtered(_) => Operand::Array(None),
+            Value::Object(data) => Operand::Object(CollectionRef::Borrowed(*data)),
+            Value::OwnedObject(pairs) => Operand::Object(CollectionRef::OwnedObject(pairs)),
+            Value::Array(data) => Operand::Array(CollectionRef::Borrowed(*data)),
+            Value::OwnedArray(items) => Operand::Array(CollectionRef::OwnedArray(items)),
+            Value::Filtered(_) => Operand::Array(CollectionRef::Filtered),
         }
     }
 
@@ -123,7 +188,11 @@ impl<D: Copy> Value<'_, D> {
             Value::Boolean(value) => *value,
             Value::Number(value) => !matches!(value.classify(), FpCategory::Zero | FpCategory::Nan),
             Value::String(text) => !text.is_empty(),
-            Value::Array(_) | Value::Object(_) | Value::Filtered(_) => true,
+            Value::Array(_)
+            | Value::Object(_)
+            | Value::OwnedArray(_)
+            | Value::OwnedObject(_)
+            | Value::Filtered(_) => true,
         }
     }
 
@@ -136,9 +205,11 @@ impl<D: Copy> Value<'_, D> {
             Value::Boolean(false) => Cow::Borrowed("false"),
             Value::Number(value) => Cow::Owned(format_number(*value)),
             Value::String(text) => Cow::Borrowed(text),
-            Value::Array(_) | Value::Object(_) | Value::Filtered(_) => {
-                Cow::Borrowed(self.kind_name())
-            }
+            Value::Array(_)
+            | Value::Object(_)
+            | Value::OwnedArray(_)
+            | Value::OwnedObject(_)
+            | Value::Filtered(_) => Cow::Borrowed(self.kind_name()),
         }
     }
 
@@ -157,8 +228,9 @@ impl<D: Copy> Value<'_, D> {
             (Operand::Number(a), Operand::Number(b)) => a.partial_cmp(&b) == Some(Ordering::Equal),
             (Operand::String(a), Operand::String(b)) => eq_ignore_case(a, b),
             (Operand::Boolean(a), Operand::Boolean(b)) => a == b,
-            (Operand::Object(a), Operand::Object(b))
-            | (Operand::Array(Some(a)), Operand::Array(Some(b))) => a.same(b),
+            (Operand::Object(a), Operand::Object(b)) | (Operand::Array(a), Operand::Array(b)) => {
+                a.same(b)
+            }
             _ => false,
         }
     }
@@ -185,8 +257,8 @@ impl<D> Value<'_, D> {
             Value::Boolean(_) => "Boolean",
             Value::Number(_) => "Number",
             Value::String(_) => "String",
-            Value::Array(_) | Value::Filtered(_) => "Array",
-            Value::Object(_) => "Object",
+            Value::Array(_) | Value::OwnedArray(_) | Value::Filtered(_) => "Array",
+            Value::Object(_) | Value::OwnedObject(_) => "Object",
         }
     }
 }

@@ -7,6 +7,7 @@ mod casing;
 mod error;
 mod eval;
 mod functions;
+mod json;
 mod lexer;
 mod node;
 mod number;
@@ -20,7 +21,7 @@ pub use number::format_number;
 pub use parser::{
     Expression, Function, MAX_DEPTH, MAX_LENGTH, is_well_known_function, parse, parse_syntax,
 };
-pub use value::{Data, DataKind, Value};
+pub use value::{Data, DataKind, Item, Owned, Value};
 
 #[cfg(test)]
 mod tests;

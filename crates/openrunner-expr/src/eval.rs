@@ -9,7 +9,7 @@ use crate::functions::TextMatch;
 use crate::lexer::Op;
 use crate::node::{Call, Literal, Node};
 use crate::parser::Expression;
-use crate::value::{self, Data, DataKind, Value};
+use crate::value::{self, Data, DataKind, Item, Owned, Value};
 
 /// The job status the status functions read; it is Success when the job has
 /// none yet.
@@ -35,8 +35,7 @@ pub(crate) fn string_size(text: &str) -> usize {
     STRING_BASE_SIZE + 2 * text.encode_utf16().count()
 }
 
-/// The size counted for a canonical value.
-fn value_size<D>(value: &Value<'_, D>) -> usize {
+pub(crate) fn value_size<D>(value: &Value<'_, D>) -> usize {
     match value {
         Value::String(text) => string_size(text),
         _ => MIN_OBJECT_SIZE,
@@ -85,7 +84,7 @@ pub(crate) struct Evaluated<'v, D> {
 }
 
 impl<'v, D> Evaluated<'v, D> {
-    fn plain(value: Value<'v, D>) -> Self {
+    pub(crate) fn plain(value: Value<'v, D>) -> Self {
         Evaluated {
             value,
             raw: false,
@@ -187,7 +186,7 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
                 name,
                 call,
                 arguments,
-            } => self.call(node, name, *call, arguments, child)?,
+            } => return self.call(node, name, *call, arguments, child),
             // The parser refuses a tree that holds this node.
             Node::TooDeep => Value::Null,
         };
@@ -253,27 +252,42 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         call: Call,
         arguments: &'v [Node],
         level: usize,
+    ) -> Result<Evaluated<'v, D>, EvalError> {
+        let value = match call {
+            Call::FromJson => return self.eval_from_json(arguments, level),
+            Call::Case => self.case(arguments, level)?,
+            Call::Contains => self.contains(arguments, level)?,
+            Call::StartsWith => self.text_match(TextMatch::StartsWith, arguments, level)?,
+            Call::EndsWith => self.text_match(TextMatch::EndsWith, arguments, level)?,
+            Call::Join => self.join(node, arguments, level)?,
+            Call::ToJson => self.eval_to_json(node, arguments, level)?,
+            Call::Format => self.format(node, arguments, level)?,
+            _ => self.call_status(name, call, arguments, level)?,
+        };
+        Ok(Evaluated::plain(value))
+    }
+
+    fn call_status(
+        &mut self,
+        name: &str,
+        call: Call,
+        arguments: &'v [Node],
+        level: usize,
     ) -> Result<Value<'v, D>, EvalError> {
-        let status = match call {
-            Call::Case => return self.case(arguments, level),
-            Call::Contains => return self.contains(arguments, level),
-            Call::StartsWith => return self.text_match(TextMatch::StartsWith, arguments, level),
-            Call::EndsWith => return self.text_match(TextMatch::EndsWith, arguments, level),
-            Call::Join => return self.join(node, arguments, level),
-            Call::Format => return self.format(node, arguments, level),
+        let flag = match call {
             Call::Ignored => return Ok(Value::Null),
             Call::Always => true,
             Call::Success => self.status()? == JobStatus::Success,
             Call::Failure => self.status()? == JobStatus::Failure,
             Call::Cancelled => self.status()? == JobStatus::Cancelled,
-            Call::Unsupported => {
+            _ => {
                 for argument in arguments {
                     self.evaluate(argument, level)?;
                 }
                 return Err(EvalError::Unsupported(name.to_owned()));
             }
         };
-        Ok(Value::Boolean(status))
+        Ok(Value::Boolean(flag))
     }
 
     fn status(&self) -> Result<JobStatus, EvalError> {
@@ -293,7 +307,11 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         let collection = self.evaluate(left, level)?.value;
         if !matches!(
             collection,
-            Value::Array(_) | Value::Object(_) | Value::Filtered(_)
+            Value::Array(_)
+                | Value::Object(_)
+                | Value::OwnedArray(_)
+                | Value::OwnedObject(_)
+                | Value::Filtered(_)
         ) {
             let empty = if wildcard {
                 Value::Filtered(Vec::new())
@@ -304,14 +322,7 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         }
         let key = Key::new(&self.evaluate(right, level)?.value, wildcard);
         let mut counter = self.counter(node);
-        match collection {
-            Value::Filtered(items) => filter(&items, &key, &mut counter),
-            Value::Object(data) if wildcard => all(data, &mut counter),
-            Value::Array(data) if wildcard => all(data, &mut counter),
-            Value::Object(data) => Ok(found(member(data, &key)?)),
-            Value::Array(data) => Ok(found(key.number.and_then(|i| data.item(i)))),
-            _ => Ok(Evaluated::plain(Value::Null)),
-        }
+        index_collection(collection, &key, &mut counter)
     }
 
     /// The `format` function: the format string is read to the end first;
@@ -394,8 +405,17 @@ fn literal_value<D>(literal: &Literal) -> Value<'_, D> {
     }
 }
 
-fn from_data<'v, 'd: 'v, D: Data<'d>>(data: D) -> Evaluated<'v, D> {
+pub(crate) fn from_data<'v, 'd: 'v, D: Data<'d>>(data: D) -> Evaluated<'v, D> {
     let (value, raw) = value::from_data(data);
+    Evaluated {
+        value,
+        raw,
+        bytes: None,
+    }
+}
+
+pub(crate) fn from_owned_evaluated<'v, D>(owned: &Owned) -> Evaluated<'v, D> {
+    let (value, raw) = value::from_owned(owned);
     Evaluated {
         value,
         raw,
@@ -405,6 +425,42 @@ fn from_data<'v, 'd: 'v, D: Data<'d>>(data: D) -> Evaluated<'v, D> {
 
 fn found<'v, 'd: 'v, D: Data<'d>>(data: Option<D>) -> Evaluated<'v, D> {
     data.map_or_else(|| Evaluated::plain(Value::Null), from_data)
+}
+
+fn found_owned<'v, D>(owned: Option<&Owned>) -> Evaluated<'v, D> {
+    owned.map_or_else(|| Evaluated::plain(Value::Null), from_owned_evaluated)
+}
+
+fn index_collection<'v, 'd: 'v, D: Data<'d>>(
+    collection: Value<'v, D>,
+    key: &Key,
+    counter: &mut Counter<'v>,
+) -> Result<Evaluated<'v, D>, EvalError> {
+    match collection {
+        Value::Filtered(items) => filter(&items, key, counter),
+        Value::Object(data) | Value::Array(data) if key.wildcard => {
+            all_items(data.values().into_iter().map(Item::Borrowed), counter)
+        }
+        Value::OwnedObject(pairs) if key.wildcard => {
+            all_items(pairs.iter().map(|(_, v)| Item::Owned(v.clone())), counter)
+        }
+        Value::OwnedArray(items) if key.wildcard => {
+            all_items(items.iter().cloned().map(Item::Owned), counter)
+        }
+        Value::Object(data) => Ok(found(member(data, key)?)),
+        Value::Array(data) => Ok(found(key.number.and_then(|i| data.item(i)))),
+        Value::OwnedObject(pairs) => Ok(found_owned(owned_member(&pairs, key))),
+        Value::OwnedArray(items) => Ok(found_owned(key.number.and_then(|i| items.get(i)))),
+        _ => Ok(Evaluated::plain(Value::Null)),
+    }
+}
+
+fn owned_member<'p>(pairs: &'p [(String, Owned)], key: &Key) -> Option<&'p Owned> {
+    let text = key.text.as_deref()?;
+    pairs
+        .iter()
+        .find(|(name, _)| eq_ignore_case(name, text))
+        .map(|(_, value)| value)
 }
 
 /// An index value in the forms an object and an array read.
@@ -450,21 +506,22 @@ fn member<'d, D: Data<'d>>(data: D, key: &Key) -> Result<Option<D>, EvalError> {
     }
 }
 
-/// `*` on an object or array: its values, counted from the minimum object
+/// `*` on an object or array: its items, counted from the minimum object
 /// size.
-fn all<'v, 'd: 'v, D: Data<'d>>(
-    data: D,
+fn all_items<'v, D>(
+    items: impl Iterator<Item = Item<D>>,
     counter: &mut Counter<'v>,
 ) -> Result<Evaluated<'v, D>, EvalError> {
     counter.add(MIN_OBJECT_SIZE)?;
-    let values = data.values();
-    for _ in &values {
+    let mut collected = Vec::new();
+    for item in items {
         counter.add(POINTER_SIZE)?;
+        collected.push(item);
     }
-    Ok(filtered(values, counter))
+    Ok(filtered(collected, counter))
 }
 
-fn filtered<'v, D>(items: Vec<D>, counter: &Counter<'v>) -> Evaluated<'v, D> {
+fn filtered<'v, D>(items: Vec<Item<D>>, counter: &Counter<'v>) -> Evaluated<'v, D> {
     Evaluated {
         value: Value::Filtered(items),
         raw: false,
@@ -474,24 +531,64 @@ fn filtered<'v, D>(items: Vec<D>, counter: &Counter<'v>) -> Evaluated<'v, D> {
 
 /// An index on a `*` result: the index is applied to each collection item.
 fn filter<'v, 'd: 'v, D: Data<'d>>(
-    items: &[D],
+    items: &[Item<D>],
     key: &Key,
     counter: &mut Counter<'v>,
 ) -> Result<Evaluated<'v, D>, EvalError> {
     let mut result = Vec::new();
-    for &item in items {
-        let picked = match item.kind() {
-            DataKind::Object | DataKind::Array if key.wildcard => item.values(),
-            DataKind::Object => member(item, key)?.into_iter().collect(),
-            DataKind::Array => key.number.and_then(|i| item.item(i)).into_iter().collect(),
-            _ => Vec::new(),
-        };
-        for value in picked {
+    for item in items {
+        for value in pick_item(item, key)? {
             result.push(value);
             counter.add(POINTER_SIZE)?;
         }
     }
     Ok(filtered(result, counter))
+}
+
+fn pick_item<'d, D: Data<'d>>(item: &Item<D>, key: &Key) -> Result<Vec<Item<D>>, EvalError> {
+    match item {
+        Item::Borrowed(data) => pick_borrowed(*data, key),
+        Item::Owned(owned) => Ok(pick_owned(owned, key)),
+    }
+}
+
+fn pick_borrowed<'d, D: Data<'d>>(data: D, key: &Key) -> Result<Vec<Item<D>>, EvalError> {
+    let picked = match data.kind() {
+        DataKind::Object | DataKind::Array if key.wildcard => {
+            data.values().into_iter().map(Item::Borrowed).collect()
+        }
+        DataKind::Object => member(data, key)?.into_iter().map(Item::Borrowed).collect(),
+        DataKind::Array => key
+            .number
+            .and_then(|i| data.item(i))
+            .into_iter()
+            .map(Item::Borrowed)
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(picked)
+}
+
+fn pick_owned<D>(owned: &Owned, key: &Key) -> Vec<Item<D>> {
+    match owned {
+        Owned::Object(pairs) if key.wildcard => {
+            pairs.iter().map(|(_, v)| Item::Owned(v.clone())).collect()
+        }
+        Owned::Array(items) if key.wildcard => items.iter().cloned().map(Item::Owned).collect(),
+        Owned::Object(pairs) => owned_member(pairs, key)
+            .cloned()
+            .map(Item::Owned)
+            .into_iter()
+            .collect(),
+        Owned::Array(items) => key
+            .number
+            .and_then(|i| items.get(i))
+            .cloned()
+            .map(Item::Owned)
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 enum Segment<'f> {

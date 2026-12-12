@@ -548,6 +548,47 @@
 {"status":"Success","error":"ParseException","message":"Even number of parameters supplied, requires an odd number of parameters: '('. Located at position 5 within expression: case(true, 'a', false, 'b')","parseKind":"EvenParameters","expression":"case(true, 'a', false, 'b')"}
 {"status":"Success","error":"ParseException","message":"Too few parameters supplied: '('. Located at position 5 within expression: case(1)","parseKind":"TooFewParameters","expression":"case(1)"}
 {"status":"Success","kind":"String","string":"Push","truthy":true,"expression":"case(github.event_name == 'push', 'Push', 'Other')"}
+{"status":"Success","kind":"String","string":"null","truthy":true,"expression":"toJSON(null)"}
+{"status":"Success","kind":"String","string":"true","truthy":true,"expression":"toJSON(true)"}
+{"status":"Success","kind":"String","string":"false","truthy":true,"expression":"toJSON(false)"}
+{"status":"Success","kind":"String","string":"1.5","truthy":true,"expression":"toJSON(1.5)"}
+{"status":"Success","kind":"String","string":"-0","truthy":true,"expression":"toJSON(-0)"}
+{"status":"Success","kind":"String","string":"1E+20","truthy":true,"expression":"toJSON(1e20)"}
+{"status":"Success","kind":"String","string":"\"a\\\"b\\\\c\\nd\"","truthy":true,"expression":"toJSON('a\"b\\c\nd')"}
+{"status":"Success","error":"ParseException","message":"Unexpected symbol: 'ok\\'''. Located at position 17 within expression: toJSON('<tag>&\\'ok\\'')","parseKind":"UnexpectedSymbol","expression":"toJSON('<tag>&\\'ok\\'')"}
+{"status":"Success","kind":"String","string":"{\n  \"n\": 3,\n  \"flag\": true,\n  \"half\": 1.5,\n  \"items\": [\n    1,\n    \"two\",\n    null,\n    {\n      \"a\": \"b\"\n    }\n  ]\n}","truthy":true,"expression":"toJSON(matrix)"}
+{"status":"Success","kind":"String","string":"[\n  1,\n  \"two\",\n  null,\n  {\n    \"a\": \"b\"\n  }\n]","truthy":true,"expression":"toJSON(matrix.items)"}
+{"status":"Success","kind":"String","string":"[\n  1,\n  \"two\",\n  null,\n  {\n    \"a\": \"b\"\n  }\n]","truthy":true,"expression":"toJSON(matrix.items.*)"}
+{"status":"Success","kind":"String","string":"[]","truthy":true,"expression":"toJSON(github.missing.*)"}
+{"status":"Success","kind":"String","string":"{\n  \"a\": [\n    1,\n    true,\n    null,\n    \"x\",\n    {}\n  ],\n  \"b\": []\n}","truthy":true,"expression":"toJSON(fromJSON('{\"a\":[1,true,null,\"x\",{}],\"b\":[]}'))"}
+{"status":"Success","kind":"Null","string":"","truthy":false,"expression":"fromJSON('null')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"fromJSON('true')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"fromJSON('false')"}
+{"status":"Success","kind":"Number","string":"42","truthy":true,"number":"42","expression":"fromJSON('42')"}
+{"status":"Success","kind":"Number","string":"-1.5","truthy":true,"number":"-1.5","expression":"fromJSON('-1.5')"}
+{"status":"Success","kind":"Number","string":"1E+20","truthy":true,"number":"1E+20","expression":"fromJSON('1e20')"}
+{"status":"Success","kind":"Number","string":"NaN","truthy":false,"number":"NaN","expression":"fromJSON('NaN')"}
+{"status":"Success","kind":"Number","string":"Infinity","truthy":true,"number":"Infinity","expression":"fromJSON('Infinity')"}
+{"status":"Success","kind":"Number","string":"-Infinity","truthy":true,"number":"-Infinity","expression":"fromJSON('-Infinity')"}
+{"status":"Success","kind":"String","string":"","truthy":false,"expression":"fromJSON('undefined')"}
+{"status":"Success","kind":"String","string":"hello","truthy":true,"expression":"fromJSON('\"hello\"')"}
+{"status":"Success","kind":"String","string":"single","truthy":true,"expression":"fromJSON('''single''')"}
+{"status":"Success","kind":"String","string":"A😀","truthy":true,"expression":"fromJSON('\"\\u0041\\uD83D\\uDE00\"')"}
+{"status":"Success","kind":"Number","string":"2","truthy":true,"number":"2","expression":"fromJSON('[1, 2, 3]')[1]"}
+{"status":"Success","kind":"Number","string":"2","truthy":true,"number":"2","expression":"fromJSON('{\"a\": 1, \"A\": 2}').a"}
+{"status":"Success","kind":"String","string":"{\n  \"a\": 2\n}","truthy":true,"expression":"toJSON(fromJSON('{\"a\": 1, \"A\": 2}'))"}
+{"status":"Success","kind":"Number","string":"2","truthy":true,"number":"2","expression":"fromJSON('{unquoted: 1, // comment\n /* block */ trail: [1, 2,],}').trail[1]"}
+{"status":"Success","kind":"Number","string":"16","truthy":true,"number":"16","expression":"fromJSON('0x10')"}
+{"status":"Success","kind":"Boolean","string":"false","truthy":false,"expression":"fromJSON('{\"a\":1}') == fromJSON('{\"a\":1}')"}
+{"status":"Success","kind":"Array","string":"Array","truthy":true,"expression":"fromJSON('[1, 2]').*"}
+{"status":"Success","kind":"String","string":"1-2","truthy":true,"expression":"join(fromJSON('[1, 2]').*, '-')"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"contains(fromJSON('[1, \"two\", 3]'), 'TWO')"}
+{"status":"Success","error":"JsonReaderException","message":"Error reading JToken from JsonReader. Path '', line 0, position 0.","expression":"fromJSON('')"}
+{"status":"Success","error":"JsonReaderException","message":"Error reading JToken from JsonReader. Path '', line 1, position 3.","expression":"fromJSON('   ')"}
+{"status":"Success","error":"JsonReaderException","message":"Error reading JObject from JsonReader. Path '', line 1, position 1.","expression":"fromJSON('{')"}
+{"status":"Success","kind":"Number","string":"1","truthy":true,"number":"1","expression":"fromJSON('1 2')"}
+{"status":"Success","kind":"Object","string":"Object","truthy":true,"expression":"fromJSON('{} {}')"}
+{"status":"Success","error":"JsonReaderException","message":"Unexpected end while parsing comment. Path '', line 1, position 15.","expression":"fromJSON('/* unterminated')"}
 {"status":"Success","kind":"Boolean","string":"false","truthy":false,"generated":"not-49"}
 {"status":"Success","error":"ParseException","message":"Exceeded max expression depth 50","parseKind":"ExceededMaxDepth","generated":"not-50"}
 {"status":"Success","kind":"Null","string":"","truthy":false,"generated":"dereference-49"}

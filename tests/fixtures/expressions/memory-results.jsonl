@@ -34,3 +34,10 @@
 {"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: join(matrix.items, 'xx')","expression":"join(matrix.items, 'xx')"}
 {"status":"Success","kind":"String","string":"ok","truthy":true,"expression":"case(false, 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', true, 'ok', 'no')"}
 {"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: contains('abc', 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')","expression":"contains('abc', 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: toJSON(matrix.items)","expression":"toJSON(matrix.items)"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: toJSON(matrix)","expression":"toJSON(matrix)"}
+{"status":"Success","kind":"Boolean","string":"true","truthy":true,"expression":"fromJSON('true')"}
+{"status":"Success","kind":"String","string":"a","truthy":true,"expression":"fromJSON('\"a\"')"}
+{"status":"Success","kind":"Object","string":"Object","truthy":true,"expression":"fromJSON('{\"a\":\"b\"}')"}
+{"status":"Success","error":"InvalidOperationException","message":"The maximum allowed memory size was exceeded while evaluating the following expression: fromJSON('{\"a\":\"b\"}').a","expression":"fromJSON('{\"a\":\"b\"}').a"}
+{"status":"Success","kind":"Array","string":"Array","truthy":true,"expression":"fromJSON('[1,2,3]').*"}

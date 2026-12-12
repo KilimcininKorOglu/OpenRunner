@@ -153,13 +153,10 @@ fn array_items<'v, 'd: 'v, D: Data<'d>>(value: &Value<'v, D>) -> Option<Vec<Valu
                 .map(|item| value::from_data(item).0)
                 .collect(),
         ),
-        Value::Filtered(items) => Some(
-            items
-                .iter()
-                .copied()
-                .map(|item| value::from_data(item).0)
-                .collect(),
-        ),
+        Value::OwnedArray(items) => {
+            Some(items.iter().map(|item| value::from_owned(item).0).collect())
+        }
+        Value::Filtered(items) => Some(items.iter().map(|item| value::from_item(item).0).collect()),
         _ => None,
     }
 }

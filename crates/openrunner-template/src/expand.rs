@@ -3,7 +3,9 @@
 
 use std::rc::Rc;
 
-use openrunner_expr::{Data, DataKind, Function, JobStatus, Value, eq_ignore_case, parse};
+use openrunner_expr::{
+    Data, DataKind, Function, Item, JobStatus, Owned, Value, eq_ignore_case, parse,
+};
 use openrunner_protocol::job_message::Position;
 
 use crate::context::Context;
@@ -166,7 +168,9 @@ fn convert<'d, D: Data<'d>>(
         Value::Number(value) => literal(ctx, MadeValue::Number(*value), position),
         Value::String(text) => literal(ctx, MadeValue::String(text.to_string()), position),
         Value::Array(data) | Value::Object(data) => convert_data(ctx, *data, position),
-        Value::Filtered(items) => sequence(ctx, items.iter().copied(), position),
+        Value::OwnedArray(items) => owned_sequence(ctx, items, position),
+        Value::OwnedObject(pairs) => owned_mapping(ctx, pairs, position),
+        Value::Filtered(items) => filtered_sequence(ctx, items, position),
     }
 }
 
@@ -185,6 +189,32 @@ fn convert_data<'d, D: Data<'d>>(
     }
 }
 
+fn convert_owned(
+    ctx: &mut Context<'_>,
+    owned: &Owned,
+    position: Position,
+) -> Result<Rc<Made>, Failure> {
+    match owned {
+        Owned::Null => literal(ctx, MadeValue::Null, position),
+        Owned::Boolean(value) => literal(ctx, MadeValue::Boolean(*value), position),
+        Owned::Number(value) => literal(ctx, MadeValue::Number(*value), position),
+        Owned::String(text) => literal(ctx, MadeValue::String(text.clone()), position),
+        Owned::Array(items) => owned_sequence(ctx, items, position),
+        Owned::Object(pairs) => owned_mapping(ctx, pairs, position),
+    }
+}
+
+fn convert_item<'d, D: Data<'d>>(
+    ctx: &mut Context<'_>,
+    item: &Item<D>,
+    position: Position,
+) -> Result<Rc<Made>, Failure> {
+    match item {
+        Item::Borrowed(data) => convert_data(ctx, *data, position),
+        Item::Owned(owned) => convert_owned(ctx, owned, position),
+    }
+}
+
 /// A sequence, charged before its items.
 fn sequence<'d, D: Data<'d>>(
     ctx: &mut Context<'_>,
@@ -195,6 +225,38 @@ fn sequence<'d, D: Data<'d>>(
     let mut built = Vec::new();
     for item in items {
         built.push(convert_data(ctx, item, position)?);
+    }
+    Ok(Rc::new(Made {
+        value: MadeValue::Sequence(built),
+        position,
+    }))
+}
+
+fn owned_sequence(
+    ctx: &mut Context<'_>,
+    items: &[Owned],
+    position: Position,
+) -> Result<Rc<Made>, Failure> {
+    ctx.memory.add_bytes(MIN_OBJECT_SIZE)?;
+    let mut built = Vec::with_capacity(items.len());
+    for item in items {
+        built.push(convert_owned(ctx, item, position)?);
+    }
+    Ok(Rc::new(Made {
+        value: MadeValue::Sequence(built),
+        position,
+    }))
+}
+
+fn filtered_sequence<'d, D: Data<'d>>(
+    ctx: &mut Context<'_>,
+    items: &[Item<D>],
+    position: Position,
+) -> Result<Rc<Made>, Failure> {
+    ctx.memory.add_bytes(MIN_OBJECT_SIZE)?;
+    let mut built = Vec::with_capacity(items.len());
+    for item in items {
+        built.push(convert_item(ctx, item, position)?);
     }
     Ok(Rc::new(Made {
         value: MadeValue::Sequence(built),
@@ -220,6 +282,23 @@ fn mapping<'d, D: Data<'d>>(
     }))
 }
 
+fn owned_mapping(
+    ctx: &mut Context<'_>,
+    pairs: &[(String, Owned)],
+    position: Position,
+) -> Result<Rc<Made>, Failure> {
+    ctx.memory.add_bytes(MIN_OBJECT_SIZE)?;
+    let mut built = Vec::with_capacity(pairs.len());
+    for (key, value) in pairs {
+        let key = literal(ctx, MadeValue::String(key.clone()), position)?;
+        built.push((key, convert_owned(ctx, value, position)?));
+    }
+    Ok(Rc::new(Made {
+        value: MadeValue::Mapping(built),
+        position,
+    }))
+}
+
 /// A result as text. An array or object is recorded as an error and gives
 /// the expression text.
 fn string_of<D>(
@@ -232,7 +311,11 @@ where
     D: Copy,
 {
     let text = match value {
-        Value::Array(_) | Value::Object(_) | Value::Filtered(_) => {
+        Value::Array(_)
+        | Value::Object(_)
+        | Value::OwnedArray(_)
+        | Value::OwnedObject(_)
+        | Value::Filtered(_) => {
             ctx.error(&position, "Expected a string")?;
             expression.to_owned()
         }
