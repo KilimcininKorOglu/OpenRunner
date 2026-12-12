@@ -259,6 +259,12 @@ impl<'q, S: Sender> Timeline<'q, S> {
         &self.masker
     }
 
+    /// Directory holding the job's temporary log and archive files.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Registers a secret value with the timeline's masker.
     ///
     /// # Errors

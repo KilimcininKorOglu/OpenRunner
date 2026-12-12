@@ -1608,3 +1608,204 @@ async fn workflow_commands_end_to_end_mask_annotation_and_stop_token_continue_on
         Some("2|FOO=|KEEP=|SEEN=failure-success")
     );
 }
+
+fn mapping_entry(key: &str, expr: &str) -> Value {
+    json!({
+        "Key": { "type": 0, "lit": key },
+        "Value": { "type": 3, "expr": expr }
+    })
+}
+
+fn parse_stored_zip_entry(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
+    if bytes.len() < 30 || bytes[0..4] != [0x50, 0x4b, 0x03, 0x04] {
+        return None;
+    }
+    let size = u32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]) as usize;
+    let name_len = usize::from(u16::from_le_bytes([bytes[26], bytes[27]]));
+    let extra_len = usize::from(u16::from_le_bytes([bytes[28], bytes[29]]));
+    let name_end = 30 + name_len;
+    let data_start = name_end + extra_len;
+    let name = String::from_utf8(bytes.get(30..name_end)?.to_vec()).ok()?;
+    let data = bytes.get(data_start..data_start + size)?.to_vec();
+    Some((name, data))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn job_outputs_evaluates_skips_empty_or_secrets_and_completes_with_masked_telemetry() {
+    let tls = TlsMock::start().await;
+    let s1 = script_step("01", "s1", "success()", "echo outputs");
+    let mut body = job_body(&tls);
+    body["variables"]["SECRET_TELEM_MASK"] = json!({ "value": "set-output", "isSecret": true });
+    body["steps"] = json!([s1]);
+    body["jobOutputs"] = json!({
+        "type": 2,
+        "map": [
+            mapping_entry("out_a", "steps.s1.outputs.pub"),
+            mapping_entry("out_empty", "steps.s1.outputs.empty_key"),
+            mapping_entry("out_secret", "steps.s1.outputs.sec"),
+            mapping_entry("out_env", "env.FROM_ENV"),
+        ]
+    });
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let execs = [ExecSpec {
+        out: concat!(
+            "::add-mask::secret-out-val\n",
+            "::set-output name=pub::hello-world\n",
+            "::set-output name=empty_key::\n",
+            "::set-output name=sec::secret-out-val\n",
+        ),
+        code: 0,
+        hold: false,
+        late: false,
+    }];
+    let reg = registration(&tls, false);
+    let work_dir = root.path().join("work").join(&reg.settings.agent_name);
+    let (settings, dir) = on_workflow_fake(&root, &execs);
+    let hook1 = format!(
+        "to_host() {{ printf '%s%s\\n' \"{}\" \"${{1#/__w}}\"; }}\nprintf 'FROM_ENV=env-value\\n' > \"$(to_host \"$GITHUB_ENV\")\"\n",
+        work_dir.display()
+    );
+    assert!(fs::write(dir.join("exec_1.sh"), hook1).is_ok());
+
+    run_job(&tls, hosting(settings)).await;
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    let sent = complete_body(&completes[0].body);
+    assert_eq!(sent["conclusion"], "succeeded");
+    assert_eq!(
+        sent["outputs"],
+        json!({
+            "out_a": { "value": "hello-world" },
+            "out_env": { "value": "env-value" },
+        })
+    );
+    assert_eq!(
+        sent["telemetry"],
+        json!([
+            { "message": "DeprecatedCommand: ***", "type": "ActionCommand" }
+        ])
+    );
+    let log = job_log(&tls).await;
+    assert!(log.contains(&"Set output 'out_a'".to_owned()), "{log:?}");
+    assert!(
+        log.contains(
+            &"##[warning]Skip output 'out_secret' since it may contain secret.".to_owned()
+        ),
+        "{log:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn job_outputs_evaluation_failure_fails_complete_job_and_job_conclusion() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["steps"] = json!([script_step("01", "s1", "success()", "echo ok")]);
+    body["jobOutputs"] = json!({ "type": 0, "lit": "not-a-mapping" });
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let (settings, _) = on_workflow_fake(&root, &[ok_exec()]);
+    run_job(&tls, hosting(settings)).await;
+
+    assert_eq!(
+        records(&tls).await,
+        [
+            step("Set up job", SUCCESS),
+            step(INITIALIZE, SUCCESS),
+            step("s1", SUCCESS),
+            step(STOP, SUCCESS),
+            step(COMPLETE_JOB, FAILURE),
+        ]
+    );
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    let sent = complete_body(&completes[0].body);
+    assert_eq!(sent["conclusion"], "failed");
+    assert_eq!(sent["outputs"], json!({}));
+    let log = job_log(&tls).await;
+    assert!(
+        log.contains(&"##[error]Fail to evaluate job outputs".to_owned()),
+        "{log:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn runner_debug_uploads_diagnostic_log_zip_with_worker_log_entry() {
+    let tls = TlsMock::start().await;
+    let diag_url_path =
+        "/results/twirp/results.services.receiver.Receiver/GetJobDiagLogsSignedBlobURL";
+    mount(
+        &tls,
+        "POST",
+        diag_url_path,
+        json_answer(
+            200,
+            &json!({
+                "diag_logs_url": tls.url("/diag_blob?sp=cw&sig=sig"),
+                "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE",
+            }),
+        ),
+        10,
+    )
+    .await;
+    mount(
+        &tls,
+        "PUT",
+        "/diag_blob",
+        wiremock::ResponseTemplate::new(201),
+        10,
+    )
+    .await;
+
+    let mut body = job_body(&tls);
+    body["variables"]["ACTIONS_RUNNER_DEBUG"] = json!({ "value": "true" });
+    body["variables"]["MY_DIAG_SEC"] = json!({ "value": "diag-secret-token", "isSecret": true });
+    body["steps"] = json!([script_step("01", "s1", "success()", "echo diag")]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let execs = [ExecSpec {
+        out: "trace diag-secret-token\n",
+        code: 0,
+        hold: false,
+        late: false,
+    }];
+    let (settings, _) = on_workflow_fake(&root, &execs);
+    run_job(&tls, hosting(settings)).await;
+
+    let diag_calls = requests(&tls, "POST", diag_url_path).await;
+    assert_eq!(diag_calls.len(), 1);
+    let puts = requests(&tls, "PUT", "/diag_blob").await;
+    assert_eq!(puts.len(), 1);
+    let Some((name, data)) = parse_stored_zip_entry(&puts[0].body) else {
+        panic!("invalid diag zip archive");
+    };
+    assert!(
+        name.starts_with("Worker_") && name.ends_with("-utc.log"),
+        "{name}"
+    );
+    assert_eq!(name.len(), 30);
+    let contents = String::from_utf8_lossy(&data);
+    assert!(contents.contains("trace ***"), "{contents}");
+    assert!(!contents.contains("diag-secret-token"), "{contents}");
+    let log = job_log(&tls).await;
+    assert!(
+        log.contains(&"Uploading runner diagnostic logs".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        log.contains(&"Completed runner diagnostic log upload".to_owned()),
+        "{log:?}"
+    );
+}

@@ -3,14 +3,15 @@
 //! job step "Stop containers", run with the job's stop signal.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::pin::pin;
+use std::time::SystemTime;
 
 use openrunner_expr::JobStatus;
 use openrunner_protocol::job_message::{ContextData, JobBody, Step, Token, TokenValue};
-use openrunner_protocol::run_service::Telemetry;
+use openrunner_protocol::run_service::{OutputValue, Telemetry};
 use openrunner_template::{Functions, Templates};
 use openrunner_worker::containers::{self, Cli, ContainerError, Start, State};
 use openrunner_worker::log::LogError;
@@ -20,9 +21,10 @@ use openrunner_worker::process::Cancel;
 use openrunner_worker::queue::{Sender, TaskResult};
 use openrunner_worker::timeline::{COMPLETE_JOB, Issue, StepLog, StepRun, Timeline};
 use openrunner_worker::workflow_commands::CommandState;
+use openrunner_worker::zip;
 use tokio::sync::watch;
 
-use crate::contexts::{JobContexts, StepResult};
+use crate::contexts::{self, JobContexts, StepResult};
 use crate::display_name::StepDisplayName;
 use crate::job::{SHUTDOWN_SIGNAL, Stop, signalled};
 use crate::script::{
@@ -58,11 +60,13 @@ pub(crate) struct RunPlan<'a> {
 }
 
 /// How the steps of a job ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Steps {
     pub reached: Reached,
     /// The stop when the last step record was completed.
     pub stop: Stop,
+    pub job_outputs: BTreeMap<String, OutputValue>,
+    pub telemetry: Vec<Telemetry>,
 }
 
 /// How "Initialize containers" ended.
@@ -209,7 +213,7 @@ pub(crate) async fn run<S: Sender>(
     if let Some(post) = post {
         remove_step(timeline, post, &container_job, &mut state).await?;
     }
-    complete_job_step(timeline, complete_id)?;
+    let job_outputs = complete_job_step(timeline, complete_id, body, settings, &mut state)?;
     let reached = if started {
         Reached::Completed(state.job_result.unwrap_or(TaskResult::Succeeded))
     } else {
@@ -218,20 +222,156 @@ pub(crate) async fn run<S: Sender>(
     Ok(Steps {
         reached,
         stop: *stop.borrow(),
+        job_outputs,
+        telemetry: state.telemetry,
     })
 }
 
 fn complete_job_step<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     complete_id: &str,
-) -> Result<(), LogError> {
+    body: &JobBody,
+    settings: &JobSettings,
+    state: &mut LoopState<'_>,
+) -> Result<BTreeMap<String, OutputValue>, LogError> {
     let mut complete = timeline.step(complete_id, COMPLETE_JOB)?;
     complete.set_telemetry("runner", Some("complete_job".to_owned()));
     timeline.start(&mut complete);
     timeline.debug(&mut complete, "Starting: Complete job")?;
+    state.contexts.open_steps();
+    state.contexts.clear_env();
+    for (key, value) in &state.job_env {
+        state.contexts.set_env(key, value);
+    }
+    let mut job_outputs = BTreeMap::new();
+    let mut complete_result = TaskResult::Succeeded;
+    if let Some(token) = body
+        .job_outputs
+        .as_ref()
+        .filter(|t| !matches!(t.value, TokenValue::Null))
+    {
+        evaluate_job_outputs(
+            timeline,
+            &mut complete,
+            body,
+            token,
+            state,
+            (&mut job_outputs, &mut complete_result),
+        )?;
+    }
+    upload_diag_logs(timeline, &mut complete, body, (settings.clock)())?;
     timeline.debug(&mut complete, "Finishing: Complete job")?;
-    timeline.complete(complete, TaskResult::Succeeded)?;
+    timeline.complete(complete, complete_result)?;
+    Ok(job_outputs)
+}
+
+fn evaluate_job_outputs<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    complete: &mut StepRun,
+    body: &JobBody,
+    token: &Token,
+    state: &mut LoopState<'_>,
+    (job_outputs, complete_result): (&mut BTreeMap<String, OutputValue>, &mut TaskResult),
+) -> Result<(), LogError> {
+    timeline.output(complete, "Evaluate and set job outputs")?;
+    let evaluated = {
+        let values = state.contexts.contexts();
+        Templates::new(&body.file_table, &values, Functions::Job).job_outputs(Some(token))
+    };
+    match evaluated {
+        Ok(outputs) => {
+            for (key, value) in outputs {
+                record_one_output(timeline, complete, job_outputs, key, value)?;
+            }
+        }
+        Err(err) => {
+            *complete_result = TaskResult::Failed;
+            timeline.error(complete, "Fail to evaluate job outputs")?;
+            timeline.error(complete, &err.to_string())?;
+            set_job_result(
+                &mut state.job_result,
+                &mut state.contexts,
+                TaskResult::Failed,
+            );
+        }
+    }
     Ok(())
+}
+
+fn record_one_output<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    complete: &mut StepRun,
+    job_outputs: &mut BTreeMap<String, OutputValue>,
+    key: String,
+    value: String,
+) -> Result<(), LogError> {
+    if value.is_empty() {
+        timeline.debug(complete, &format!("Skip output '{key}' since it's empty"))?;
+    } else if timeline.mask(&value) != value {
+        timeline.warning(
+            complete,
+            &format!("Skip output '{key}' since it may contain secret."),
+        )?;
+    } else {
+        timeline.output(complete, &format!("Set output '{key}'"))?;
+        job_outputs.insert(
+            key,
+            OutputValue {
+                value,
+                is_secret: false,
+            },
+        );
+    }
+    Ok(())
+}
+
+fn upload_diag_logs<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    complete: &mut StepRun,
+    body: &JobBody,
+    now: SystemTime,
+) -> Result<(), LogError> {
+    if !contexts::variable(body, contexts::RUNNER_DEBUG).is_some_and(contexts::is_true) {
+        return Ok(());
+    }
+    timeline.output(complete, "Uploading runner diagnostic logs")?;
+    match write_diag_zip(timeline, now) {
+        Ok(zip_path) => {
+            timeline.queue_diag(zip_path);
+            timeline.output(complete, "Completed runner diagnostic log upload")?;
+        }
+        Err(_) => {
+            timeline.output(complete, "Error uploading runner diagnostic logs")?;
+        }
+    }
+    Ok(())
+}
+
+fn diag_entry_name(now: SystemTime) -> String {
+    let iso = openrunner_protocol::timestamp::round_trip_utc(now);
+    if iso.len() >= 19 {
+        let (y, m, d) = (&iso[0..4], &iso[5..7], &iso[8..10]);
+        let (hh, mm, ss) = (&iso[11..13], &iso[14..16], &iso[17..19]);
+        return format!("Worker_{y}{m}{d}-{hh}{mm}{ss}-utc.log");
+    }
+    "Worker_19700101-000000-utc.log".to_owned()
+}
+
+fn write_diag_zip<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    now: SystemTime,
+) -> Result<PathBuf, String> {
+    let bytes = timeline.take_diag_bytes();
+    let name = diag_entry_name(now);
+    let entry = zip::ZipEntry {
+        name: &name,
+        data: &bytes,
+        modified: now,
+    };
+    let archive = zip::build_stored_zip(&[entry]).map_err(|err| err.to_string())?;
+    let zip_path = timeline.dir().join("diag.zip");
+    fs::write(&zip_path, archive).map_err(|err| err.to_string())?;
+    Ok(zip_path)
 }
 
 async fn initialize_step<S: Sender>(

@@ -6,6 +6,7 @@
 //! and an access token; without them the job closes without logs.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::DirBuilder;
 use std::io;
@@ -20,7 +21,9 @@ use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::job_message::{ContextData, JobBody, Token, TokenValue, VariableValue};
 use openrunner_protocol::proxy::Proxies;
 use openrunner_protocol::results::{Results, ResultsError};
-use openrunner_protocol::run_service::{AcquiredJob, Annotation, StepResult};
+use openrunner_protocol::run_service::{
+    AcquiredJob, Annotation, OutputValue, StepResult, Telemetry,
+};
 use openrunner_protocol::vss;
 use openrunner_template::{Contexts, Functions, Templates};
 use openrunner_worker::container::Directories;
@@ -135,6 +138,8 @@ pub struct Ran {
     pub stop: Option<Stop>,
     pub step_results: Option<Vec<StepResult>>,
     pub job_annotations: Vec<Annotation>,
+    pub job_outputs: BTreeMap<String, OutputValue>,
+    pub telemetry: Vec<Telemetry>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -174,6 +179,8 @@ pub async fn run_steps<O: Output>(
         stop: None,
         step_results: None,
         job_annotations: Vec::new(),
+        job_outputs: BTreeMap::new(),
+        telemetry: Vec::new(),
     });
     let Some(endpoint) = results_endpoint(job, body) else {
         return Ok(ran.into_inner());
@@ -366,10 +373,15 @@ async fn after_set_up<S: Sender>(
         };
         // The container commands and script execution make the steps' future
         // large; it lives on the heap only while the job's steps run.
-        let steps = Box::pin(steps::run(timeline, plan, stop, &mut logged)).await?;
+        let mut steps = Box::pin(steps::run(timeline, plan, stop, &mut logged)).await?;
+        for entry in &mut steps.telemetry {
+            entry.message = timeline.mask(&entry.message);
+        }
         let mut guard = ran.borrow_mut();
         guard.reached = steps.reached;
         guard.stop = Some(steps.stop);
+        guard.job_outputs = steps.job_outputs;
+        guard.telemetry = steps.telemetry;
     }
     if *stop.borrow() == Stop::Shutdown {
         steps::log_shutdown(timeline, &mut logged)?;

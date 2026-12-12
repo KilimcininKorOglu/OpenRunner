@@ -545,12 +545,15 @@ async fn complete<O: Output>(
         fallback_message.map(|msg| Annotation::plain(AnnotationLevel::Failure, msg));
     let has_timeline =
         job.body.is_ok() && ran_ref.is_some_and(|ran| ran.reached != Reached::NoResults);
-    let (outputs, step_results, annotations) = if has_timeline {
+    let (outputs, step_results, annotations, telemetry) = if has_timeline {
+        let outputs = ran_ref.map_or(&empty_outputs, |ran| &ran.job_outputs);
         let step_results = ran_ref.and_then(|ran| ran.step_results.as_deref());
         let annotations = ran_ref.map_or(&[][..], |ran| ran.job_annotations.as_slice());
-        (Some(&empty_outputs), step_results, annotations)
+        let telemetry =
+            ran_ref.and_then(|ran| (!ran.telemetry.is_empty()).then_some(ran.telemetry.as_slice()));
+        (Some(outputs), step_results, annotations, telemetry)
     } else {
-        (None, None, fallback_annotation.as_slice())
+        (None, None, fallback_annotation.as_slice(), None)
     };
     let completion = Completion {
         plan_id: &job.plan_id,
@@ -559,7 +562,7 @@ async fn complete<O: Output>(
         outputs,
         step_results,
         annotations,
-        telemetry: None,
+        telemetry,
         billing_owner_id: job.billing_owner_id.as_deref(),
     };
     let connection = &job.connection;
