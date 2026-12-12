@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::container::{DOCKER_SOCKET, JobContainer};
+use crate::container::{DOCKER_SOCKET, JobContainer, Mount};
 
 /// The part of `docker version --format` that is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,42 +52,72 @@ pub(super) fn ps(query: Ps<'_>) -> String {
     }
 }
 
-/// The options of `docker create` for the job container: name, label,
-/// working directory, network, the empty create options (which leave two
-/// spaces), the variables quoted, the watermark as it is, the mounts, the
-/// entry point, the image and its arguments. When `SELinux` enforces, each
-/// mount shows the `z` option the bind gets.
+/// The options of `docker create` for the job or service container.
 #[must_use]
 pub fn create_arguments(container: &JobContainer, selinux: bool) -> String {
     let mut options = vec![
         format!("--name {}", container.name),
         format!("--label {}", container.label),
     ];
-    if !container.workdir.is_empty() {
-        options.push(format!("--workdir {}", container.workdir));
+    push_non_empty(&mut options, "--workdir", &container.workdir);
+    push_non_empty(&mut options, "--network", &container.network);
+    push_non_empty(&mut options, "--network-alias", &container.network_alias);
+    for port in &container.ports {
+        options.push(format!("-p {port}"));
     }
-    if !container.network.is_empty() {
-        options.push(format!("--network {}", container.network));
-    }
-    options.push(String::new());
+    options.push(container.options.trim().to_owned());
+    push_opt(&mut options, "--cpus", container.cpus.as_deref());
+    push_opt(&mut options, "--memory", container.memory.as_deref());
     let (variables, watermark) = container.split_env();
     options.extend(variables.iter().map(|entry| variable(entry)));
     options.extend(watermark.iter().map(|entry| format!("-e {entry}")));
-    options.extend(container.mounts.iter().map(|mount| {
-        let mut volume = format!(
-            "-v \"{}\":\"{}\"",
-            mount.source.replace('"', "\\\""),
-            mount.target.replace('"', "\\\"")
-        );
-        let bind = mount.bind(selinux);
-        let plain = format!("{}:{}", mount.source, mount.target);
-        volume.push_str(&bind[plain.len()..]);
-        volume
-    }));
-    options.push("--entrypoint \"tail\"".to_owned());
+    options.extend(
+        container
+            .mounts
+            .iter()
+            .map(|mount| format_mount(mount, selinux)),
+    );
+    if let Some(ep) = container.entrypoint.as_deref().filter(|s| !s.is_empty()) {
+        options.push(format!("--entrypoint \"{}\"", ep.replace('"', "\\\"")));
+    }
     options.push(container.image.clone());
-    options.push("\"-f\" \"/dev/null\"".to_owned());
+    if let Some(cmd) = container
+        .command_args
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        options.push(cmd.to_owned());
+    }
     options.join(" ")
+}
+
+fn push_non_empty(options: &mut Vec<String>, flag: &str, value: &str) {
+    if !value.is_empty() {
+        options.push(format!("{flag} {value}"));
+    }
+}
+
+fn push_opt(options: &mut Vec<String>, flag: &str, value: Option<&str>) {
+    if let Some(val) = value.filter(|s| !s.is_empty()) {
+        options.push(format!("{flag} {val}"));
+    }
+}
+
+fn format_mount(mount: &Mount, selinux: bool) -> String {
+    let bind = mount.bind(selinux);
+    if mount.source.is_empty() {
+        let mut volume = format!("-v \"{}\"", mount.target.replace('"', "\\\""));
+        volume.push_str(&bind[mount.target.len()..]);
+        return volume;
+    }
+    let mut volume = format!(
+        "-v \"{}\":\"{}\"",
+        mount.source.replace('"', "\\\""),
+        mount.target.replace('"', "\\\"")
+    );
+    let plain = format!("{}:{}", mount.source, mount.target);
+    volume.push_str(&bind[plain.len()..]);
+    volume
 }
 
 /// `-e` with the escaped name for an empty value, else with the escaped
@@ -162,6 +192,49 @@ fn double_end_run(text: &str) -> String {
     out.push_str(&"\\".repeat(run));
     out.push_str(&text[body.len()..]);
     out
+}
+
+fn quote_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if text.contains([' ', '\t']) {
+        format!("\"{}\"", text.replace('"', "\\\""))
+    } else {
+        text.into_owned()
+    }
+}
+
+/// Formats `docker login --config <dir> [registry] -u <user> --password-stdin`.
+#[must_use]
+pub fn login_arguments(config_dir: &Path, registry: &str, username: &str) -> String {
+    let cfg = quote_path(config_dir);
+    if registry.is_empty() {
+        format!("--config {cfg} login -u {username} --password-stdin")
+    } else {
+        format!("--config {cfg} login {registry} -u {username} --password-stdin")
+    }
+}
+
+/// Formats `docker [--config <dir>] pull <image>`.
+#[must_use]
+pub fn pull_arguments(config_dir: Option<&Path>, image: &str) -> String {
+    match config_dir {
+        Some(dir) => format!("--config {} pull {image}", quote_path(dir)),
+        None => trimmed(&format!("pull {image}")),
+    }
+}
+
+/// Formats `docker port <id>`.
+#[must_use]
+pub fn port_arguments(id: &str) -> String {
+    format!("port {id}")
+}
+
+/// Formats `docker inspect` to read the healthcheck status of `id`.
+#[must_use]
+pub fn healthcheck_inspect_arguments(id: &str) -> String {
+    format!(
+        "inspect --format=\"{{{{if .Config.Healthcheck}}}}{{{{print .State.Health.Status}}}}{{{{end}}}}\" {id}"
+    )
 }
 
 /// Parameters required to format `docker run` arguments for a container action.

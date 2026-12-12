@@ -25,7 +25,7 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdout};
 
 use crate::output::LineReader;
@@ -116,7 +116,7 @@ impl<'a> Cancel<'a> {
     }
 
     /// Waits until the signal fires.
-    async fn wait(&mut self) {
+    pub(crate) async fn wait(&mut self) {
         if !self.fired {
             self.signal.as_mut().await;
             self.fired = true;
@@ -133,23 +133,23 @@ impl<'a> Cancel<'a> {
     }
 }
 
-/// Runs `command` and gives each line of its output to `line`.
-///
-/// With a `cancel` that fires, the process gets SIGINT, SIGTERM after
-/// `waits.interrupt` and SIGKILL after `waits.terminate`, each only while
-/// it runs, and the run ends as [`Ended::Canceled`] once it exited.
+/// Runs `command` with optional closed/written standard input and gives each output line to `line`.
 ///
 /// # Errors
 ///
 /// [`ProcessError::Start`] when the process could not start, and
 /// [`ProcessError::Wait`] when the wait for its exit failed.
-pub async fn run(
+pub async fn run_with_stdin(
     command: &Command<'_>,
     waits: Waits,
+    stdin_input: Option<&[u8]>,
     mut cancel: Option<&mut Cancel<'_>>,
     line: &mut dyn FnMut(Stream, String),
 ) -> Result<Ended, ProcessError> {
     let mut child = spawn(command)?;
+    if let Some(bytes) = stdin_input {
+        write_stdin(child.stdin.take(), bytes).await?;
+    }
     let output = read_output(child.stdout.take(), child.stderr.take(), line);
     let status = wait_both(&mut child, waits, cancel.as_deref_mut(), output)
         .await
@@ -163,6 +163,45 @@ pub async fn run(
             .or_else(|| status.signal().map(|signal| 128 + signal))
             .unwrap_or_else(|| status.into_raw()),
     ))
+}
+
+async fn write_stdin(
+    stdin: Option<tokio::process::ChildStdin>,
+    bytes: &[u8],
+) -> Result<(), ProcessError> {
+    let Some(mut stdin) = stdin else {
+        return Ok(());
+    };
+    if let Err(err) = stdin.write_all(bytes).await
+        && err.kind() != io::ErrorKind::BrokenPipe
+    {
+        return Err(ProcessError::Wait(err));
+    }
+    if let Err(err) = stdin.shutdown().await
+        && err.kind() != io::ErrorKind::BrokenPipe
+    {
+        return Err(ProcessError::Wait(err));
+    }
+    Ok(())
+}
+
+/// Runs `command` and gives each line of its output to `line`.
+///
+/// With a `cancel` that fires, the process gets SIGINT, SIGTERM after
+/// `waits.interrupt` and SIGKILL after `waits.terminate`, each only while
+/// it runs, and the run ends as [`Ended::Canceled`] once it exited.
+///
+/// # Errors
+///
+/// [`ProcessError::Start`] when the process could not start, and
+/// [`ProcessError::Wait`] when the wait for its exit failed.
+pub async fn run(
+    command: &Command<'_>,
+    waits: Waits,
+    cancel: Option<&mut Cancel<'_>>,
+    line: &mut dyn FnMut(Stream, String),
+) -> Result<Ended, ProcessError> {
+    run_with_stdin(command, waits, None, cancel, line).await
 }
 
 fn spawn(command: &Command<'_>) -> Result<Child, ProcessError> {

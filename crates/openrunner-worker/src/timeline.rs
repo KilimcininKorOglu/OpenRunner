@@ -620,6 +620,10 @@ impl<S: Sender> Log for StepLog<'_, '_, S> {
         self.keep(|timeline, step| timeline.warning(step, text));
     }
 
+    fn error(&mut self, text: &str) {
+        self.keep(|timeline, step| timeline.error(step, text));
+    }
+
     fn debug(&mut self, text: &str) {
         self.keep(|timeline, step| timeline.debug(step, text));
     }

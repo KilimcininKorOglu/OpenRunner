@@ -377,3 +377,52 @@ fn translate_to_host_reverses_mapped_container_paths() {
     );
     assert_eq!(job.translate_to_host("/etc/hosts"), "/etc/hosts");
 }
+
+#[test]
+fn parses_volumes_registry_hostnames_and_docker_port_mappings() {
+    assert_eq!(
+        Mount::parse_volume("/tmp/data"),
+        mount("", "/tmp/data", false)
+    );
+    assert_eq!(
+        Mount::parse_volume("/tmp/data:ro"),
+        mount("", "/tmp/data", true)
+    );
+    assert_eq!(
+        Mount::parse_volume("/host:/ctr"),
+        mount("/host", "/ctr", false)
+    );
+    assert_eq!(
+        Mount::parse_volume("/host:/ctr:ro"),
+        mount("/host", "/ctr", true)
+    );
+
+    assert_eq!(parse_registry_hostname("redis:7-alpine"), "");
+    assert_eq!(parse_registry_hostname("library/redis:7-alpine"), "");
+    assert_eq!(parse_registry_hostname("ghcr.io/org/app:1"), "ghcr.io");
+    assert_eq!(
+        parse_registry_hostname("localhost:5000/app:1"),
+        "localhost:5000"
+    );
+
+    let ports = parse_docker_port(&[
+        "6379/tcp -> 0.0.0.0:32768".to_owned(),
+        "6379/tcp -> [::]:32768".to_owned(),
+        "bad line".to_owned(),
+    ]);
+    assert_eq!(
+        ports,
+        vec![
+            PortMapping {
+                host_port: "32768".to_owned(),
+                container_port: "6379".to_owned(),
+                protocol: "tcp".to_owned(),
+            },
+            PortMapping {
+                host_port: "32768".to_owned(),
+                container_port: "6379".to_owned(),
+                protocol: "tcp".to_owned(),
+            },
+        ]
+    );
+}

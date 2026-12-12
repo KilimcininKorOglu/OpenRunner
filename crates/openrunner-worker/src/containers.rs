@@ -13,21 +13,21 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::container::JobContainer;
+use crate::container::{JobContainer, PortMapping, parse_docker_port};
 use crate::engine::{self, VersionError};
 use crate::process::{self, Cancel, Command, Ended, ProcessError, Stream, Waits};
 
 #[path = "containers_args.rs"]
-mod args;
+pub(super) mod args;
+#[path = "containers_services.rs"]
+mod services;
 
 pub(crate) use args::escape;
 pub use args::{
-    ActionRunArgs, action_build_arguments, action_run_arguments, create_arguments, is_dockerfile,
+    ActionRunArgs, action_build_arguments, action_run_arguments, create_arguments,
+    healthcheck_inspect_arguments, is_dockerfile, login_arguments, port_arguments, pull_arguments,
 };
 use args::{Ps, VersionPart};
-
-/// How many times the image is pulled before the step fails.
-const PULL_TRIES: u32 = 3;
 
 /// The writer of the step's log lines.
 pub trait Log {
@@ -37,8 +37,22 @@ pub trait Log {
     fn output(&mut self, line: &str);
     /// A warning line and its annotation.
     fn warning(&mut self, text: &str);
+    /// An error line and its annotation.
+    fn error(&mut self, text: &str);
     /// A debug line, written when step debug output is enabled.
     fn debug(&mut self, text: &str);
+}
+
+/// Runtime details of one started service container.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ServiceState {
+    pub alias: String,
+    pub name: String,
+    pub image: String,
+    pub id: String,
+    pub network: String,
+    pub ports: Vec<PortMapping>,
+    pub failed_initialization: bool,
 }
 
 /// What the steps learned about the job's containers. "Stop containers"
@@ -51,6 +65,8 @@ pub struct State {
     pub id: Option<String>,
     /// The container's `PATH`, once read.
     pub path: Option<String>,
+    /// Service containers created for this job.
+    pub services: Vec<ServiceState>,
 }
 
 /// Why a step failed. The text is written as the step's error.
@@ -77,6 +93,15 @@ pub enum ContainerError {
     /// The last pull exited with another code than 0.
     #[error("Docker pull failed with exit code {0}")]
     Pull(i32),
+    /// `docker login` failed after retries.
+    #[error("Docker login for '{registry}' failed with exit code {code}")]
+    Login { registry: String, code: i32 },
+    /// One or more service containers failed healthcheck initialization.
+    #[error("One or more containers failed to start.")]
+    ServicesFailed,
+    /// Invalid or unsafe container parameter supplied from workflow/config.
+    #[error("{0}")]
+    InvalidInput(String),
     /// `docker create` printed no container id.
     #[error("Value cannot be null. (Parameter 'ContainerId')")]
     NoContainerId,
@@ -140,14 +165,30 @@ pub(crate) trait Run {
         arguments: &str,
         cancellable: bool,
         line: &mut dyn FnMut(Stream, String),
-    ) -> Result<Ended, ProcessError>;
-}
+    ) -> Result<Ended, ProcessError> {
+        self.run_with_stdin(arguments, cancellable, None, line)
+            .await
+    }
 
-impl Run for Cli<'_, '_> {
-    async fn run(
+    /// Runs `arguments` delivering optional `stdin_input` and closing stdin.
+    async fn run_with_stdin(
         &mut self,
         arguments: &str,
         cancellable: bool,
+        stdin_input: Option<&[u8]>,
+        line: &mut dyn FnMut(Stream, String),
+    ) -> Result<Ended, ProcessError>;
+
+    /// Waits `duration`, aborting with [`ContainerError::Canceled`] if `cancellable` and cancelled.
+    async fn sleep(&mut self, duration: Duration, cancellable: bool) -> Result<(), ContainerError>;
+}
+
+impl Run for Cli<'_, '_> {
+    async fn run_with_stdin(
+        &mut self,
+        arguments: &str,
+        cancellable: bool,
+        stdin_input: Option<&[u8]>,
         line: &mut dyn FnMut(Stream, String),
     ) -> Result<Ended, ProcessError> {
         let command = Command {
@@ -157,7 +198,19 @@ impl Run for Cli<'_, '_> {
             env: self.env,
         };
         let cancel = cancellable.then_some(&mut *self.cancel);
-        process::run(&command, self.waits, cancel, line).await
+        process::run_with_stdin(&command, self.waits, stdin_input, cancel, line).await
+    }
+
+    async fn sleep(&mut self, duration: Duration, cancellable: bool) -> Result<(), ContainerError> {
+        if !cancellable {
+            tokio::time::sleep(duration).await;
+            return Ok(());
+        }
+        tokio::select! {
+            biased;
+            () = self.cancel.wait() => Err(ContainerError::Canceled),
+            () = tokio::time::sleep(duration) => Ok(()),
+        }
     }
 }
 
@@ -166,6 +219,10 @@ pub struct Start<'a> {
     /// The contents of `/proc/1/cgroup`.
     pub cgroup: &'a [u8],
     pub container: &'a JobContainer,
+    /// Service containers to start on the same job network.
+    pub services: &'a [JobContainer],
+    /// Temp directory where short-lived `.docker_*` auth directories are created.
+    pub temp_dir: &'a Path,
     /// Whether the binds get the `SELinux` relabel option.
     pub selinux: bool,
     /// The wait before the next pull, in milliseconds from 1000 up to but
@@ -222,10 +279,10 @@ pub async fn stop(
 }
 
 /// The commands, the docker path and the log of one step.
-struct Docker<'a, R> {
-    runner: &'a mut R,
-    path: &'a str,
-    log: &'a mut dyn Log,
+pub(super) struct Docker<'a, R> {
+    pub(super) runner: &'a mut R,
+    pub(super) path: &'a str,
+    pub(super) log: &'a mut dyn Log,
 }
 
 impl<R: Run> Docker<'_, R> {
@@ -235,19 +292,31 @@ impl<R: Run> Docker<'_, R> {
     }
 
     /// A command that returns its exit code: every line of both streams.
-    async fn code(&mut self, arguments: &str) -> Result<i32, ContainerError> {
+    pub(super) async fn code(&mut self, arguments: &str) -> Result<i32, ContainerError> {
+        self.code_with_stdin(arguments, true, None).await
+    }
+
+    /// Runs a command with optional stdin input and cancellation flag.
+    pub(super) async fn code_with_stdin(
+        &mut self,
+        arguments: &str,
+        cancellable: bool,
+        stdin_input: Option<&[u8]>,
+    ) -> Result<i32, ContainerError> {
         self.announce(arguments);
         let log = &mut *self.log;
         let ended = self
             .runner
-            .run(arguments, true, &mut |_, line| log.output(&line))
+            .run_with_stdin(arguments, cancellable, stdin_input, &mut |_, line| {
+                log.output(&line);
+            })
             .await;
         exit_code(ended)
     }
 
     /// A command that returns lines: the lines that are not empty, and an
     /// error for an exit code other than 0.
-    async fn listed(&mut self, arguments: &str) -> Result<Vec<String>, ContainerError> {
+    pub(super) async fn listed(&mut self, arguments: &str) -> Result<Vec<String>, ContainerError> {
         self.announce(arguments);
         let log = &mut *self.log;
         let mut kept = Vec::new();
@@ -289,28 +358,40 @@ pub(crate) async fn run_start<R: Run>(
     state: &mut State,
     log: &mut dyn Log,
 ) -> Result<(), ContainerError> {
+    services::validate_all(start.container, start.services)?;
     let mut docker = Docker { runner, path, log };
     assert_compatible(&mut docker, start.cgroup).await?;
-    let container = start.container;
-    clean_up(&mut docker, &container.label).await?;
+    clean_up(&mut docker, &start.container.label).await?;
+    create_network(
+        &mut docker,
+        &start.container.label,
+        &start.container.network,
+        state,
+    )
+    .await?;
+    start_one_container(&mut docker, start.container, start, state).await?;
+    for svc in start.services {
+        start_one_container(&mut docker, svc, start, state).await?;
+    }
+    services::check_service_health(&mut docker, state).await?;
+    Ok(())
+}
+
+async fn create_network<R: Run>(
+    docker: &mut Docker<'_, R>,
+    label: &str,
+    network: &str,
+    state: &mut State,
+) -> Result<(), ContainerError> {
     docker.log.output("##[group]Create local container network");
-    let network = &container.network;
     let code = docker
-        .code(&format!(
-            "network create --label {} {network}",
-            container.label
-        ))
+        .code(&format!("network create --label {label} {network}"))
         .await?;
     if code != 0 {
         return Err(ContainerError::NetworkCreate(code));
     }
     docker.log.output("##[endgroup]");
-    state.network = Some(network.clone());
-    start_container(&mut docker, start, state).await?;
-    docker
-        .log
-        .output("##[group]Waiting for all services to be ready");
-    docker.log.output("##[endgroup]");
+    state.network = Some(network.to_owned());
     Ok(())
 }
 
@@ -362,18 +443,29 @@ async fn clean_up<R: Run>(docker: &mut Docker<'_, R>, label: &str) -> Result<(),
     Ok(())
 }
 
-/// The start of the job container: pull, create, start, check and the
-/// read of its `PATH`.
-async fn start_container<R: Run>(
+/// Starts either the job container or a service container, saving its runtime state.
+async fn start_one_container<R: Run>(
     docker: &mut Docker<'_, R>,
+    container: &JobContainer,
     start: &mut Start<'_>,
     state: &mut State,
 ) -> Result<(), ContainerError> {
-    docker.log.output("##[group]Starting job container");
-    pull(docker, &start.container.image, start.backoff).await?;
-    (start.mount)().map_err(ContainerError::Mount)?;
-    let id = create(docker, start).await?;
-    state.id = Some(id.clone());
+    let group = if container.is_job_container {
+        "##[group]Starting job container".to_owned()
+    } else {
+        format!(
+            "##[group]Starting {} service container",
+            container.network_alias
+        )
+    };
+    docker.log.output(&group);
+    services::warn_root_mounts(docker, container);
+    services::login_and_pull(docker, container, start.temp_dir, start.backoff).await?;
+    if container.is_job_container {
+        (start.mount)().map_err(ContainerError::Mount)?;
+    }
+    let id = create_container(docker, container, start.selinux).await?;
+    record_created(state, container, &id);
     let code = docker.code(&format!("start {id}")).await?;
     if code != 0 {
         return Err(ContainerError::Start(code));
@@ -381,47 +473,53 @@ async fn start_container<R: Run>(
     // The check is best effort: its failure, a cancel included, ends it
     // without a line of its own.
     let _ = check_running(docker, &id).await;
-    let env = docker
-        .listed(&format!(
-            "inspect --format \"{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}\" {id}"
-        ))
-        .await?;
-    state.path = Some(engine::path_from_env(&env).to_owned());
+    finish_started_container(docker, container, &id, state).await?;
     docker.log.output("##[endgroup]");
     Ok(())
 }
 
-/// The pull with its retries. The wait between two tries is not cut by the
-/// cancel; the next try is.
-async fn pull<R: Run>(
-    docker: &mut Docker<'_, R>,
-    image: &str,
-    backoff: &mut dyn FnMut() -> u64,
-) -> Result<(), ContainerError> {
-    let arguments = args::trimmed(&format!("pull {image}"));
-    let mut tries = 0;
-    loop {
-        let code = docker.code(&arguments).await?;
-        if code == 0 {
-            return Ok(());
-        }
-        tries += 1;
-        if tries == PULL_TRIES {
-            return Err(ContainerError::Pull(code));
-        }
-        let wait = backoff();
-        docker.log.warning(&format!(
-            "Docker pull failed with exit code {code}, back off {} seconds before retry.",
-            total_seconds(wait)
-        ));
-        tokio::time::sleep(Duration::from_millis(wait)).await;
+fn record_created(state: &mut State, container: &JobContainer, id: &str) {
+    if container.is_job_container {
+        state.id = Some(id.to_owned());
+    } else {
+        state.services.push(ServiceState {
+            alias: container.network_alias.clone(),
+            name: container.name.clone(),
+            image: container.image.clone(),
+            id: id.to_owned(),
+            network: container.network.clone(),
+            ports: Vec::new(),
+            failed_initialization: false,
+        });
     }
+}
+
+async fn finish_started_container<R: Run>(
+    docker: &mut Docker<'_, R>,
+    container: &JobContainer,
+    id: &str,
+    state: &mut State,
+) -> Result<(), ContainerError> {
+    if container.is_job_container {
+        let env = docker
+            .listed(&format!(
+                "inspect --format \"{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}\" {id}"
+            ))
+            .await?;
+        state.path = Some(engine::path_from_env(&env).to_owned());
+        return Ok(());
+    }
+    let lines = docker.listed(&args::port_arguments(id)).await?;
+    if let Some(svc) = state.services.last_mut() {
+        svc.ports = parse_docker_port(&lines);
+    }
+    Ok(())
 }
 
 /// The seconds of `ms` milliseconds as the shortest text that reads back as
 /// the same value: the exact decimal with its trailing zeros cut, built from
 /// integers, with `.` as the decimal point.
-fn total_seconds(ms: u64) -> String {
+pub(super) fn total_seconds(ms: u64) -> String {
     let (whole, fraction) = (ms / 1000, ms % 1000);
     if fraction == 0 {
         return whole.to_string();
@@ -431,14 +529,12 @@ fn total_seconds(ms: u64) -> String {
 }
 
 /// `docker create` and the id it printed first.
-async fn create<R: Run>(
+async fn create_container<R: Run>(
     docker: &mut Docker<'_, R>,
-    start: &Start<'_>,
+    container: &JobContainer,
+    selinux: bool,
 ) -> Result<String, ContainerError> {
-    let arguments = args::trimmed(&format!(
-        "create {}",
-        create_arguments(start.container, start.selinux)
-    ));
+    let arguments = args::trimmed(&format!("create {}", create_arguments(container, selinux)));
     let lines = docker.listed(&arguments).await?;
     lines
         .into_iter()
@@ -487,6 +583,7 @@ pub(crate) async fn run_stop<R: Run>(
                 .warning(&format!("Docker rm fail with exit code {code}"));
         }
     }
+    services::stop_services(&mut docker, state).await?;
     let network = state.network.as_ref().ok_or(ContainerError::NoNetwork)?;
     docker
         .log

@@ -1695,6 +1695,8 @@ async fn start(
     let mut start = Start {
         cgroup: &cgroup,
         container: &prepared.container,
+        services: &[],
+        temp_dir: &prepared.directories.temp(),
         selinux,
         backoff: &mut backoff,
         mount: &mut mount,

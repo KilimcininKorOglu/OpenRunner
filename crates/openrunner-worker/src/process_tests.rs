@@ -420,3 +420,30 @@ fn a_quote_left_open_runs_to_the_end() {
     assert_eq!(split("a \"b c\td"), ["a", "b c\td"]);
     assert_eq!(split("\"b c "), ["b c "]);
 }
+
+#[tokio::test]
+async fn run_with_stdin_delivers_bytes_then_closes_stdin() {
+    let (dir, path) = script("cat; echo ':eof'\n");
+    let env = [pair("PATH", "/usr/bin:/bin")];
+    let cmd = Command {
+        program: "/bin/sh",
+        arguments: &path.to_string_lossy(),
+        directory: dir.path(),
+        env: &env,
+    };
+    let mut out = Vec::new();
+    let ended = run_with_stdin(
+        &cmd,
+        short(),
+        Some(b"secret-pw"),
+        None,
+        &mut |stream, text| {
+            if stream == Stream::Stdout {
+                out.push(text);
+            }
+        },
+    )
+    .await;
+    assert!(matches!(ended, Ok(Ended::Exited(0))), "{ended:?}");
+    assert_eq!(out, vec!["secret-pw:eof"]);
+}

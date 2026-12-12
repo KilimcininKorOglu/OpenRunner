@@ -4,6 +4,7 @@
 //! Every job runs in a container; a job without `container:` gets the
 //! configured default image.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::digest::{SHA256, digest};
@@ -141,6 +142,21 @@ impl Names {
         Ok(Self::from_ids(image, &alias, &suffix[..6], &network))
     }
 
+    /// Generates a container name for `image` inside an existing `network`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the system random generator fails.
+    pub fn for_service(image: &str, network: &str) -> Result<Self, RandomError> {
+        let (alias, suffix) = (guid_n()?, guid_n()?);
+        Ok(Self::from_ids(
+            image,
+            &alias,
+            &suffix[..6],
+            network.strip_prefix("github_network_").unwrap_or(network),
+        ))
+    }
+
     pub(crate) fn from_ids(image: &str, alias: &str, suffix: &str, network: &str) -> Self {
         Self {
             container: format!("{alias}_{}_{suffix}", sanitize(image)),
@@ -218,6 +234,71 @@ impl Directories {
     }
 }
 
+/// Registry authentication credentials for private container images.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RegistryCredentials {
+    pub username: String,
+    pub password: String,
+}
+
+impl fmt::Debug for RegistryCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegistryCredentials")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Published port mapping parsed from `docker port`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortMapping {
+    pub host_port: String,
+    pub container_port: String,
+    pub protocol: String,
+}
+
+/// Parses the registry hostname from an image reference (empty string for Docker Hub).
+#[must_use]
+pub fn parse_registry_hostname(image: &str) -> &str {
+    let Some((first, _)) = image.trim().split_once('/') else {
+        return "";
+    };
+    if first.contains('.') || first.contains(':') || first == "localhost" {
+        first
+    } else {
+        ""
+    }
+}
+
+/// Parses `docker port` lines (`TARGET_PORT/PROTO -> HOST:HOST_PORT`).
+#[must_use]
+pub fn parse_docker_port(lines: &[String]) -> Vec<PortMapping> {
+    lines
+        .iter()
+        .filter_map(|line| parse_port_line(line))
+        .collect()
+}
+
+fn parse_port_line(line: &str) -> Option<PortMapping> {
+    let (left, right) = line.trim().split_once(" -> ")?;
+    let (container_port, protocol) = left.trim().split_once('/')?;
+    let (_, host_port) = right.trim().rsplit_once(':')?;
+    if container_port.is_empty()
+        || protocol.is_empty()
+        || host_port.is_empty()
+        || !container_port.chars().all(|c| c.is_ascii_digit())
+        || !host_port.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(PortMapping {
+        host_port: host_port.to_owned(),
+        container_port: container_port.to_owned(),
+        protocol: protocol.to_owned(),
+    })
+}
+
 /// A bind mount: a host path and the path in the container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mount {
@@ -227,18 +308,45 @@ pub struct Mount {
 }
 
 impl Mount {
+    /// Parses a user volume specification (`target`, `target:ro`, `src:target`, `src:target:ro`).
+    #[must_use]
+    pub fn parse_volume(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        let (rest, read_only) = if let Some(prefix) = trimmed.strip_suffix(":ro") {
+            (prefix, true)
+        } else if let Some(prefix) = trimmed.strip_suffix(":rw") {
+            (prefix, false)
+        } else {
+            (trimmed, false)
+        };
+        let (source, target) = match rest.split_once(':') {
+            Some((source, target)) => (source.to_owned(), target.to_owned()),
+            None => (String::new(), rest.to_owned()),
+        };
+        Self {
+            source,
+            target,
+            read_only,
+        }
+    }
+
     /// The `HostConfig.Binds` entry `docker create -v` makes of this mount:
     /// `source:target`, then `ro` when it is read only.
     ///
-    /// When `SELinux` enforces, `z` relabels the host path so the container
-    /// can use it.
+    /// When `SELinux` enforces, `z` relabels host bind paths so the container
+    /// can use them.
     #[must_use]
     pub fn bind(&self, selinux: bool) -> String {
-        let options: Vec<&str> = [(self.read_only, "ro"), (selinux, "z")]
+        let relabel = selinux && !self.source.is_empty() && self.source.starts_with('/');
+        let options: Vec<&str> = [(self.read_only, "ro"), (relabel, "z")]
             .into_iter()
             .filter_map(|(on, option)| on.then_some(option))
             .collect();
-        let mut bind = format!("{}:{}", self.source, self.target);
+        let mut bind = if self.source.is_empty() {
+            self.target.clone()
+        } else {
+            format!("{}:{}", self.source, self.target)
+        };
         if !options.is_empty() {
             bind.push(':');
             bind.push_str(&options.join(","));
@@ -255,11 +363,21 @@ pub struct JobContainer {
     pub image: String,
     pub label: String,
     pub network: String,
+    /// Network alias when running as a job `services.<id>` container.
+    pub network_alias: String,
+    pub is_job_container: bool,
     /// The working directory in the container.
     pub workdir: String,
     /// `NAME=value` entries in the order `docker create` gets them.
     pub env: Vec<String>,
     pub mounts: Vec<Mount>,
+    pub ports: Vec<String>,
+    pub options: String,
+    pub entrypoint: Option<String>,
+    pub command_args: Option<String>,
+    pub credentials: Option<RegistryCredentials>,
+    pub cpus: Option<String>,
+    pub memory: Option<String>,
     /// Host paths and the container paths they map to, the first match
     /// winning.
     translations: Vec<(String, String)>,
@@ -302,11 +420,41 @@ pub struct Spec<'a> {
     pub proxies: &'a Proxies,
 }
 
+/// User-provided configuration for a container or service definition.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContainerOptions {
+    pub options: String,
+    pub env: Vec<(String, String)>,
+    pub ports: Vec<String>,
+    pub volumes: Vec<String>,
+    pub credentials: Option<RegistryCredentials>,
+    pub cpus: Option<String>,
+    pub memory: Option<String>,
+}
+
+/// What a service container is made of.
+pub struct ServiceSpec<'a> {
+    pub alias: &'a str,
+    pub image: &'a str,
+    pub label: &'a str,
+    pub names: &'a Names,
+    pub proxies: &'a Proxies,
+    pub config: ContainerOptions,
+    pub entrypoint: Option<String>,
+    pub command_args: Option<String>,
+}
+
 impl JobContainer {
-    /// The job container `spec` describes, with the mounts, variables and
-    /// working directory of its well-known directories.
+    /// The job container `spec` describes, with default options and the mounts,
+    /// variables and working directory of its well-known directories.
     #[must_use]
     pub fn new(spec: &Spec<'_>) -> Self {
+        Self::with_options(spec, ContainerOptions::default())
+    }
+
+    /// The job container `spec` describes with user-configured `config`.
+    #[must_use]
+    pub fn with_options(spec: &Spec<'_>, config: ContainerOptions) -> Self {
         let dirs = spec.directories;
         let translations = [
             (dirs.github_workflow(), "/github/workflow"),
@@ -323,18 +471,73 @@ impl JobContainer {
             image: spec.image.to_owned(),
             label: spec.label.to_owned(),
             network: spec.names.network.clone(),
+            network_alias: String::new(),
+            is_job_container: true,
             workdir: String::new(),
             env: Vec::new(),
-            mounts: Vec::new(),
+            mounts: config
+                .volumes
+                .iter()
+                .map(|v| Mount::parse_volume(v))
+                .collect(),
+            ports: config.ports,
+            options: config.options,
+            entrypoint: Some("tail".to_owned()),
+            command_args: Some("\"-f\" \"/dev/null\"".to_owned()),
+            credentials: config.credentials,
+            cpus: config.cpus,
+            memory: config.memory,
             translations,
             variables: 0,
         };
         container.workdir = container.translate(&text(spec.workspace));
-        container.env = variables(spec.proxies);
+        append_env(&mut container.env, &config.env, spec.proxies, true);
         container.variables = container.env.len();
-        container.env.extend(WATERMARK.map(str::to_owned));
-        container.mounts = container.well_known_mounts(dirs);
+        append_watermark(&mut container.env, container.variables);
+        container.mounts.extend(container.well_known_mounts(dirs));
         container
+    }
+
+    /// Creates a service container joined to the job network with `alias`.
+    #[must_use]
+    pub fn service(spec: &ServiceSpec<'_>) -> Self {
+        let mut container = Self {
+            name: spec.names.container.clone(),
+            image: spec.image.to_owned(),
+            label: spec.label.to_owned(),
+            network: spec.names.network.clone(),
+            network_alias: spec.alias.to_owned(),
+            is_job_container: false,
+            workdir: String::new(),
+            env: Vec::new(),
+            mounts: spec
+                .config
+                .volumes
+                .iter()
+                .map(|v| Mount::parse_volume(v))
+                .collect(),
+            ports: spec.config.ports.clone(),
+            options: spec.config.options.clone(),
+            entrypoint: spec.entrypoint.clone(),
+            command_args: spec.command_args.clone(),
+            credentials: spec.config.credentials.clone(),
+            cpus: spec.config.cpus.clone(),
+            memory: spec.config.memory.clone(),
+            translations: Vec::new(),
+            variables: 0,
+        };
+        append_env(&mut container.env, &spec.config.env, spec.proxies, false);
+        container.variables = container.env.len();
+        append_watermark(&mut container.env, container.variables);
+        container
+    }
+
+    /// Applies per-registration CPU and memory limits to this container.
+    #[must_use]
+    pub fn with_limits(mut self, cpus: Option<String>, memory: Option<String>) -> Self {
+        self.cpus = cpus;
+        self.memory = memory;
+        self
     }
 
     /// The `env` entries from the container's variables, which
@@ -435,20 +638,44 @@ impl JobContainer {
     }
 }
 
-/// The watermark `docker create` adds after the container's variables. `CI`
-/// comes only when the variables lack it, and the job container's never
-/// hold it.
-const WATERMARK: [&str; 2] = ["GITHUB_ACTIONS=true", "CI=true"];
+/// Appends user variables, then non-conflicting proxy variables, then `HOME`
+/// for job containers.
+fn append_env(
+    env: &mut Vec<String>,
+    user_env: &[(String, String)],
+    proxies: &Proxies,
+    job_home: bool,
+) {
+    for (name, value) in user_env {
+        env.push(format!("{name}={value}"));
+    }
+    for (name, value) in proxies.container_env() {
+        if !has_env_key(env, name) {
+            env.push(format!("{name}={value}"));
+        }
+    }
+    if job_home {
+        if let Some(pos) = env.iter().position(|entry| key_of(entry) == "HOME") {
+            "HOME=/github/home".clone_into(&mut env[pos]);
+        } else {
+            env.push("HOME=/github/home".to_owned());
+        }
+    }
+}
 
-/// The proxy variables, then `HOME`.
-fn variables(proxies: &Proxies) -> Vec<String> {
-    let mut env: Vec<String> = proxies
-        .container_env()
-        .into_iter()
-        .map(|(name, value)| format!("{name}={value}"))
-        .collect();
-    env.push("HOME=/github/home".to_owned());
-    env
+fn append_watermark(env: &mut Vec<String>, variables_len: usize) {
+    env.push("GITHUB_ACTIONS=true".to_owned());
+    if !has_env_key(&env[..variables_len], "CI") {
+        env.push("CI=true".to_owned());
+    }
+}
+
+fn has_env_key(env: &[String], key: &str) -> bool {
+    env.iter().any(|entry| key_of(entry) == key)
+}
+
+fn key_of(entry: &str) -> &str {
+    entry.split_once('=').map_or(entry, |(name, _)| name)
 }
 
 /// The text of a host path.

@@ -7,12 +7,14 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use openrunner_protocol::proxy::Proxies;
 
 use super::*;
-use crate::container::{Directories, Names, Spec};
+use crate::container::{
+    ContainerOptions, Directories, Names, RegistryCredentials, ServiceSpec, Spec,
+};
 
 const DOCKER: &str = "/usr/bin/docker";
 const ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -60,6 +62,9 @@ fn canceled() -> Answer {
 struct Script {
     answers: RefCell<VecDeque<Answer>>,
     calls: RefCell<Vec<(String, bool)>>,
+    stdins: RefCell<Vec<Option<Vec<u8>>>>,
+    sleeps: RefCell<Vec<(Duration, bool)>>,
+    fail_sleep_cancel: bool,
 }
 
 impl Script {
@@ -67,6 +72,9 @@ impl Script {
         Self {
             answers: RefCell::new(answers.into()),
             calls: RefCell::default(),
+            stdins: RefCell::default(),
+            sleeps: RefCell::default(),
+            fail_sleep_cancel: false,
         }
     }
 
@@ -77,18 +85,30 @@ impl Script {
     fn texts(&self) -> Vec<String> {
         self.calls().into_iter().map(|(text, _)| text).collect()
     }
+
+    fn stdins(&self) -> Vec<Option<Vec<u8>>> {
+        self.stdins.borrow().clone()
+    }
+
+    fn sleeps(&self) -> Vec<(Duration, bool)> {
+        self.sleeps.borrow().clone()
+    }
 }
 
 impl Run for &Script {
-    async fn run(
+    async fn run_with_stdin(
         &mut self,
         arguments: &str,
         cancellable: bool,
+        stdin_input: Option<&[u8]>,
         line: &mut dyn FnMut(Stream, String),
     ) -> Result<Ended, ProcessError> {
         self.calls
             .borrow_mut()
             .push((arguments.to_owned(), cancellable));
+        self.stdins
+            .borrow_mut()
+            .push(stdin_input.map(<[u8]>::to_vec));
         // A command gives way before its output, as a process does.
         tokio::task::yield_now().await;
         let Some(answer) = self.answers.borrow_mut().pop_front() else {
@@ -100,9 +120,18 @@ impl Run for &Script {
         }
         Ok(answer.ended)
     }
+
+    async fn sleep(&mut self, duration: Duration, cancellable: bool) -> Result<(), ContainerError> {
+        self.sleeps.borrow_mut().push((duration, cancellable));
+        if self.fail_sleep_cancel && cancellable {
+            return Err(ContainerError::Canceled);
+        }
+        tokio::time::sleep(duration).await;
+        Ok(())
+    }
 }
 
-/// The step's log lines with their `##[command]` and `##[warning]` tags.
+/// The step's log lines with their `##[command]`, `##[warning]` and `##[error]` tags.
 #[derive(Default)]
 struct Lines(Vec<String>);
 
@@ -115,6 +144,9 @@ impl Log for Lines {
     }
     fn warning(&mut self, text: &str) {
         self.0.push(format!("##[warning]{text}"));
+    }
+    fn error(&mut self, text: &str) {
+        self.0.push(format!("##[error]{text}"));
     }
     fn debug(&mut self, _: &str) {}
 }
@@ -188,9 +220,15 @@ async fn run_with(
     mount: &mut dyn FnMut() -> Result<(), String>,
 ) -> (Result<(), ContainerError>, State, Vec<String>) {
     let container = job(&Proxies::default());
+    let temp = tempfile::tempdir();
+    let Ok(temp) = temp else {
+        panic!("temp dir");
+    };
     let mut start = Start {
         cgroup,
         container: &container,
+        services: &[],
+        temp_dir: temp.path(),
         selinux: false,
         backoff,
         mount,
@@ -815,6 +853,7 @@ fn started() -> State {
         network: Some(NETWORK.to_owned()),
         id: Some(ID.to_owned()),
         path: Some("/bin".to_owned()),
+        services: Vec::new(),
     }
 }
 
@@ -1106,15 +1145,22 @@ struct ExecSideEffect<'a> {
 }
 
 impl Run for ExecSideEffect<'_> {
-    async fn run(
+    async fn run_with_stdin(
         &mut self,
         arguments: &str,
         cancellable: bool,
+        stdin_input: Option<&[u8]>,
         line: &mut dyn FnMut(Stream, String),
     ) -> Result<Ended, ProcessError> {
         (self.action)(arguments);
         let mut r = self.inner;
-        r.run(arguments, cancellable, line).await
+        r.run_with_stdin(arguments, cancellable, stdin_input, line)
+            .await
+    }
+
+    async fn sleep(&mut self, duration: Duration, cancellable: bool) -> Result<(), ContainerError> {
+        let mut r = self.inner;
+        r.sleep(duration, cancellable).await
     }
 }
 
@@ -1167,4 +1213,501 @@ fn container_action_helpers_format_dockerfile_build_and_run_args() {
     assert!(args.contains("-v \"/tmp/work/_temp/_github_home\":\"/github/home\""));
     assert!(args.contains("-v \"/tmp/work/r/r\":\"/github/workspace\""));
     assert!(args.ends_with("lbl123:abc \"hello\" \"world\""));
+}
+
+fn redis_service(network_suffix: &str) -> JobContainer {
+    let names = Names::from_ids("redis:7-alpine", &"b".repeat(32), "111111", network_suffix);
+    JobContainer::service(&ServiceSpec {
+        alias: "redis",
+        image: "redis:7-alpine",
+        label: "714225",
+        names: &names,
+        proxies: &Proxies::default(),
+        config: ContainerOptions {
+            options: "--health-cmd redis-cli".to_owned(),
+            env: vec![("ALLOW_EMPTY_PASSWORD".to_owned(), "yes".to_owned())],
+            ports: vec!["6379/tcp".to_owned()],
+            volumes: vec!["/tmp/redis-data".to_owned()],
+            credentials: None,
+            cpus: Some("2".to_owned()),
+            memory: Some("2g".to_owned()),
+        },
+        entrypoint: None,
+        command_args: None,
+    })
+}
+
+fn job_with_options(options: ContainerOptions) -> JobContainer {
+    let directories = Directories::new(
+        PathBuf::from("/srv/openrunner/work/r1"),
+        PathBuf::from("/srv/openrunner/externals"),
+        &|_| None,
+    );
+    let names = Names::from_ids("ubuntu:24.04", &"a".repeat(32), "bbbbbb", &"c".repeat(32));
+    JobContainer::with_options(
+        &Spec {
+            image: "ubuntu:24.04",
+            label: "714225",
+            names: &names,
+            directories: &directories,
+            workspace: &directories.work.join("repo/repo"),
+            proxies: &Proxies::default(),
+        },
+        options,
+    )
+}
+
+#[test]
+fn create_arguments_includes_options_ports_volumes_limits_ci_and_service_fields() {
+    let configured = job_with_options(ContainerOptions {
+        options: "--cpus 1".to_owned(),
+        env: vec![
+            ("CI".to_owned(), "false".to_owned()),
+            ("FOO".to_owned(), "bar".to_owned()),
+        ],
+        ports: vec!["8080:80".to_owned()],
+        volumes: vec![
+            "/tmp/anon".to_owned(),
+            "/tmp/ro:ro".to_owned(),
+            "myvol:/named".to_owned(),
+            "/host/src:/ctr:ro".to_owned(),
+        ],
+        credentials: None,
+        cpus: Some("2".to_owned()),
+        memory: Some("2g".to_owned()),
+    });
+    let args = create_arguments(&configured, true);
+    let opts_idx = args.find("-p 8080:80 --cpus 1 --cpus 2 --memory 2g");
+    assert!(opts_idx.is_some(), "expected limits after options: {args}");
+    assert!(args.contains("-v \"/tmp/anon\" -v \"/tmp/ro\":ro -v \"myvol\":\"/named\" -v \"/host/src\":\"/ctr\":ro,z "), "{args}");
+    assert!(!args.contains("-e CI=true"), "{args}");
+    assert!(args.contains("-e GITHUB_ACTIONS=true"), "{args}");
+
+    let svc = redis_service(&"c".repeat(32));
+    let svc_args = create_arguments(&svc, false);
+    assert!(
+        svc_args.contains(
+            "--network-alias redis -p 6379/tcp --health-cmd redis-cli --cpus 2 --memory 2g"
+        ),
+        "{svc_args}"
+    );
+    assert!(!svc_args.contains("--workdir"), "{svc_args}");
+    assert!(!svc_args.contains("--entrypoint"), "{svc_args}");
+    assert!(svc_args.ends_with("redis:7-alpine"), "{svc_args}");
+}
+
+#[test]
+fn docker_login_pull_port_and_healthcheck_argument_builders() {
+    let cfg = Path::new("/tmp/work/_temp/.docker_1");
+    assert_eq!(
+        login_arguments(cfg, "ghcr.io", "octo"),
+        "--config /tmp/work/_temp/.docker_1 login ghcr.io -u octo --password-stdin"
+    );
+    assert_eq!(
+        login_arguments(cfg, "", "octo"),
+        "--config /tmp/work/_temp/.docker_1 login -u octo --password-stdin"
+    );
+    assert_eq!(
+        pull_arguments(None, "redis:7-alpine"),
+        "pull redis:7-alpine"
+    );
+    assert_eq!(
+        pull_arguments(Some(cfg), "ghcr.io/o/a:1"),
+        "--config /tmp/work/_temp/.docker_1 pull ghcr.io/o/a:1"
+    );
+    assert_eq!(port_arguments("cid123"), "port cid123");
+    assert_eq!(
+        healthcheck_inspect_arguments("cid123"),
+        "inspect --format=\"{{if .Config.Healthcheck}}{{print .State.Health.Status}}{{end}}\" cid123"
+    );
+}
+
+fn service_start_answers(svc_id: &str) -> Vec<Answer> {
+    let mut answers = version_ok();
+    answers.extend([
+        out(&[], 0),
+        out(&[], 0),
+        out(&[], 0),
+        out(&[], 0),
+        out(&[ID], 0),
+        out(&[], 0),
+        out(&[&format!("{ID} Up 1s")], 0),
+        out(&["PATH=/usr/bin"], 0),
+        out(&[], 0),
+        out(&[svc_id], 0),
+        out(&[], 0),
+        out(&[&format!("{svc_id} Up 1s")], 0),
+        out(&["6379/tcp -> 0.0.0.0:32768", "6379/tcp -> [::]:32768"], 0),
+        out(&["starting"], 0),
+        out(&["starting"], 0),
+        out(&["healthy"], 0),
+    ]);
+    answers
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_and_stop_manage_services_ports_and_healthcheck_backoff() {
+    let job_ctr = job(&Proxies::default());
+    let svc_ctr = redis_service(&"c".repeat(32));
+    let svc_id = "fedcba9876543210";
+    let script = Script::new(service_start_answers(svc_id));
+    let Ok(temp) = tempfile::tempdir() else {
+        panic!("temp dir");
+    };
+    let services = [svc_ctr.clone()];
+    let mut mount = || Ok(());
+    let mut backoff = no_backoff;
+    let mut start = Start {
+        cgroup: CGROUP,
+        container: &job_ctr,
+        services: &services,
+        temp_dir: temp.path(),
+        selinux: false,
+        backoff: &mut backoff,
+        mount: &mut mount,
+    };
+    let mut state = State::default();
+    let mut lines = Lines::default();
+    let mut runner = &script;
+    assert_eq!(
+        run_start(&mut runner, DOCKER, &mut start, &mut state, &mut lines).await,
+        Ok(())
+    );
+    assert_eq!(
+        script.sleeps(),
+        vec![
+            (Duration::from_secs(2), true),
+            (Duration::from_secs(4), true)
+        ]
+    );
+    assert_eq!(state.services.len(), 1);
+    assert_eq!(state.services[0].alias, "redis");
+    assert_eq!(state.services[0].ports.len(), 2);
+    assert_eq!(state.services[0].ports[0].host_port, "32768");
+    assert_eq!(state.services[0].ports[0].container_port, "6379");
+    assert_eq!(state.services[0].ports[0].protocol, "tcp");
+    assert!(
+        lines
+            .0
+            .contains(&"##[group]Starting redis service container".to_owned())
+    );
+    assert!(lines.0.contains(
+        &"redis service is starting, waiting 2 seconds before checking again.".to_owned()
+    ));
+    assert!(lines.0.contains(
+        &"redis service is starting, waiting 4 seconds before checking again.".to_owned()
+    ));
+    assert!(lines.0.contains(&"redis service is healthy.".to_owned()));
+
+    let stop_script = Script::new(vec![
+        out(&[], 0),
+        out(&["redis ready"], 0),
+        out(&[], 0),
+        out(&[], 0),
+    ]);
+    let mut stop_runner = &stop_script;
+    let mut stop_lines = Lines::default();
+    let ws = temp.path().join("ws");
+    assert!(std::fs::create_dir_all(&ws).is_ok());
+    let stop_res = run_stop(
+        &mut stop_runner,
+        DOCKER,
+        &job_ctr,
+        &state,
+        StopOptions {
+            workspace: &ws,
+            selinux: false,
+        },
+        &mut stop_lines,
+    )
+    .await;
+    assert_eq!(stop_res, Ok(()));
+    assert_eq!(
+        stop_script.texts(),
+        vec![
+            format!("rm --force {ID}"),
+            format!("logs --details {svc_id}"),
+            format!("rm --force {svc_id}"),
+            format!("network rm {NETWORK}"),
+        ]
+    );
+    assert!(
+        stop_lines
+            .0
+            .contains(&format!("Print service container logs: {}", svc_ctr.name))
+    );
+}
+
+#[tokio::test]
+async fn unhealthy_service_logs_error_marks_failed_and_skips_duplicate_stop_logs() {
+    let job_ctr = job(&Proxies::default());
+    let svc_ctr = redis_service(&"c".repeat(32));
+    let svc_id = "badsvc1234";
+    let mut answers = version_ok();
+    answers.extend([
+        out(&[], 0),
+        out(&[], 0),
+        out(&[], 0),
+        out(&[], 0),
+        out(&[ID], 0),
+        out(&[], 0),
+        out(&[&format!("{ID} Up 1s")], 0),
+        out(&["PATH=/usr/bin"], 0),
+        out(&[], 0),
+        out(&[svc_id], 0),
+        out(&[], 0),
+        out(&[&format!("{svc_id} Up 1s")], 0),
+        out(&[], 0),
+        out(&["unhealthy"], 0),
+        out(&["fatal db error"], 0),
+    ]);
+    let script = Script::new(answers);
+    let temp = tempfile::tempdir();
+    let Ok(temp) = temp else {
+        panic!("temp dir");
+    };
+    let services = [svc_ctr.clone()];
+    let mut mount = || Ok(());
+    let mut backoff = no_backoff;
+    let mut start = Start {
+        cgroup: CGROUP,
+        container: &job_ctr,
+        services: &services,
+        temp_dir: temp.path(),
+        selinux: false,
+        backoff: &mut backoff,
+        mount: &mut mount,
+    };
+    let mut state = State::default();
+    let mut lines = Lines::default();
+    let mut runner = &script;
+    let res = run_start(&mut runner, DOCKER, &mut start, &mut state, &mut lines).await;
+    assert_eq!(res, Err(ContainerError::ServicesFailed));
+    assert!(state.services[0].failed_initialization);
+    assert!(
+        lines
+            .0
+            .contains(&"##[group]Service container redis failed.".to_owned())
+    );
+    assert!(
+        lines
+            .0
+            .contains(&"##[error]Failed to initialize container redis:7-alpine".to_owned())
+    );
+
+    let stop_script = Script::new(vec![out(&[], 0), out(&[], 0), out(&[], 0)]);
+    let mut stop_runner = &stop_script;
+    let mut stop_lines = Lines::default();
+    let ws = temp.path().join("ws");
+    assert!(std::fs::create_dir_all(&ws).is_ok());
+    let stop_res = run_stop(
+        &mut stop_runner,
+        DOCKER,
+        &job_ctr,
+        &state,
+        StopOptions {
+            workspace: &ws,
+            selinux: false,
+        },
+        &mut stop_lines,
+    )
+    .await;
+    assert_eq!(stop_res, Ok(()));
+    assert_eq!(
+        stop_script.texts(),
+        vec![
+            format!("rm --force {ID}"),
+            format!("rm --force {svc_id}"),
+            format!("network rm {NETWORK}"),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn registry_login_retries_sends_password_on_stdin_and_cleans_config_dir() {
+    let mut job_ctr = job(&Proxies::default());
+    job_ctr.image = "ghcr.io/o/app:1".to_owned();
+    job_ctr.credentials = Some(RegistryCredentials {
+        username: "octo".to_owned(),
+        password: "tok_123".to_owned(),
+    });
+    let mut answers = version_ok();
+    answers.extend([
+        out(&[], 0),
+        out(&[], 0),
+        out(&[], 0),
+        // login retry 1, 2, 3
+        err(&["unauthorized"], 1),
+        err(&["unauthorized"], 1),
+        out(&["Login Succeeded"], 0),
+        // pull, create, start, ps, inspect
+        out(&[], 0),
+        out(&[ID], 0),
+        out(&[], 0),
+        out(&[&format!("{ID} Up 1s")], 0),
+        out(&["PATH=/usr/bin"], 0),
+    ]);
+    let script = Script::new(answers);
+    let temp = tempfile::tempdir();
+    let Ok(temp) = temp else {
+        panic!("temp dir");
+    };
+    let mut mount = || Ok(());
+    let mut backoff = || 1000;
+    let mut start = Start {
+        cgroup: CGROUP,
+        container: &job_ctr,
+        services: &[],
+        temp_dir: temp.path(),
+        selinux: false,
+        backoff: &mut backoff,
+        mount: &mut mount,
+    };
+    let mut state = State::default();
+    let mut lines = Lines::default();
+    let mut runner = &script;
+    let res = run_start(&mut runner, DOCKER, &mut start, &mut state, &mut lines).await;
+    assert_eq!(res, Ok(()));
+    let texts = script.texts();
+    assert!(
+        texts[5].contains(" login ghcr.io -u octo --password-stdin"),
+        "{texts:?}"
+    );
+    assert!(
+        texts[8].contains("--config ") && texts[8].ends_with(" pull ghcr.io/o/app:1"),
+        "{texts:?}"
+    );
+    assert_eq!(script.stdins()[5], Some(b"tok_123".to_vec()));
+    let leftover = std::fs::read_dir(temp.path()).map_or(0, Iterator::count);
+    assert_eq!(leftover, 0, "temp docker config dir must be deleted");
+
+    // 3 failed login tries still cleans up .docker_* dir and returns Login error
+    let mut fail_answers = version_ok();
+    fail_answers.extend([
+        out(&[], 0),
+        out(&[], 0),
+        out(&[], 0),
+        err(&["denied"], 1),
+        err(&["denied"], 1),
+        err(&["denied"], 1),
+    ]);
+    let fail_script = Script::new(fail_answers);
+    let mut fail_runner = &fail_script;
+    let mut fail_state = State::default();
+    let mut fail_lines = Lines::default();
+    let mut fail_start = Start {
+        cgroup: CGROUP,
+        container: &job_ctr,
+        services: &[],
+        temp_dir: temp.path(),
+        selinux: false,
+        backoff: &mut backoff,
+        mount: &mut mount,
+    };
+    let fail_res = run_start(
+        &mut fail_runner,
+        DOCKER,
+        &mut fail_start,
+        &mut fail_state,
+        &mut fail_lines,
+    )
+    .await;
+    assert_eq!(
+        fail_res,
+        Err(ContainerError::Login {
+            registry: "ghcr.io".to_owned(),
+            code: 1,
+        })
+    );
+    let leftover_fail = std::fs::read_dir(temp.path()).map_or(0, Iterator::count);
+    assert_eq!(leftover_fail, 0, "failed login must also delete config dir");
+}
+
+type ContainerMutator = fn(&mut JobContainer);
+
+#[tokio::test]
+async fn start_warns_on_root_mount_and_rejects_hostile_inputs() {
+    let hostile_cases: [(&str, ContainerMutator); 6] = [
+        ("empty-image", |c| c.image.clear()),
+        ("dash-image", |c| c.image = "--privileged".to_owned()),
+        ("newline-image", |c| c.image = "alpine\nrm".to_owned()),
+        ("newline-username", |c| {
+            c.credentials = Some(RegistryCredentials {
+                username: "octo\n--evil".to_owned(),
+                password: "pw".to_owned(),
+            });
+        }),
+        ("dash-port", |c| c.ports = vec!["-p 1:1".to_owned()]),
+        ("newline-cpus", |c| c.cpus = Some("2\n--rm".to_owned())),
+    ];
+    let temp = tempfile::tempdir();
+    let Ok(temp) = temp else {
+        panic!("temp dir");
+    };
+    for (label, mutate) in hostile_cases {
+        let mut c = job(&Proxies::default());
+        mutate(&mut c);
+        let script = Script::new(Vec::new());
+        let mut runner = &script;
+        let mut mount = || Ok(());
+        let mut backoff = no_backoff;
+        let mut start = Start {
+            cgroup: CGROUP,
+            container: &c,
+            services: &[],
+            temp_dir: temp.path(),
+            selinux: false,
+            backoff: &mut backoff,
+            mount: &mut mount,
+        };
+        let mut state = State::default();
+        let mut lines = Lines::default();
+        let err = run_start(&mut runner, DOCKER, &mut start, &mut state, &mut lines).await;
+        assert!(
+            matches!(err, Err(ContainerError::InvalidInput(_))),
+            "{label}: got {err:?}"
+        );
+        assert!(
+            script.texts().is_empty(),
+            "{label}: ran docker unexpectedly"
+        );
+    }
+
+    let root_ctr = job_with_options(ContainerOptions {
+        volumes: vec!["/:/host_root:ro".to_owned()],
+        ..ContainerOptions::default()
+    });
+    let mut answers = version_ok();
+    answers.extend([
+        out(&[], 0),
+        out(&[], 0),
+        out(&[], 0),
+        out(&[], 0),
+        out(&[ID], 0),
+        out(&[], 0),
+        out(&[&format!("{ID} Up 1s")], 0),
+        out(&["PATH=/usr/bin"], 0),
+    ]);
+    let script = Script::new(answers);
+    let mut runner = &script;
+    let mut mount = || Ok(());
+    let mut backoff = no_backoff;
+    let mut start = Start {
+        cgroup: CGROUP,
+        container: &root_ctr,
+        services: &[],
+        temp_dir: temp.path(),
+        selinux: false,
+        backoff: &mut backoff,
+        mount: &mut mount,
+    };
+    let mut state = State::default();
+    let mut lines = Lines::default();
+    let ok = run_start(&mut runner, DOCKER, &mut start, &mut state, &mut lines).await;
+    assert_eq!(ok, Ok(()));
+    assert!(
+        lines
+            .0
+            .contains_warning("is going to mount '/' into the container")
+    );
 }
