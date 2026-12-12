@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -92,6 +93,8 @@ pub struct Config {
     pub cache_max_size: u64,
     /// Optional per-registration CPU and memory container limits.
     pub registration_limits: BTreeMap<String, ResourceLimits>,
+    /// Optional TCP socket address for Prometheus `/metrics`.
+    pub metrics_listen: Option<SocketAddr>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -112,6 +115,7 @@ struct FileValues {
     fork_pull_requests_disabled: Option<Vec<String>>,
     cache_max_size: Option<toml::Value>,
     registrations: Option<BTreeMap<String, FileRegistrationLimits>>,
+    metrics_listen: Option<String>,
 }
 
 /// One setting as read, with where it came from for error messages.
@@ -135,8 +139,16 @@ impl Config {
     ) -> Result<Self, ConfigError> {
         let file = read_file(path, must_exist)?;
         let origin = path.display().to_string();
+        Self::from_file(file, &origin, env)
+    }
+
+    fn from_file(
+        file: FileValues,
+        origin: &str,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
         let setting =
-            |key: &'static str, file_value: Option<String>| pick(key, file_value, &origin, env);
+            |key: &'static str, file_value: Option<String>| pick(key, file_value, origin, env);
         Ok(Self {
             data_dir: parse_data_dir(setting("data_dir", file.data_dir))?,
             reported_version: parse_version(setting("reported_version", file.reported_version))?,
@@ -145,11 +157,12 @@ impl Config {
             default_image: parse_image(setting("default_image", file.default_image))?,
             fork_pull_requests_disabled: parse_fork_disabled(
                 file.fork_pull_requests_disabled,
-                &origin,
+                origin,
                 env,
             )?,
-            cache_max_size: parse_cache_max_size(file.cache_max_size, &origin, env)?,
-            registration_limits: parse_registration_limits(file.registrations, &origin, env)?,
+            cache_max_size: parse_cache_max_size(file.cache_max_size, origin, env)?,
+            registration_limits: parse_registration_limits(file.registrations, origin, env)?,
+            metrics_listen: parse_metrics_listen(setting("metrics_listen", file.metrics_listen))?,
         })
     }
 }
@@ -422,6 +435,27 @@ fn invalid(key: &'static str, raw: &Raw, reason: impl Into<String>) -> ConfigErr
     }
 }
 
+fn parse_metrics_listen(
+    (key, raw): (&'static str, Raw),
+) -> Result<Option<SocketAddr>, ConfigError> {
+    let Some(value) = &raw.value else {
+        return Ok(None);
+    };
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.bytes().any(|byte| byte.is_ascii_control()) {
+        return Err(invalid(key, &raw, "must not contain control characters"));
+    }
+    value.parse::<SocketAddr>().map(Some).map_err(|error| {
+        invalid(
+            key,
+            &raw,
+            format!("must be host:port socket address: {error}"),
+        )
+    })
+}
+
 fn parse_data_dir((key, raw): (&'static str, Raw)) -> Result<PathBuf, ConfigError> {
     let Some(value) = &raw.value else {
         return Ok(PathBuf::from(DEFAULT_DATA_DIR));
@@ -530,6 +564,7 @@ mod tests {
                 fork_pull_requests_disabled: Vec::new(),
                 cache_max_size: DEFAULT_CACHE_MAX_BYTES,
                 registration_limits: BTreeMap::new(),
+                metrics_listen: None,
             }
         );
     }
@@ -839,6 +874,54 @@ mod tests {
                     Config::load(&path, true, &bad_env),
                     Err(ConfigError::Invalid {
                         key: "registration_limits",
+                        ..
+                    })
+                ),
+                "expected refusal for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn metrics_listen_reads_toml_env_and_refuses_invalid_values() {
+        let (_dir, path) = config_file("metrics_listen = \"127.0.0.1:9090\"\n");
+        let Ok(cfg) = Config::load(&path, true, &no_env) else {
+            panic!("valid metrics_listen in toml");
+        };
+        assert_eq!(
+            cfg.metrics_listen,
+            "127.0.0.1:9090".parse::<SocketAddr>().ok()
+        );
+
+        let ipv6_env = env_of(&[("OPENRUNNER_METRICS_LISTEN", "[::1]:9100")]);
+        let Ok(cfg_ipv6) = Config::load(&path, true, &ipv6_env) else {
+            panic!("valid ipv6 metrics_listen in env");
+        };
+        assert_eq!(
+            cfg_ipv6.metrics_listen,
+            "[::1]:9100".parse::<SocketAddr>().ok()
+        );
+
+        let clear = env_of(&[("OPENRUNNER_METRICS_LISTEN", "")]);
+        let Ok(cfg_clear) = Config::load(&path, true, &clear) else {
+            panic!("empty env disables metrics_listen");
+        };
+        assert_eq!(cfg_clear.metrics_listen, None);
+
+        for bad in [
+            "localhost:9090",
+            "127.0.0.1",
+            "127.0.0.1:99999",
+            " 127.0.0.1:9090",
+            "127.0.0.1:9090\n",
+            "not-an-address",
+        ] {
+            let bad_env = env_of(&[("OPENRUNNER_METRICS_LISTEN", bad)]);
+            assert!(
+                matches!(
+                    Config::load(&path, true, &bad_env),
+                    Err(ConfigError::Invalid {
+                        key: "metrics_listen",
                         ..
                     })
                 ),

@@ -310,6 +310,13 @@ enum Step {
     FallBack,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkState {
+    Disconnected,
+    Connected,
+    Reconnecting,
+}
+
 /// The listener of one registration. `pause` turns each wait into the time
 /// actually slept, so tests need not wait. Clones of one [`Client`] share
 /// its connections, so every listener of a process takes a clone.
@@ -335,6 +342,7 @@ pub struct Listener<O, P> {
     identity: Identity,
     run_once: bool,
     session: Option<String>,
+    link: LinkState,
     session_retries: SessionRetries,
     /// The failed attempts with `.runner_migrated`; `None` with `.runner`.
     migrated: Option<u32>,
@@ -403,6 +411,7 @@ where
             identity,
             run_once: settings.options.ephemeral,
             session: None,
+            link: LinkState::Disconnected,
             session_retries: SessionRetries::default(),
             migrated: None,
             watching: false,
@@ -532,9 +541,32 @@ where
         Ok(credentials_for(credentials, use_v2))
     }
 
+    fn mark_connected(&mut self, reconnected: bool) {
+        let prev = self.link;
+        if prev != LinkState::Connected {
+            self.jobs.metrics.inc_connected();
+        }
+        if reconnected || prev == LinkState::Reconnecting {
+            self.jobs.metrics.inc_reconnects();
+        }
+        self.link = LinkState::Connected;
+    }
+
+    fn mark_disconnected(&mut self, reopening: bool) {
+        if self.link == LinkState::Connected {
+            self.jobs.metrics.dec_connected();
+        }
+        self.link = if reopening {
+            LinkState::Reconnecting
+        } else {
+            LinkState::Disconnected
+        };
+    }
+
     fn opened(&mut self, session: String, failing: bool) -> Result<(), Ended> {
         self.session = Some(session);
         self.session_retries.opened();
+        self.mark_connected(failing);
         if !self.watching {
             self.migration.forget_changes();
             self.watching = true;
@@ -683,10 +715,13 @@ where
             }
             match self.poll().await {
                 Ok(Some(message)) => {
+                    self.mark_connected(false);
                     self.poll_retries.delivered();
                     return Ok(message);
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    self.mark_connected(false);
+                }
                 Err(error) => self.poll_failed(error).await?,
             }
         }
@@ -809,6 +844,7 @@ where
         };
         match failure {
             PollFailure::SessionInvalid if !self.connection.skip_session_recover => {
+                self.mark_disconnected(true);
                 match self.open_session().await? {
                     Opening::Opened => Ok(()),
                     Opening::FellBack => Err(Ended::PollFailed(error)),
@@ -832,6 +868,7 @@ where
             return Err(Ended::PollFailed(error));
         };
         if first {
+            self.mark_disconnected(true);
             self.output.error(&format!(
                 "Runner connect error: {error}. Retrying until reconnected."
             ))?;
@@ -850,6 +887,7 @@ where
     ///
     /// Fails when the broker does not delete it.
     pub async fn close(&mut self) -> Result<(), CallError> {
+        self.mark_disconnected(false);
         let Some(session) = self.session.take() else {
             return Ok(());
         };
@@ -1023,6 +1061,14 @@ where
     /// Where the listener writes its lines.
     pub fn output(&mut self) -> &mut O {
         &mut self.output
+    }
+}
+
+impl<O, P> Drop for Listener<O, P> {
+    fn drop(&mut self) {
+        if self.link == LinkState::Connected {
+            self.jobs.metrics.dec_connected();
+        }
     }
 }
 

@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io;
+use std::net::SocketAddr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -15,8 +16,10 @@ use openrunner_protocol::retry::random_millis;
 use openrunner_protocol::vss;
 use openrunner_worker::cache::CacheManager;
 use openrunner_worker::process::Waits;
+use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
+use tokio::task::LocalSet;
 
 use crate::cli::{self, CommandLine, NotText};
 use crate::command::{CommandSettings, Terminal};
@@ -26,6 +29,7 @@ use crate::configure::{Configure, ConfigureError};
 use crate::crash_cleanup;
 use crate::host::{self, HostError};
 use crate::listener::{Host, Identity};
+use crate::metrics::{self, Metrics};
 use crate::registration::{RegistrationDir, RegistrationError};
 use crate::registrations::{Registrations, StoreError};
 use crate::remove::{Remove, RemoveError};
@@ -290,7 +294,14 @@ fn run_registrations<T: Terminal + 'static>(
     let (client, policy) = client_with(env, &proxies)?;
     let host = runner_host(&config, env, &proxies, policy)?;
     let terminal = Rc::new(RefCell::new(terminal));
-    serve_until_stopped(served, &client, policy, &host, &terminal)
+    serve_until_stopped(
+        served,
+        &client,
+        policy,
+        &host,
+        config.metrics_listen,
+        &terminal,
+    )
 }
 
 /// The registrations to serve; `None` once the reason there are none is
@@ -361,6 +372,7 @@ fn runner_host(
         ),
         node_locks: openrunner_worker::node::NodeLocks::default(),
         registration_limits: config.registration_limits.clone(),
+        metrics: Rc::new(Metrics::new()),
     };
     Ok(Host {
         identity,
@@ -388,10 +400,18 @@ fn serve_until_stopped<T: Terminal + 'static>(
     client: &reqwest::Client,
     policy: vss::Policy,
     host: &Host,
+    metrics_listen: Option<SocketAddr>,
     terminal: &Rc<RefCell<T>>,
 ) -> Result<u8, AppError> {
     runtime()?.block_on(async {
-        let _cleanup = crash_cleanup::run(&served, &host.jobs, terminal).await?;
+        let cleanup = crash_cleanup::run(&served, &host.jobs, terminal).await?;
+        host.jobs
+            .metrics
+            .add_crash_cleanups(cleanup.cleaned_items());
+        let metrics_listener = match metrics_listen {
+            Some(addr) => Some(TcpListener::bind(addr).await?),
+            None => None,
+        };
         let (stop, shutdown) = watch::channel(false);
         let serving = serve_all(
             served,
@@ -402,13 +422,34 @@ fn serve_until_stopped<T: Terminal + 'static>(
             &shutdown,
             |w| w,
         );
+        let metrics_task = async {
+            if let Some(listener) = metrics_listener {
+                let local = LocalSet::new();
+                local
+                    .run_until(metrics::serve(
+                        listener,
+                        Rc::clone(&host.jobs.metrics),
+                        shutdown.clone(),
+                    ))
+                    .await;
+            }
+        };
         tokio::pin!(serving);
-        tokio::select! {
-            code = &mut serving => return Ok(code),
-            signal = stop_signal(terminal) => signal?,
-        }
-        stop.send_replace(true);
-        Ok(serving.await)
+        tokio::pin!(metrics_task);
+        let code = tokio::select! {
+            code = &mut serving => {
+                stop.send_replace(true);
+                metrics_task.await;
+                return Ok(code);
+            }
+            signal = stop_signal(terminal) => {
+                signal?;
+                stop.send_replace(true);
+                let (code, ()) = tokio::join!(serving, metrics_task);
+                code
+            }
+        };
+        Ok(code)
     })
 }
 

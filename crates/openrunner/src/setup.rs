@@ -48,6 +48,7 @@ use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
 use crate::job::{JobInputs, Stop, printable};
 use crate::listener::Output;
+use crate::metrics::Metrics;
 use crate::registrations;
 use crate::set_up::{Prepared, Registered, prepare};
 use crate::steps::{self, RunPlan};
@@ -116,6 +117,8 @@ pub struct JobSettings {
     pub node_locks: NodeLocks,
     /// Optional per-registration CPU and memory limits applied to containers.
     pub registration_limits: BTreeMap<String, ResourceLimits>,
+    /// Single-thread process metrics registry.
+    pub metrics: Rc<Metrics>,
 }
 
 impl JobSettings {

@@ -28,6 +28,7 @@ use tokio::sync::watch;
 use crate::config_refresh;
 use crate::dispatch::Dispatcher;
 use crate::listener::{CallError, Ended, Listener, Output};
+use crate::metrics::{JobResult, Metrics};
 use crate::retries::AcquireThrottle;
 use crate::setup::{self, JobSettings, Reached};
 
@@ -482,6 +483,45 @@ where
 /// stop with [`Stop::Cancel`] or the lock was lost before, else as failed.
 /// Without a first renew the job is abandoned and not completed; a stop
 /// during it ends the job at once.
+struct RunningJobGuard {
+    metrics: Rc<Metrics>,
+    started: Instant,
+}
+
+impl RunningJobGuard {
+    fn start(metrics: Rc<Metrics>) -> Self {
+        metrics.inc_jobs_running();
+        Self {
+            metrics,
+            started: Instant::now(),
+        }
+    }
+
+    fn finish(self, result: JobResult) {
+        self.metrics
+            .record_job_result(result, self.started.elapsed());
+    }
+}
+
+impl Drop for RunningJobGuard {
+    fn drop(&mut self) {
+        self.metrics.dec_jobs_running();
+    }
+}
+
+fn metric_result(outcome: Outcome) -> JobResult {
+    match outcome {
+        Outcome::Completed(Conclusion::Succeeded | Conclusion::SucceededWithIssues) => {
+            JobResult::Succeeded
+        }
+        Outcome::Completed(Conclusion::Failed) => JobResult::Failed,
+        Outcome::Completed(Conclusion::Canceled | Conclusion::Skipped | Conclusion::Abandoned)
+        | Outcome::LockLost
+        | Outcome::Cancelled
+        | Outcome::Abandoned => JobResult::Canceled,
+    }
+}
+
 async fn close<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
@@ -499,6 +539,7 @@ async fn close<O: Output>(
         },
         () = signalled(cancel) => return Ok(Outcome::Cancelled),
     };
+    let guard = RunningJobGuard::start(Rc::clone(&inputs.settings.metrics));
     // The setup step is sent to its end, so its queues drain and its log
     // directory is removed. The work reads the job's stop from `stop`, which
     // holds the first of `cancel` and a lost lock. The work is boxed, so the
@@ -507,11 +548,13 @@ async fn close<O: Output>(
     let lost = Cell::new(false);
     let work = Box::pin(complete(inputs, job, &told));
     let conclusion = while_renewing(&renewal, locked, cancel, &stop, &lost, work).await?;
-    Ok(if lost.get() {
+    let outcome = if lost.get() {
         Outcome::LockLost
     } else {
         Outcome::Completed(conclusion)
-    })
+    };
+    guard.finish(metric_result(outcome));
+    Ok(outcome)
 }
 
 /// Waits until `signal` tells the job to stop; without a sender, forever.
@@ -773,6 +816,7 @@ async fn keep_renewing(renewal: &Renewal<'_>, mut locked: Locked) {
             }
             Err(RunServiceError::JobNotFound { .. }) => return,
             Err(_) => {
+                settings.metrics.inc_lock_renew_errors();
                 errors = errors.saturating_add(1);
                 if !may_retry(&locked, (settings.clock)()) {
                     return;

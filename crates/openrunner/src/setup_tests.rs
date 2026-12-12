@@ -99,6 +99,7 @@ pub(crate) fn settings(root: &Path) -> JobSettings {
         ),
         node_locks: openrunner_worker::node::NodeLocks::default(),
         registration_limits: std::collections::BTreeMap::new(),
+        metrics: std::rc::Rc::new(crate::metrics::Metrics::new()),
     }
 }
 

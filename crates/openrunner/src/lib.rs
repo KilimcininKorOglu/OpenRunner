@@ -23,6 +23,7 @@ pub mod host;
 pub mod jit;
 pub mod job;
 pub mod listener;
+pub mod metrics;
 pub mod registration;
 pub mod registrations;
 pub mod remove;
