@@ -53,7 +53,7 @@ fn settings(root: &Path) -> JobSettings {
         ),
         node_locks: openrunner_worker::node::NodeLocks::default(),
         registration_limits: std::collections::BTreeMap::new(),
-        execution_mode: crate::config::ExecutionPolicy::Auto,
+        execution_mode: crate::config::ExecutionPolicy::Container,
         registration_execution_modes: std::collections::BTreeMap::new(),
         metrics: std::rc::Rc::new(crate::metrics::Metrics::new()),
     }
@@ -369,8 +369,10 @@ fn prepare_for_macos_uses_host_mode_without_docker() {
     };
     let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello-mac" }]));
     let label = Ok("abc123".to_owned());
+    let mut auto_settings = settings(root.path());
+    auto_settings.execution_mode = crate::config::ExecutionPolicy::Auto;
     let Ok(prepared) = prepare_for_os(
-        &settings(root.path()),
+        &auto_settings,
         &registered("runner", &label),
         &body,
         "macOS",
@@ -403,6 +405,7 @@ fn prepare_for_macos_canonicalizes_symlinked_work_paths() {
     };
 
     let mut s = settings(dir.path());
+    s.execution_mode = crate::config::ExecutionPolicy::Auto;
     s.work = link.join("work");
     s.externals = link.join("externals");
     let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello-mac" }]));
@@ -445,6 +448,49 @@ fn prepare_for_macos_respects_execution_policy() {
     let Ok(ctr_prep) = prepare_for_os(&ctr_only, &registered("runner", &label), &body, "macOS")
     else {
         panic!("container policy");
+    };
+    assert_eq!(ctr_prep.mode, ExecutionMode::Container);
+    assert!(ctr_prep.allow_docker_actions);
+    assert!(ctr_prep.container.is_some());
+    assert!(ctr_prep.docker.ends_with("/bin/docker"));
+}
+
+#[test]
+fn prepare_for_linux_supports_auto_host_and_container_policies() {
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    add_docker(root.path());
+    let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello-linux" }]));
+    let label = Ok("abc123".to_owned());
+
+    let mut auto_cfg = settings(root.path());
+    auto_cfg.execution_mode = crate::config::ExecutionPolicy::Auto;
+    let Ok(auto_prep) = prepare_for_os(&auto_cfg, &registered("runner", &label), &body, "Linux")
+    else {
+        panic!("linux auto policy");
+    };
+    assert_eq!(auto_prep.mode, ExecutionMode::Host);
+    assert!(auto_prep.allow_docker_actions);
+    assert_eq!(auto_prep.docker, "");
+    assert!(auto_prep.container.is_none());
+
+    let mut host_cfg = settings(root.path());
+    host_cfg.execution_mode = crate::config::ExecutionPolicy::Host;
+    let Ok(host_prep) = prepare_for_os(&host_cfg, &registered("runner", &label), &body, "Linux")
+    else {
+        panic!("linux host policy");
+    };
+    assert_eq!(host_prep.mode, ExecutionMode::Host);
+    assert!(!host_prep.allow_docker_actions);
+    assert_eq!(host_prep.docker, "");
+    assert!(host_prep.container.is_none());
+
+    let mut ctr_cfg = settings(root.path());
+    ctr_cfg.execution_mode = crate::config::ExecutionPolicy::Container;
+    let Ok(ctr_prep) = prepare_for_os(&ctr_cfg, &registered("runner", &label), &body, "Linux")
+    else {
+        panic!("linux container policy");
     };
     assert_eq!(ctr_prep.mode, ExecutionMode::Container);
     assert!(ctr_prep.allow_docker_actions);

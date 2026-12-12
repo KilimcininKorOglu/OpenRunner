@@ -13,6 +13,7 @@ use openrunner_worker::prepare;
 use openrunner_worker::which;
 
 use crate::command::Terminal;
+use crate::config::ExecutionPolicy;
 use crate::registrations;
 use crate::serve::Served;
 use crate::setup::JobSettings;
@@ -51,42 +52,66 @@ pub async fn run<T: Terminal>(
     jobs: &JobSettings,
     terminal: &Rc<RefCell<T>>,
 ) -> io::Result<StartupCleanupReport> {
-    run_with_mode(served, jobs, terminal, false, cfg!(target_os = "macos")).await
+    run_with_mode(served, jobs, terminal, None).await
+}
+
+struct CleanupTarget {
+    work_name: String,
+    label: String,
+    reg_work: PathBuf,
+}
+
+fn cleanup_flags(
+    jobs: &JobSettings,
+    work_name: &str,
+    forced: Option<(bool, bool)>,
+) -> (bool, bool) {
+    if let Some(flags) = forced {
+        return flags;
+    }
+    match jobs.execution_policy(work_name) {
+        ExecutionPolicy::Host => (true, true),
+        ExecutionPolicy::Auto => (false, true),
+        ExecutionPolicy::Container => (false, false),
+    }
 }
 
 async fn run_with_mode<T: Terminal>(
     served: &[Served],
     jobs: &JobSettings,
     terminal: &Rc<RefCell<T>>,
-    host_only: bool,
-    quiet_docker_errors: bool,
+    forced: Option<(bool, bool)>,
 ) -> io::Result<StartupCleanupReport> {
     let mut report = StartupCleanupReport::default();
     clean_pages(&jobs.pages, &mut report);
     let targets = registration_targets(served, &jobs.work, &mut report);
     if !targets.is_empty() {
-        let docker = if host_only {
-            None
-        } else {
+        let needs_docker = targets
+            .iter()
+            .any(|target| !cleanup_flags(jobs, &target.work_name, forced).0);
+        let docker = if needs_docker {
             which::find_docker(jobs.variable("PATH").as_deref(), &jobs.cwd, &|name| {
                 jobs.variable(name)
             })
             .ok()
+        } else {
+            None
         };
-        let selinux = !host_only
-            && !cfg!(target_os = "macos")
+        let selinux_enforcing = !cfg!(target_os = "macos")
             && matches!(prepare::enforces(fs::read(&jobs.selinux_enforce)), Ok(true));
         let cwd = PathBuf::from(&jobs.cwd);
-        for (label, reg_work) in &targets {
+        for target in &targets {
+            let (host_only, quiet_docker_errors) = cleanup_flags(jobs, &target.work_name, forced);
+            let target_docker = if host_only { None } else { docker.as_deref() };
             let worker_report = cleanup_stale(&StaleCleanup {
-                docker: docker.as_deref(),
+                docker: target_docker,
                 cwd: &cwd,
                 env: &jobs.env,
                 waits: jobs.docker_waits,
-                label,
-                reg_work,
+                label: &target.label,
+                reg_work: &target.reg_work,
                 image: &jobs.image,
-                selinux,
+                selinux: !host_only && selinux_enforcing,
                 host_only,
                 quiet_docker_errors,
             })
@@ -119,7 +144,7 @@ fn registration_targets(
     served: &[Served],
     work_root: &Path,
     report: &mut StartupCleanupReport,
-) -> Vec<(String, PathBuf)> {
+) -> Vec<CleanupTarget> {
     let mut targets = Vec::new();
     for entry in served {
         let Ok(reg) = &entry.registration else {
@@ -136,7 +161,11 @@ fn registration_targets(
             report.warnings.push(error.to_string());
             continue;
         }
-        targets.push((instance_label(&runner_text), work_root.join(work_name)));
+        targets.push(CleanupTarget {
+            label: instance_label(&runner_text),
+            reg_work: work_root.join(&work_name),
+            work_name,
+        });
     }
     targets
 }
@@ -280,7 +309,8 @@ mod tests {
 
         let served = [make_reg(root.path(), "reg-a", 11)];
         let terminal = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(report) = run_with_mode(&served, &settings, &terminal, false, false).await else {
+        let Ok(report) = run_with_mode(&served, &settings, &terminal, Some((false, false))).await
+        else {
             panic!("cleanup run failed");
         };
 
@@ -320,7 +350,8 @@ mod tests {
             make_reg(root.path(), "reg-2", 2),
         ];
         let terminal = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(report) = run_with_mode(&served, &settings, &terminal, false, false).await else {
+        let Ok(report) = run_with_mode(&served, &settings, &terminal, Some((false, false))).await
+        else {
             panic!("cleanup run failed");
         };
 
@@ -344,7 +375,7 @@ mod tests {
         }];
         let terminal_broken = Rc::new(RefCell::new(Recorder::default()));
         let Ok(broken_report) =
-            run_with_mode(&broken, &settings, &terminal_broken, false, false).await
+            run_with_mode(&broken, &settings, &terminal_broken, Some((false, false))).await
         else {
             panic!("cleanup run failed");
         };
@@ -369,7 +400,8 @@ mod tests {
 
         let served = [make_reg(root.path(), "reg-mac", 3)];
         let terminal = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(report) = run_with_mode(&served, &settings, &terminal, true, false).await else {
+        let Ok(report) = run_with_mode(&served, &settings, &terminal, Some((true, false))).await
+        else {
             panic!("host cleanup run failed");
         };
         assert_eq!(report.pages_removed, 1);
@@ -406,12 +438,65 @@ mod tests {
         no_docker.env.clear();
         assert!(fs::create_dir_all(no_docker.work.join("reg-a/_temp/nested")).is_ok());
         let quiet_term = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(quiet_report) = run_with_mode(&served, &no_docker, &quiet_term, false, true).await
+        let Ok(quiet_report) =
+            run_with_mode(&served, &no_docker, &quiet_term, Some((false, true))).await
         else {
             panic!("quiet cleanup run failed");
         };
         assert_eq!(quiet_report.warnings, [] as [String; 0]);
         assert_eq!(quiet_term.borrow().errors(), [] as [String; 0]);
         assert_eq!(quiet_report.temps_cleaned, 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn startup_cleanup_honors_per_registration_execution_policy() {
+        let Ok(root) = tempfile::tempdir() else {
+            panic!("temp dir");
+        };
+        let mut settings = with_docker(root.path());
+        let docker_log = install_fake_docker(root.path());
+        settings.execution_mode = crate::config::ExecutionPolicy::Auto;
+        settings
+            .registration_execution_modes
+            .insert("reg-host".to_owned(), crate::config::ExecutionPolicy::Host);
+        settings.registration_execution_modes.insert(
+            "reg-ctr".to_owned(),
+            crate::config::ExecutionPolicy::Container,
+        );
+
+        let served = [
+            make_reg(root.path(), "reg-host", 1),
+            make_reg(root.path(), "reg-auto", 2),
+            make_reg(root.path(), "reg-ctr", 3),
+        ];
+        for name in ["reg-host", "reg-auto", "reg-ctr"] {
+            assert!(fs::create_dir_all(settings.work.join(name).join("_temp/x")).is_ok());
+        }
+        let terminal = Rc::new(RefCell::new(Recorder::default()));
+        let Ok(report) = run(&served, &settings, &terminal).await else {
+            panic!("cleanup run failed");
+        };
+        // Host registration skips Docker while auto and container registrations clean 1 each.
+        assert_eq!(report.containers_removed, 2, "{report:?}");
+        assert_eq!(report.networks_removed, 2, "{report:?}");
+        assert_eq!(report.temps_cleaned, 3);
+        assert_eq!(report.warnings, [] as [String; 0]);
+        let calls = fs::read_to_string(&docker_log).unwrap_or_default();
+        assert_eq!(calls.matches("rm --force ctr-stale").count(), 2, "{calls}");
+
+        // Without Docker CLI, only Container policy emits a warning; Host and Auto stay silent.
+        let mut missing_docker = settings;
+        missing_docker.env.clear();
+        let term_no_docker = Rc::new(RefCell::new(Recorder::default()));
+        let Ok(no_docker_report) = run(&served[..2], &missing_docker, &term_no_docker).await else {
+            panic!("host/auto without docker failed");
+        };
+        assert_eq!(no_docker_report.warnings, [] as [String; 0]);
+
+        let term_ctr = Rc::new(RefCell::new(Recorder::default()));
+        let Ok(ctr_report) = run(&served[2..], &missing_docker, &term_ctr).await else {
+            panic!("container without docker failed");
+        };
+        assert_eq!(ctr_report.warnings.len(), 1, "{ctr_report:?}");
     }
 }

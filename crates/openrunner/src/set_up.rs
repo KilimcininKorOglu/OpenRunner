@@ -31,26 +31,31 @@ pub enum ExecutionMode {
 }
 
 impl ExecutionMode {
-    /// Selects the initial execution mode for runner `os` under `policy`.
+    /// Selects the initial execution mode from `policy`.
     #[must_use]
-    pub fn for_os_and_policy(os: &str, policy: ExecutionPolicy) -> Self {
-        if os.eq_ignore_ascii_case("macOS") && policy != ExecutionPolicy::Container {
-            Self::Host
-        } else {
-            Self::Container
+    pub const fn for_os_and_policy(_os: &str, policy: ExecutionPolicy) -> Self {
+        match policy {
+            ExecutionPolicy::Container => Self::Container,
+            ExecutionPolicy::Auto | ExecutionPolicy::Host => Self::Host,
         }
     }
 
     /// Selects `Host` for macOS runners and `Container` for Linux runners.
     #[must_use]
     pub fn for_os(os: &str) -> Self {
-        Self::for_os_and_policy(os, ExecutionPolicy::Auto)
+        if os.eq_ignore_ascii_case("macOS") {
+            Self::Host
+        } else {
+            Self::Container
+        }
     }
 }
 
 /// What the steps of a job that was set up start from.
 pub struct Prepared {
     pub mode: ExecutionMode,
+    /// Whether the target runner OS is `macOS`.
+    pub is_macos: bool,
     /// The docker path that is printed (empty in host mode).
     pub docker: String,
     /// The pipeline directory on the host (`{work}/{repo}`).
@@ -99,6 +104,7 @@ pub fn prepare_for_os(
 ) -> Result<Prepared, String> {
     let policy = settings.execution_policy(registered.work_name);
     let mode = ExecutionMode::for_os_and_policy(os, policy);
+    let is_macos = os.eq_ignore_ascii_case("macOS");
     let allow_docker_actions = mode == ExecutionMode::Container || policy != ExecutionPolicy::Host;
     registrations::check_name(registered.work_name).map_err(|_| WORK_NAME.to_owned())?;
     check_fork_allowed(settings, registered.work_name, body)?;
@@ -113,14 +119,13 @@ pub fn prepare_for_os(
         .map_err(|error| error.to_string())?;
     let mut pipeline_dir = directories.work.join(name);
     let mut workspace = prepare::set_up(&directories, name).map_err(|error| error.to_string())?;
-    if os.eq_ignore_ascii_case("macOS") {
+    if mode == ExecutionMode::Host || is_macos {
         canonicalize_host_paths(&mut directories, &mut pipeline_dir, &mut workspace);
     }
     prepare_with_mode(
         settings,
         registered,
-        mode,
-        allow_docker_actions,
+        (mode, is_macos, allow_docker_actions),
         directories,
         pipeline_dir,
         workspace,
@@ -130,8 +135,7 @@ pub fn prepare_for_os(
 fn prepare_with_mode(
     settings: &JobSettings,
     registered: &Registered<'_>,
-    mode: ExecutionMode,
-    allow_docker_actions: bool,
+    (mode, is_macos, allow_docker_actions): (ExecutionMode, bool, bool),
     directories: Directories,
     pipeline_dir: PathBuf,
     workspace: PathBuf,
@@ -140,6 +144,7 @@ fn prepare_with_mode(
         let label = resolve_label(registered)?;
         return Ok(Prepared {
             mode,
+            is_macos,
             docker: String::new(),
             pipeline_dir,
             workspace,
@@ -164,6 +169,7 @@ fn prepare_with_mode(
     )?;
     Ok(Prepared {
         mode,
+        is_macos,
         docker,
         pipeline_dir,
         workspace,

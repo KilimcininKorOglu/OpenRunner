@@ -1,14 +1,12 @@
 [Unit]
 Description=OpenRunner GitHub Actions self-hosted runner
 After=network-online.target docker.service
-Wants=network-online.target
-Requires=docker.service
+Wants=network-online.target docker.service
 
 [Service]
 Type=simple
 User=openrunner
 Group=openrunner
-SupplementaryGroups=docker
 WorkingDirectory=/var/lib/openrunner
 ExecStart=/usr/local/bin/openrunner run
 Restart=on-failure

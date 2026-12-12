@@ -556,3 +556,18 @@ fn darwin_and_host_bundle_spec_cover_arm64_and_refuse_x64() {
         Err(NodeError::UnsupportedArch("x86_64"))
     ));
 }
+
+#[test]
+fn detect_host_libc_distinguishes_glibc_and_musl_loaders() {
+    let Ok(dir) = tempdir() else {
+        panic!("temp dir");
+    };
+    let lib_dir = dir.path();
+    assert_eq!(detect_host_libc_in(lib_dir), ContainerLibc::Glibc);
+
+    assert!(fs::write(lib_dir.join("ld-linux-aarch64.so.1"), b"").is_ok());
+    assert_eq!(detect_host_libc_in(lib_dir), ContainerLibc::Glibc);
+
+    assert!(fs::write(lib_dir.join("ld-musl-aarch64.so.1"), b"").is_ok());
+    assert_eq!(detect_host_libc_in(lib_dir), ContainerLibc::Musl);
+}

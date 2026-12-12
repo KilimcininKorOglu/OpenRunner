@@ -9,8 +9,8 @@ use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference
 use openrunner_template::{ActionRuns, Functions, NodeRuns, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
 use openrunner_worker::node::{
-    ContainerLibc, NodeArch, NodeLocks, NodeMajor, detect_container_libc, ensure_node,
-    host_bundle_spec, resolve_node_major,
+    ContainerLibc, NodeArch, NodeLocks, NodeMajor, detect_container_libc, detect_host_libc,
+    ensure_node, host_bundle_spec, resolve_node_major,
 };
 use openrunner_worker::process::Cancel;
 
@@ -61,6 +61,17 @@ pub struct ActionHost<'a> {
     pub job_id: &'a str,
     pub selinux: bool,
     pub allow_docker_actions: bool,
+    pub is_macos: bool,
+}
+
+/// Returns the refusal error message when Docker container actions are disabled on host.
+#[must_use]
+pub(crate) const fn docker_action_refusal(is_macos: bool) -> &'static str {
+    if is_macos {
+        "Container action is only supported on Linux"
+    } else {
+        "Container action is disabled in host execution mode"
+    }
 }
 
 /// Post-execution lifecycle step synthesized when an action with a `post` hook runs.
@@ -346,7 +357,7 @@ async fn execute_non_composite_stage(
                 )
                 .await
             } else {
-                Outcome::Error("Container action is only supported on Linux".to_owned())
+                Outcome::Error(docker_action_refusal(host.is_macos).to_owned())
             }
         }
         ActionRuns::Plugin(name) => Outcome::Error(format!("Unsupported action plugin '{name}'")),
@@ -550,8 +561,10 @@ async fn execute_node_stage(
     }
     let libc = if host.container.is_some() {
         Some(ensure_container_libc(host, container_libc, cancel).await)
-    } else {
+    } else if cfg!(target_os = "macos") {
         None
+    } else {
+        Some(detect_host_libc())
     };
     let runtime_dir = match libc {
         Some(libc) => resolution.major.dir_name(libc),
@@ -613,9 +626,7 @@ async fn run_node_process(
     command_failed: &mut bool,
 ) -> Outcome {
     action_env.retain(|(k, _)| !k.eq_ignore_ascii_case("NODE_ICU_DATA"));
-    if let Some(container) = host.container {
-        apply_node_extra_lib_env(container, node_bin, action_env);
-    }
+    apply_node_extra_lib_env(host.container, node_bin, action_env);
     let resolve = |p: &str| {
         host.container
             .map_or_else(|| p.to_owned(), |c| c.resolve(p))
@@ -665,7 +676,7 @@ async fn run_node_process(
 }
 
 fn apply_node_extra_lib_env(
-    container: &JobContainer,
+    container: Option<&JobContainer>,
     node_bin: &Path,
     action_env: &mut Vec<(String, String)>,
 ) {
@@ -679,8 +690,12 @@ fn apply_node_extra_lib_env(
     if !lib_dir.join("libgcc_s.so.1").is_file() {
         return;
     }
-    let container_lib = container.resolve(&lib_dir.to_string_lossy());
-    let fallback = format!("/usr/lib:/lib:{container_lib}");
+    let host_lib = lib_dir.to_string_lossy();
+    let target_lib = match container {
+        Some(c) => c.resolve(&host_lib),
+        None => host_lib.into_owned(),
+    };
+    let fallback = format!("/usr/lib:/lib:{target_lib}");
     if let Some((_, val)) = action_env
         .iter_mut()
         .find(|(k, _)| k.eq_ignore_ascii_case("LD_LIBRARY_PATH"))

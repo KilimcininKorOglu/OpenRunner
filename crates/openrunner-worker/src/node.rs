@@ -737,6 +737,26 @@ pub async fn detect_container_libc(
     }
 }
 
+/// Detects whether the current host root (`/lib`) uses musl or glibc.
+#[must_use]
+pub fn detect_host_libc() -> ContainerLibc {
+    detect_host_libc_in(Path::new("/lib"))
+}
+
+pub(crate) fn detect_host_libc_in(lib_dir: &Path) -> ContainerLibc {
+    let Ok(entries) = fs::read_dir(lib_dir) else {
+        return ContainerLibc::Glibc;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        if text.starts_with("ld-musl-") && text.ends_with(".so.1") {
+            return ContainerLibc::Musl;
+        }
+    }
+    ContainerLibc::Glibc
+}
+
 #[cfg(test)]
 #[path = "node_tests.rs"]
 mod tests;

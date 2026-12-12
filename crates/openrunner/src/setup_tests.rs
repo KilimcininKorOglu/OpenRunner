@@ -99,7 +99,7 @@ pub(crate) fn settings(root: &Path) -> JobSettings {
         ),
         node_locks: openrunner_worker::node::NodeLocks::default(),
         registration_limits: std::collections::BTreeMap::new(),
-        execution_mode: crate::config::ExecutionPolicy::Auto,
+        execution_mode: crate::config::ExecutionPolicy::Container,
         registration_execution_modes: std::collections::BTreeMap::new(),
         metrics: std::rc::Rc::new(crate::metrics::Metrics::new()),
     }
@@ -872,7 +872,9 @@ async fn macos_job_without_docker_sets_up_and_skips_initialize_containers() {
         .is_ok()
     );
 
-    let mut host = hosting(settings(root.path()));
+    let mut job_settings = settings(root.path());
+    job_settings.execution_mode = crate::config::ExecutionPolicy::Auto;
+    let mut host = hosting(job_settings);
     host.identity.os = "macOS".to_owned();
     host.identity.architecture = "ARM64".to_owned();
     let message = job_request(&tls);
@@ -975,7 +977,8 @@ async fn macos_host_policy_refuses_job_container_and_service_containers() {
     }
 }
 
-async fn run_macos_container_setup_case(
+async fn run_os_container_setup_case(
+    os: &str,
     field: Option<(&str, Value)>,
     policy: crate::config::ExecutionPolicy,
     install_docker: bool,
@@ -997,7 +1000,7 @@ async fn run_macos_container_setup_case(
     };
     job_settings.execution_mode = policy;
     let mut host = hosting(job_settings);
-    host.identity.os = "macOS".to_owned();
+    host.identity.os = os.to_owned();
     host.identity.architecture = "ARM64".to_owned();
     let message = job_request(&tls);
     let _ = with_host(
@@ -1034,7 +1037,8 @@ async fn macos_auto_promotes_job_container_and_service_containers() {
             }),
         ),
     ] {
-        let (step_names, log) = run_macos_container_setup_case(
+        let (step_names, log) = run_os_container_setup_case(
+            "macOS",
             Some((field, val)),
             crate::config::ExecutionPolicy::Auto,
             true,
@@ -1053,7 +1057,8 @@ async fn macos_auto_promotes_job_container_and_service_containers() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn macos_auto_job_container_without_docker_fails_with_command_not_found() {
-    let (step_names, log) = run_macos_container_setup_case(
+    let (step_names, log) = run_os_container_setup_case(
+        "macOS",
         Some(("jobContainer", json!({ "type": 0, "lit": "alpine:3.20" }))),
         crate::config::ExecutionPolicy::Auto,
         false,
@@ -1069,12 +1074,132 @@ async fn macos_auto_job_container_without_docker_fails_with_command_not_found() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn macos_container_policy_prepares_container_without_explicit_job_container() {
-    let (step_names, log) =
-        run_macos_container_setup_case(None, crate::config::ExecutionPolicy::Container, true).await;
+    let (step_names, log) = run_os_container_setup_case(
+        "macOS",
+        None,
+        crate::config::ExecutionPolicy::Container,
+        true,
+    )
+    .await;
     assert!(
         step_names.contains(&"Initialize containers".to_owned()),
         "{step_names:?} log={log:?}"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn linux_auto_runs_plain_job_on_host_without_docker() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["steps"] = json!([{
+        "id": "00000000-0000-0000-0000-000000000031",
+        "type": "action",
+        "contextName": "linux_host",
+        "condition": "success()",
+        "reference": { "type": "script" },
+        "inputs": {
+            "type": 2,
+            "map": [
+                { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 0, "lit": "printf 'linux host ok\\n'" } },
+                { "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "sh" } }
+            ]
+        }
+    }]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let mut job_settings = settings(root.path());
+    job_settings.execution_mode = crate::config::ExecutionPolicy::Auto;
+    job_settings.cwd = root.path().display().to_string();
+    job_settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    let mut host = hosting(job_settings);
+    host.identity.os = "Linux".to_owned();
+    host.identity.architecture = "ARM64".to_owned();
+    let message = job_request(&tls);
+    let _ = with_host(
+        &tls,
+        &registration(&tls, false),
+        no_files(),
+        vss::CONNECTION,
+        host,
+        async |listener| {
+            let Ok(()) = listener.open().await else {
+                panic!("open listener");
+            };
+            handle_and_run(listener, &message, &mut AcquireThrottle::default()).await
+        },
+    )
+    .await;
+    let step_names: Vec<String> = records(&tls).await.into_iter().map(|(n, _)| n).collect();
+    assert!(!step_names.contains(&"Initialize containers".to_owned()));
+    assert!(!step_names.contains(&"Stop containers".to_owned()));
+    let log = uploaded(&tls, JOB_BLOB).await;
+    assert!(
+        log.iter().any(|line| line.contains("linux host ok")),
+        "{log:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn linux_host_policy_refuses_job_container_and_service_containers() {
+    for (field, val) in [
+        ("jobContainer", json!({ "type": 0, "lit": "alpine:3.20" })),
+        (
+            "jobServiceContainers",
+            json!({
+                "type": 2,
+                "map": [{
+                    "Key": { "type": 0, "lit": "redis" },
+                    "Value": { "type": 0, "lit": "redis:7" }
+                }]
+            }),
+        ),
+    ] {
+        let (_, log) = run_os_container_setup_case(
+            "Linux",
+            Some((field, val)),
+            crate::config::ExecutionPolicy::Host,
+            false,
+        )
+        .await;
+        assert!(
+            log.iter().any(|line| {
+                line.contains("##[error]Container operations are disabled in host execution mode")
+            }),
+            "{field}: {log:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn linux_auto_promotes_job_container_and_service_containers() {
+    for (field, val) in [
+        ("jobContainer", json!({ "type": 0, "lit": "alpine:3.20" })),
+        (
+            "jobServiceContainers",
+            json!({
+                "type": 2,
+                "map": [{
+                    "Key": { "type": 0, "lit": "redis" },
+                    "Value": { "type": 0, "lit": "redis:7" }
+                }]
+            }),
+        ),
+    ] {
+        let (step_names, log) = run_os_container_setup_case(
+            "Linux",
+            Some((field, val)),
+            crate::config::ExecutionPolicy::Auto,
+            true,
+        )
+        .await;
+        assert!(
+            step_names.contains(&"Initialize containers".to_owned()),
+            "{field}: {step_names:?} log={log:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1130,6 +1255,7 @@ async fn macos_job_uploads_step_summary_before_temp_cleanup() {
         panic!("create temp dir");
     };
     let mut job_settings = settings(root.path());
+    job_settings.execution_mode = crate::config::ExecutionPolicy::Auto;
     job_settings.cwd = root.path().display().to_string();
     job_settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
     let mut host = hosting(job_settings);

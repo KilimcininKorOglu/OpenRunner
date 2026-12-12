@@ -25,6 +25,7 @@ use openrunner_worker::file_commands::{
 };
 use openrunner_worker::mask;
 use openrunner_worker::matcher::{IssueMatchersConfig, MatchContext, MatcherSet};
+use openrunner_worker::node;
 use openrunner_worker::process::{self, Cancel, Command, Ended, Stream, Waits};
 use openrunner_worker::script::{self as text, Exec, Shell};
 use openrunner_worker::timeline::Issue;
@@ -228,22 +229,30 @@ fn resolve_js_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookSh
     let version = lookup_env(host.env, FORCED_INTERNAL_NODE_VERSION)
         .filter(|v| matches!(v.as_str(), "node20" | "node24"))
         .unwrap_or_else(|| "node24".to_owned());
-    let externals = &host.directories.externals;
-    let darwin_node = externals
-        .join(format!("{version}_darwin"))
-        .join("bin")
-        .join("node");
-    let candidate = if cfg!(target_os = "macos") && darwin_node.exists() {
-        darwin_node
-    } else {
-        externals.join(version).join("bin").join("node")
-    };
+    let candidate = resolve_js_candidate(&host.directories.externals, &version);
     let program = find_host_cmd(host, path_ref, &candidate.to_string_lossy())?;
     Ok(HookShell {
         program,
         details_format: "{0}",
         exec_format: "{0}",
     })
+}
+
+fn resolve_js_candidate(externals: &Path, version: &str) -> PathBuf {
+    let preferred = if cfg!(target_os = "macos") {
+        Some(format!("{version}_darwin"))
+    } else if node::detect_host_libc() == node::ContainerLibc::Musl {
+        Some(format!("{version}_alpine"))
+    } else {
+        None
+    };
+    if let Some(dir) = preferred {
+        let candidate = externals.join(dir).join("bin").join("node");
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    externals.join(version).join("bin").join("node")
 }
 
 fn resolve_sh_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookShell, Outcome> {

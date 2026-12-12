@@ -63,6 +63,7 @@ const SEND_JOB_LEVEL_ANNOTATIONS: &str = "actions_send_job_level_annotations";
 const SYSTEM_CONNECTION: &str = "SystemVssConnection";
 const FEED_STREAM_URL: &str = "FeedStreamUrl";
 const CONTAINER_OPS_LINUX_ONLY: &str = "Container operations are only supported on Linux runners";
+const CONTAINER_OPS_HOST_MODE: &str = "Container operations are disabled in host execution mode";
 
 /// What every job of the process shares.
 pub struct JobSettings {
@@ -826,7 +827,12 @@ fn evaluate_job_containers<S: Sender, O>(
 
 fn ensure_container_allowed(prepared: &Prepared) -> Result<(), PrepareStepError> {
     if prepared.mode == ExecutionMode::Host && !prepared.allow_docker_actions {
-        return Err(PrepareStepError::Step(CONTAINER_OPS_LINUX_ONLY.to_owned()));
+        let message = if prepared.is_macos {
+            CONTAINER_OPS_LINUX_ONLY
+        } else {
+            CONTAINER_OPS_HOST_MODE
+        };
+        return Err(PrepareStepError::Step(message.to_owned()));
     }
     Ok(())
 }

@@ -243,6 +243,7 @@ fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -> ActionHos
         job_id: "33333333-3333-3333-3333-333333333333",
         selinux: false,
         allow_docker_actions: true,
+        is_macos: false,
     }
 }
 
@@ -629,29 +630,66 @@ async fn host_mode_runs_composite_script_and_refuses_docker_action() {
         is_local: true,
     };
     let docker_step = make_local_comp_step("docker-act-id", "docker_act", "./docker-act");
-    let ran_docker = run_action_at_depth(
-        &host,
+    assert_docker_refusal(
+        &mut host,
+        true,
         &mut script_job,
         &mut store,
         &mut contexts,
         &docker_step,
+        &docker_loaded,
+        "Container action is only supported on Linux",
+    )
+    .await;
+    assert_docker_refusal(
+        &mut host,
+        false,
+        &mut script_job,
+        &mut store,
+        &mut contexts,
+        &docker_step,
+        &docker_loaded,
+        "Container action is disabled in host execution mode",
+    )
+    .await;
+}
+
+#[expect(clippy::too_many_arguments, reason = "test helper for docker refusal")]
+async fn assert_docker_refusal(
+    host: &mut ActionHost<'_>,
+    is_macos: bool,
+    script_job: &mut ScriptJob<'_>,
+    store: &mut ActionStore,
+    contexts: &mut JobContexts,
+    step: &Step,
+    loaded: &LoadedAction,
+    expected: &str,
+) {
+    host.is_macos = is_macos;
+    let mut libc = None;
+    let pend = pin!(std::future::pending::<()>());
+    let mut cancel = Cancel::new(pend);
+    let mut sink = CaptureSink::default();
+    let ran = run_action_at_depth(
+        host,
+        script_job,
+        store,
+        contexts,
+        step,
         Stage::Main,
         StepIds {
-            record_id: "docker-act-id",
-            state_id: "docker-act-id",
+            record_id: "docker-act-refusal",
+            state_id: "docker-act-refusal",
             base_display_name: "Run ./docker-act",
         },
-        &docker_loaded,
+        loaded,
         &mut libc,
         &mut cancel,
         &mut sink,
         0,
     )
     .await;
-    assert_eq!(
-        ran_docker.ran.outcome,
-        Outcome::Error("Container action is only supported on Linux".to_owned())
-    );
+    assert_eq!(ran.ran.outcome, Outcome::Error(expected.to_owned()));
 }
 
 fn setup_fake_docker_cli(root: &Path, calls_file: &Path) -> PathBuf {

@@ -1241,6 +1241,7 @@ async fn run_action_step<S: Sender>(
         job_id: &job_id,
         selinux: state.selinux,
         allow_docker_actions: env.prepared.allow_docker_actions,
+        is_macos: env.prepared.is_macos,
     };
     let action_ran = execute_action_with_cancel(
         timeline,
