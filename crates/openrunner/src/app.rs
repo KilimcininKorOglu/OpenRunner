@@ -290,6 +290,7 @@ fn run_update<T: Terminal>(
         line,
         &config,
         env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
         std::env::consts::ARCH,
     )?;
     let proxies = proxies(env, &mut terminal)?;

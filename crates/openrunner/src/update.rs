@@ -31,6 +31,7 @@ pub const MAX_SIGNATURE_BYTES: usize = 8 * 1024;
 pub const MAX_BINARY_BYTES: usize = 64 * 1024 * 1024;
 
 const ELF_MAGIC: [u8; 4] = *b"\x7fELF";
+const MACHO64_MAGIC: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
 const CHECKSUMS_ASSET: &str = "SHA256SUMS";
 const CHECKSUMS_SIG_ASSET: &str = "SHA256SUMS.minisig";
 const VERSION_DIR_MODE: u32 = 0o755;
@@ -82,6 +83,8 @@ pub enum UpdateError {
     Signature(String),
     #[error("downloaded binary is not an ELF executable")]
     NotElf,
+    #[error("downloaded binary is not a 64-bit Mach-O executable")]
+    NotMachO,
     #[error("symlink target is an existing directory: {0}")]
     LinkIsDirectory(PathBuf),
     #[error(transparent)]
@@ -137,9 +140,40 @@ fn parse_part(part: &str, whole: &str) -> Result<u64, UpdateError> {
         .map_err(|_| UpdateError::InvalidVersion(whole.to_owned()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BinaryFormat {
+    Elf,
+    MachO64,
+}
+
+impl BinaryFormat {
+    fn for_os(os: &str) -> Result<Self, UpdateError> {
+        match os {
+            "linux" => Ok(Self::Elf),
+            "macos" => Ok(Self::MachO64),
+            other => Err(UpdateError::UnsupportedArch(other.to_owned())),
+        }
+    }
+
+    const fn magic(self) -> [u8; 4] {
+        match self {
+            Self::Elf => ELF_MAGIC,
+            Self::MachO64 => MACHO64_MAGIC,
+        }
+    }
+
+    const fn mismatch_error(self) -> UpdateError {
+        match self {
+            Self::Elf => UpdateError::NotElf,
+            Self::MachO64 => UpdateError::NotMachO,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub current_version: String,
+    pub os: String,
     pub arch: String,
     pub update_url: String,
     pub data_dir: PathBuf,
@@ -213,6 +247,7 @@ pub fn options_from_cli(
     line: &CommandLine,
     config: &Config,
     current_version: &str,
+    os: &str,
     arch: &str,
 ) -> Result<Options, UpdateError> {
     if line.has_flag("version") {
@@ -227,6 +262,7 @@ pub fn options_from_cli(
     };
     Ok(Options {
         current_version: current_version.to_owned(),
+        os: os.to_owned(),
         arch: arch.to_owned(),
         update_url: config.update_url.clone(),
         data_dir: config.data_dir.clone(),
@@ -268,14 +304,14 @@ pub async fn run_with_key<T: Terminal>(
     public_key_b64: &str,
     terminal: &mut T,
 ) -> Result<(), UpdateError> {
-    let asset = asset_name(&options.arch)?;
+    let format = BinaryFormat::for_os(&options.os)?;
+    let asset = asset_name_for(&options.os, &options.arch)?;
     let current = SemVer::parse(&options.current_version)?;
     let (target, urls) = fetch_and_resolve(client, options, current, asset).await?;
     apply_or_check(
         client,
         options,
-        public_key_b64,
-        asset,
+        (public_key_b64, asset, format),
         current,
         target,
         &urls,
@@ -305,8 +341,7 @@ async fn fetch_and_resolve(
 async fn apply_or_check<T: Terminal>(
     client: &Client,
     options: &Options,
-    public_key_b64: &str,
-    asset: &str,
+    (public_key_b64, asset, format): (&str, &str, BinaryFormat),
     current: SemVer,
     target: SemVer,
     urls: &AssetUrls,
@@ -319,7 +354,14 @@ async fn apply_or_check<T: Terminal>(
         terminal.write(&format!("Already on version {current}.\n"))?;
         return Ok(());
     }
-    install_verified(client, options, public_key_b64, asset, target, urls).await?;
+    install_verified(
+        client,
+        options,
+        (public_key_b64, asset, format),
+        target,
+        urls,
+    )
+    .await?;
     terminal.write(&format!(
         "Updated openrunner to {target} ({})\n",
         options.bin_link.display()
@@ -360,8 +402,7 @@ async fn verify_manifest_and_sig(
 async fn install_verified(
     client: &Client,
     options: &Options,
-    public_key_b64: &str,
-    asset: &str,
+    (public_key_b64, asset, format): (&str, &str, BinaryFormat),
     target: SemVer,
     urls: &AssetUrls,
 ) -> Result<(), UpdateError> {
@@ -373,8 +414,13 @@ async fn install_verified(
     let temp_bin = unique_temp_path(&version_dir, ".openrunner.tmp");
     let mut bin_guard = TempPathGuard::new(temp_bin.clone());
 
-    let actual_sha =
-        stream_and_verify(client, &urls.binary, &temp_bin, &public_key, &asset_sig).await?;
+    let actual_sha = stream_and_verify(
+        client,
+        &urls.binary,
+        &temp_bin,
+        (&public_key, &asset_sig, format),
+    )
+    .await?;
     if actual_sha != expected_sha {
         return Err(UpdateError::ChecksumMismatch {
             asset: asset.to_owned(),
@@ -392,16 +438,26 @@ async fn install_verified(
     replace_symlink_atomic(&dest_bin, &options.bin_link)
 }
 
-/// Maps `arch` to the release binary asset name.
+/// Maps `arch` to the Linux release binary asset name.
 ///
 /// # Errors
 ///
-/// Fails for architectures without release binaries.
+/// Fails for architectures without Linux release binaries.
 pub fn asset_name(arch: &str) -> Result<&'static str, UpdateError> {
-    match arch {
-        "x86_64" => Ok("openrunner-linux-x64"),
-        "aarch64" => Ok("openrunner-linux-arm64"),
-        other => Err(UpdateError::UnsupportedArch(other.to_owned())),
+    asset_name_for("linux", arch)
+}
+
+/// Maps `os` and `arch` to the release binary asset name.
+///
+/// # Errors
+///
+/// Fails for OS/architecture pairs without release binaries.
+pub fn asset_name_for(os: &str, arch: &str) -> Result<&'static str, UpdateError> {
+    match (os, arch) {
+        ("linux", "x86_64") => Ok("openrunner-linux-x64"),
+        ("linux", "aarch64") => Ok("openrunner-linux-arm64"),
+        ("macos", "aarch64") => Ok("openrunner-darwin-arm64"),
+        (os, arch) => Err(UpdateError::UnsupportedArch(format!("{os}/{arch}"))),
     }
 }
 
@@ -550,8 +606,7 @@ async fn stream_and_verify(
     client: &Client,
     url: &str,
     dest: &Path,
-    public_key: &PublicKey,
-    sig: &Signature,
+    (public_key, sig, format): (&PublicKey, &Signature, BinaryFormat),
 ) -> Result<String, UpdateError> {
     let response = send_get(client, url, false).await?;
     let status = response.status();
@@ -565,18 +620,17 @@ async fn stream_and_verify(
         }
         .into());
     }
-    write_verified_stream(response, url, dest, public_key, sig).await
+    write_verified_stream(response, url, dest, (public_key, sig, format)).await
 }
 
 async fn write_verified_stream(
     mut response: reqwest::Response,
     url: &str,
     dest: &Path,
-    public_key: &PublicKey,
-    sig: &Signature,
+    (public_key, sig, format): (&PublicKey, &Signature, BinaryFormat),
 ) -> Result<String, UpdateError> {
     let mut file = open_exec_temp(dest)?;
-    let mut state = StreamState::new(public_key, sig)?;
+    let mut state = StreamState::new(public_key, sig, format)?;
     while let Some(chunk) = response
         .chunk()
         .await
@@ -595,10 +649,15 @@ struct StreamState<'a> {
     verifier: minisign_verify::StreamVerifier<'a>,
     total: usize,
     head: Vec<u8>,
+    format: BinaryFormat,
 }
 
 impl<'a> StreamState<'a> {
-    fn new(public_key: &'a PublicKey, sig: &'a Signature) -> Result<Self, UpdateError> {
+    fn new(
+        public_key: &'a PublicKey,
+        sig: &'a Signature,
+        format: BinaryFormat,
+    ) -> Result<Self, UpdateError> {
         let verifier = public_key
             .verify_stream(sig)
             .map_err(|err| UpdateError::Signature(err.to_string()))?;
@@ -606,7 +665,8 @@ impl<'a> StreamState<'a> {
             hasher: Context::new(&SHA256),
             verifier,
             total: 0,
-            head: Vec::with_capacity(ELF_MAGIC.len()),
+            head: Vec::with_capacity(format.magic().len()),
+            format,
         })
     }
 
@@ -625,15 +685,15 @@ impl<'a> StreamState<'a> {
                 url: url.to_owned(),
                 limit: MAX_BINARY_BYTES,
             })?;
-        check_elf_prefix(&mut self.head, chunk)?;
+        check_magic_prefix(&mut self.head, chunk, self.format)?;
         self.hasher.update(chunk);
         self.verifier.update(chunk);
         file.write_all(chunk).map_err(|e| io_err(dest, e))
     }
 
     fn finish(mut self, file: &File, dest: &Path) -> Result<String, UpdateError> {
-        if self.head != ELF_MAGIC {
-            return Err(UpdateError::NotElf);
+        if self.head != self.format.magic() {
+            return Err(self.format.mismatch_error());
         }
         file.sync_all().map_err(|e| io_err(dest, e))?;
         self.verifier
@@ -643,12 +703,17 @@ impl<'a> StreamState<'a> {
     }
 }
 
-fn check_elf_prefix(head: &mut Vec<u8>, chunk: &[u8]) -> Result<(), UpdateError> {
-    if head.len() < ELF_MAGIC.len() {
-        let take = (ELF_MAGIC.len() - head.len()).min(chunk.len());
+fn check_magic_prefix(
+    head: &mut Vec<u8>,
+    chunk: &[u8],
+    format: BinaryFormat,
+) -> Result<(), UpdateError> {
+    let magic = format.magic();
+    if head.len() < magic.len() {
+        let take = (magic.len() - head.len()).min(chunk.len());
         head.extend_from_slice(&chunk[..take]);
-        if head.len() == ELF_MAGIC.len() && head.as_slice() != ELF_MAGIC {
-            return Err(UpdateError::NotElf);
+        if head.len() == magic.len() && head.as_slice() != magic {
+            return Err(format.mismatch_error());
         }
     }
     Ok(())

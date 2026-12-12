@@ -212,6 +212,12 @@ fn fake_elf(tag: &[u8]) -> Vec<u8> {
     out
 }
 
+fn fake_macho(tag: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01];
+    out.extend_from_slice(tag);
+    out
+}
+
 fn release_json(tag: &str, assets: &[(&str, String)]) -> String {
     let list: Vec<serde_json::Value> = assets
         .iter()
@@ -375,6 +381,7 @@ async fn mount_custom_assets(
 fn default_opts(layout: &TempLayout, url: String) -> Options {
     Options {
         current_version: "0.1.0".to_owned(),
+        os: "linux".to_owned(),
         arch: "aarch64".to_owned(),
         update_url: url,
         data_dir: layout.data_dir.clone(),
@@ -651,5 +658,112 @@ async fn bad_tags_missing_asset_and_arch_errors_are_reported() {
     assert!(matches!(
         run_with_key(&trust_client(&tls3), &opts3, "ignored", &mut term).await,
         Err(UpdateError::MissingAsset(_))
+    ));
+}
+
+async fn mount_named_release(
+    tls: &TlsMock,
+    signer: &TestSigner,
+    tag: &str,
+    asset: &str,
+    bin: &[u8],
+) {
+    let sha = hex_lower(digest(&SHA256, bin).as_ref());
+    let sums = format!("{sha}  {asset}\n").into_bytes();
+    let sums_sig = signer.sign(&sums, "sums");
+    let bin_sig = signer.sign(bin, "bin");
+    let sig_name = format!("{asset}.minisig");
+    let meta = release_json(
+        tag,
+        &[
+            ("SHA256SUMS", tls.url("/m/SHA256SUMS")),
+            ("SHA256SUMS.minisig", tls.url("/m/SHA256SUMS.minisig")),
+            (asset, tls.url("/m/bin")),
+            (&sig_name, tls.url("/m/bin.minisig")),
+        ],
+    );
+    Mock::given(method("GET"))
+        .and(path("/releases/latest"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(meta))
+        .mount(tls.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/m/SHA256SUMS"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(sums))
+        .mount(tls.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/m/SHA256SUMS.minisig"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(sums_sig))
+        .mount(tls.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/m/bin.minisig"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(bin_sig))
+        .mount(tls.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/m/bin"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(bin.to_vec()))
+        .mount(tls.server())
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn macos_arm64_update_verifies_macho_and_refuses_elf_and_macos_x64() {
+    assert_eq!(
+        asset_name_for("macos", "aarch64").ok(),
+        Some("openrunner-darwin-arm64")
+    );
+    assert!(matches!(
+        asset_name_for("macos", "x86_64"),
+        Err(UpdateError::UnsupportedArch(_))
+    ));
+
+    let signer = sample_signer();
+    let tls = TlsMock::start().await;
+    let macho = fake_macho(b"v0.1.1-mac");
+    mount_named_release(&tls, &signer, "v0.1.1", "openrunner-darwin-arm64", &macho).await;
+
+    let layout = setup_installed_v010();
+    let mut term = TestTerminal::default();
+    let mut opts = default_opts(&layout, tls.url("/releases"));
+    opts.os = "macos".to_owned();
+    let Ok(()) = run_with_key(&trust_client(&tls), &opts, &signer.pub_b64, &mut term).await else {
+        panic!("expected macOS arm64 update with Mach-O payload to succeed");
+    };
+    let installed = layout.data_dir.join("versions/0.1.1/openrunner");
+    assert_eq!(fs::read(&installed).ok().as_deref(), Some(macho.as_slice()));
+    assert_eq!(fs::read_link(&layout.bin_link).ok(), Some(installed));
+
+    let tls_elf = TlsMock::start().await;
+    let elf = fake_elf(b"not-macho");
+    mount_named_release(&tls_elf, &signer, "v0.1.2", "openrunner-darwin-arm64", &elf).await;
+    let mut opts_elf = default_opts(&layout, tls_elf.url("/releases"));
+    opts_elf.os = "macos".to_owned();
+    opts_elf.current_version = "0.1.1".to_owned();
+    assert!(matches!(
+        run_with_key(
+            &trust_client(&tls_elf),
+            &opts_elf,
+            &signer.pub_b64,
+            &mut term
+        )
+        .await,
+        Err(UpdateError::NotMachO)
+    ));
+
+    let mut opts_x64 = default_opts(&layout, tls_elf.url("/releases"));
+    opts_x64.os = "macos".to_owned();
+    opts_x64.arch = "x86_64".to_owned();
+    assert!(matches!(
+        run_with_key(
+            &trust_client(&tls_elf),
+            &opts_x64,
+            &signer.pub_b64,
+            &mut term
+        )
+        .await,
+        Err(UpdateError::UnsupportedArch(_))
     ));
 }
