@@ -959,7 +959,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openrunner"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "openrunner-expr"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "serde_json",
@@ -994,11 +994,11 @@ dependencies = [
 
 [[package]]
 name = "openrunner-icu"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "openrunner-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "openrunner-template"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "openrunner-expr",
  "openrunner-protocol",
@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "openrunner-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "openrunner-worker"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
