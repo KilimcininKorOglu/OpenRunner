@@ -1,6 +1,6 @@
-//! Finds the docker command: a required search for `docker` in PATH.
+//! Finds commands on PATH or as rooted files.
 //!
-//! The expected results are in `tests/fixtures/docker/which-results.jsonl`:
+//! The expected results for `docker` are in `tests/fixtures/docker/which-results.jsonl`:
 //!
 //! - PATH is split on `:` and empty parts are dropped; each part goes
 //!   through `%NAME%` expansion, once.
@@ -21,12 +21,12 @@ use std::io;
 /// The command looked for.
 pub const COMMAND: &str = "docker";
 
-/// Why the docker command was not found.
+/// Why the requested command was not found.
 #[derive(Debug, thiserror::Error)]
 pub enum WhichError {
-    /// No PATH directory holds it.
-    #[error("docker: command not found")]
-    NotFound,
+    /// No PATH directory (or rooted file path) holds it.
+    #[error("{0}: command not found")]
+    NotFound(String),
     /// A PATH directory could not be listed for a reason other than a
     /// refused permission.
     #[error("cannot list the PATH directory {directory}: {source}")]
@@ -35,6 +35,42 @@ pub enum WhichError {
         #[source]
         source: io::Error,
     },
+}
+
+/// Finds `command` either as a rooted file path or in PATH.
+///
+/// `path` is the value of PATH, `cwd` the absolute current directory and
+/// `var` the value of an environment variable.
+///
+/// # Errors
+///
+/// [`WhichError::NotFound`] when no PATH directory (or rooted file) holds
+/// the command, [`WhichError::Unlistable`] when one cannot be listed.
+pub fn find_command(
+    command: &str,
+    path: Option<&str>,
+    cwd: &str,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, WhichError> {
+    if command.is_empty() {
+        return Err(WhichError::NotFound(String::new()));
+    }
+    if command.starts_with('/') {
+        if fs::metadata(command).is_ok_and(|meta| meta.is_file()) {
+            return Ok(command.to_owned());
+        }
+        return Err(WhichError::NotFound(command.to_owned()));
+    }
+    for part in path.unwrap_or_default().split(':') {
+        let part = expand(part, var);
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(found) = search(command, &part, cwd)? {
+            return Ok(found);
+        }
+    }
+    Err(WhichError::NotFound(command.to_owned()))
 }
 
 /// The printed docker path: the PATH part as written after
@@ -52,16 +88,7 @@ pub fn find_docker(
     cwd: &str,
     var: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, WhichError> {
-    for part in path.unwrap_or_default().split(':') {
-        let part = expand(part, var);
-        if part.is_empty() {
-            continue;
-        }
-        if let Some(found) = search(&part, cwd)? {
-            return Ok(found);
-        }
-    }
-    Err(WhichError::NotFound)
+    find_command(COMMAND, path, cwd, var)
 }
 
 /// Variable expansion: a `%NAME%` whose
@@ -91,7 +118,7 @@ fn expand(text: &str, var: &dyn Fn(&str) -> Option<String>) -> String {
 }
 
 /// The command in one PATH directory, if that directory holds it.
-fn search(part: &str, cwd: &str) -> Result<Option<String>, WhichError> {
+fn search(command: &str, part: &str, cwd: &str) -> Result<Option<String>, WhichError> {
     let directory = full_path(cwd, part);
     if !fs::metadata(&directory).is_ok_and(|meta| meta.is_dir()) {
         return Ok(None);
@@ -103,10 +130,10 @@ fn search(part: &str, cwd: &str) -> Result<Option<String>, WhichError> {
     };
     for entry in entries {
         let entry = entry.map_err(|source| unlistable(part, source))?;
-        if entry.file_name() != COMMAND || is_directory(&entry) {
+        if entry.file_name() != command || is_directory(&entry) {
             continue;
         }
-        let found = join(part, COMMAND);
+        let found = join(part, command);
         if link_is_valid(&full_path(cwd, &found), cwd) {
             return Ok(Some(found));
         }

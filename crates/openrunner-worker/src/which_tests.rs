@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{WhichError, find_docker};
+use super::{WhichError, find_command, find_docker};
 
 // The cases and the recorded results for them (`tools/expr-probe`, `which`
 // mode, run as a user other than root).
@@ -107,7 +107,10 @@ fn check(case: &Value, expected: &Value) {
     } else {
         let message = expected["error"]["message"].as_str().expect("an error");
         let error = found.expect_err(name);
-        assert!(matches!(error, WhichError::NotFound), "{name}: {error:?}");
+        assert!(
+            matches!(error, WhichError::NotFound(_)),
+            "{name}: {error:?}"
+        );
         assert_eq!(error.to_string(), message, "{name}");
     }
     dir.close().expect("the temporary directory removed");
@@ -127,4 +130,61 @@ fn every_case_finds_the_recorded_path() {
     for (case, expected) in cases.iter().zip(&results) {
         check(case, expected);
     }
+}
+
+#[test]
+fn find_command_finds_path_entries_and_rooted_files_and_rejects_directories_or_empty() {
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("create temp dir");
+    };
+    let bin = dir.path().join("bin");
+    let sub = bin.join("adir");
+    assert!(fs::create_dir_all(&sub).is_ok());
+    let bash_path = bin.join("bash");
+    assert!(fs::write(&bash_path, b"#!/bin/sh\n").is_ok());
+    let rooted = dir.path().join("hook_node");
+    assert!(fs::write(&rooted, b"").is_ok());
+    let cwd = dir.path().to_string_lossy();
+    let bin_str = bin.to_string_lossy().into_owned();
+    let no_var = |_: &str| None;
+
+    assert_eq!(
+        find_command("bash", Some(&bin_str), &cwd, &no_var).ok(),
+        Some(bash_path.to_string_lossy().into_owned())
+    );
+    let rooted_str = rooted.to_string_lossy().into_owned();
+    assert_eq!(
+        find_command(&rooted_str, None, &cwd, &no_var).ok(),
+        Some(rooted_str.clone())
+    );
+
+    let sub_str = sub.to_string_lossy().into_owned();
+    let Err(err_dir) = find_command(&sub_str, None, &cwd, &no_var) else {
+        panic!("directory must not count as command");
+    };
+    assert!(matches!(err_dir, WhichError::NotFound(_)));
+    assert_eq!(err_dir.to_string(), format!("{sub_str}: command not found"));
+
+    let missing = dir
+        .path()
+        .join("missing-bin")
+        .to_string_lossy()
+        .into_owned();
+    let Err(err_missing) = find_command(&missing, None, &cwd, &no_var) else {
+        panic!("missing rooted path must fail");
+    };
+    assert_eq!(
+        err_missing.to_string(),
+        format!("{missing}: command not found")
+    );
+
+    let Err(err_sh) = find_command("customsh", Some(&bin_str), &cwd, &no_var) else {
+        panic!("missing command in PATH must fail");
+    };
+    assert_eq!(err_sh.to_string(), "customsh: command not found");
+
+    let Err(err_empty) = find_command("", Some(&bin_str), &cwd, &no_var) else {
+        panic!("empty command must fail");
+    };
+    assert!(matches!(err_empty, WhichError::NotFound(_)));
 }
