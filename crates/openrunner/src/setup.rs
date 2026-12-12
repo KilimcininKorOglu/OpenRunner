@@ -50,7 +50,7 @@ use crate::job::{JobInputs, Stop, printable};
 use crate::listener::Output;
 use crate::metrics::Metrics;
 use crate::registrations;
-use crate::set_up::{Prepared, Registered, prepare};
+use crate::set_up::{ExecutionMode, Prepared, Registered, prepare_for_os};
 use crate::steps::{self, RunPlan};
 
 const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
@@ -62,6 +62,7 @@ const SEND_JOB_LEVEL_ANNOTATIONS: &str = "actions_send_job_level_annotations";
 /// The name of the `SystemVssConnection` endpoint.
 const SYSTEM_CONNECTION: &str = "SystemVssConnection";
 const FEED_STREAM_URL: &str = "FeedStreamUrl";
+const CONTAINER_OPS_LINUX_ONLY: &str = "Container operations are only supported on Linux runners";
 
 /// What every job of the process shares.
 pub struct JobSettings {
@@ -382,7 +383,7 @@ pub(crate) struct PreparedJob {
     pub actions: ActionStore,
     pub http_client: Client,
     pub hook_started: Option<HookStep>,
-    pub initialize: StepRun,
+    pub initialize: Option<StepRun>,
     pub pre_steps: Vec<(StepRun, PreStepSpec)>,
     pub steps: Vec<(StepRun, StepDisplayName)>,
     pub hook_completed: Option<HookStep>,
@@ -485,29 +486,23 @@ fn finish_setup<S: Sender>(
     body: &JobBody,
     state: PreparedState,
 ) -> Result<PreparedJob, LogError> {
-    let hook_started = settings
-        .variable(steps::HOOK_JOB_STARTED)
-        .filter(|path| !path.is_empty())
-        .map(|path| -> Result<HookStep, LogError> {
-            Ok(HookStep {
-                record: timeline.step(&ids.hook_started, steps::SET_UP_RUNNER)?,
-                path,
-            })
-        })
+    let hook_started = make_hook_step(
+        timeline,
+        settings,
+        steps::HOOK_JOB_STARTED,
+        (&ids.hook_started, steps::SET_UP_RUNNER, false),
+    )?;
+    let initialize = (state.prepared.mode == ExecutionMode::Container)
+        .then(|| timeline.step(&ids.initialize, steps::INITIALIZE))
         .transpose()?;
-    let initialize = timeline.step(&ids.initialize, steps::INITIALIZE)?;
     let pre_steps = build_pre_runs(timeline, state.prepared_actions.pre_steps)?;
     let step_runs = build_step_runs(timeline, body, state.display_names)?;
-    let hook_completed = settings
-        .variable(steps::HOOK_JOB_COMPLETED)
-        .filter(|path| !path.is_empty())
-        .map(|path| -> Result<HookStep, LogError> {
-            Ok(HookStep {
-                record: timeline.post_step(&ids.hook_completed, steps::COMPLETE_RUNNER)?,
-                path,
-            })
-        })
-        .transpose()?;
+    let hook_completed = make_hook_step(
+        timeline,
+        settings,
+        steps::HOOK_JOB_COMPLETED,
+        (&ids.hook_completed, steps::COMPLETE_RUNNER, true),
+    )?;
     timeline.debug(&mut step, "Finishing: Set up job")?;
     timeline.complete(step, TaskResult::Succeeded)?;
     Ok(PreparedJob {
@@ -525,6 +520,23 @@ fn finish_setup<S: Sender>(
         steps: step_runs,
         hook_completed,
     })
+}
+
+fn make_hook_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    settings: &JobSettings,
+    var: &str,
+    (id, name, is_post): (&str, &str, bool),
+) -> Result<Option<HookStep>, LogError> {
+    let Some(path) = settings.variable(var).filter(|path| !path.is_empty()) else {
+        return Ok(None);
+    };
+    let record = if is_post {
+        timeline.post_step(id, name)?
+    } else {
+        timeline.step(id, name)?
+    };
+    Ok(Some(HookStep { record, path }))
 }
 
 fn build_pre_runs<S: Sender>(
@@ -680,8 +692,8 @@ async fn prepare_job_state<S: Sender, O>(
         work_name: &inputs.work_name,
         label: &inputs.label,
     };
-    let mut prepared =
-        prepare(&inputs.settings, &registered, body).map_err(PrepareStepError::Step)?;
+    let mut prepared = prepare_for_os(&inputs.settings, &registered, body, &inputs.os)
+        .map_err(PrepareStepError::Step)?;
     let mut contexts = build_job_contexts(timeline, step_log, inputs, body, &prepared)?;
     timeline.debug(step_log, "Evaluating job-level environment variables")?;
     let job_env = evaluate_job_env(body, &mut contexts).map_err(PrepareStepError::Step)?;
@@ -803,9 +815,12 @@ fn apply_primary_container<S: Sender>(
         return Ok(());
     };
     mask_credentials(timeline, spec.credentials.as_ref())?;
+    if prepared.mode == ExecutionMode::Host {
+        return Err(PrepareStepError::Step(CONTAINER_OPS_LINUX_ONLY.to_owned()));
+    }
     let names = Names::new(&spec.image).map_err(|err| PrepareStepError::Step(err.to_string()))?;
     let image = spec.image.clone();
-    prepared.container = JobContainer::with_options(
+    prepared.container = Some(JobContainer::with_options(
         &Spec {
             image: &image,
             label: &prepared.label,
@@ -815,7 +830,7 @@ fn apply_primary_container<S: Sender>(
             proxies: &settings.proxies,
         },
         to_container_options(spec, limits),
-    );
+    ));
     Ok(())
 }
 
@@ -841,22 +856,40 @@ fn apply_service_containers<S: Sender>(
             continue;
         };
         mask_credentials(timeline, spec.credentials.as_ref())?;
-        let names = Names::for_service(&spec.image, &prepared.container.network)
-            .map_err(|err| PrepareStepError::Step(err.to_string()))?;
-        let image = spec.image.clone();
-        let entrypoint = spec.entrypoint.clone();
-        let command_args = spec.command.clone();
-        prepared.services.push(JobContainer::service(&ServiceSpec {
-            alias: &alias,
-            image: &image,
-            label: &prepared.label,
-            names: &names,
-            proxies: &settings.proxies,
-            config: to_container_options(spec, limits),
-            entrypoint,
-            command_args,
-        }));
+        if prepared.mode == ExecutionMode::Host {
+            return Err(PrepareStepError::Step(CONTAINER_OPS_LINUX_ONLY.to_owned()));
+        }
+        push_service_container(settings, prepared, &alias, spec, limits)?;
     }
+    Ok(())
+}
+
+fn push_service_container(
+    settings: &JobSettings,
+    prepared: &mut Prepared,
+    alias: &str,
+    spec: JobContainerSpec,
+    limits: Option<&ResourceLimits>,
+) -> Result<(), PrepareStepError> {
+    let network = prepared
+        .container
+        .as_ref()
+        .map_or("", |c| c.network.as_str());
+    let names = Names::for_service(&spec.image, network)
+        .map_err(|err| PrepareStepError::Step(err.to_string()))?;
+    let image = spec.image.clone();
+    let entrypoint = spec.entrypoint.clone();
+    let command_args = spec.command.clone();
+    prepared.services.push(JobContainer::service(&ServiceSpec {
+        alias,
+        image: &image,
+        label: &prepared.label,
+        names: &names,
+        proxies: &settings.proxies,
+        config: to_container_options(spec, limits),
+        entrypoint,
+        command_args,
+    }));
     Ok(())
 }
 

@@ -22,16 +22,36 @@ pub const WORK_NAME: &str = "The registration name is not one plain directory na
 /// A fork pull request job whose registration disables fork pull requests.
 pub const FORK_PULL_REQUEST: &str = "Fork pull request jobs are disabled for this registration.";
 
-/// What the container steps of a job that was set up start from.
+/// How a prepared job executes its steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionMode {
+    Container,
+    Host,
+}
+
+impl ExecutionMode {
+    /// Selects `Host` for macOS runners and `Container` for Linux runners.
+    #[must_use]
+    pub fn for_os(os: &str) -> Self {
+        if os.eq_ignore_ascii_case("macOS") {
+            Self::Host
+        } else {
+            Self::Container
+        }
+    }
+}
+
+/// What the steps of a job that was set up start from.
 pub struct Prepared {
-    /// The docker path that is printed.
+    pub mode: ExecutionMode,
+    /// The docker path that is printed (empty in host mode).
     pub docker: String,
     /// The pipeline directory on the host (`{work}/{repo}`).
     pub pipeline_dir: PathBuf,
-    /// The workspace on the host, where the docker commands run.
+    /// The workspace on the host, where commands run.
     pub workspace: PathBuf,
     pub label: String,
-    pub container: JobContainer,
+    pub container: Option<JobContainer>,
     pub services: Vec<JobContainer>,
     pub directories: Directories,
 }
@@ -44,7 +64,7 @@ pub struct Registered<'a> {
     pub label: &'a Result<String, String>,
 }
 
-/// Prepares the job container of `body`.
+/// Prepares a Linux container job of `body`.
 ///
 /// # Errors
 ///
@@ -54,6 +74,21 @@ pub fn prepare(
     registered: &Registered<'_>,
     body: &JobBody,
 ) -> Result<Prepared, String> {
+    prepare_for_os(settings, registered, body, "Linux")
+}
+
+/// Prepares the job execution environment for `os` (`macOS` uses host mode without Docker).
+///
+/// # Errors
+///
+/// The text "Set up job" writes as its error.
+pub fn prepare_for_os(
+    settings: &JobSettings,
+    registered: &Registered<'_>,
+    body: &JobBody,
+    os: &str,
+) -> Result<Prepared, String> {
+    let mode = ExecutionMode::for_os(os);
     registrations::check_name(registered.work_name).map_err(|_| WORK_NAME.to_owned())?;
     check_fork_allowed(settings, registered.work_name, body)?;
     let variable = |name: &str| settings.variable(name);
@@ -67,6 +102,23 @@ pub fn prepare(
         .map_err(|error| error.to_string())?;
     let pipeline_dir = directories.work.join(name);
     let workspace = prepare::set_up(&directories, name).map_err(|error| error.to_string())?;
+    if mode == ExecutionMode::Host {
+        let label = registered
+            .label
+            .as_deref()
+            .map_err(Clone::clone)?
+            .to_owned();
+        return Ok(Prepared {
+            mode,
+            docker: String::new(),
+            pipeline_dir,
+            workspace,
+            label,
+            container: None,
+            services: Vec::new(),
+            directories,
+        });
+    }
     let docker = which::find_docker(
         settings.variable("PATH").as_deref(),
         &settings.cwd,
@@ -93,11 +145,12 @@ pub fn prepare(
         limits.and_then(|entry| entry.memory.clone()),
     );
     Ok(Prepared {
+        mode,
         docker,
         pipeline_dir,
         workspace,
         label,
-        container,
+        container: Some(container),
         services: Vec::new(),
         directories,
     })

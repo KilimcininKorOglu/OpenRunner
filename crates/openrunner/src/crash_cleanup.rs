@@ -51,15 +51,29 @@ pub async fn run<T: Terminal>(
     jobs: &JobSettings,
     terminal: &Rc<RefCell<T>>,
 ) -> io::Result<StartupCleanupReport> {
+    run_with_host_only(served, jobs, terminal, cfg!(target_os = "macos")).await
+}
+
+async fn run_with_host_only<T: Terminal>(
+    served: &[Served],
+    jobs: &JobSettings,
+    terminal: &Rc<RefCell<T>>,
+    host_only: bool,
+) -> io::Result<StartupCleanupReport> {
     let mut report = StartupCleanupReport::default();
     clean_pages(&jobs.pages, &mut report);
     let targets = registration_targets(served, &jobs.work, &mut report);
     if !targets.is_empty() {
-        let docker = which::find_docker(jobs.variable("PATH").as_deref(), &jobs.cwd, &|name| {
-            jobs.variable(name)
-        })
-        .ok();
-        let selinux = matches!(prepare::enforces(fs::read(&jobs.selinux_enforce)), Ok(true));
+        let docker = if host_only {
+            None
+        } else {
+            which::find_docker(jobs.variable("PATH").as_deref(), &jobs.cwd, &|name| {
+                jobs.variable(name)
+            })
+            .ok()
+        };
+        let selinux =
+            !host_only && matches!(prepare::enforces(fs::read(&jobs.selinux_enforce)), Ok(true));
         let cwd = PathBuf::from(&jobs.cwd);
         for (label, reg_work) in &targets {
             let worker_report = cleanup_stale(&StaleCleanup {
@@ -71,6 +85,7 @@ pub async fn run<T: Terminal>(
                 reg_work,
                 image: &jobs.image,
                 selinux,
+                host_only,
             })
             .await;
             merge_worker_report(&mut report, worker_report);
@@ -262,7 +277,7 @@ mod tests {
 
         let served = [make_reg(root.path(), "reg-a", 11)];
         let terminal = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(report) = run(&served, &settings, &terminal).await else {
+        let Ok(report) = run_with_host_only(&served, &settings, &terminal, false).await else {
             panic!("cleanup run failed");
         };
 
@@ -302,7 +317,7 @@ mod tests {
             make_reg(root.path(), "reg-2", 2),
         ];
         let terminal = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(report) = run(&served, &settings, &terminal).await else {
+        let Ok(report) = run_with_host_only(&served, &settings, &terminal, false).await else {
             panic!("cleanup run failed");
         };
 
@@ -325,10 +340,44 @@ mod tests {
             store: ConfigStore::Dir(root.path().join("missing")),
         }];
         let terminal_broken = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(broken_report) = run(&broken, &settings, &terminal_broken).await else {
+        let Ok(broken_report) =
+            run_with_host_only(&broken, &settings, &terminal_broken, false).await
+        else {
             panic!("cleanup run failed");
         };
         assert_eq!(broken_report, StartupCleanupReport::default());
         assert_eq!(terminal_broken.borrow().errors(), [] as [String; 0]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn startup_cleanup_host_only_cleans_temp_and_workspaces_without_docker_warning() {
+        let Ok(root) = tempfile::tempdir() else {
+            panic!("temp dir");
+        };
+        let settings = crate::setup::tests::settings(root.path());
+        assert!(fs::create_dir_all(settings.pages.join("job-host")).is_ok());
+        let reg_work = settings.work.join("reg-mac");
+        assert!(fs::create_dir_all(reg_work.join("_temp/nested")).is_ok());
+        assert!(fs::create_dir_all(reg_work.join("stale-repo")).is_ok());
+        assert!(fs::create_dir_all(reg_work.join("_actions/a")).is_ok());
+        assert!(fs::write(reg_work.join("_actions/a/index.js"), "keep").is_ok());
+        assert!(fs::create_dir_all(reg_work.join("_tool/n")).is_ok());
+        assert!(fs::write(reg_work.join("_tool/n/bin"), "keep").is_ok());
+
+        let served = [make_reg(root.path(), "reg-mac", 3)];
+        let terminal = Rc::new(RefCell::new(Recorder::default()));
+        let Ok(report) = run_with_host_only(&served, &settings, &terminal, true).await else {
+            panic!("host cleanup run failed");
+        };
+        assert_eq!(report.pages_removed, 1);
+        assert_eq!(report.containers_removed, 0);
+        assert_eq!(report.networks_removed, 0);
+        assert_eq!(report.temps_cleaned, 1);
+        assert_eq!(report.workspaces_removed, 1);
+        assert_eq!(report.warnings, [] as [String; 0]);
+        assert_eq!(terminal.borrow().errors(), [] as [String; 0]);
+        assert!(!reg_work.join("stale-repo").exists());
+        assert!(reg_work.join("_actions/a/index.js").is_file());
+        assert!(reg_work.join("_tool/n/bin").is_file());
     }
 }

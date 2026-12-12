@@ -9,8 +9,8 @@ use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference
 use openrunner_template::{ActionRuns, Functions, NodeRuns, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
 use openrunner_worker::node::{
-    ContainerLibc, NodeArch, NodeLocks, NodeMajor, bundle_spec, detect_container_libc, ensure_node,
-    resolve_node_major,
+    ContainerLibc, NodeArch, NodeLocks, NodeMajor, detect_container_libc, ensure_node,
+    host_bundle_spec, resolve_node_major,
 };
 use openrunner_worker::process::Cancel;
 
@@ -46,8 +46,8 @@ pub enum Stage {
 pub struct ActionHost<'a> {
     pub docker: &'a str,
     pub directories: &'a Directories,
-    pub container: &'a JobContainer,
-    pub container_id: &'a str,
+    pub container: Option<&'a JobContainer>,
+    pub container_id: Option<&'a str>,
     pub runtime_path: Option<&'a str>,
     pub host_env: &'a [(String, String)],
     pub waits: openrunner_worker::process::Waits,
@@ -323,24 +323,28 @@ async fn execute_non_composite_stage(
         }
         ActionRuns::Composite(_) => Outcome::Succeeded,
         ActionRuns::Docker(docker_runs) => {
-            crate::docker_action::run_docker_stage(
-                host,
-                job,
-                actions,
-                contexts,
-                step,
-                stage,
-                ids,
-                loaded,
-                docker_runs,
-                &inputs,
-                &mut action_env,
-                cancel,
-                log,
-                telemetry_type,
-                &mut command_failed,
-            )
-            .await
+            if host.container.is_none() {
+                Outcome::Error("Container action is only supported on Linux".to_owned())
+            } else {
+                crate::docker_action::run_docker_stage(
+                    host,
+                    job,
+                    actions,
+                    contexts,
+                    step,
+                    stage,
+                    ids,
+                    loaded,
+                    docker_runs,
+                    &inputs,
+                    &mut action_env,
+                    cancel,
+                    log,
+                    telemetry_type,
+                    &mut command_failed,
+                )
+                .await
+            }
         }
         ActionRuns::Plugin(name) => Outcome::Error(format!("Unsupported action plugin '{name}'")),
     };
@@ -541,14 +545,24 @@ async fn execute_node_stage(
     if let Some(warning) = resolution.warning {
         log.warning(&warning);
     }
-    let libc = ensure_container_libc(host, container_libc, cancel).await;
-    let runtime_dir = resolution.major.dir_name(libc);
+    let libc = if host.container.is_some() {
+        Some(ensure_container_libc(host, container_libc, cancel).await)
+    } else {
+        None
+    };
+    let runtime_dir = match libc {
+        Some(libc) => resolution.major.dir_name(libc),
+        None => resolution.major.as_str(),
+    };
     *telemetry_type = Some(runtime_dir.to_owned());
     let arch = match NodeArch::host() {
         Ok(arch) => arch,
         Err(err) => return Outcome::Error(err.to_string()),
     };
-    let spec = bundle_spec(resolution.major, arch, libc);
+    let spec = match host_bundle_spec(resolution.major, arch, libc) {
+        Ok(spec) => spec,
+        Err(err) => return Outcome::Error(err.to_string()),
+    };
     let node_bin = match ensure_node(
         &host.directories.externals,
         spec,
@@ -596,10 +610,16 @@ async fn run_node_process(
     command_failed: &mut bool,
 ) -> Outcome {
     action_env.retain(|(k, _)| !k.eq_ignore_ascii_case("NODE_ICU_DATA"));
-    apply_node_extra_lib_env(host.container, node_bin, action_env);
-    let container_node = host.container.resolve(&node_bin.to_string_lossy());
-    let container_script = host.container.resolve(&host_script.to_string_lossy());
-    let mut arguments = format!("\"{}\"", container_script.replace('"', "\\\""));
+    if let Some(container) = host.container {
+        apply_node_extra_lib_env(container, node_bin, action_env);
+    }
+    let resolve = |p: &str| {
+        host.container
+            .map_or_else(|| p.to_owned(), |c| c.resolve(p))
+    };
+    let target_node = resolve(&node_bin.to_string_lossy());
+    let target_script = resolve(&host_script.to_string_lossy());
+    let mut arguments = format!("\"{}\"", target_script.replace('"', "\\\""));
     if major == NodeMajor::Node24 && disable_maglev(host.host_env, action_env) {
         arguments = format!("--no-maglev {arguments}");
     }
@@ -607,13 +627,14 @@ async fn run_node_process(
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| host.directories.work.to_string_lossy().into_owned());
-    let container_workdir = host.container.resolve(&workdir_host);
+    let target_workdir = resolve(&workdir_host);
     let script_host = ScriptHost {
         docker: host.docker,
         directories: host.directories,
         container: host.container,
         id: host.container_id,
         runtime_path: host.runtime_path,
+        cwd: &host.settings.cwd,
         env: host.host_env,
         waits: host.waits,
     };
@@ -625,9 +646,9 @@ async fn run_node_process(
         cancel,
         log,
         ContainerExecSpec {
-            program: &container_node,
+            program: &target_node,
             arguments: &arguments,
-            workdir: &container_workdir,
+            workdir: &target_workdir,
             env: action_env,
             state_id: ids.state_id,
             step_name,
@@ -681,7 +702,7 @@ async fn ensure_container_libc(
     }
     let detected = detect_container_libc(
         host.docker,
-        host.container_id,
+        host.container_id.unwrap_or_default(),
         &host.directories.work,
         host.waits,
         Some(cancel),
@@ -811,8 +832,9 @@ fn resolve_inputs(
 ) -> Result<Vec<(String, String)>, Outcome> {
     let use_container = contexts::variable(body, contexts::USE_CONTAINER_PATH_FOR_TEMPLATE)
         .is_some_and(contexts::is_true);
-    let translated =
-        use_container.then(|| contexts.resolved_for_container(&|p| host.container.resolve(p)));
+    let translated = host
+        .container
+        .and_then(|c| use_container.then(|| contexts.resolved_for_container(&|p| c.resolve(p))));
     let active = translated.as_ref().unwrap_or(contexts);
     let values = active.contexts();
     let templates = Templates::new(&body.file_table, &values, Functions::Step);

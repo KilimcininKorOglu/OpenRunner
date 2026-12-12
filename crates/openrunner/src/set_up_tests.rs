@@ -100,8 +100,12 @@ fn a_job_is_prepared_in_the_workspace_of_its_repository() {
     let work = root.path().join("work").join("runner");
     assert!(work.join("hello-world").join("hello-world").is_dir());
     assert_eq!(prepared.directories.work, work);
-    assert_eq!(prepared.container.label, "abc123");
-    assert_eq!(prepared.container.image, "ubuntu:24.04");
+    assert_eq!(prepared.mode, ExecutionMode::Container);
+    let Some(container) = prepared.container.as_ref() else {
+        panic!("expected container in Container mode");
+    };
+    assert_eq!(container.label, "abc123");
+    assert_eq!(container.image, "ubuntu:24.04");
 }
 
 #[test]
@@ -193,8 +197,11 @@ fn a_job_with_a_container_or_services_sets_up_and_applies_registration_limits() 
         let Ok(ok) = ok else {
             panic!("container/services job should prepare: {member}");
         };
-        assert_eq!(ok.container.cpus.as_deref(), Some("2"));
-        assert_eq!(ok.container.memory.as_deref(), Some("2g"));
+        let Some(container) = ok.container.as_ref() else {
+            panic!("expected container for linux job");
+        };
+        assert_eq!(container.cpus.as_deref(), Some("2"));
+        assert_eq!(container.memory.as_deref(), Some("2g"));
         let work = root.path().join("work").join("runner");
         assert!(work.join("hello").join("hello").is_dir(), "{member}");
     }
@@ -351,4 +358,31 @@ fn fork_pull_requests_are_refused_only_when_disabled_and_boolean_true() {
             json!({ "t": 2, "d": [{ "k": "repository", "v": "octo-org/hello" }] });
     });
     assert!(prepared(root.path(), &null_container).is_ok());
+}
+
+#[test]
+fn prepare_for_macos_uses_host_mode_without_docker() {
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello-mac" }]));
+    let label = Ok("abc123".to_owned());
+    let Ok(prepared) = prepare_for_os(
+        &settings(root.path()),
+        &registered("runner", &label),
+        &body,
+        "macOS",
+    ) else {
+        panic!("expected macOS host setup to succeed without docker");
+    };
+    assert_eq!(prepared.mode, ExecutionMode::Host);
+    assert_eq!(prepared.docker, "");
+    assert!(prepared.container.is_none());
+    assert_eq!(prepared.services.len(), 0);
+    assert!(root.path().join("work/runner/hello-mac/hello-mac").is_dir());
+    assert!(
+        root.path()
+            .join("work/runner/_temp/_github_workflow")
+            .is_dir()
+    );
 }

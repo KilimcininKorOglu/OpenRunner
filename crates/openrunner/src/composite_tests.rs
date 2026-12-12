@@ -229,8 +229,8 @@ fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -> ActionHos
     ActionHost {
         docker: fix.docker_bin.to_str().unwrap_or("docker"),
         directories: &fix.dirs,
-        container: &fix.container,
-        container_id: "cid-1",
+        container: Some(&fix.container),
+        container_id: Some("cid-1"),
         runtime_path: Some("/usr/bin:/bin"),
         host_env: &fix.settings.env,
         waits: fix.settings.docker_waits,
@@ -547,4 +547,106 @@ async fn run_and_verify_composite_post(
     assert_eq!(lines.len(), 4, "{lines:?}");
     assert!(lines[0].contains("main.js") && lines[1].contains("main.js"));
     assert!(lines[2].contains("post.js") && lines[3].contains("post.js"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn host_mode_runs_composite_script_and_refuses_docker_action() {
+    let Ok(root) = TempDir::new() else {
+        panic!("tempdir");
+    };
+    let body = composite_body(None);
+    let (mut fix, mut store) = setup_comp_fixture(root.path(), "");
+    fix.settings.cwd = root.path().display().to_string();
+    fix.settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    assert!(fs::create_dir_all(fix.ws.join("host-comp")).is_ok());
+    let comp_yaml = "name: HostComp\nruns:\n  using: composite\n  steps:\n    - run: echo host-comp-ok\n      shell: sh\n";
+    let Ok(comp_manifest) = parse_action_manifest(comp_yaml, None) else {
+        panic!("parse host composite manifest");
+    };
+    let docker_yaml = "name: DockerAct\nruns:\n  using: docker\n  image: alpine:3.20\n";
+    let Ok(docker_manifest) = parse_action_manifest(docker_yaml, None) else {
+        panic!("parse docker manifest");
+    };
+    let Ok(mut contexts) = JobContexts::from_message(&body) else {
+        panic!("contexts");
+    };
+    contexts.set_github(
+        "workspace",
+        Some(ContextData::String(fix.ws.display().to_string())),
+    );
+    let client = reqwest::Client::new();
+    let mut host = make_host(&fix, &client);
+    host.container = None;
+    host.container_id = None;
+    let mut script_job = new_script_job(&body);
+    let mut libc = None;
+    let pend = pin!(std::future::pending::<()>());
+    let mut cancel = Cancel::new(pend);
+    let mut sink = CaptureSink::default();
+
+    let comp_loaded = LoadedAction {
+        action_dir: fix.ws.join("host-comp"),
+        manifest: comp_manifest,
+        repo_name: None,
+        git_ref: None,
+        is_local: true,
+    };
+    let comp_step = make_local_comp_step("host-comp-id", "host_comp", "./host-comp");
+    let ran_comp = run_action_at_depth(
+        &host,
+        &mut script_job,
+        &mut store,
+        &mut contexts,
+        &comp_step,
+        Stage::Main,
+        StepIds {
+            record_id: "host-comp-id",
+            state_id: "host-comp-id",
+            base_display_name: "Run ./host-comp",
+        },
+        &comp_loaded,
+        &mut libc,
+        &mut cancel,
+        &mut sink,
+        0,
+    )
+    .await;
+    assert_eq!(
+        ran_comp.ran.outcome,
+        Outcome::Succeeded,
+        "{:?}",
+        sink.errors
+    );
+
+    let docker_loaded = LoadedAction {
+        action_dir: fix.ws.join("docker-act"),
+        manifest: docker_manifest,
+        repo_name: None,
+        git_ref: None,
+        is_local: true,
+    };
+    let docker_step = make_local_comp_step("docker-act-id", "docker_act", "./docker-act");
+    let ran_docker = run_action_at_depth(
+        &host,
+        &mut script_job,
+        &mut store,
+        &mut contexts,
+        &docker_step,
+        Stage::Main,
+        StepIds {
+            record_id: "docker-act-id",
+            state_id: "docker-act-id",
+            base_display_name: "Run ./docker-act",
+        },
+        &docker_loaded,
+        &mut libc,
+        &mut cancel,
+        &mut sink,
+        0,
+    )
+    .await;
+    assert_eq!(
+        ran_docker.ran.outcome,
+        Outcome::Error("Container action is only supported on Linux".to_owned())
+    );
 }

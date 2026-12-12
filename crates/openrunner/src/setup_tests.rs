@@ -846,3 +846,127 @@ async fn setup_job_logs_proxies_debug_boundaries_and_bad_permissions() {
     }
     assert!(!log.iter().any(|seen| seen.contains("pw")), "{log:?}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn macos_job_without_docker_sets_up_and_skips_initialize_containers() {
+    let tls = TlsMock::start().await;
+    let body = job_body(&tls);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let work = root.path().join("work/runner");
+    assert!(fs::create_dir_all(work.join("_actions/a")).is_ok());
+    assert!(fs::write(work.join("_actions/a/index.js"), "keep").is_ok());
+    assert!(fs::create_dir_all(work.join("_tool/node/20")).is_ok());
+    assert!(fs::write(work.join("_tool/node/20/bin"), "keep").is_ok());
+    assert!(fs::create_dir_all(work.join("example-4de3a61bce0b/example-4de3a61bce0b")).is_ok());
+    assert!(
+        fs::write(
+            work.join("example-4de3a61bce0b/example-4de3a61bce0b/stale.txt"),
+            "remove"
+        )
+        .is_ok()
+    );
+
+    let mut host = hosting(settings(root.path()));
+    host.identity.os = "macOS".to_owned();
+    host.identity.architecture = "ARM64".to_owned();
+    let message = job_request(&tls);
+    let _ = with_host(
+        &tls,
+        &registration(&tls, false),
+        no_files(),
+        vss::CONNECTION,
+        host,
+        async |listener| {
+            let Ok(()) = listener.open().await else {
+                panic!("open listener");
+            };
+            handle_and_run(listener, &message, &mut AcquireThrottle::default()).await
+        },
+    )
+    .await;
+    let log = uploaded(&tls, JOB_BLOB).await;
+    assert!(
+        !log.iter()
+            .any(|line| line.contains("docker: command not found")),
+        "expected macOS job setup to skip docker lookup: {log:?}"
+    );
+    let step_names: Vec<String> = records(&tls).await.into_iter().map(|(n, _)| n).collect();
+    assert!(
+        step_names.contains(&"Set up job".to_owned()),
+        "{step_names:?}"
+    );
+    assert!(
+        step_names.contains(&"Complete job".to_owned()),
+        "{step_names:?}"
+    );
+    assert!(
+        !step_names.contains(&"Initialize containers".to_owned()),
+        "{step_names:?}"
+    );
+    assert!(
+        !step_names.contains(&"Stop containers".to_owned()),
+        "{step_names:?}"
+    );
+    assert!(work.join("_actions/a/index.js").is_file());
+    assert!(work.join("_tool/node/20/bin").is_file());
+    assert_eq!(
+        entries(&work.join("example-4de3a61bce0b/example-4de3a61bce0b")),
+        Some(Vec::new())
+    );
+    assert_eq!(entries(&work.join("_temp")), Some(Vec::new()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn macos_job_refuses_job_container_and_service_containers() {
+    for (field, val) in [
+        ("jobContainer", json!({ "type": 0, "lit": "alpine:3.20" })),
+        (
+            "jobServiceContainers",
+            json!({
+                "type": 2,
+                "map": [{
+                    "Key": { "type": 0, "lit": "redis" },
+                    "Value": { "type": 0, "lit": "redis:7" }
+                }]
+            }),
+        ),
+    ] {
+        let tls = TlsMock::start().await;
+        let mut body = job_body(&tls);
+        body[field] = val;
+        serving(&tls, &body).await;
+        blobs(&tls, 201).await;
+        let Ok(root) = TempDir::new() else {
+            panic!("create temp dir");
+        };
+        let mut host = hosting(settings(root.path()));
+        host.identity.os = "macOS".to_owned();
+        host.identity.architecture = "ARM64".to_owned();
+        let message = job_request(&tls);
+        let _ = with_host(
+            &tls,
+            &registration(&tls, false),
+            no_files(),
+            vss::CONNECTION,
+            host,
+            async |listener| {
+                let Ok(()) = listener.open().await else {
+                    panic!("open listener");
+                };
+                handle_and_run(listener, &message, &mut AcquireThrottle::default()).await
+            },
+        )
+        .await;
+        let log = uploaded(&tls, JOB_BLOB).await;
+        assert!(
+            log.iter().any(|line| {
+                line.contains("##[error]Container operations are only supported on Linux runners")
+            }),
+            "{field}: {log:?}"
+        );
+    }
+}

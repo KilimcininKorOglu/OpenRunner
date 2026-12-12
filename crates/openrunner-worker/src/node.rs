@@ -231,6 +231,63 @@ pub const fn bundle_spec(
     &BUNDLES[idx]
 }
 
+const DARWIN_BUNDLES: [NodeBundleSpec; 2] = [
+    NodeBundleSpec {
+        major: NodeMajor::Node20,
+        arch: NodeArch::Arm64,
+        libc: ContainerLibc::Glibc,
+        dir_name: "node20",
+        url: "https://nodejs.org/dist/v20.20.2/node-v20.20.2-darwin-arm64.tar.gz",
+        sha256: "466e05f3477c20dfb723054dfebffe55bc74660ee77f612166fca121dacb65b6",
+        strip_top_dir: true,
+        extra_lib: None,
+    },
+    NodeBundleSpec {
+        major: NodeMajor::Node24,
+        arch: NodeArch::Arm64,
+        libc: ContainerLibc::Glibc,
+        dir_name: "node24",
+        url: "https://nodejs.org/dist/v24.22.1/node-v24.22.1-darwin-arm64.tar.gz",
+        sha256: "89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7",
+        strip_top_dir: true,
+        extra_lib: None,
+    },
+];
+
+/// Returns the pinned macOS Apple Silicon archive specification for `major`.
+///
+/// # Errors
+///
+/// Fails with [`NodeError::UnsupportedArch`] when `arch` is not `Arm64`.
+pub const fn darwin_bundle_spec(
+    major: NodeMajor,
+    arch: NodeArch,
+) -> Result<&'static NodeBundleSpec, NodeError> {
+    match arch {
+        NodeArch::X64 => Err(NodeError::UnsupportedArch("x86_64")),
+        NodeArch::Arm64 => match major {
+            NodeMajor::Node20 => Ok(&DARWIN_BUNDLES[0]),
+            NodeMajor::Node24 => Ok(&DARWIN_BUNDLES[1]),
+        },
+    }
+}
+
+/// Returns the Node.js archive specification for either a Linux container libc or macOS host.
+///
+/// # Errors
+///
+/// Fails when targeting macOS on an unsupported architecture.
+pub const fn host_bundle_spec(
+    major: NodeMajor,
+    arch: NodeArch,
+    libc: Option<ContainerLibc>,
+) -> Result<&'static NodeBundleSpec, NodeError> {
+    match libc {
+        Some(libc) => Ok(bundle_spec(major, arch, libc)),
+        None => darwin_bundle_spec(major, arch),
+    }
+}
+
 /// Per-directory async locks coordinating concurrent Node.js downloads.
 #[derive(Clone, Debug, Default)]
 pub struct NodeLocks {

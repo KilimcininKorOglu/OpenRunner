@@ -1726,6 +1726,7 @@ fn cleanup_spec<'a>(
         reg_work,
         image: "ubuntu:24.04",
         selinux: false,
+        host_only: false,
     }
 }
 
@@ -1850,4 +1851,35 @@ async fn cleanup_stale_uses_fallback_container_on_locked_workspace_and_handles_m
             "bad label {bad:?} should warn"
         );
     }
+}
+
+#[tokio::test]
+async fn cleanup_stale_host_only_cleans_temp_and_workspaces_without_docker_warning() {
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("temp dir");
+    };
+    let work = dir.path();
+    assert!(std::fs::create_dir_all(work.join("_temp/nested")).is_ok());
+    assert!(std::fs::write(work.join("_temp/nested/file"), "tmp").is_ok());
+    assert!(std::fs::create_dir_all(work.join("_actions/org/act")).is_ok());
+    assert!(std::fs::write(work.join("_actions/org/act/main.js"), "keep").is_ok());
+    assert!(std::fs::create_dir_all(work.join("_tool/node/20")).is_ok());
+    assert!(std::fs::write(work.join("_tool/node/20/bin"), "keep").is_ok());
+    assert!(std::fs::create_dir_all(work.join("stale-repo/stale-repo")).is_ok());
+
+    let mut spec = cleanup_spec("", work, None);
+    spec.host_only = true;
+    let report = cleanup_stale(&spec).await;
+    assert_eq!(report.containers_removed, 0);
+    assert_eq!(report.networks_removed, 0);
+    assert!(report.temp_cleaned);
+    assert_eq!(report.workspaces_removed, 1);
+    assert_eq!(report.warnings, [] as [String; 0]);
+    assert!(!work.join("stale-repo").exists());
+    assert_eq!(
+        crate::prepare::is_dir_empty(&work.join("_temp")).ok(),
+        Some(true)
+    );
+    assert!(work.join("_actions/org/act/main.js").is_file());
+    assert!(work.join("_tool/node/20/bin").is_file());
 }

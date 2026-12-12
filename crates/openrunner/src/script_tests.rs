@@ -293,9 +293,10 @@ impl Fixture {
         Host {
             docker: &self.docker,
             directories: &self.directories,
-            container: &self.container,
-            id: ID,
+            container: Some(&self.container),
+            id: Some(ID),
             runtime_path: None,
+            cwd: "/",
             env: &self.env,
             waits: WAITS,
         }
@@ -1908,5 +1909,85 @@ async fn run_hook_failing_script_still_processes_env_file() {
             .contains(&("AFTER_FAIL".to_owned(), "kept".to_owned())),
         "{:?}",
         job_state.env
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn host_script_runs_without_docker_and_handles_files_and_workdir() {
+    let fixture = fixture();
+    let sub = Path::new(&fixture.workspace).join("sub");
+    assert!(fs::create_dir_all(&sub).is_ok());
+    let tool_dir = fixture.fake.join("host_tools");
+    assert!(fs::create_dir_all(&tool_dir).is_ok());
+    let tool = tool_dir.join("hello-tool");
+    assert!(fs::write(&tool, "#!/bin/sh\necho from-added-path\n").is_ok());
+    assert!(fs::set_permissions(&tool, Permissions::from_mode(0o755)).is_ok());
+
+    let body = body(|message| {
+        message["steps"] = json!([
+            {
+                "type": "action",
+                "id": "11111111-1111-1111-1111-111111111111",
+                "contextName": "s1",
+                "condition": "always()",
+                "reference": { "type": "script" },
+                "inputs": { "type": 2, "map": [
+                    { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 0, "lit": format!(
+                        "pwd\necho 'MY_ENV=host_val' >> \"$GITHUB_ENV\"\necho 'ans=ok' >> \"$GITHUB_OUTPUT\"\necho '{}' >> \"$GITHUB_PATH\"\n",
+                        tool_dir.display()
+                    ) } },
+                    { "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "sh" } },
+                    { "Key": { "type": 0, "lit": "workingDirectory" }, "Value": { "type": 0, "lit": "sub" } }
+                ]}
+            },
+            {
+                "type": "action",
+                "id": "22222222-2222-2222-2222-222222222222",
+                "contextName": "s2",
+                "condition": "always()",
+                "reference": { "type": "script" },
+                "inputs": { "type": 2, "map": [
+                    { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 3, "expr": "format('echo {0}:{1}; hello-tool', env.MY_ENV, steps.s1.outputs.ans)" } }
+                ]}
+            }
+        ]);
+    });
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let cwd = fixture.directories.work.to_string_lossy().into_owned();
+    let host = Host {
+        docker: "",
+        directories: &fixture.directories,
+        container: None,
+        id: None,
+        runtime_path: None,
+        cwd: &cwd,
+        env: &fixture.env,
+        waits: WAITS,
+    };
+
+    let ran1 = run_step_with_host(&host, &mut job_state, &body.steps[0], &mut contexts).await;
+    assert_eq!(ran1.0.outcome, Outcome::Succeeded);
+    assert!(
+        ran1.1.lines.iter().any(|l| l.ends_with("/sub")),
+        "{:?}",
+        ran1.1.lines
+    );
+
+    contexts.clear_env();
+    for (k, v) in &job_state.env {
+        contexts.set_env(k, v);
+    }
+    let ran2 = run_step_with_host(&host, &mut job_state, &body.steps[1], &mut contexts).await;
+    assert_eq!(ran2.0.outcome, Outcome::Succeeded);
+    assert!(
+        ran2.1.lines.iter().any(|l| l == "host_val:ok"),
+        "{:?}",
+        ran2.1.lines
+    );
+    assert!(
+        ran2.1.lines.iter().any(|l| l == "from-added-path"),
+        "{:?}",
+        ran2.1.lines
     );
 }

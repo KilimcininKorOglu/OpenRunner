@@ -323,6 +323,7 @@ async fn run_composite_script(
         container: host.container,
         id: host.container_id,
         runtime_path: host.runtime_path,
+        cwd: &host.settings.cwd,
         env: host.host_env,
         waits: host.waits,
     };
@@ -344,8 +345,9 @@ fn build_script_step(
     let use_container =
         crate::contexts::variable(job.body, crate::contexts::USE_CONTAINER_PATH_FOR_TEMPLATE)
             .is_some_and(crate::contexts::is_true);
-    let translated =
-        use_container.then(|| contexts.resolved_for_container(&|p| host.container.resolve(p)));
+    let translated = host
+        .container
+        .and_then(|c| use_container.then(|| contexts.resolved_for_container(&|p| c.resolve(p))));
     let active = translated.as_ref().unwrap_or(contexts);
     let values = active.contexts();
     let templates = Templates::new(&job.body.file_table, &values, Functions::Step);

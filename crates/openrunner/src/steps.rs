@@ -41,7 +41,7 @@ use crate::script::{
     self, HookHost, HookSpec, HookStage, Host as ScriptHost, Job as ScriptJob,
     Outcome as ScriptOutcome, Ran as ScriptRan,
 };
-use crate::set_up::Prepared;
+use crate::set_up::{ExecutionMode, Prepared};
 use crate::setup::{HookStep, JobSettings, PreparedJob, Reached};
 
 /// The name of the pre-job hook step.
@@ -294,7 +294,7 @@ async fn execute_job_phases<S: Sender>(
     complete_id: &str,
     body: &JobBody,
     hook_started: Option<HookStep>,
-    initialize: StepRun,
+    initialize: Option<StepRun>,
     pre_steps: Vec<(StepRun, PreStepSpec)>,
     steps: Vec<(StepRun, StepDisplayName)>,
     hook_completed: Option<HookStep>,
@@ -310,7 +310,10 @@ async fn execute_job_phases<S: Sender>(
         state,
     )
     .await?;
-    let (started, post) = initialize_step(timeline, container_job, initialize, state).await?;
+    let (started, post) = match initialize {
+        Some(init) => initialize_step(timeline, container_job, init, state).await?,
+        None => (host_can_start(timeline, state)?, None),
+    };
     run_pre_steps(
         timeline,
         container_job.prepared,
@@ -330,14 +333,16 @@ async fn execute_job_phases<S: Sender>(
     )
     .await?;
     run_post_steps(timeline, container_job.prepared, settings, body, state).await?;
-    crate::docker_action::remove_built_images(
-        &container_job.prepared.docker,
-        &container_job.prepared.directories.work,
-        &settings.env,
-        settings.docker_waits,
-        &state.actions.built_docker_images,
-    )
-    .await;
+    if container_job.prepared.mode == ExecutionMode::Container {
+        crate::docker_action::remove_built_images(
+            &container_job.prepared.docker,
+            &container_job.prepared.directories.work,
+            &settings.env,
+            settings.docker_waits,
+            &state.actions.built_docker_images,
+        )
+        .await;
+    }
     finish_job_phases(
         timeline,
         container_job,
@@ -350,6 +355,24 @@ async fn execute_job_phases<S: Sender>(
         state,
     )
     .await
+}
+
+fn host_can_start<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    state: &mut LoopState<'_>,
+) -> Result<bool, LogError> {
+    let before = *state.stop.borrow();
+    if before != Stop::Run {
+        record_stop(
+            timeline,
+            before,
+            state.logged,
+            &mut state.job_result,
+            &mut state.contexts,
+        )?;
+        return Ok(false);
+    }
+    Ok(to_job_status(state.job_result) == JobStatus::Success)
 }
 
 #[expect(clippy::too_many_arguments, reason = "post-steps and job completion")]
@@ -377,6 +400,10 @@ async fn finish_job_phases<S: Sender>(
         state,
     )
     .await?;
+    if container_job.prepared.mode == ExecutionMode::Host {
+        prepare::clean_temp(&container_job.prepared.directories.temp());
+        prepare::clean_temp(&container_job.prepared.workspace);
+    }
     let job_outputs = complete_job_step(timeline, complete_id, body, settings, state)?;
     let reached = if started {
         Reached::Completed(state.job_result.unwrap_or(TaskResult::Succeeded))
@@ -1166,13 +1193,9 @@ async fn run_action_step<S: Sender>(
                 });
             }
         };
-    let Some(container_id) = state.container_state.id.clone() else {
-        return Ok(ScriptRan {
-            outcome: ScriptOutcome::Error(ContainerError::NoContainerId.to_string()),
-            shell: None,
-            entered_handler: false,
-            command_failed: false,
-        });
+    let container_id = match resolve_container_id(env.prepared.mode, state) {
+        Ok(id) => id,
+        Err(err_ran) => return Ok(err_ran),
     };
     let runtime_path = state.container_state.path.clone();
     let http_client = state.http_client.clone();
@@ -1181,8 +1204,8 @@ async fn run_action_step<S: Sender>(
     let host = ActionHost {
         docker: &env.prepared.docker,
         directories: &env.prepared.directories,
-        container: &env.prepared.container,
-        container_id: &container_id,
+        container: env.prepared.container.as_ref(),
+        container_id: container_id.as_deref(),
         runtime_path: runtime_path.as_deref(),
         host_env: &env.settings.env,
         waits: env.settings.docker_waits,
@@ -1307,6 +1330,26 @@ fn register_post_and_telemetry<S: Sender>(
     Ok(action_ran.ran)
 }
 
+fn resolve_container_id(
+    mode: ExecutionMode,
+    state: &LoopState<'_>,
+) -> Result<Option<String>, ScriptRan> {
+    if mode == ExecutionMode::Host {
+        return Ok(None);
+    }
+    state
+        .container_state
+        .id
+        .clone()
+        .map(Some)
+        .ok_or_else(|| ScriptRan {
+            outcome: ScriptOutcome::Error(ContainerError::NoContainerId.to_string()),
+            shell: None,
+            entered_handler: false,
+            command_failed: false,
+        })
+}
+
 #[expect(clippy::too_many_arguments, reason = "script step executor")]
 async fn run_script_step<S: Sender>(
     timeline: &mut Timeline<'_, S>,
@@ -1318,20 +1361,17 @@ async fn run_script_step<S: Sender>(
     step_timeout: Option<(u32, Duration)>,
     state: &mut LoopState<'_>,
 ) -> Result<ScriptRan, LogError> {
-    let Some(container_id) = state.container_state.id.as_deref() else {
-        return Ok(ScriptRan {
-            outcome: ScriptOutcome::Error(ContainerError::NoContainerId.to_string()),
-            shell: None,
-            entered_handler: false,
-            command_failed: false,
-        });
+    let container_id = match resolve_container_id(env.prepared.mode, state) {
+        Ok(id) => id,
+        Err(err_ran) => return Ok(err_ran),
     };
     let host = ScriptHost {
         docker: &env.prepared.docker,
         directories: &env.prepared.directories,
-        container: &env.prepared.container,
-        id: container_id,
+        container: env.prepared.container.as_ref(),
+        id: container_id.as_deref(),
         runtime_path: state.container_state.path.as_deref(),
+        cwd: &env.settings.cwd,
         env: &env.settings.env,
         waits: env.settings.docker_waits,
     };
@@ -1820,11 +1860,14 @@ async fn start(
     let selinux = prepare::enforces(fs::read(&settings.selinux_enforce)).map_err(read)?;
     *selinux_out = selinux;
     let prepared = job.prepared;
+    let Some(container) = prepared.container.as_ref() else {
+        return Err(ContainerError::NoContainerId);
+    };
     let mut backoff = settings.backoff;
     let mut mount = || prepare::mount(&prepared.directories).map_err(|error| error.to_string());
     let mut start = Start {
         cgroup: &cgroup,
-        container: &prepared.container,
+        container,
         services: &prepared.services,
         temp_dir: &prepared.directories.temp(),
         selinux,
@@ -1940,11 +1983,13 @@ async fn run_remove_container<S: Sender>(
     job: &ContainerJob<'_>,
     state: &mut LoopState<'_>,
 ) -> Result<TaskResult, LogError> {
+    let Some(container) = job.prepared.container.as_ref() else {
+        return Ok(TaskResult::Succeeded);
+    };
     let removed = {
         let mut log = StepLog::new(timeline, post);
         let shut_down = pin!(until_shutdown(state.stop));
         let mut cancel = Cancel::new(shut_down);
-        let container = &job.prepared.container;
         let removed = containers::stop(
             &mut cli(job, &mut cancel),
             container,

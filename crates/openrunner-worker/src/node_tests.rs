@@ -508,3 +508,42 @@ async fn ensure_node_refuses_bad_extra_lib_checksum_or_missing_member() {
     ));
     assert!(!externals.join("node24_alpine").exists());
 }
+
+#[test]
+fn darwin_and_host_bundle_spec_cover_arm64_and_refuse_x64() {
+    let Ok(n20) = darwin_bundle_spec(NodeMajor::Node20, NodeArch::Arm64) else {
+        panic!("expected darwin node20 arm64 spec");
+    };
+    assert_eq!(n20.dir_name, "node20");
+    assert_eq!(n20.arch, NodeArch::Arm64);
+    assert!(n20.url.contains("darwin-arm64.tar.gz"));
+    assert_eq!(
+        n20.sha256,
+        "466e05f3477c20dfb723054dfebffe55bc74660ee77f612166fca121dacb65b6"
+    );
+
+    let Ok(n24) = host_bundle_spec(NodeMajor::Node24, NodeArch::Arm64, None) else {
+        panic!("expected darwin node24 arm64 spec");
+    };
+    assert_eq!(n24.dir_name, "node24");
+    assert!(n24.url.contains("darwin-arm64.tar.gz"));
+    assert_eq!(
+        n24.sha256,
+        "89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7"
+    );
+
+    let Ok(linux) = host_bundle_spec(NodeMajor::Node20, NodeArch::X64, Some(ContainerLibc::Glibc))
+    else {
+        panic!("expected linux node20 x64 spec");
+    };
+    assert!(linux.url.contains("linux-x64.tar.gz"));
+
+    assert!(matches!(
+        darwin_bundle_spec(NodeMajor::Node24, NodeArch::X64),
+        Err(NodeError::UnsupportedArch("x86_64"))
+    ));
+    assert!(matches!(
+        host_bundle_spec(NodeMajor::Node20, NodeArch::X64, None),
+        Err(NodeError::UnsupportedArch("x86_64"))
+    ));
+}

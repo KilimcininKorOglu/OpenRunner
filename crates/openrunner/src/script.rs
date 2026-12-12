@@ -317,17 +317,26 @@ async fn run_hook_process(
 
 /// Where a script step runs.
 pub struct Host<'a> {
-    /// The docker path found in `PATH`.
+    /// The docker path found in `PATH` (empty in host mode).
     pub docker: &'a str,
     pub directories: &'a Directories,
-    pub container: &'a JobContainer,
-    /// The id of the running job container.
-    pub id: &'a str,
+    pub container: Option<&'a JobContainer>,
+    /// The id of the running job container (`None` in host mode).
+    pub id: Option<&'a str>,
     /// Container default runtime `PATH` inspected at container startup.
     pub runtime_path: Option<&'a str>,
-    /// The environment of the docker process, before the step's variables.
+    /// Host current directory used when resolving relative `PATH` entries.
+    pub cwd: &'a str,
+    /// The environment of the process, before the step's variables.
     pub env: &'a [(String, String)],
     pub waits: Waits,
+}
+
+impl Host<'_> {
+    fn resolve_path(&self, host_path: &str) -> String {
+        self.container
+            .map_or_else(|| host_path.to_owned(), |c| c.resolve(host_path))
+    }
 }
 
 /// Output and command side-effect receiver for a running script step.
@@ -538,9 +547,11 @@ impl Run<'_, '_, '_, '_> {
         let use_container =
             contexts::variable(self.job.body, contexts::USE_CONTAINER_PATH_FOR_TEMPLATE)
                 .is_some_and(contexts::is_true);
-        let translated = use_container.then(|| {
-            self.contexts
-                .resolved_for_container(&|path| self.host.container.resolve(path))
+        let translated = self.host.container.and_then(|container| {
+            use_container.then(|| {
+                self.contexts
+                    .resolved_for_container(&|path| container.resolve(path))
+            })
         });
         let contexts = translated.as_ref().unwrap_or(self.contexts);
         let values = contexts.contexts();
@@ -564,14 +575,22 @@ impl Run<'_, '_, '_, '_> {
         }
     }
 
-    /// The program of the default shell, looked up in the job container
-    /// once per job.
+    /// The program of the default shell, looked up once per job.
     async fn default_shell(&mut self) -> Result<String, Outcome> {
         if let Some(program) = &self.job.default_shell {
             return Ok(program.clone());
         }
+        let program = match self.host.id {
+            Some(id) => self.container_default_shell(id).await?,
+            None => host_default_shell(self.host, self.job),
+        };
+        self.job.default_shell = Some(program.clone());
+        Ok(program)
+    }
+
+    async fn container_default_shell(&mut self, id: &str) -> Result<String, Outcome> {
         let host = self.host;
-        let arguments = format!("exec {} {}", host.id, text::BASH_LOOKUP);
+        let arguments = format!("exec {id} {}", text::BASH_LOOKUP);
         let command = Command {
             program: host.docker,
             arguments: &arguments,
@@ -589,13 +608,13 @@ impl Run<'_, '_, '_, '_> {
             Ended::Exited(code) => code,
             Ended::Canceled => return Err(Outcome::Canceled),
         };
-        let program = text::found_bash(code, &stdout).unwrap_or(text::DEFAULT_COMMAND);
-        self.job.default_shell = Some(program.to_owned());
-        Ok(program.to_owned())
+        Ok(text::found_bash(code, &stdout)
+            .unwrap_or(text::DEFAULT_COMMAND)
+            .to_owned())
     }
 
     /// Writes the script to a new file in `_temp` and gives the arguments
-    /// that run it in the container.
+    /// that run it.
     fn script_file(&self, shell: &Shell, script: &str) -> Result<String, Outcome> {
         let name = format!(
             "{}{}",
@@ -603,7 +622,7 @@ impl Run<'_, '_, '_, '_> {
             shell.extension()
         );
         let path = self.host.directories.temp().join(name);
-        let resolved = self.host.container.resolve(&path.to_string_lossy());
+        let resolved = self.host.resolve_path(&path.to_string_lossy());
         let arguments = shell
             .arguments(&text::quoted_path(&resolved))
             .map_err(|failure| error(&failure))?;
@@ -611,8 +630,8 @@ impl Run<'_, '_, '_, '_> {
         Ok(arguments)
     }
 
-    /// The working directory in the container: the `workingDirectory`
-    /// input, else the job's default one, under the workspace.
+    /// The working directory: the `workingDirectory` input, else the job's
+    /// default one, under the workspace.
     fn working_directory(&mut self, inputs: &[(String, String)]) -> Result<String, Outcome> {
         let given = input(inputs, "workingDirectory").or_else(|| {
             let default = self
@@ -627,7 +646,7 @@ impl Run<'_, '_, '_, '_> {
         });
         let workspace = github_text(self.contexts, "workspace")?;
         let directory = combine(&workspace, given.unwrap_or_default());
-        Ok(self.host.container.resolve(&directory))
+        Ok(self.host.resolve_path(&directory))
     }
 
     /// The step's variables: `env`, `STATE_*`, `GITHUB_` and `RUNNER_`
@@ -660,6 +679,17 @@ pub(crate) struct ContainerExecSpec<'a> {
     pub step_name: &'a str,
 }
 
+fn host_default_shell(host: &Host<'_>, job: &Job<'_>) -> String {
+    let existing = lookup_env(host.env, "PATH");
+    let effective =
+        file_commands::format_prepend_path(&job.prepend_path, existing.as_deref()).or(existing);
+    let path_ref = effective.as_deref();
+    let var = |name: &str| lookup_env(host.env, name);
+    which::find_command("bash", path_ref, host.cwd, &var)
+        .or_else(|_| which::find_command("sh", path_ref, host.cwd, &var))
+        .unwrap_or_else(|_| text::DEFAULT_COMMAND.to_owned())
+}
+
 pub(crate) async fn run_container_command(
     host: &Host<'_>,
     job: &mut Job<'_>,
@@ -669,24 +699,23 @@ pub(crate) async fn run_container_command(
     spec: ContainerExecSpec<'_>,
     command_failed: &mut bool,
 ) -> Result<Outcome, Outcome> {
+    let (Some(container), Some(id)) = (host.container, host.id) else {
+        return run_host_command(host, job, contexts, cancel, log, &spec, command_failed).await;
+    };
     let names: Vec<&str> = spec.env.iter().map(|(name, _)| name.as_str()).collect();
     let prepend_path = file_commands::format_prepend_path(&job.prepend_path, host.runtime_path);
     let exec = Exec {
         workdir: spec.workdir,
         names: &names,
         prepend_path: prepend_path.as_deref(),
-        container: host.id,
+        container: id,
         program: spec.program,
         arguments: spec.arguments,
     }
     .text();
     let mut process_env = host.env.to_vec();
     for (name, value) in spec.env {
-        set(
-            &mut process_env,
-            name.clone(),
-            host.container.translate(value),
-        );
+        set(&mut process_env, name.clone(), container.translate(value));
     }
     let run_spec = DockerProcessSpec {
         program: host.docker,
@@ -700,7 +729,58 @@ pub(crate) async fn run_container_command(
         host,
         job,
         contexts,
-        host.container,
+        container,
+        cancel,
+        log,
+        &run_spec,
+        command_failed,
+    )
+    .await
+}
+
+fn resolve_host_program(program: &str, env: &[(String, String)], cwd: &str) -> String {
+    if program.starts_with('/') {
+        return program.to_owned();
+    }
+    let path = lookup_env(env, "PATH");
+    which::find_command(program, path.as_deref(), cwd, &|name| lookup_env(env, name))
+        .unwrap_or_else(|_| program.to_owned())
+}
+
+async fn run_host_command(
+    host: &Host<'_>,
+    job: &mut Job<'_>,
+    contexts: &mut JobContexts,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn Sink,
+    spec: &ContainerExecSpec<'_>,
+    command_failed: &mut bool,
+) -> Result<Outcome, Outcome> {
+    let mut process_env = host.env.to_vec();
+    let existing = lookup_env(&process_env, "PATH");
+    if let Some(updated) =
+        file_commands::format_prepend_path(&job.prepend_path, existing.as_deref())
+    {
+        set(&mut process_env, "PATH".to_owned(), updated);
+    }
+    for (name, value) in spec.env {
+        set(&mut process_env, name.clone(), value.clone());
+    }
+    let program = resolve_host_program(spec.program, &process_env, host.cwd);
+    let run_spec = DockerProcessSpec {
+        program: &program,
+        arguments: spec.arguments,
+        env: &process_env,
+        state_id: spec.state_id,
+        step_name: spec.step_name,
+        emit_command: false,
+    };
+    run_output_process(
+        host,
+        job,
+        contexts,
+        None,
+        Path::new(spec.workdir),
         cancel,
         log,
         &run_spec,
@@ -729,18 +809,44 @@ pub(crate) async fn run_docker_output_process(
     spec: &DockerProcessSpec<'_>,
     command_failed: &mut bool,
 ) -> Result<Outcome, Outcome> {
+    run_output_process(
+        host,
+        job,
+        contexts,
+        Some(action_container),
+        &host.directories.work,
+        cancel,
+        log,
+        spec,
+        command_failed,
+    )
+    .await
+}
+
+#[expect(clippy::too_many_arguments, reason = "command output runner")]
+async fn run_output_process(
+    host: &Host<'_>,
+    job: &mut Job<'_>,
+    contexts: &mut JobContexts,
+    action_container: Option<&JobContainer>,
+    directory: &Path,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn Sink,
+    spec: &DockerProcessSpec<'_>,
+    command_failed: &mut bool,
+) -> Result<Outcome, Outcome> {
     if spec.emit_command {
         log.command(&format!("{} {}", spec.program, spec.arguments));
     }
     let command = Command {
         program: spec.program,
         arguments: spec.arguments,
-        directory: &host.directories.work,
+        directory,
         env: spec.env,
     };
     let config = command_config(job.body, host.env, spec.env);
     let mut runtime = OutputRuntime {
-        container: Some(action_container),
+        container: action_container,
         job,
         contexts,
         log,

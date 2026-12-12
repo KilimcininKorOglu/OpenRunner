@@ -38,6 +38,9 @@ pub(crate) async fn run_docker_stage(
     telemetry_type: &mut Option<String>,
     command_failed: &mut bool,
 ) -> Outcome {
+    if host.container.is_none() {
+        return Outcome::Error("Container action is only supported on Linux".to_owned());
+    }
     *telemetry_type = Some(match step.reference {
         StepReference::ContainerRegistry { .. } => "DockerHub".to_owned(),
         _ => "Dockerfile".to_owned(),
@@ -151,7 +154,8 @@ async fn build_dockerfile_image(
         .map_err(Outcome::Error)?;
     let context_dir = dockerfile.parent().unwrap_or(&loaded.action_dir);
     let clean_id = state_id.replace('-', "");
-    let tag = format!("{}:{clean_id}", host.container.label);
+    let label = host.container.map_or("", |c| c.label.as_str());
+    let tag = format!("{label}:{clean_id}");
     let build_args = action_build_arguments(&tag, &dockerfile, context_dir);
     log.output("##[group]Building docker image");
     log.output(&format!(
@@ -298,8 +302,11 @@ async fn execute_docker_container(
         home_dir.display().to_string(),
     );
 
+    let Some(container) = host.container else {
+        return Outcome::Error("Container action is only supported on Linux".to_owned());
+    };
     let action_container = build_action_container(
-        host.container,
+        container,
         &home_dir,
         &workflow_dir,
         &file_commands_dir,
@@ -315,11 +322,10 @@ async fn execute_docker_container(
     let run_args = action_run_arguments(
         &ActionRunArgs {
             name: &container_name,
-            label: &host.container.label,
+            label: &container.label,
             image,
             entrypoint,
-            network: (!host.container.network.is_empty())
-                .then_some(host.container.network.as_str()),
+            network: (!container.network.is_empty()).then_some(container.network.as_str()),
             env_keys: &env_keys,
             args: args_text,
             temp_dir: &temp_dir,
@@ -334,9 +340,10 @@ async fn execute_docker_container(
     let script_host = ScriptHost {
         docker: host.docker,
         directories: host.directories,
-        container: host.container,
+        container: Some(container),
         id: host.container_id,
         runtime_path: host.runtime_path,
+        cwd: &host.settings.cwd,
         env: host.host_env,
         waits: host.waits,
     };

@@ -23,6 +23,7 @@ pub struct StaleCleanup<'a> {
     pub reg_work: &'a Path,
     pub image: &'a str,
     pub selinux: bool,
+    pub host_only: bool,
 }
 
 /// Summary of resources removed or warnings produced during startup cleanup.
@@ -61,16 +62,12 @@ pub(crate) async fn run_cleanup_stale<R: Run>(
     spec: &StaleCleanup<'_>,
 ) -> CleanupReport {
     let mut report = CleanupReport::default();
-    if let Err(error) = validate_token(spec.label, "label") {
-        report.warnings.push(error);
-    } else if let Some((r, path)) = runner.as_mut() {
-        clean_containers(*r, path, spec.label, &mut report).await;
-        clean_networks(*r, path, spec.label, &mut report).await;
-    } else {
-        report.warnings.push(
-            "Docker CLI unavailable; skipped stale container and network cleanup.".to_owned(),
-        );
-    }
+    clean_stale_docker(
+        runner.as_mut().map(|(r, path)| (&mut **r, *path)),
+        spec,
+        &mut report,
+    )
+    .await;
     clean_temp_dir(
         runner.as_mut().map(|(r, path)| (&mut **r, *path)),
         spec,
@@ -84,6 +81,26 @@ pub(crate) async fn run_cleanup_stale<R: Run>(
     )
     .await;
     report
+}
+
+async fn clean_stale_docker<R: Run>(
+    runner: Option<(&mut R, &str)>,
+    spec: &StaleCleanup<'_>,
+    report: &mut CleanupReport,
+) {
+    if spec.host_only {
+        return;
+    }
+    if let Err(error) = validate_token(spec.label, "label") {
+        report.warnings.push(error);
+    } else if let Some((r, path)) = runner {
+        clean_containers(r, path, spec.label, report).await;
+        clean_networks(r, path, spec.label, report).await;
+    } else {
+        report.warnings.push(
+            "Docker CLI unavailable; skipped stale container and network cleanup.".to_owned(),
+        );
+    }
 }
 
 fn validate_token(value: &str, kind: &str) -> Result<(), String> {
