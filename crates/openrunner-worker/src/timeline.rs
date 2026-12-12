@@ -406,7 +406,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
             *count += 1;
         }
         let line = match issue.log_override.as_deref() {
-            Some(over) => self.write(step, "", over)?,
+            Some(over) => self.write(step, tag_for(issue.level), over)?,
             None => self.write(step, tag_for(issue.level), &cut)?,
         };
         if within_limit && !cut.trim().is_empty() {

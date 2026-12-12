@@ -935,6 +935,6 @@ async fn timeline_rich_issue_add_mask_notice_diag_and_summary_uploads() {
     assert_eq!(anns[1].title.as_deref(), Some("Lint"));
 
     let sent = queues.sender().sent.take();
-    assert!(sent.iter().any(|item| matches!(item, Sent::Upload(id, body) if id == SETUP && body.contains("raw matched line"))));
+    assert!(sent.iter().any(|item| matches!(item, Sent::Upload(id, body) if id == SETUP && body.contains("##[warning]raw matched line"))));
     dir.remove();
 }

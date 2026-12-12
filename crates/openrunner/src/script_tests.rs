@@ -112,7 +112,8 @@ fn push_issue(
         openrunner_protocol::run_service::AnnotationLevel::Warning => "##[warning]",
         openrunner_protocol::run_service::AnnotationLevel::Notice => "##[notice]",
     };
-    let msg = apply_masks(masks, &issue.message);
+    let text = issue.log_override.as_deref().unwrap_or(&issue.message);
+    let msg = apply_masks(masks, text);
     if !msg.trim().is_empty() {
         lines.push(format!("{tag}{msg}"));
     }
@@ -354,6 +355,7 @@ fn job(body: &JobBody) -> Job<'_> {
         prepend_path: Vec::new(),
         step_states: HashMap::new(),
         command_state: openrunner_worker::workflow_commands::CommandState::default(),
+        matchers: openrunner_worker::matcher::MatcherSet::default(),
         telemetry: Vec::new(),
     }
 }
@@ -1496,4 +1498,117 @@ fn step_output_value(contexts: &JobContexts, step: &str, key: &str) -> Option<St
         Some(ContextData::String(val)) => Some(val.clone()),
         _ => None,
     }
+}
+
+fn setup_matcher_repo(fixture: &Fixture, contexts: &mut JobContexts) -> PathBuf {
+    let ws = PathBuf::from(&fixture.workspace);
+    assert!(fs::create_dir_all(ws.join(".git")).is_ok());
+    assert!(
+        fs::write(
+            ws.join(".git").join("config"),
+            "[remote \"origin\"]\n\turl = https://github.com/org/repo\n"
+        )
+        .is_ok()
+    );
+    assert!(fs::create_dir_all(ws.join("src")).is_ok());
+    assert!(fs::write(ws.join("src").join("mod.rs"), "pub fn f() {}\n").is_ok());
+    contexts.set_github(
+        "server_url",
+        Some(ContextData::String("https://github.com".to_owned())),
+    );
+    contexts.set_github(
+        "repository",
+        Some(ContextData::String("org/repo".to_owned())),
+    );
+    ws
+}
+
+#[tokio::test]
+async fn workflow_commands_add_and_remove_problem_matchers() {
+    let fixture = fixture();
+    let body = body(|_| {});
+    let mut contexts = fixture.contexts(&body);
+    let ws = setup_matcher_repo(&fixture, &mut contexts);
+    let matcher_json = r#"{
+        "problemMatcher": [{
+            "owner": "lint-tool",
+            "severity": "warning",
+            "pattern": [
+                { "regexp": "^IN (.+)$", "file": 1 },
+                { "regexp": "^  (\\d+):(\\d+) (.*)$", "line": 1, "column": 2, "message": 3, "loop": true }
+            ]
+        }]
+    }"#;
+    assert!(fs::write(ws.join("matcher.json"), matcher_json).is_ok());
+    fixture.answer(
+        "run",
+        concat!(
+            "::add-matcher::/__w/repo/repo/matcher.json\n",
+            "IN src/mod.rs\n",
+            "\x1b[33m  7:2 unused var\x1b[0m\n",
+            "::remove-matcher owner=lint-tool::\n",
+            "  9:1 plain after remove\n",
+        ),
+        0,
+    );
+    let mut job_state = job(&body);
+    let mut sink = DebugLines::default();
+    let ran = run_with_log(&fixture, &mut job_state, &mut contexts, &mut sink).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    assert!(!ran.command_failed);
+    assert!(job_state.matchers.is_empty());
+    assert!(
+        sink.lines
+            .iter()
+            .any(|l| l == "##[debug]Added matchers: 'lint-tool'. Problem matchers scan action output for known warning or error strings and report these inline."),
+        "{:?}",
+        sink.lines
+    );
+    assert!(
+        sink.lines
+            .iter()
+            .any(|l| l == "##[warning]  7:2 unused var")
+    );
+    assert!(sink.lines.iter().any(|l| l == "  9:1 plain after remove"));
+    assert_eq!(sink.issues.len(), 1);
+    assert_eq!(sink.issues[0].file.as_deref(), Some("src/mod.rs"));
+    assert_eq!(sink.issues[0].start_line, 7);
+    assert_eq!(sink.issues[0].start_column, 2);
+}
+
+#[tokio::test]
+async fn workflow_commands_remove_matcher_by_file_and_fail_on_invalid_matcher() {
+    let fixture = fixture();
+    let body = body(|_| {});
+    let mut contexts = fixture.contexts(&body);
+    let ws = setup_matcher_repo(&fixture, &mut contexts);
+    let valid_json =
+        r#"{"problemMatcher":[{"owner":"m1","pattern":[{"regexp":"^E: (.*)$","message":1}]}]}"#;
+    assert!(fs::write(ws.join("m1.json"), valid_json).is_ok());
+    assert!(fs::write(ws.join("bad.json"), r#"{"problemMatcher":[{"owner":""}]}"#).is_ok());
+    fixture.answer(
+        "run",
+        "::add-matcher::m1.json\nE: hit one\n::remove-matcher::m1.json\nE: plain line\n::add-matcher::bad.json\n",
+        0,
+    );
+    let mut job_state = job(&body);
+    let (ran, sink) = run_step_with_host(
+        &fixture.host(),
+        &mut job_state,
+        &body.steps[0],
+        &mut contexts,
+    )
+    .await;
+    assert!(ran.command_failed);
+    assert!(job_state.matchers.is_empty());
+    assert_eq!(sink.issues.len(), 1);
+    assert!(sink.lines.iter().any(|l| l == "##[error]E: hit one"));
+    assert!(sink.lines.iter().any(|l| l == "E: plain line"));
+    assert!(
+        sink.lines
+            .iter()
+            .any(|l| l == "##[error]Owner must not be empty"),
+        "{:?}",
+        sink.lines
+    );
 }

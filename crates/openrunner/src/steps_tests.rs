@@ -1809,3 +1809,65 @@ async fn runner_debug_uploads_diagnostic_log_zip_with_worker_log_entry() {
         "{log:?}"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn problem_matcher_emits_repo_annotation_and_tagged_raw_line_end_to_end() {
+    let tls = TlsMock::start().await;
+    let body = job_body(&tls);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let reg = registration(&tls, false);
+    let ws = root
+        .path()
+        .join("work")
+        .join(&reg.settings.agent_name)
+        .join("example-4de3a61bce0b")
+        .join("example-4de3a61bce0b");
+    assert!(fs::create_dir_all(ws.join(".git")).is_ok());
+    assert!(
+        fs::write(
+            ws.join(".git").join("config"),
+            "[remote \"origin\"]\n\turl = https://github.com/example-4de3a61bce0b\n"
+        )
+        .is_ok()
+    );
+    assert!(fs::create_dir_all(ws.join("src")).is_ok());
+    assert!(fs::write(ws.join("src").join("lib.rs"), "pub fn x() {}\n").is_ok());
+    let matcher_json = r#"{"problemMatcher":[{"owner":"warn-owner","severity":"warning","pattern":[{"regexp":"^([^:]+):(\\d+):(\\d+): (.*)$","file":1,"line":2,"column":3,"message":4}]}]}"#;
+    assert!(fs::write(ws.join("warn.json"), matcher_json).is_ok());
+
+    let mut execs = core::array::from_fn::<_, 7, _>(|_| ok_exec());
+    execs[0] = ExecSpec {
+        out: "::add-matcher::warn.json\n\x1b[33msrc/lib.rs:11:5: unused item\x1b[0m\n",
+        code: 0,
+        hold: false,
+        late: false,
+    };
+    let (settings, _) = on_workflow_fake(&root, &execs);
+    run_job(&tls, hosting(settings)).await;
+
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    let sent = complete_body(&completes[0].body);
+    let Some(results) = sent["stepResults"].as_array() else {
+        panic!("stepResults array");
+    };
+    let Some(anns) = results[2]["annotations"].as_array() else {
+        panic!("step annotations");
+    };
+    assert_eq!(anns.len(), 1);
+    assert_eq!(anns[0]["level"], "warning");
+    assert_eq!(anns[0]["path"], "src/lib.rs");
+    assert_eq!(anns[0]["startLine"], 11);
+    assert_eq!(anns[0]["startColumn"], 5);
+    assert_eq!(anns[0]["message"], "unused item");
+    let log = job_log(&tls).await;
+    assert!(
+        log.contains(&"##[warning]src/lib.rs:11:5: unused item".to_owned()),
+        "{log:?}"
+    );
+}

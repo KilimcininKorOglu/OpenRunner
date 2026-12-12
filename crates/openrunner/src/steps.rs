@@ -16,6 +16,7 @@ use openrunner_template::{Functions, Templates};
 use openrunner_worker::containers::{self, Cli, ContainerError, Start, State};
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask;
+use openrunner_worker::matcher::MatcherSet;
 use openrunner_worker::prepare;
 use openrunner_worker::process::Cancel;
 use openrunner_worker::queue::{Sender, TaskResult};
@@ -94,6 +95,7 @@ struct LoopState<'a> {
     prepend_path: Vec<String>,
     step_states: HashMap<String, Vec<(String, String)>>,
     command_state: CommandState,
+    matchers: MatcherSet,
     telemetry: Vec<Telemetry>,
     defaults_run: Option<Vec<(String, String)>>,
     container_state: State,
@@ -190,6 +192,7 @@ pub(crate) async fn run<S: Sender>(
         prepend_path: Vec::new(),
         step_states: HashMap::new(),
         command_state: CommandState::default(),
+        matchers: MatcherSet::default(),
         telemetry: Vec::new(),
         defaults_run: prepared.defaults_run,
         container_state: State::default(),
@@ -636,6 +639,7 @@ async fn run_script_step<S: Sender>(
         prepend_path: std::mem::take(&mut state.prepend_path),
         step_states: std::mem::take(&mut state.step_states),
         command_state: std::mem::take(&mut state.command_state),
+        matchers: std::mem::take(&mut state.matchers),
         telemetry: std::mem::take(&mut state.telemetry),
     };
     let cancel_ctx = (started_stop == Stop::Run).then(|| {
@@ -673,6 +677,7 @@ async fn run_script_step<S: Sender>(
     state.prepend_path = script_job.prepend_path;
     state.step_states = script_job.step_states;
     state.command_state = script_job.command_state;
+    state.matchers = script_job.matchers;
     state.telemetry = script_job.telemetry;
     flush_cancel_notes(timeline, record, notes.into_inner(), state)?;
     Ok(outcome)

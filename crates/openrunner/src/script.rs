@@ -23,6 +23,7 @@ use openrunner_worker::file_commands::{
     for_each_env_entry, is_blocked_env, parse_path_file, scrub_summary_file, summary_size_error,
 };
 use openrunner_worker::mask;
+use openrunner_worker::matcher::{IssueMatchersConfig, MatchContext, MatcherSet};
 use openrunner_worker::process::{self, Cancel, Command, Ended, Stream, Waits};
 use openrunner_worker::script::{self as text, Exec, Shell};
 use openrunner_worker::timeline::Issue;
@@ -114,6 +115,8 @@ pub struct Job<'a> {
     pub step_states: HashMap<String, Vec<(String, String)>>,
     /// Workflow command parser state preserved across steps of a job.
     pub command_state: CommandState,
+    /// Active problem matchers preserved across steps of a job.
+    pub matchers: MatcherSet,
     /// Telemetry entries emitted by workflow commands during the job.
     pub telemetry: Vec<Telemetry>,
 }
@@ -485,7 +488,7 @@ fn handle_output_line(rt: &mut OutputRuntime<'_, '_, '_>, line: &str) {
         match rt.job.command_state.process(line, rt.config) {
             CommandOutcome::Handled(effects) => {
                 for effect in effects {
-                    apply_effect(rt, effect);
+                    apply_effect(rt, line, effect);
                 }
                 return;
             }
@@ -496,10 +499,35 @@ fn handle_output_line(rt: &mut OutputRuntime<'_, '_, '_>, line: &str) {
             }
         }
     }
-    rt.log.output(&text::output_line(line));
+    let escaped = text::output_line(line);
+    if !rt.job.matchers.is_empty() && emit_matcher_issue(rt, &escaped) {
+        return;
+    }
+    rt.log.output(&escaped);
 }
 
-fn apply_effect(rt: &mut OutputRuntime<'_, '_, '_>, effect: CommandEffect) {
+fn emit_matcher_issue(rt: &mut OutputRuntime<'_, '_, '_>, escaped: &str) -> bool {
+    let workspace = github_text(rt.contexts, "workspace").unwrap_or_default();
+    let server_url = github_text(rt.contexts, "server_url").unwrap_or_default();
+    let repository = github_text(rt.contexts, "repository").unwrap_or_default();
+    let ctx = MatchContext {
+        container: Some(rt.host.container),
+        workspace: &workspace,
+        server_url: &server_url,
+        repository: &repository,
+    };
+    let resolved = rt.job.matchers.match_line(escaped, &ctx);
+    for msg in resolved.debug {
+        rt.log.debug(&msg);
+    }
+    let Some(issue) = resolved.issue else {
+        return false;
+    };
+    rt.log.issue(issue);
+    true
+}
+
+fn apply_effect(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, effect: CommandEffect) {
     match effect {
         CommandEffect::Output(s) => rt.log.output(&s),
         CommandEffect::Debug(s) => rt.log.debug(&s),
@@ -518,11 +546,11 @@ fn apply_effect(rt: &mut OutputRuntime<'_, '_, '_>, effect: CommandEffect) {
             telemetry_type: "ActionCommand".to_owned(),
         }),
         CommandEffect::FailCommand => *rt.command_failed = true,
-        other => apply_state_effect(rt, other),
+        other => apply_state_effect(rt, raw_line, other),
     }
 }
 
-fn apply_state_effect(rt: &mut OutputRuntime<'_, '_, '_>, effect: CommandEffect) {
+fn apply_state_effect(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, effect: CommandEffect) {
     match effect {
         CommandEffect::SetOutput { name, value } => {
             rt.contexts.set_step_output(rt.step_name, &name, &value);
@@ -539,8 +567,114 @@ fn apply_state_effect(rt: &mut OutputRuntime<'_, '_, '_>, effect: CommandEffect)
             rt.contexts.set_env(&name, &value);
         }
         CommandEffect::AddPath(path) => append_prepend_path(&mut rt.job.prepend_path, &path),
+        CommandEffect::AddMatcher(path) => handle_add_matcher(rt, raw_line, &path),
+        CommandEffect::RemoveMatcher { owner, file } => {
+            handle_remove_matcher(rt, raw_line, owner.as_deref(), file.as_deref());
+        }
         _ => {}
     }
+}
+
+fn resolve_matcher_path(rt: &OutputRuntime<'_, '_, '_>, raw: &str) -> PathBuf {
+    let translated = rt.host.container.translate_to_host(raw);
+    let path = PathBuf::from(&translated);
+    if path.is_absolute() {
+        return path;
+    }
+    let workspace = github_text(rt.contexts, "workspace").unwrap_or_default();
+    Path::new(&workspace).join(path)
+}
+
+fn handle_add_matcher(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, raw_path: &str) {
+    if raw_path.is_empty() {
+        rt.log.warning("File path must be specified.");
+        return;
+    }
+    let path = resolve_matcher_path(rt, raw_path);
+    match add_matcher_from_file(rt, &path) {
+        Ok(owners) if !owners.is_empty() => {
+            let joined = format_owner_list(&owners);
+            rt.log.debug(&format!(
+                "Added matchers: {joined}. Problem matchers scan action output for known warning or error strings and report these inline."
+            ));
+        }
+        Ok(_) => {}
+        Err(err) => fail_matcher_command(rt, raw_line, &err),
+    }
+}
+
+fn add_matcher_from_file(
+    rt: &mut OutputRuntime<'_, '_, '_>,
+    path: &Path,
+) -> Result<Vec<String>, String> {
+    let text = fs::read_to_string(path).map_err(|err| err.to_string())?;
+    let config = IssueMatchersConfig::parse_json(&text).map_err(|err| err.to_string())?;
+    if config.matchers.is_empty() {
+        return Ok(Vec::new());
+    }
+    rt.job
+        .matchers
+        .add_config(&config)
+        .map_err(|err| err.to_string())
+}
+
+fn handle_remove_matcher(
+    rt: &mut OutputRuntime<'_, '_, '_>,
+    raw_line: &str,
+    owner: Option<&str>,
+    file: Option<&str>,
+) {
+    let has_owner = owner.is_some_and(|s| !s.is_empty());
+    let has_file = file.is_some_and(|s| !s.is_empty());
+    if has_owner && has_file {
+        rt.log.warning(
+            "Either specify an owner name or a file path in ##[remove-matcher] command. Both values cannot be set.",
+        );
+        return;
+    }
+    if !has_owner && !has_file {
+        rt.log.warning(
+            "Either an owner name or a file path must be specified in ##[remove-matcher] command.",
+        );
+        return;
+    }
+    let owners = match (owner.filter(|_| has_owner), file.filter(|_| has_file)) {
+        (Some(name), _) => vec![name.to_owned()],
+        (None, Some(raw_path)) => {
+            let path = resolve_matcher_path(rt, raw_path);
+            match load_matcher_owners(&path) {
+                Ok(found) => found,
+                Err(err) => return fail_matcher_command(rt, raw_line, &err),
+            }
+        }
+        (None, None) => return,
+    };
+    if !owners.is_empty() {
+        let removed = rt.job.matchers.remove_owners(&owners);
+        let joined = format_owner_list(&removed);
+        rt.log.debug(&format!("Removed matchers: {joined}"));
+    }
+}
+
+fn load_matcher_owners(path: &Path) -> Result<Vec<String>, String> {
+    let text = fs::read_to_string(path).map_err(|err| err.to_string())?;
+    IssueMatchersConfig::parse_json_owners(&text).map_err(|err| err.to_string())
+}
+
+fn format_owner_list(owners: &[String]) -> String {
+    owners
+        .iter()
+        .map(|owner| format!("'{owner}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn fail_matcher_command(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, err: &str) {
+    rt.log.error(&format!(
+        "Unable to process command '{raw_line}' successfully."
+    ));
+    rt.log.error(err);
+    *rt.command_failed = true;
 }
 
 fn to_timeline_issue(parsed: ParsedIssue, host: &Host<'_>, workspace: Option<&str>) -> Issue {

@@ -9,6 +9,7 @@ pub mod file_commands;
 pub mod format;
 pub mod log;
 pub mod mask;
+pub mod matcher;
 pub mod output;
 pub mod prepare;
 pub mod process;
