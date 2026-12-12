@@ -1,6 +1,7 @@
 //! Evaluates the template tokens of a job message: step env, if, inputs,
 //! display name, continue-on-error and job defaults.
 
+mod container;
 mod context;
 mod convert;
 mod data;
@@ -20,6 +21,7 @@ use std::fmt::{self, Display, Formatter};
 use openrunner_expr::JobStatus;
 use openrunner_protocol::job_message::{Token, TokenValue};
 
+pub use container::{ContainerCredentials, JobContainerSpec};
 pub use data::Contexts;
 pub use display::{scalar_display_string, scalar_display_string_with, trim_display};
 pub use expand::Functions;
@@ -290,6 +292,42 @@ impl<'t> Templates<'t> {
             convert::string(value, reading)
         })
         .map(Some)
+    }
+
+    /// Evaluates `jobContainer` into an optional [`JobContainerSpec`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn job_container(
+        &self,
+        token: Option<&Token>,
+    ) -> Result<Option<JobContainerSpec>, TemplateError> {
+        let Some(token) = given(token) else {
+            return Ok(None);
+        };
+        self.evaluate(token, Def::Container, None, container::job_container)
+    }
+
+    /// Evaluates `jobServiceContainers` into `(alias, spec)` pairs in order.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn job_service_containers(
+        &self,
+        token: Option<&Token>,
+        allow_command: bool,
+    ) -> Result<Vec<(String, Option<JobContainerSpec>)>, TemplateError> {
+        let Some(token) = given(token) else {
+            return Ok(Vec::new());
+        };
+        let def = if allow_command {
+            Def::ServicesWithCommand
+        } else {
+            Def::Services
+        };
+        self.evaluate(token, def, None, container::job_services)
     }
 }
 
