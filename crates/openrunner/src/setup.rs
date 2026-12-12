@@ -212,8 +212,10 @@ fn results_endpoint<'a>(job: &AcquiredJob, body: &'a JobBody) -> Option<&'a str>
 /// The ids of the step records a job may make.
 struct StepIds {
     set_up: String,
+    hook_started: String,
     initialize: String,
     stop: String,
+    hook_completed: String,
     complete: String,
 }
 
@@ -221,8 +223,10 @@ impl StepIds {
     fn new() -> Result<Self, SetupError> {
         Ok(Self {
             set_up: new_guid()?,
+            hook_started: new_guid()?,
             initialize: new_guid()?,
             stop: new_guid()?,
+            hook_completed: new_guid()?,
             complete: new_guid()?,
         })
     }
@@ -344,13 +348,20 @@ fn prepare_temp_directory<S: Sender>(
     Ok(())
 }
 
+pub(crate) struct HookStep {
+    pub record: StepRun,
+    pub path: String,
+}
+
 pub(crate) struct PreparedJob {
     pub prepared: Prepared,
     pub contexts: JobContexts,
     pub job_env: Vec<(String, String)>,
     pub defaults_run: Option<Vec<(String, String)>>,
+    pub hook_started: Option<HookStep>,
     pub initialize: StepRun,
     pub steps: Vec<(StepRun, StepDisplayName)>,
+    pub hook_completed: Option<HookStep>,
 }
 
 /// The steps of a job that "Set up job" prepared, then the line of a
@@ -426,7 +437,7 @@ fn set_up<S: Sender, O>(
     let mut step = start_setup(timeline, &ids.set_up, runner)?;
     write_setup_preamble(timeline, &mut step, inputs, body)?;
     match prepare_job_state(timeline, &mut step, inputs, job, body) {
-        Ok(state) => finish_setup(timeline, step, ids, body, state).map(Some),
+        Ok(state) => finish_setup(timeline, step, ids, &inputs.settings, body, state).map(Some),
         Err(PrepareStepError::Step(error)) => {
             timeline.error(&mut step, &error)?;
             timeline.debug(&mut step, "Finishing: Set up job")?;
@@ -441,15 +452,36 @@ fn finish_setup<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     mut step: StepRun,
     ids: &StepIds,
+    settings: &JobSettings,
     body: &JobBody,
     state: PreparedState,
 ) -> Result<PreparedJob, LogError> {
+    let hook_started = match settings
+        .variable(steps::HOOK_JOB_STARTED)
+        .filter(|path| !path.is_empty())
+    {
+        Some(path) => Some(HookStep {
+            record: timeline.step(&ids.hook_started, steps::SET_UP_RUNNER)?,
+            path,
+        }),
+        None => None,
+    };
     let initialize = timeline.step(&ids.initialize, steps::INITIALIZE)?;
     let mut step_runs = Vec::with_capacity(body.steps.len());
     for (job_step, display) in body.steps.iter().zip(state.display_names) {
         let record = timeline.step(&job_step.id, display.name())?;
         step_runs.push((record, display));
     }
+    let hook_completed = match settings
+        .variable(steps::HOOK_JOB_COMPLETED)
+        .filter(|path| !path.is_empty())
+    {
+        Some(path) => Some(HookStep {
+            record: timeline.post_step(&ids.hook_completed, steps::COMPLETE_RUNNER)?,
+            path,
+        }),
+        None => None,
+    };
     timeline.debug(&mut step, "Finishing: Set up job")?;
     timeline.complete(step, TaskResult::Succeeded)?;
     Ok(PreparedJob {
@@ -457,8 +489,10 @@ fn finish_setup<S: Sender>(
         contexts: state.contexts,
         job_env: state.job_env,
         defaults_run: state.defaults_run,
+        hook_started,
         initialize,
         steps: step_runs,
+        hook_completed,
     })
 }
 

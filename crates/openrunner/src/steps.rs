@@ -29,15 +29,24 @@ use crate::contexts::{self, JobContexts, StepResult};
 use crate::display_name::StepDisplayName;
 use crate::job::{SHUTDOWN_SIGNAL, Stop, signalled};
 use crate::script::{
-    self, Host as ScriptHost, Job as ScriptJob, Outcome as ScriptOutcome, Ran as ScriptRan,
+    self, HookHost, HookSpec, HookStage, Host as ScriptHost, Job as ScriptJob,
+    Outcome as ScriptOutcome, Ran as ScriptRan,
 };
 use crate::set_up::Prepared;
-use crate::setup::{JobSettings, PreparedJob, Reached};
+use crate::setup::{HookStep, JobSettings, PreparedJob, Reached};
 
+/// The name of the pre-job hook step.
+pub const SET_UP_RUNNER: &str = "Set up runner";
 /// The name of the step that starts the job container.
 pub const INITIALIZE: &str = "Initialize containers";
 /// The name of the post job step that removes it.
 pub const STOP: &str = "Stop containers";
+/// The name of the post-job hook step.
+pub const COMPLETE_RUNNER: &str = "Complete runner";
+/// Environment variable naming the pre-job host hook script.
+pub const HOOK_JOB_STARTED: &str = "ACTIONS_RUNNER_HOOK_JOB_STARTED";
+/// Environment variable naming the post-job host hook script.
+pub const HOOK_JOB_COMPLETED: &str = "ACTIONS_RUNNER_HOOK_JOB_COMPLETED";
 /// The message a cut step writes.
 pub const CANCELED: &str = "The operation was canceled.";
 
@@ -204,6 +213,16 @@ pub(crate) async fn run<S: Sender>(
         logged,
     };
     state.contexts.set_job_status(JobStatus::Success);
+    maybe_run_hook(
+        timeline,
+        prepared.hook_started,
+        HookStage::Pre,
+        container_job.prepared,
+        settings,
+        body,
+        &mut state,
+    )
+    .await?;
     let (started, post) =
         initialize_step(timeline, &container_job, prepared.initialize, &mut state).await?;
     run_workflow_steps(
@@ -218,6 +237,16 @@ pub(crate) async fn run<S: Sender>(
     if let Some(post) = post {
         remove_step(timeline, post, &container_job, &mut state).await?;
     }
+    maybe_run_hook(
+        timeline,
+        prepared.hook_completed,
+        HookStage::Post,
+        container_job.prepared,
+        settings,
+        body,
+        &mut state,
+    )
+    .await?;
     let job_outputs = complete_job_step(timeline, complete_id, body, settings, &mut state)?;
     let reached = if started {
         Reached::Completed(state.job_result.unwrap_or(TaskResult::Succeeded))
@@ -379,6 +408,154 @@ fn write_diag_zip<S: Sender>(
     Ok(zip_path)
 }
 
+async fn maybe_run_hook<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    hook: Option<HookStep>,
+    phase: HookStage,
+    prepared: &Prepared,
+    settings: &JobSettings,
+    body: &JobBody,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    let Some(hook) = hook else {
+        return Ok(());
+    };
+    Box::pin(run_hook_step(
+        timeline, hook, phase, prepared, settings, body, state,
+    ))
+    .await
+}
+
+async fn run_hook_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    hook: HookStep,
+    phase: HookStage,
+    prepared: &Prepared,
+    settings: &JobSettings,
+    body: &JobBody,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    let mut record = hook.record;
+    let (display, action) = match phase {
+        HookStage::Pre => (SET_UP_RUNNER, "set_up_runner"),
+        HookStage::Post => (COMPLETE_RUNNER, "complete_runner"),
+    };
+    record.set_telemetry("runner", Some(action.to_owned()));
+    timeline.start(&mut record);
+    let current = sync_stop_state(timeline, state)?;
+    if matches!(current, Stop::Shutdown | Stop::CancelTimeout) {
+        return timeline.complete(record, TaskResult::Skipped).map(drop);
+    }
+    timeline.debug(&mut record, &format!("Starting: {display}"))?;
+    let ran = execute_hook_step(
+        timeline,
+        &mut record,
+        phase,
+        &hook.path,
+        prepared,
+        settings,
+        body,
+        state,
+    )
+    .await?;
+    finish_hook_step(timeline, record, display, &ran, state)
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal hook executor")]
+async fn execute_hook_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    record: &mut StepRun,
+    phase: HookStage,
+    path: &str,
+    prepared: &Prepared,
+    settings: &JobSettings,
+    body: &JobBody,
+    state: &mut LoopState<'_>,
+) -> Result<ScriptRan, LogError> {
+    let host = HookHost {
+        directories: &prepared.directories,
+        cwd: &settings.cwd,
+        env: &settings.env,
+        waits: settings.docker_waits,
+    };
+    let step_id = record.id().to_owned();
+    let defaults = state.defaults_run.clone();
+    let mut script_job = take_script_job(body, defaults.as_deref(), state);
+    let ran = {
+        let mut log = ScriptSink::new(timeline, record);
+        let shut_down = pin!(until_shutdown(state.stop));
+        let mut cancel = Cancel::new(shut_down);
+        let ran = script::run_hook(
+            &host,
+            &mut script_job,
+            HookSpec {
+                stage: phase,
+                path,
+                step_id: &step_id,
+            },
+            &mut state.contexts,
+            &mut cancel,
+            &mut log,
+        )
+        .await;
+        log.finish().map(|()| ran)
+    }?;
+    restore_script_job(script_job, state);
+    Ok(ran)
+}
+
+fn finish_hook_step<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    mut record: StepRun,
+    display: &str,
+    ran: &ScriptRan,
+    state: &mut LoopState<'_>,
+) -> Result<(), LogError> {
+    let _ = sync_stop_state(timeline, state)?;
+    let mut result = record_script_outcome(timeline, &mut record, &ran.outcome)?;
+    if ran.command_failed {
+        result = merge_task_results(Some(result), TaskResult::Failed);
+    }
+    timeline.debug(&mut record, &format!("Finishing: {display}"))?;
+    timeline.complete(record, result)?;
+    if result == TaskResult::Failed {
+        set_job_result(
+            &mut state.job_result,
+            &mut state.contexts,
+            TaskResult::Failed,
+        );
+    }
+    Ok(())
+}
+
+fn take_script_job<'a>(
+    body: &'a JobBody,
+    defaults: Option<&'a [(String, String)]>,
+    state: &mut LoopState<'_>,
+) -> ScriptJob<'a> {
+    ScriptJob {
+        body,
+        defaults,
+        default_shell: state.default_shell.take(),
+        env: std::mem::take(&mut state.job_env),
+        prepend_path: std::mem::take(&mut state.prepend_path),
+        step_states: std::mem::take(&mut state.step_states),
+        command_state: std::mem::take(&mut state.command_state),
+        matchers: std::mem::take(&mut state.matchers),
+        telemetry: std::mem::take(&mut state.telemetry),
+    }
+}
+
+fn restore_script_job(script_job: ScriptJob<'_>, state: &mut LoopState<'_>) {
+    state.default_shell = script_job.default_shell;
+    state.job_env = script_job.env;
+    state.prepend_path = script_job.prepend_path;
+    state.step_states = script_job.step_states;
+    state.command_state = script_job.command_state;
+    state.matchers = script_job.matchers;
+    state.telemetry = script_job.telemetry;
+}
+
 async fn initialize_step<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     job: &ContainerJob<'_>,
@@ -388,14 +565,16 @@ async fn initialize_step<S: Sender>(
     initialize.set_telemetry("runner", Some("initialize_containers".to_owned()));
     timeline.start(&mut initialize);
     let before = *state.stop.borrow();
-    if before != Stop::Run {
-        record_stop(
-            timeline,
-            before,
-            state.logged,
-            &mut state.job_result,
-            &mut state.contexts,
-        )?;
+    if before != Stop::Run || to_job_status(state.job_result) != JobStatus::Success {
+        if before != Stop::Run {
+            record_stop(
+                timeline,
+                before,
+                state.logged,
+                &mut state.job_result,
+                &mut state.contexts,
+            )?;
+        }
         timeline.complete(initialize, TaskResult::Skipped)?;
         return Ok((false, None));
     }

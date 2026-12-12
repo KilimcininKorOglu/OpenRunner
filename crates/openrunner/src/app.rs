@@ -56,11 +56,12 @@ const READ_PREFIXES: [&str; 2] = ["ACTIONS_RUNNER_INPUT_", "OPENRUNNER_"];
 const PROXY_VARIABLES: [&str; 3] = ["https_proxy", "http_proxy", "no_proxy"];
 
 /// The request setting and hook variables `OpenRunner` reads, by their exact names.
-const HTTP_VARIABLES: [&str; 4] = [
+const HTTP_VARIABLES: [&str; 5] = [
     http::RETRY_VARIABLE,
     http::TIMEOUT_VARIABLE,
     "ACTIONS_RUNNER_HOOK_JOB_STARTED",
     "ACTIONS_RUNNER_HOOK_JOB_COMPLETED",
+    "ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION",
 ];
 
 #[derive(Debug, thiserror::Error)]

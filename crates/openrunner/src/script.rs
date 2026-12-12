@@ -7,6 +7,7 @@
 //! `docker exec` by name, so no value appears in an argument.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -27,6 +28,7 @@ use openrunner_worker::matcher::{IssueMatchersConfig, MatchContext, MatcherSet};
 use openrunner_worker::process::{self, Cancel, Command, Ended, Stream, Waits};
 use openrunner_worker::script::{self as text, Exec, Shell};
 use openrunner_worker::timeline::Issue;
+use openrunner_worker::which;
 use openrunner_worker::workflow_commands::{
     CommandConfig, CommandEffect, CommandOutcome, CommandState, IssueLevel, ParsedIssue,
 };
@@ -65,6 +67,253 @@ const ALLOW_UNSECURE_COMMANDS: &str = "ACTIONS_ALLOW_UNSECURE_COMMANDS";
 const ALLOW_UNSECURE_STOP_TOKENS: &str = "ACTIONS_ALLOW_UNSECURE_STOPCOMMAND_TOKENS";
 const ENHANCED_ANNOTATIONS: &str = "DistributedTask.EnhancedAnnotations";
 const DEPRECATE_STEP_OUTPUT: &str = "DistributedTask.DeprecateStepOutputCommands";
+const FORCED_INTERNAL_NODE_VERSION: &str = "ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION";
+
+/// Which stage a host job hook runs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookStage {
+    Pre,
+    Post,
+}
+
+/// Host execution context for job hook scripts.
+pub struct HookHost<'a> {
+    pub directories: &'a Directories,
+    pub cwd: &'a str,
+    pub env: &'a [(String, String)],
+    pub waits: Waits,
+}
+
+/// Parameters describing one hook execution.
+pub struct HookSpec<'a> {
+    pub stage: HookStage,
+    pub path: &'a str,
+    pub step_id: &'a str,
+}
+
+/// Runs a host job hook script described by `spec`, returning its step result.
+pub async fn run_hook(
+    host: &HookHost<'_>,
+    job: &mut Job<'_>,
+    spec: HookSpec<'_>,
+    contexts: &mut JobContexts,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn Sink,
+) -> Ran {
+    let label = match spec.stage {
+        HookStage::Pre => "job started hook",
+        HookStage::Post => "job completed hook",
+    };
+    log.output(&format!(
+        "A {label} has been configured by the self-hosted runner administrator"
+    ));
+    let mut command_failed = false;
+    let outcome = match run_hook_inner(
+        host,
+        job,
+        spec.path,
+        spec.step_id,
+        contexts,
+        cancel,
+        log,
+        &mut command_failed,
+    )
+    .await
+    {
+        Ok(outcome) | Err(outcome) => outcome,
+    };
+    Ran {
+        outcome,
+        shell: None,
+        entered_handler: true,
+        command_failed,
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal hook runner")]
+async fn run_hook_inner(
+    host: &HookHost<'_>,
+    job: &mut Job<'_>,
+    script_path: &str,
+    step_id: &str,
+    contexts: &mut JobContexts,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn Sink,
+    command_failed: &mut bool,
+) -> Result<Outcome, Outcome> {
+    if !Path::new(script_path).is_file() {
+        return Err(error(&"File doesn't exist"));
+    }
+    write_event(host.directories, contexts)?;
+    job.command_state.set_echo(contexts.step_debug());
+    let shell = resolve_hook_shell(host, &job.prepend_path, script_path)?;
+    log.output(&format!("##[group]Run '{script_path}'"));
+    log.output(&format!(
+        "shell: {} {}",
+        shell.program, shell.details_format
+    ));
+    log.output("##[endgroup]");
+    initialize_files(host.directories, contexts).map_err(|failure| error(&failure))?;
+    let arguments = text::Shell {
+        command: String::new(),
+        program: shell.program.clone(),
+        format: shell.exec_format.to_owned(),
+    }
+    .arguments(&text::quoted_path(script_path))
+    .map_err(|failure| error(&failure))?;
+    let workdir = github_text(contexts, "workspace")?;
+    let process_env = build_hook_env(host, job, contexts)?;
+    log.debug(&format!("{} {arguments}", shell.program));
+    let outcome = run_hook_process(
+        host,
+        job,
+        &shell.program,
+        (&arguments, &workdir, &process_env),
+        (step_id, contexts, cancel, log, command_failed),
+    )
+    .await;
+    FileRunner { job, contexts, log }.process_files(step_id, "", command_failed);
+    outcome
+}
+
+struct HookShell {
+    program: String,
+    details_format: &'static str,
+    exec_format: &'static str,
+}
+
+fn lookup_env(env: &[(String, String)], name: &str) -> Option<String> {
+    env.iter()
+        .rfind(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
+}
+
+fn find_host_cmd(
+    host: &HookHost<'_>,
+    path: Option<&str>,
+    command: &str,
+) -> Result<String, Outcome> {
+    which::find_command(command, path, host.cwd, &|name| lookup_env(host.env, name))
+        .map_err(|failure| error(&failure))
+}
+
+fn resolve_hook_shell(
+    host: &HookHost<'_>,
+    prepend_path: &[String],
+    script_path: &str,
+) -> Result<HookShell, Outcome> {
+    let host_path = lookup_env(host.env, "PATH");
+    let effective =
+        file_commands::format_prepend_path(prepend_path, host_path.as_deref()).or(host_path);
+    let path_ref = effective.as_deref();
+    match Path::new(script_path).extension().and_then(OsStr::to_str) {
+        Some("sh") => resolve_sh_hook(host, path_ref),
+        Some("ps1") => {
+            let program = find_host_cmd(host, path_ref, "pwsh")
+                .or_else(|_| find_host_cmd(host, path_ref, "powershell"))?;
+            Ok(HookShell {
+                program,
+                details_format: text::arguments_format("pwsh"),
+                exec_format: text::arguments_format("pwsh"),
+            })
+        }
+        Some("js") => {
+            let version = lookup_env(host.env, FORCED_INTERNAL_NODE_VERSION)
+                .filter(|v| matches!(v.as_str(), "node20" | "node24"))
+                .unwrap_or_else(|| "node24".to_owned());
+            let node = host
+                .directories
+                .externals
+                .join(version)
+                .join("bin")
+                .join("node");
+            let program = find_host_cmd(host, path_ref, &node.to_string_lossy())?;
+            Ok(HookShell {
+                program,
+                details_format: "{0}",
+                exec_format: "{0}",
+            })
+        }
+        _ => Err(error(&format!(
+            "{script_path} is not a valid path to a script. Make sure it ends in '.sh', '.ps1' or '.js'."
+        ))),
+    }
+}
+
+fn resolve_sh_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookShell, Outcome> {
+    if let Ok(program) = find_host_cmd(host, path_ref, "bash") {
+        return Ok(HookShell {
+            program,
+            details_format: text::arguments_format("bash"),
+            exec_format: text::arguments_format("sh"),
+        });
+    }
+    let program = find_host_cmd(host, path_ref, "sh")?;
+    Ok(HookShell {
+        program,
+        details_format: text::arguments_format("sh"),
+        exec_format: text::arguments_format("sh"),
+    })
+}
+
+fn build_hook_env(
+    host: &HookHost<'_>,
+    job: &Job<'_>,
+    contexts: &JobContexts,
+) -> Result<Vec<(String, String)>, Outcome> {
+    let mut env = host.env.to_vec();
+    let existing = lookup_env(&env, "PATH");
+    if let Some(updated) =
+        file_commands::format_prepend_path(&job.prepend_path, existing.as_deref())
+    {
+        set(&mut env, "PATH".to_owned(), updated);
+    }
+    for (name, value) in contexts.step_variables() {
+        set(&mut env, name, value);
+    }
+    id_token(job.body, &mut env)?;
+    orchestration_id(job.body, &mut env);
+    Ok(env)
+}
+
+async fn run_hook_process(
+    host: &HookHost<'_>,
+    job: &mut Job<'_>,
+    program: &str,
+    (arguments, workdir, env): (&str, &str, &[(String, String)]),
+    (step_id, contexts, cancel, log, command_failed): (
+        &str,
+        &mut JobContexts,
+        &mut Cancel<'_>,
+        &mut dyn Sink,
+        &mut bool,
+    ),
+) -> Result<Outcome, Outcome> {
+    let command = Command {
+        program,
+        arguments,
+        directory: Path::new(workdir),
+        env,
+    };
+    let config = command_config(job.body, host.env, &[]);
+    let mut runtime = OutputRuntime {
+        container: None,
+        job,
+        contexts,
+        log,
+        step_id,
+        step_name: "",
+        config,
+        command_failed,
+    };
+    let mut write = |_, line: String| handle_output_line(&mut runtime, &line);
+    let ended = process::run(&command, host.waits, Some(cancel), &mut write).await;
+    Ok(match ended.map_err(|failure| error(&failure))? {
+        Ended::Exited(0) => Outcome::Succeeded,
+        Ended::Exited(code) => Outcome::Failed(code),
+        Ended::Canceled => Outcome::Canceled,
+    })
+}
 
 /// Where a script step runs.
 pub struct Host<'a> {
@@ -231,10 +480,16 @@ impl Run<'_, '_, '_, '_> {
         let arguments = self.script_file(&shell, script)?;
         let env = self.variables(&step.id, env)?;
         self.log.debug(&format!("{} {arguments}", shell.program));
+        let step_name = step.context_name.as_deref().unwrap_or_default().to_owned();
         let outcome = self
             .execute(&shell, &arguments, &workdir, &env, step, command_failed)
             .await;
-        self.process_files(step, command_failed);
+        FileRunner {
+            job: self.job,
+            contexts: self.contexts,
+            log: self.log,
+        }
+        .process_files(&step.id, &step_name, command_failed);
         outcome
     }
 
@@ -424,7 +679,7 @@ impl Run<'_, '_, '_, '_> {
         let log = &mut *self.log;
         let cancel = &mut *self.cancel;
         let mut runtime = OutputRuntime {
-            host,
+            container: Some(host.container),
             job,
             contexts,
             log,
@@ -443,8 +698,8 @@ impl Run<'_, '_, '_, '_> {
     }
 }
 
-struct OutputRuntime<'a, 'h, 'j> {
-    host: &'a Host<'h>,
+struct OutputRuntime<'a, 'j> {
+    container: Option<&'a JobContainer>,
     job: &'a mut Job<'j>,
     contexts: &'a mut JobContexts,
     log: &'a mut dyn Sink,
@@ -483,7 +738,7 @@ fn flag_from_env(host_env: &[(String, String)], step_env: &[(String, String)], n
         .is_some_and(|(_, val)| contexts::is_true(val))
 }
 
-fn handle_output_line(rt: &mut OutputRuntime<'_, '_, '_>, line: &str) {
+fn handle_output_line(rt: &mut OutputRuntime<'_, '_>, line: &str) {
     if !line.is_empty() && (line.contains("##[") || line.contains("::")) {
         match rt.job.command_state.process(line, rt.config) {
             CommandOutcome::Handled(effects) => {
@@ -506,12 +761,12 @@ fn handle_output_line(rt: &mut OutputRuntime<'_, '_, '_>, line: &str) {
     rt.log.output(&escaped);
 }
 
-fn emit_matcher_issue(rt: &mut OutputRuntime<'_, '_, '_>, escaped: &str) -> bool {
+fn emit_matcher_issue(rt: &mut OutputRuntime<'_, '_>, escaped: &str) -> bool {
     let workspace = github_text(rt.contexts, "workspace").unwrap_or_default();
     let server_url = github_text(rt.contexts, "server_url").unwrap_or_default();
     let repository = github_text(rt.contexts, "repository").unwrap_or_default();
     let ctx = MatchContext {
-        container: Some(rt.host.container),
+        container: rt.container,
         workspace: &workspace,
         server_url: &server_url,
         repository: &repository,
@@ -527,7 +782,7 @@ fn emit_matcher_issue(rt: &mut OutputRuntime<'_, '_, '_>, escaped: &str) -> bool
     true
 }
 
-fn apply_effect(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, effect: CommandEffect) {
+fn apply_effect(rt: &mut OutputRuntime<'_, '_>, raw_line: &str, effect: CommandEffect) {
     match effect {
         CommandEffect::Output(s) => rt.log.output(&s),
         CommandEffect::Debug(s) => rt.log.debug(&s),
@@ -538,8 +793,11 @@ fn apply_effect(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, effect: Comm
         }
         CommandEffect::Issue(parsed) => {
             let workspace = github_text(rt.contexts, "workspace").ok();
-            rt.log
-                .issue(to_timeline_issue(parsed, rt.host, workspace.as_deref()));
+            rt.log.issue(to_timeline_issue(
+                parsed,
+                rt.container,
+                workspace.as_deref(),
+            ));
         }
         CommandEffect::Telemetry(message) => rt.job.telemetry.push(Telemetry {
             message,
@@ -550,7 +808,7 @@ fn apply_effect(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, effect: Comm
     }
 }
 
-fn apply_state_effect(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, effect: CommandEffect) {
+fn apply_state_effect(rt: &mut OutputRuntime<'_, '_>, raw_line: &str, effect: CommandEffect) {
     match effect {
         CommandEffect::SetOutput { name, value } => {
             rt.contexts.set_step_output(rt.step_name, &name, &value);
@@ -575,8 +833,10 @@ fn apply_state_effect(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, effect
     }
 }
 
-fn resolve_matcher_path(rt: &OutputRuntime<'_, '_, '_>, raw: &str) -> PathBuf {
-    let translated = rt.host.container.translate_to_host(raw);
+fn resolve_matcher_path(rt: &OutputRuntime<'_, '_>, raw: &str) -> PathBuf {
+    let translated = rt
+        .container
+        .map_or_else(|| raw.to_owned(), |c| c.translate_to_host(raw));
     let path = PathBuf::from(&translated);
     if path.is_absolute() {
         return path;
@@ -585,7 +845,7 @@ fn resolve_matcher_path(rt: &OutputRuntime<'_, '_, '_>, raw: &str) -> PathBuf {
     Path::new(&workspace).join(path)
 }
 
-fn handle_add_matcher(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, raw_path: &str) {
+fn handle_add_matcher(rt: &mut OutputRuntime<'_, '_>, raw_line: &str, raw_path: &str) {
     if raw_path.is_empty() {
         rt.log.warning("File path must be specified.");
         return;
@@ -604,7 +864,7 @@ fn handle_add_matcher(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, raw_pa
 }
 
 fn add_matcher_from_file(
-    rt: &mut OutputRuntime<'_, '_, '_>,
+    rt: &mut OutputRuntime<'_, '_>,
     path: &Path,
 ) -> Result<Vec<String>, String> {
     let text = fs::read_to_string(path).map_err(|err| err.to_string())?;
@@ -619,7 +879,7 @@ fn add_matcher_from_file(
 }
 
 fn handle_remove_matcher(
-    rt: &mut OutputRuntime<'_, '_, '_>,
+    rt: &mut OutputRuntime<'_, '_>,
     raw_line: &str,
     owner: Option<&str>,
     file: Option<&str>,
@@ -669,7 +929,7 @@ fn format_owner_list(owners: &[String]) -> String {
         .join(", ")
 }
 
-fn fail_matcher_command(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, err: &str) {
+fn fail_matcher_command(rt: &mut OutputRuntime<'_, '_>, raw_line: &str, err: &str) {
     rt.log.error(&format!(
         "Unable to process command '{raw_line}' successfully."
     ));
@@ -677,7 +937,11 @@ fn fail_matcher_command(rt: &mut OutputRuntime<'_, '_, '_>, raw_line: &str, err:
     *rt.command_failed = true;
 }
 
-fn to_timeline_issue(parsed: ParsedIssue, host: &Host<'_>, workspace: Option<&str>) -> Issue {
+fn to_timeline_issue(
+    parsed: ParsedIssue,
+    container: Option<&JobContainer>,
+    workspace: Option<&str>,
+) -> Issue {
     let level = match parsed.level {
         IssueLevel::Error => AnnotationLevel::Failure,
         IssueLevel::Warning => AnnotationLevel::Warning,
@@ -685,7 +949,7 @@ fn to_timeline_issue(parsed: ParsedIssue, host: &Host<'_>, workspace: Option<&st
     };
     let file = parsed
         .file
-        .map(|raw| translate_issue_file(&raw, host, workspace));
+        .map(|raw| translate_issue_file(&raw, container, workspace));
     Issue {
         level,
         message: parsed.message,
@@ -699,8 +963,12 @@ fn to_timeline_issue(parsed: ParsedIssue, host: &Host<'_>, workspace: Option<&st
     }
 }
 
-fn translate_issue_file(raw: &str, host: &Host<'_>, workspace: Option<&str>) -> String {
-    let translated = host.container.translate_to_host(raw);
+fn translate_issue_file(
+    raw: &str,
+    container: Option<&JobContainer>,
+    workspace: Option<&str>,
+) -> String {
+    let translated = container.map_or_else(|| raw.to_owned(), |c| c.translate_to_host(raw));
     let base = workspace.map(|w| w.trim_end_matches('/'));
     if let Some(base) = base.filter(|b| !b.is_empty())
         && let Some(rest) = translated.strip_prefix(base)
@@ -712,18 +980,23 @@ fn translate_issue_file(raw: &str, host: &Host<'_>, workspace: Option<&str>) -> 
     translated
 }
 
-impl Run<'_, '_, '_, '_> {
-    fn process_files(&mut self, step: &Step, command_failed: &mut bool) {
+struct FileRunner<'a, 'j> {
+    job: &'a mut Job<'j>,
+    contexts: &'a mut JobContexts,
+    log: &'a mut dyn Sink,
+}
+
+impl FileRunner<'_, '_> {
+    fn process_files(&mut self, step_id: &str, step_name: &str, command_failed: &mut bool) {
         self.process_path_file();
         if let Err(err) = self.process_env_file() {
             report_file_error(self.log, "env", &err, command_failed);
         }
-        self.process_summary_file(&step.id);
-        if let Err(err) = self.process_state_file(&step.id) {
+        self.process_summary_file(step_id);
+        if let Err(err) = self.process_state_file(step_id) {
             report_file_error(self.log, "state", &err, command_failed);
         }
-        let step_name = step.context_name.as_deref().unwrap_or_default().to_owned();
-        if let Err(err) = self.process_output_file(&step_name) {
+        if let Err(err) = self.process_output_file(step_name) {
             report_file_error(self.log, "output", &err, command_failed);
         }
     }

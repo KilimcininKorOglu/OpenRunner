@@ -1612,3 +1612,300 @@ async fn workflow_commands_remove_matcher_by_file_and_fail_on_invalid_matcher() 
         sink.lines
     );
 }
+
+fn make_hook_shell_bin(root: &Path, with_bash: bool) -> (String, PathBuf) {
+    let bin = root.join("hook_bin");
+    assert!(fs::create_dir_all(&bin).is_ok());
+    let sh_link = bin.join("sh");
+    assert!(std::os::unix::fs::symlink("/bin/sh", &sh_link).is_ok());
+    if with_bash {
+        let fake_bash = bin.join("bash");
+        assert!(fs::write(&fake_bash, "#!/bin/sh\nexec /bin/sh \"$@\"\n").is_ok());
+        assert!(fs::set_permissions(&fake_bash, Permissions::from_mode(0o755)).is_ok());
+    }
+    (bin.to_string_lossy().into_owned(), bin)
+}
+
+async fn exec_hook(
+    host: &HookHost<'_>,
+    job_state: &mut Job<'_>,
+    spec: HookSpec<'_>,
+    contexts: &mut JobContexts,
+    sink: &mut DebugLines,
+) -> Ran {
+    let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let never = pin!(async move {
+        let _ = rx.await;
+    });
+    let mut cancel = Cancel::new(never);
+    run_hook(host, job_state, spec, contexts, &mut cancel, sink).await
+}
+
+#[tokio::test]
+async fn run_hook_sh_processes_files_commands_masks_and_warnings() {
+    let fixture = fixture();
+    let body = body(|_| {});
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let root = fixture
+        .directories
+        .work
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let (bin_path, _) = make_hook_shell_bin(&root, true);
+    let ws = PathBuf::from(&fixture.workspace);
+    assert!(fs::create_dir_all(ws.join("src")).is_ok());
+    let hook_path = root.join("started.sh");
+    let hook_body = format!(
+        "test -f \"$GITHUB_EVENT_PATH\" || exit 11\n\
+         printf 'FROM_HOOK=ok\\n' >> \"$GITHUB_ENV\"\n\
+         printf '/hook/bin\\n' >> \"$GITHUB_PATH\"\n\
+         printf '::add-mask::hook-sec\\n'\n\
+         printf 'leak=hook-sec\\n'\n\
+         printf '::warning file={}/src/a.rs,line=4::hook warn\\n'\n",
+        ws.display()
+    );
+    assert!(fs::write(&hook_path, hook_body).is_ok());
+    let env = vec![("PATH".to_owned(), bin_path)];
+    let host = HookHost {
+        directories: &fixture.directories,
+        cwd: &root.to_string_lossy(),
+        env: &env,
+        waits: WAITS,
+    };
+    let mut sink = DebugLines::default();
+    let hook_str = hook_path.to_string_lossy().into_owned();
+    let ran = exec_hook(
+        &host,
+        &mut job_state,
+        HookSpec {
+            stage: HookStage::Pre,
+            path: &hook_str,
+            step_id: "11111111-1111-1111-1111-111111111111",
+        },
+        &mut contexts,
+        &mut sink,
+    )
+    .await;
+    assert_eq!(ran.outcome, Outcome::Succeeded, "{:?}", sink.lines);
+    assert_eq!(
+        sink.lines.first().map(String::as_str),
+        Some("A job started hook has been configured by the self-hosted runner administrator")
+    );
+    assert!(sink.lines.iter().any(|l| l.starts_with("##[group]Run '")));
+    assert!(
+        sink.lines
+            .iter()
+            .any(|l| l.ends_with(" --noprofile --norc -e -o pipefail {0}")),
+        "{:?}",
+        sink.lines
+    );
+    assert!(
+        sink.lines.iter().any(|l| l == "leak=***"),
+        "{:?}",
+        sink.lines
+    );
+    assert_eq!(sink.issues.len(), 1);
+    assert_eq!(sink.issues[0].file.as_deref(), Some("src/a.rs"));
+    assert_eq!(
+        job_state.env,
+        vec![("FROM_HOOK".to_owned(), "ok".to_owned())]
+    );
+    assert_eq!(job_state.prepend_path, vec!["/hook/bin".to_owned()]);
+}
+
+#[tokio::test]
+async fn run_hook_rejects_missing_files_and_unsupported_extensions() {
+    let fixture = fixture();
+    let body = body(|_| {});
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let root = fixture
+        .directories
+        .work
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let env = vec![("PATH".to_owned(), "/bin".to_owned())];
+    let host = HookHost {
+        directories: &fixture.directories,
+        cwd: &root.to_string_lossy(),
+        env: &env,
+        waits: WAITS,
+    };
+    let mut sink = DebugLines::default();
+    let missing = root.join("nope.sh").to_string_lossy().into_owned();
+    let ran_missing = exec_hook(
+        &host,
+        &mut job_state,
+        HookSpec {
+            stage: HookStage::Post,
+            path: &missing,
+            step_id: "22222222-2222-2222-2222-222222222222",
+        },
+        &mut contexts,
+        &mut sink,
+    )
+    .await;
+    assert_eq!(
+        ran_missing.outcome,
+        Outcome::Error("File doesn't exist".to_owned())
+    );
+
+    let bad_ext = root.join("hook.txt");
+    assert!(fs::write(&bad_ext, "echo hi\n").is_ok());
+    let bad_str = bad_ext.to_string_lossy().into_owned();
+    let ran_bad = exec_hook(
+        &host,
+        &mut job_state,
+        HookSpec {
+            stage: HookStage::Pre,
+            path: &bad_str,
+            step_id: "33333333-3333-3333-3333-333333333333",
+        },
+        &mut contexts,
+        &mut sink,
+    )
+    .await;
+    assert_eq!(
+        ran_bad.outcome,
+        Outcome::Error(format!(
+            "{bad_str} is not a valid path to a script. Make sure it ends in '.sh', '.ps1' or '.js'."
+        ))
+    );
+}
+
+#[tokio::test]
+async fn run_hook_js_picks_node24_or_forced_node20_and_failing_hook_processes_files() {
+    let fixture = fixture();
+    let body = body(|_| {});
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let root = fixture
+        .directories
+        .work
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let (bin_path, _) = make_hook_shell_bin(&root, false);
+
+    for ver in ["node24", "node20"] {
+        let node = fixture.directories.externals.join(ver).join("bin/node");
+        assert!(fs::create_dir_all(node.parent().unwrap_or(Path::new("/"))).is_ok());
+        assert!(fs::write(&node, "#!/bin/sh\nprintf 'NODE=%s\\n' \"$1\"\n").is_ok());
+        assert!(fs::set_permissions(&node, Permissions::from_mode(0o755)).is_ok());
+    }
+    let js_hook = root.join("hook.js");
+    assert!(fs::write(&js_hook, "console.log('ignored');\n").is_ok());
+    let js_str = js_hook.to_string_lossy().into_owned();
+
+    let mut env = vec![("PATH".to_owned(), bin_path)];
+    let host_default = HookHost {
+        directories: &fixture.directories,
+        cwd: &root.to_string_lossy(),
+        env: &env,
+        waits: WAITS,
+    };
+    let mut sink = DebugLines::default();
+    let ran_24 = exec_hook(
+        &host_default,
+        &mut job_state,
+        HookSpec {
+            stage: HookStage::Pre,
+            path: &js_str,
+            step_id: "44444444-4444-4444-4444-444444444444",
+        },
+        &mut contexts,
+        &mut sink,
+    )
+    .await;
+    assert_eq!(ran_24.outcome, Outcome::Succeeded, "{:?}", sink.lines);
+    assert!(
+        sink.lines
+            .iter()
+            .any(|l| l.contains("/node24/bin/node {0}")),
+        "{:?}",
+        sink.lines
+    );
+
+    env.push((
+        "ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION".to_owned(),
+        "node20".to_owned(),
+    ));
+    let host_20 = HookHost {
+        directories: &fixture.directories,
+        cwd: &root.to_string_lossy(),
+        env: &env,
+        waits: WAITS,
+    };
+    sink.lines.clear();
+    let ran_20 = exec_hook(
+        &host_20,
+        &mut job_state,
+        HookSpec {
+            stage: HookStage::Post,
+            path: &js_str,
+            step_id: "55555555-5555-5555-5555-555555555555",
+        },
+        &mut contexts,
+        &mut sink,
+    )
+    .await;
+    assert_eq!(ran_20.outcome, Outcome::Succeeded);
+    assert!(
+        sink.lines
+            .iter()
+            .any(|l| l.contains("/node20/bin/node {0}")),
+        "{:?}",
+        sink.lines
+    );
+}
+
+#[tokio::test]
+async fn run_hook_failing_script_still_processes_env_file() {
+    let fixture = fixture();
+    let body = body(|_| {});
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let root = fixture
+        .directories
+        .work
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let (bin_path, _) = make_hook_shell_bin(&root, false);
+    let env = vec![("PATH".to_owned(), bin_path)];
+    let host = HookHost {
+        directories: &fixture.directories,
+        cwd: &root.to_string_lossy(),
+        env: &env,
+        waits: WAITS,
+    };
+    let mut sink = DebugLines::default();
+    let fail_sh = root.join("fail.sh");
+    assert!(
+        fs::write(
+            &fail_sh,
+            "printf 'AFTER_FAIL=kept\\n' >> \"$GITHUB_ENV\"\nexit 7\n"
+        )
+        .is_ok()
+    );
+    let fail_str = fail_sh.to_string_lossy().into_owned();
+    let ran_fail = exec_hook(
+        &host,
+        &mut job_state,
+        HookSpec {
+            stage: HookStage::Pre,
+            path: &fail_str,
+            step_id: "66666666-6666-6666-6666-666666666666",
+        },
+        &mut contexts,
+        &mut sink,
+    )
+    .await;
+    assert_eq!(ran_fail.outcome, Outcome::Failed(7));
+    assert!(
+        job_state
+            .env
+            .contains(&("AFTER_FAIL".to_owned(), "kept".to_owned())),
+        "{:?}",
+        job_state.env
+    );
+}

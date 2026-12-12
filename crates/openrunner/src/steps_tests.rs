@@ -608,7 +608,7 @@ async fn a_stop_before_the_container_step_skips_it_and_registers_no_post_step() 
             panic!("create temp dir");
         };
         let (settings, dir) = on_fake(&root, &[]);
-        let ran = steps_after(&tls, hosting(settings), stop).await;
+        let ran = Box::pin(steps_after(&tls, hosting(settings), stop)).await;
         let shutdown = stop == Stop::Shutdown;
         assert_eq!(ran.reached, Reached::NotStarted);
         assert_eq!(ran.stop, Some(stop));
@@ -2014,4 +2014,201 @@ async fn stop_containers_cleans_workspace_via_exec_then_fallback_and_fails_when_
     assert_eq!(calls3.len(), 2);
     assert!(recs3.contains(&format!("{STOP}:{FAILURE}")), "{recs3:?}");
     assert_eq!(conc3, "failed");
+}
+
+fn enable_host_sh(root: &Path) {
+    let sh_path = root.join("bin/sh");
+    assert!(std::os::unix::fs::symlink("/bin/sh", &sh_path).is_ok());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn host_job_hooks_run_around_job_and_propagate_env_and_path() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["steps"] = json!([script_step("01", "s1", "success()", "echo step")]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let (mut settings, dir) = on_workflow_fake(&root, &[ok_exec()]);
+    enable_host_sh(root.path());
+    let started = root.path().join("started.sh");
+    let post_hook = root.path().join("completed.sh");
+    let marker = root.path().join("completed.ran");
+    assert!(
+        fs::write(
+            &started,
+            "printf 'FOO=from-hook\\n' >> \"$GITHUB_ENV\"\nprintf '/hook/bin\\n' >> \"$GITHUB_PATH\"\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            &post_hook,
+            format!("printf 'done' > '{}'\n", marker.display())
+        )
+        .is_ok()
+    );
+    settings.env.push((
+        HOOK_JOB_STARTED.to_owned(),
+        started.to_string_lossy().into_owned(),
+    ));
+    settings.env.push((
+        HOOK_JOB_COMPLETED.to_owned(),
+        post_hook.to_string_lossy().into_owned(),
+    ));
+
+    run_job(&tls, hosting(settings)).await;
+    assert!(marker.is_file());
+    assert_eq!(
+        logged(&dir, "exec_env"),
+        vec!["1|FOO=from-hook|KEEP=|SEEN="]
+    );
+    assert!(logged(&dir, "exec_calls")[0].contains("-e PATH=/hook/bin:"));
+    assert_eq!(
+        records(&tls).await,
+        [
+            step("Set up job", SUCCESS),
+            step(SET_UP_RUNNER, SUCCESS),
+            step(INITIALIZE, SUCCESS),
+            step("s1", SUCCESS),
+            step(COMPLETE_RUNNER, SUCCESS),
+            step(STOP, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
+        ]
+    );
+    let orders = step_orders(&tls).await;
+    assert_eq!(orders[1].0, SET_UP_RUNNER);
+    assert_eq!(orders[2].0, INITIALIZE);
+    assert!(orders[1].1 < orders[2].1, "{orders:?}");
+    assert_eq!(orders[4].0, COMPLETE_RUNNER);
+    assert_eq!(orders[5].0, STOP);
+    assert!(orders[5].1 < orders[4].1, "{orders:?}");
+
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    let sent = complete_body(&completes[0].body);
+    assert_eq!(sent["conclusion"], "succeeded");
+    let Some(results) = sent["stepResults"].as_array() else {
+        panic!("stepResults array");
+    };
+    assert_step_entry(
+        &results[1],
+        SET_UP_RUNNER,
+        "succeeded",
+        Some("runner"),
+        Some("set_up_runner"),
+    );
+    assert_step_entry(
+        &results[5],
+        COMPLETE_RUNNER,
+        "succeeded",
+        Some("runner"),
+        Some("complete_runner"),
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_started_hook_skips_initialize_and_steps_while_completed_hook_still_runs() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["steps"] = json!([
+        script_step("01", "s1", "success()", "echo s1"),
+        script_step("02", "s2", "always()", "echo s2")
+    ]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let (mut settings, dir) = on_workflow_fake(&root, &[]);
+    enable_host_sh(root.path());
+    let started = root.path().join("fail_start.sh");
+    let post_hook = root.path().join("done.sh");
+    assert!(fs::write(&started, "exit 4\n").is_ok());
+    assert!(fs::write(&post_hook, "echo post-ok\n").is_ok());
+    settings.env.push((
+        HOOK_JOB_STARTED.to_owned(),
+        started.to_string_lossy().into_owned(),
+    ));
+    settings.env.push((
+        HOOK_JOB_COMPLETED.to_owned(),
+        post_hook.to_string_lossy().into_owned(),
+    ));
+
+    run_job(&tls, hosting(settings)).await;
+    assert_eq!(logged(&dir, "calls"), Vec::<String>::new());
+    assert_eq!(
+        records(&tls).await,
+        [
+            step("Set up job", SUCCESS),
+            step(SET_UP_RUNNER, FAILURE),
+            step(INITIALIZE, SKIPPED),
+            step("s1", SKIPPED),
+            step("s2", FAILURE),
+            step(COMPLETE_RUNNER, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
+        ]
+    );
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(complete_body(&completes[0].body)["conclusion"], "failed");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_completed_hook_fails_job_and_shutdown_skips_completed_hook() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["steps"] = json!([script_step("01", "s1", "success()", "echo ok")]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let (mut settings, _) = on_workflow_fake(&root, &[ok_exec()]);
+    enable_host_sh(root.path());
+    let completed = root.path().join("fail_post.sh");
+    assert!(fs::write(&completed, "exit 9\n").is_ok());
+    settings.env.push((
+        HOOK_JOB_COMPLETED.to_owned(),
+        completed.to_string_lossy().into_owned(),
+    ));
+    run_job(&tls, hosting(settings)).await;
+    assert_eq!(
+        records(&tls).await,
+        [
+            step("Set up job", SUCCESS),
+            step(INITIALIZE, SUCCESS),
+            step("s1", SUCCESS),
+            step(COMPLETE_RUNNER, FAILURE),
+            step(STOP, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
+        ]
+    );
+    assert_eq!(completion(&tls).await, (json!("failed"), json!([])));
+
+    let tls2 = TlsMock::start().await;
+    serve(&tls2).await;
+    let Ok(root2) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let (mut settings2, _) = on_workflow_fake(&root2, &[]);
+    enable_host_sh(root2.path());
+    let post2 = root2.path().join("post.sh");
+    assert!(fs::write(&post2, "echo ran\n").is_ok());
+    settings2.env.push((
+        HOOK_JOB_COMPLETED.to_owned(),
+        post2.to_string_lossy().into_owned(),
+    ));
+    let ran_shut = Box::pin(steps_after(&tls2, hosting(settings2), Stop::Shutdown)).await;
+    assert_eq!(ran_shut.reached, Reached::NotStarted);
+    assert_eq!(
+        records(&tls2).await,
+        [
+            step("Set up job", SUCCESS),
+            step(INITIALIZE, SKIPPED),
+            step("Skipped step", SKIPPED),
+            step(COMPLETE_RUNNER, SKIPPED),
+            step(COMPLETE_JOB, SUCCESS),
+        ]
+    );
 }
