@@ -1117,3 +1117,54 @@ impl Run for ExecSideEffect<'_> {
         r.run(arguments, cancellable, line).await
     }
 }
+
+#[test]
+fn container_action_helpers_format_dockerfile_build_and_run_args() {
+    assert!(!is_dockerfile("docker://alpine:3.20"));
+    assert!(!is_dockerfile("DOCKER://ubuntu:latest"));
+    assert!(is_dockerfile("Dockerfile"));
+    assert!(is_dockerfile("docker/dockerfile.prod"));
+    assert!(is_dockerfile("sub/CustomDockerfile"));
+    assert!(!is_dockerfile("ubuntu:24.04"));
+
+    let build_cmd = action_build_arguments(
+        "lbl123:abc",
+        Path::new("/tmp/act/Dockerfile"),
+        Path::new("/tmp/act"),
+    );
+    assert_eq!(
+        build_cmd,
+        "build -t lbl123:abc -f \"/tmp/act/Dockerfile\" \"/tmp/act\""
+    );
+
+    let env_keys = ["INPUT_GREETING", "GITHUB_WORKSPACE", "CI"];
+    let args = action_run_arguments(
+        &ActionRunArgs {
+            name: "stepname",
+            label: "lbl123",
+            image: "lbl123:abc",
+            entrypoint: Some("/entrypoint.sh"),
+            network: Some("github_network_1"),
+            env_keys: &env_keys,
+            args: Some("\"hello\" \"world\""),
+            temp_dir: Path::new("/tmp/work/_temp"),
+            home_dir: Path::new("/tmp/work/_temp/_github_home"),
+            workflow_dir: Path::new("/tmp/work/_temp/_github_workflow"),
+            file_commands_dir: Path::new("/tmp/work/_temp/_runner_file_commands"),
+            workspace_dir: Path::new("/tmp/work/r/r"),
+        },
+        false,
+    );
+    assert!(
+        args.starts_with("run --name stepname --label lbl123 --workdir /github/workspace --rm ")
+    );
+    assert!(args.contains("-e \"INPUT_GREETING\""));
+    assert!(args.contains("-e GITHUB_ACTIONS=true"));
+    assert!(!args.contains("-e CI=true"));
+    assert!(args.contains("--entrypoint \"/entrypoint.sh\""));
+    assert!(args.contains("--network github_network_1"));
+    assert!(args.contains("-v \"/var/run/docker.sock\":\"/var/run/docker.sock\""));
+    assert!(args.contains("-v \"/tmp/work/_temp/_github_home\":\"/github/home\""));
+    assert!(args.contains("-v \"/tmp/work/r/r\":\"/github/workspace\""));
+    assert!(args.ends_with("lbl123:abc \"hello\" \"world\""));
+}

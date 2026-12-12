@@ -20,8 +20,10 @@ use crate::process::{self, Cancel, Command, Ended, ProcessError, Stream, Waits};
 #[path = "containers_args.rs"]
 mod args;
 
-pub use args::create_arguments;
 pub(crate) use args::escape;
+pub use args::{
+    ActionRunArgs, action_build_arguments, action_run_arguments, create_arguments, is_dockerfile,
+};
 use args::{Ps, VersionPart};
 
 /// How many times the image is pulled before the step fails.

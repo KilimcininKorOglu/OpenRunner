@@ -240,6 +240,7 @@ fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -> ActionHos
         settings: &fix.settings,
         plan_id: "22222222-2222-2222-2222-222222222222",
         job_id: "33333333-3333-3333-3333-333333333333",
+        selinux: false,
     }
 }
 

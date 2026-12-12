@@ -16,6 +16,7 @@ pub mod console;
 pub mod contexts;
 pub mod dispatch;
 pub mod display_name;
+pub mod docker_action;
 pub mod files;
 pub mod host;
 pub mod jit;

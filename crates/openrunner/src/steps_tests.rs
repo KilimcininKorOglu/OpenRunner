@@ -675,6 +675,16 @@ if [ "$1" = "exec" ]; then
   read code < "$dir/exec_$k.code"
   exit "$code"
 fi
+if [ "$1" = "build" ] || [ "$1" = "rmi" ] || { [ "$1" = "run" ] && [ "$2" = "--name" ]; }; then
+  printf '%s\n' "$*" >> "$dir/docker_action_calls"
+  printf '%s|HOME=%s|WS=%s|IN=%s|EXTRA=%s\n' "$1" "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${INPUT_WHO:-}" "${CUSTOM_VAR:-}" >> "$dir/docker_action_env"
+  if [ -f "$dir/docker_action.sh" ]; then . "$dir/docker_action.sh"; fi
+  exit 0
+fi
+if [ "$1" = "pull" ] && [ "$2" != "ubuntu:24.04" ]; then
+  printf '%s\n' "$*" >> "$dir/docker_action_calls"
+  exit 0
+fi
 read n < "$dir/count"
 n=$((n + 1))
 printf '%s\n' "$n" > "$dir/count"

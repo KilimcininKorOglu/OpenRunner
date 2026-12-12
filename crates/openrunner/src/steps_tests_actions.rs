@@ -229,3 +229,192 @@ fn assert_js_action_exec_calls_and_env(tls: &TlsMock, fake_dir: &Path) {
     ];
     assert_eq!(seen_env, expected_env);
 }
+
+fn prepare_local_dockerfile_action(
+    root: &Path,
+    dockerfile_name: &str,
+    escape_ref: bool,
+) -> PathBuf {
+    let ws = root.join("work/runner/example-4de3a61bce0b/example-4de3a61bce0b");
+    let act_dir = ws.join("local-docker");
+    assert!(fs::create_dir_all(&act_dir).is_ok());
+    let yaml = if escape_ref {
+        "name: Bad Docker\nruns:\n  using: docker\n  image: ../../outside.Dockerfile\n".to_owned()
+    } else {
+        format!(
+            "name: Local Docker\ninputs:\n  who:\n    default: world\nruns:\n  using: docker\n  image: {dockerfile_name}\n  pre-entrypoint: /pre.sh\n  entrypoint: /main.sh\n  post-entrypoint: /post.sh\n  args:\n    - --who\n    - ${{{{ inputs.who }}}}\n  env:\n    CUSTOM_VAR: val-${{{{ inputs.who }}}}\n"
+        )
+    };
+    assert!(fs::write(act_dir.join("action.yml"), yaml).is_ok());
+    if !escape_ref {
+        assert!(fs::write(act_dir.join(dockerfile_name), "FROM alpine:3.20\n").is_ok());
+    }
+    act_dir
+}
+
+fn local_repo_step(id: &str, name: &str, rel_path: &str) -> Value {
+    json!({
+        "id": id,
+        "type": "action",
+        "name": name,
+        "contextName": name,
+        "displayNameToken": { "type": 0, "lit": name },
+        "condition": "success()",
+        "reference": {
+            "type": "repository",
+            "repositoryType": "self",
+            "path": rel_path
+        }
+    })
+}
+
+fn docker_registry_step(id: &str, name: &str, image: &str) -> Value {
+    json!({
+        "id": id,
+        "type": "action",
+        "name": name,
+        "contextName": name,
+        "displayNameToken": { "type": 0, "lit": name },
+        "condition": "success()",
+        "reference": {
+            "type": "containerRegistry",
+            "image": image
+        },
+        "inputs": {
+            "type": 2,
+            "map": [{
+                "Key": { "type": 0, "lit": "args" },
+                "Value": { "type": 0, "lit": "echo hi" }
+            }]
+        }
+    })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn docker_container_action_pulls_builds_runs_post_and_cleans_built_image() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["steps"] = json!([
+        docker_registry_step(
+            "00000000-0000-0000-0000-000000000021",
+            "Reg Step",
+            "alpine:3.20"
+        ),
+        local_repo_step(
+            "00000000-0000-0000-0000-000000000022",
+            "Dock Step",
+            "./local-docker"
+        )
+    ]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    prepare_local_dockerfile_action(root.path(), "Dockerfile", false);
+    let (settings, fake_dir) = on_workflow_fake(&root, &[]);
+    run_job(&tls, hosting(settings)).await;
+
+    let finished = records(&tls).await;
+    assert_eq!(finished.len(), 7, "{finished:?}");
+    for (name, conclusion) in &finished {
+        assert_eq!(conclusion, &json!(SUCCESS), "step {name} in {finished:?}");
+    }
+    let calls = logged(&fake_dir, "docker_action_calls");
+    assert!(calls.iter().any(|c| c == "pull alpine:3.20"), "{calls:?}");
+    assert!(
+        calls.iter().any(|c| c.starts_with("build -t ")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("run --name ") && c.contains("alpine:3.20 echo hi")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("--entrypoint /main.sh") && c.contains("--who world")),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|c| c.contains("--entrypoint /post.sh")),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|c| c.starts_with("rmi --force ")),
+        "{calls:?}"
+    );
+
+    let envs = logged(&fake_dir, "docker_action_env");
+    assert!(
+        envs.iter()
+            .any(|e| e == "run|HOME=/github/home|WS=/github/workspace|IN=world|EXTRA=val-world"),
+        "{envs:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn docker_container_action_refuses_escaping_dockerfile_path() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["steps"] = json!([local_repo_step(
+        "00000000-0000-0000-0000-000000000023",
+        "Bad Dock",
+        "./local-docker"
+    )]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    assert!(fs::write(root.path().join("outside.Dockerfile"), "FROM alpine:3.20\n").is_ok());
+    prepare_local_dockerfile_action(root.path(), "../../outside.Dockerfile", true);
+    let (settings, fake_dir) = on_workflow_fake(&root, &[]);
+    run_job(&tls, hosting(settings)).await;
+    let finished = records(&tls).await;
+    assert!(
+        finished
+            .iter()
+            .any(|(n, c)| n == "Bad Dock" && c == &json!(FAILURE)),
+        "{finished:?}"
+    );
+    let calls = logged(&fake_dir, "docker_action_calls");
+    assert!(
+        calls.is_empty(),
+        "must not build escaping dockerfile: {calls:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn docker_container_action_refuses_flag_injected_image_ref() {
+    for bad_ref in ["alpine:3.20 --privileged", "-bad"] {
+        let tls = TlsMock::start().await;
+        let mut body = job_body(&tls);
+        body["steps"] = json!([docker_registry_step(
+            "00000000-0000-0000-0000-000000000024",
+            "Bad Ref",
+            bad_ref
+        )]);
+        serving(&tls, &body).await;
+        blobs(&tls, 201).await;
+        let Ok(root) = TempDir::new() else {
+            panic!("create temp dir");
+        };
+        let (settings, fake_dir) = on_workflow_fake(&root, &[]);
+        run_job(&tls, hosting(settings)).await;
+        let finished = records(&tls).await;
+        assert!(
+            finished
+                .iter()
+                .any(|(n, c)| n == "Bad Ref" && c == &json!(FAILURE)),
+            "expected failure for {bad_ref:?}: {finished:?}"
+        );
+        let calls = logged(&fake_dir, "docker_action_calls");
+        assert!(
+            calls.is_empty(),
+            "must not pull or run invalid ref {bad_ref:?}: {calls:?}"
+        );
+    }
+}

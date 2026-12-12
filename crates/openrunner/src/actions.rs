@@ -59,6 +59,8 @@ pub struct ActionStore {
     pub lease: CacheLease,
     pub actions_dir: PathBuf,
     pub composite_posts: HashMap<String, Vec<PostStepPlan>>,
+    pub docker_images: HashMap<String, String>,
+    pub built_docker_images: Vec<String>,
     manifests: HashMap<PathBuf, ActionManifest>,
 }
 
@@ -70,6 +72,8 @@ impl ActionStore {
             lease,
             actions_dir,
             composite_posts: HashMap::new(),
+            docker_images: HashMap::new(),
+            built_docker_images: Vec::new(),
             manifests: HashMap::new(),
         }
     }
@@ -120,12 +124,10 @@ pub async fn prepare_actions<S: Sender>(
     steps: &[Step],
     display_names: &[StepDisplayName],
 ) -> Result<PreparedActions, PrepareActionError> {
-    let mut store = ActionStore {
-        lease: settings.cache.begin_job(),
-        actions_dir: directories.work.join(ACTIONS_DIR),
-        composite_posts: HashMap::new(),
-        manifests: HashMap::new(),
-    };
+    let mut store = ActionStore::new(
+        settings.cache.begin_job(),
+        directories.work.join(ACTIONS_DIR),
+    );
     let top_level = collect_remote_steps(steps, display_names)?;
     if top_level.is_empty() {
         return Ok(PreparedActions {

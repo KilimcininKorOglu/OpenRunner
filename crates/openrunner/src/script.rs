@@ -688,15 +688,59 @@ pub(crate) async fn run_container_command(
             host.container.translate(value),
         );
     }
-    let command = Command {
+    let run_spec = DockerProcessSpec {
         program: host.docker,
         arguments: &exec,
-        directory: &host.directories.work,
         env: &process_env,
+        state_id: spec.state_id,
+        step_name: spec.step_name,
+        emit_command: false,
+    };
+    run_docker_output_process(
+        host,
+        job,
+        contexts,
+        host.container,
+        cancel,
+        log,
+        &run_spec,
+        command_failed,
+    )
+    .await
+}
+
+pub(crate) struct DockerProcessSpec<'a> {
+    pub program: &'a str,
+    pub arguments: &'a str,
+    pub env: &'a [(String, String)],
+    pub state_id: &'a str,
+    pub step_name: &'a str,
+    pub emit_command: bool,
+}
+
+#[expect(clippy::too_many_arguments, reason = "docker output command runner")]
+pub(crate) async fn run_docker_output_process(
+    host: &Host<'_>,
+    job: &mut Job<'_>,
+    contexts: &mut JobContexts,
+    action_container: &JobContainer,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn Sink,
+    spec: &DockerProcessSpec<'_>,
+    command_failed: &mut bool,
+) -> Result<Outcome, Outcome> {
+    if spec.emit_command {
+        log.command(&format!("{} {}", spec.program, spec.arguments));
+    }
+    let command = Command {
+        program: spec.program,
+        arguments: spec.arguments,
+        directory: &host.directories.work,
+        env: spec.env,
     };
     let config = command_config(job.body, host.env, spec.env);
     let mut runtime = OutputRuntime {
-        container: Some(host.container),
+        container: Some(action_container),
         job,
         contexts,
         log,

@@ -328,6 +328,14 @@ async fn execute_job_phases<S: Sender>(
     )
     .await?;
     run_post_steps(timeline, container_job.prepared, settings, body, state).await?;
+    crate::docker_action::remove_built_images(
+        &container_job.prepared.docker,
+        &container_job.prepared.directories.work,
+        &settings.env,
+        settings.docker_waits,
+        &state.actions.built_docker_images,
+    )
+    .await;
     finish_job_phases(
         timeline,
         container_job,
@@ -1176,6 +1184,7 @@ async fn run_action_step<S: Sender>(
         settings: env.settings,
         plan_id: &plan_id,
         job_id: &job_id,
+        selinux: state.selinux,
     };
     let action_ran = execute_action_with_cancel(
         timeline,

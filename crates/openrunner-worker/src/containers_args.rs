@@ -1,7 +1,9 @@
 //! The argument texts of the docker commands, as the `##[command]` lines and
 //! the exit code errors show them.
 
-use crate::container::JobContainer;
+use std::path::Path;
+
+use crate::container::{DOCKER_SOCKET, JobContainer};
 
 /// The part of `docker version --format` that is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,4 +162,97 @@ fn double_end_run(text: &str) -> String {
     out.push_str(&"\\".repeat(run));
     out.push_str(&text[body.len()..]);
     out
+}
+
+/// Parameters required to format `docker run` arguments for a container action.
+pub struct ActionRunArgs<'a> {
+    pub name: &'a str,
+    pub label: &'a str,
+    pub image: &'a str,
+    pub entrypoint: Option<&'a str>,
+    pub network: Option<&'a str>,
+    pub env_keys: &'a [&'a str],
+    pub args: Option<&'a str>,
+    pub temp_dir: &'a Path,
+    pub home_dir: &'a Path,
+    pub workflow_dir: &'a Path,
+    pub file_commands_dir: &'a Path,
+    pub workspace_dir: &'a Path,
+}
+
+/// Returns `true` when `image` identifies a local Dockerfile path rather than a registry image.
+#[must_use]
+pub fn is_dockerfile(image: &str) -> bool {
+    if image.len() >= 9 && image[..9].eq_ignore_ascii_case("docker://") {
+        return false;
+    }
+    let normalized = image.replace('\\', "/");
+    let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
+    file_name.len() >= 11 && file_name[..11].eq_ignore_ascii_case("dockerfile.")
+        || file_name.len() >= 10
+            && file_name[file_name.len() - 10..].eq_ignore_ascii_case("dockerfile")
+}
+
+/// Formats `docker build` arguments for a container action image.
+#[must_use]
+pub fn action_build_arguments(tag: &str, dockerfile: &Path, context_dir: &Path) -> String {
+    format!(
+        "build -t {tag} -f \"{}\" \"{}\"",
+        dockerfile.to_string_lossy().replace('"', "\\\""),
+        context_dir.to_string_lossy().replace('"', "\\\""),
+    )
+}
+
+/// Formats `docker run` arguments for a container action step.
+#[must_use]
+pub fn action_run_arguments(spec: &ActionRunArgs<'_>, selinux: bool) -> String {
+    let mut parts = vec![
+        "run".to_owned(),
+        format!("--name {}", spec.name),
+        format!("--label {}", spec.label),
+        "--workdir /github/workspace".to_owned(),
+        "--rm".to_owned(),
+    ];
+    let mut has_ci = false;
+    for key in spec.env_keys {
+        if !key.is_empty() {
+            parts.push(format!("-e {}", escape(key)));
+            if *key == "CI" {
+                has_ci = true;
+            }
+        }
+    }
+    parts.push("-e GITHUB_ACTIONS=true".to_owned());
+    if !has_ci {
+        parts.push("-e CI=true".to_owned());
+    }
+    if let Some(ep) = spec.entrypoint.filter(|s| !s.is_empty()) {
+        parts.push(format!("--entrypoint \"{}\"", ep.replace('"', "\\\"")));
+    }
+    if let Some(net) = spec.network.filter(|s| !s.is_empty()) {
+        parts.push(format!("--network {net}"));
+    }
+    append_action_mounts(&mut parts, spec, selinux);
+    parts.push(spec.image.to_owned());
+    if let Some(extra) = spec.args.filter(|s| !s.trim().is_empty()) {
+        parts.push(extra.to_owned());
+    }
+    parts.join(" ")
+}
+
+fn append_action_mounts(parts: &mut Vec<String>, spec: &ActionRunArgs<'_>, selinux: bool) {
+    let suffix = if selinux { ":z" } else { "" };
+    let pairs = [
+        (Path::new(DOCKER_SOCKET), DOCKER_SOCKET, false),
+        (spec.temp_dir, "/github/runner_temp", true),
+        (spec.home_dir, "/github/home", true),
+        (spec.workflow_dir, "/github/workflow", true),
+        (spec.file_commands_dir, "/github/file_commands", true),
+        (spec.workspace_dir, "/github/workspace", true),
+    ];
+    for (host, container, relabel) in pairs {
+        let host_esc = host.to_string_lossy().replace('"', "\\\"");
+        let tail = if relabel { suffix } else { "" };
+        parts.push(format!("-v \"{host_esc}\":\"{container}\"{tail}"));
+    }
 }

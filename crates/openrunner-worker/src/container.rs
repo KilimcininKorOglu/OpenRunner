@@ -381,6 +381,14 @@ impl JobContainer {
         value.to_owned()
     }
 
+    /// Returns a clone whose path translation table is replaced with `translations`.
+    #[must_use]
+    pub fn with_translations(&self, translations: Vec<(String, String)>) -> Self {
+        let mut copy = self.clone();
+        copy.translations = translations;
+        copy
+    }
+
     /// The path a step uses in the container: `path` without the double
     /// quotes at its ends, translated.
     #[must_use]

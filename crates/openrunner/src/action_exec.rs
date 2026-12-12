@@ -57,6 +57,7 @@ pub struct ActionHost<'a> {
     pub settings: &'a JobSettings,
     pub plan_id: &'a str,
     pub job_id: &'a str,
+    pub selinux: bool,
 }
 
 /// Post-execution lifecycle step synthesized when an action with a `post` hook runs.
@@ -234,6 +235,7 @@ async fn execute_stage(
     execute_non_composite_stage(
         host,
         job,
+        actions,
         contexts,
         step,
         stage,
@@ -254,6 +256,7 @@ async fn execute_stage(
 async fn execute_non_composite_stage(
     host: &ActionHost<'_>,
     job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
     contexts: &mut JobContexts,
     step: &Step,
     stage: Stage,
@@ -319,8 +322,25 @@ async fn execute_non_composite_stage(
             .await
         }
         ActionRuns::Composite(_) => Outcome::Succeeded,
-        ActionRuns::Docker(_) => {
-            Outcome::Error("Container actions are not implemented yet".to_owned())
+        ActionRuns::Docker(docker_runs) => {
+            crate::docker_action::run_docker_stage(
+                host,
+                job,
+                actions,
+                contexts,
+                step,
+                stage,
+                ids,
+                loaded,
+                docker_runs,
+                &inputs,
+                &mut action_env,
+                cancel,
+                log,
+                telemetry_type,
+                &mut command_failed,
+            )
+            .await
         }
         ActionRuns::Plugin(name) => Outcome::Error(format!("Unsupported action plugin '{name}'")),
     };
@@ -647,22 +667,32 @@ pub(crate) fn resolve_node_script_path(
     if rel_script.is_empty() {
         return Err("Missing script path for Node.js action".to_owned());
     }
-    let rel = Path::new(rel_script);
+    resolve_action_file_path(action_dir, rel_script, "Node.js action script")
+}
+
+/// Resolves `rel_path` inside `action_dir` and rejects paths escaping the action directory.
+pub(crate) fn resolve_action_file_path(
+    action_dir: &Path,
+    rel_path: &str,
+    kind: &str,
+) -> Result<PathBuf, String> {
+    if rel_path.is_empty() {
+        return Err(format!("Missing path for {kind}"));
+    }
+    let rel = Path::new(rel_path);
     if rel.components().any(|comp| {
         matches!(
             comp,
             Component::ParentDir | Component::RootDir | Component::Prefix(_)
         )
     }) {
-        return Err(format!(
-            "Node.js action script path '{rel_script}' escapes action directory"
-        ));
+        return Err(format!("{kind} path '{rel_path}' escapes action directory"));
     }
     let candidate = action_dir.join(rel);
     if !candidate.is_file() {
         return Err(format!(
             "Can't find '{}' in action directory '{}'",
-            rel_script,
+            rel_path,
             action_dir.display()
         ));
     }
@@ -672,15 +702,11 @@ pub(crate) fn resolve_node_script_path(
             action_dir.display()
         )
     })?;
-    let canon_script = fs::canonicalize(&candidate).map_err(|e| {
-        format!(
-            "Failed to resolve action script '{}': {e}",
-            candidate.display()
-        )
-    })?;
-    if !canon_script.starts_with(&canon_root) {
+    let canon_file = fs::canonicalize(&candidate)
+        .map_err(|e| format!("Failed to resolve {kind} '{}': {e}", candidate.display()))?;
+    if !canon_file.starts_with(&canon_root) {
         return Err(format!(
-            "Node.js action script path '{rel_script}' resolves outside action directory"
+            "{kind} path '{rel_path}' resolves outside action directory"
         ));
     }
     Ok(candidate)
