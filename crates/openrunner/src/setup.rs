@@ -41,6 +41,7 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use tokio::sync::watch;
 
 use crate::actions::{self, ActionStore, PreStepSpec, PrepareActionError, PreparedActions};
+use crate::config::ResourceLimits;
 use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
 use crate::job::{JobInputs, Stop, printable};
@@ -109,6 +110,8 @@ pub struct JobSettings {
     pub cache: CacheManager,
     /// Per-runtime locks coordinating Node.js externals downloads.
     pub node_locks: NodeLocks,
+    /// Optional per-registration CPU and memory limits applied to containers.
+    pub registration_limits: BTreeMap<String, ResourceLimits>,
 }
 
 impl JobSettings {

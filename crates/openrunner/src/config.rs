@@ -2,6 +2,7 @@
 //! environment variable named `OPENRUNNER_<KEY>` in upper case, which wins over
 //! the file.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -67,6 +68,13 @@ impl FromStr for LogLevel {
     }
 }
 
+/// Per-registration CPU and memory limits applied when creating job and service containers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResourceLimits {
+    pub cpus: Option<String>,
+    pub memory: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     /// Holds registrations, caches and work directories.
@@ -82,6 +90,14 @@ pub struct Config {
     pub fork_pull_requests_disabled: Vec<String>,
     /// Shared action and tool cache limit in bytes.
     pub cache_max_size: u64,
+    /// Optional per-registration CPU and memory container limits.
+    pub registration_limits: BTreeMap<String, ResourceLimits>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct FileRegistrationLimits {
+    cpus: Option<toml::Value>,
+    memory: Option<String>,
 }
 
 /// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
@@ -95,6 +111,7 @@ struct FileValues {
     default_image: Option<String>,
     fork_pull_requests_disabled: Option<Vec<String>>,
     cache_max_size: Option<toml::Value>,
+    registrations: Option<BTreeMap<String, FileRegistrationLimits>>,
 }
 
 /// One setting as read, with where it came from for error messages.
@@ -132,8 +149,141 @@ impl Config {
                 env,
             )?,
             cache_max_size: parse_cache_max_size(file.cache_max_size, &origin, env)?,
+            registration_limits: parse_registration_limits(file.registrations, &origin, env)?,
         })
     }
+}
+
+fn parse_registration_limits(
+    file_value: Option<BTreeMap<String, FileRegistrationLimits>>,
+    file_origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<BTreeMap<String, ResourceLimits>, ConfigError> {
+    const KEY: &str = "registration_limits";
+    const ENV_NAME: &str = "OPENRUNNER_REGISTRATION_LIMITS";
+    if let Some(raw) = env(ENV_NAME) {
+        let origin = format!("environment variable {ENV_NAME}");
+        return parse_env_limits(&raw).map_err(|reason| ConfigError::Invalid {
+            origin,
+            key: KEY,
+            reason,
+        });
+    }
+    let mut out = BTreeMap::new();
+    for (name, item) in file_value.unwrap_or_default() {
+        check_reg_name(&name).map_err(|reason| ConfigError::Invalid {
+            origin: file_origin.to_owned(),
+            key: KEY,
+            reason,
+        })?;
+        let cpus = item
+            .cpus
+            .map(parse_toml_cpus)
+            .transpose()
+            .map_err(|reason| ConfigError::Invalid {
+                origin: file_origin.to_owned(),
+                key: KEY,
+                reason,
+            })?;
+        let memory = item
+            .memory
+            .as_deref()
+            .map(|raw| validate_memory(raw).map(str::to_owned))
+            .transpose()
+            .map_err(|reason| ConfigError::Invalid {
+                origin: file_origin.to_owned(),
+                key: KEY,
+                reason: reason.to_owned(),
+            })?;
+        out.insert(name, ResourceLimits { cpus, memory });
+    }
+    Ok(out)
+}
+
+fn check_reg_name(name: &str) -> Result<(), String> {
+    registrations::check_name(name).map_err(|err| err.to_string())
+}
+
+fn parse_env_limits(raw: &str) -> Result<BTreeMap<String, ResourceLimits>, String> {
+    if raw.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut map = BTreeMap::new();
+    for entry in raw.split(',') {
+        let Some((name, pairs)) = entry.split_once(':') else {
+            return Err("entry must have form '<registration>:cpus=<n>;memory=<size>'".to_owned());
+        };
+        check_reg_name(name)?;
+        if pairs.is_empty() {
+            return Err("registration limits entry must specify cpus or memory".to_owned());
+        }
+        let parsed = parse_env_limit_pairs(pairs)?;
+        if map.insert(name.to_owned(), parsed).is_some() {
+            return Err(format!("duplicate registration '{name}'"));
+        }
+    }
+    Ok(map)
+}
+
+fn parse_env_limit_pairs(pairs: &str) -> Result<ResourceLimits, String> {
+    let mut limits = ResourceLimits::default();
+    for pair in pairs.split(';') {
+        let Some((key, val)) = pair.split_once('=') else {
+            return Err("limit item must have form 'cpus=<n>' or 'memory=<size>'".to_owned());
+        };
+        match key {
+            "cpus" if limits.cpus.is_some() => return Err("duplicate 'cpus' key".to_owned()),
+            "cpus" => limits.cpus = Some(validate_cpus(val)?.to_owned()),
+            "memory" if limits.memory.is_some() => return Err("duplicate 'memory' key".to_owned()),
+            "memory" => limits.memory = Some(validate_memory(val)?.to_owned()),
+            other => return Err(format!("unknown limit key '{other}'")),
+        }
+    }
+    Ok(limits)
+}
+
+fn parse_toml_cpus(value: toml::Value) -> Result<String, String> {
+    match value {
+        toml::Value::Integer(n) => validate_cpus(&n.to_string())
+            .map(str::to_owned)
+            .map_err(str::to_owned),
+        toml::Value::Float(x) => validate_cpus(&x.to_string())
+            .map(str::to_owned)
+            .map_err(str::to_owned),
+        toml::Value::String(s) => validate_cpus(&s).map(str::to_owned).map_err(str::to_owned),
+        _ => Err("cpus must be a positive number or decimal string".to_owned()),
+    }
+}
+
+fn is_positive_decimal(raw: &str) -> bool {
+    let mut parts = raw.split('.');
+    let valid_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let ok_parts = match (parts.next(), parts.next(), parts.next()) {
+        (Some(whole), None, None) => valid_digits(whole),
+        (Some(whole), Some(frac), None) => valid_digits(whole) && valid_digits(frac),
+        _ => false,
+    };
+    ok_parts && raw.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0)
+}
+
+fn validate_cpus(raw: &str) -> Result<&str, &'static str> {
+    if !is_positive_decimal(raw) {
+        return Err("cpus must be a positive decimal number");
+    }
+    Ok(raw)
+}
+
+fn validate_memory(raw: &str) -> Result<&str, &'static str> {
+    let num_end = raw
+        .bytes()
+        .take_while(|b| b.is_ascii_digit() || *b == b'.')
+        .count();
+    let (num, unit) = raw.split_at(num_end);
+    if !is_positive_decimal(num) {
+        return Err("memory must start with a positive number");
+    }
+    size_multiplier(&unit.to_ascii_uppercase())?;
+    Ok(raw)
 }
 
 fn parse_fork_disabled(
@@ -379,6 +529,7 @@ mod tests {
                 default_image: "ubuntu:24.04".to_owned(),
                 fork_pull_requests_disabled: Vec::new(),
                 cache_max_size: DEFAULT_CACHE_MAX_BYTES,
+                registration_limits: BTreeMap::new(),
             }
         );
     }
@@ -623,5 +774,76 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn registration_limits_reads_toml_env_and_refuses_invalid_values() {
+        let (_dir, path) = config_file(
+            "[registrations.p88-1]\ncpus = 1.5\nmemory = \"512m\"\n[registrations.\"p88.2\"]\ncpus = \"2\"\n",
+        );
+        let Ok(cfg) = Config::load(&path, true, &no_env) else {
+            panic!("valid toml registration limits");
+        };
+        assert_eq!(
+            cfg.registration_limits.get("p88-1"),
+            Some(&ResourceLimits {
+                cpus: Some("1.5".to_owned()),
+                memory: Some("512m".to_owned()),
+            })
+        );
+        assert_eq!(
+            cfg.registration_limits.get("p88.2"),
+            Some(&ResourceLimits {
+                cpus: Some("2".to_owned()),
+                memory: None,
+            })
+        );
+
+        let env = env_of(&[(
+            "OPENRUNNER_REGISTRATION_LIMITS",
+            "p88-1:cpus=2;memory=2g,p88-2:memory=512m",
+        )]);
+        let Ok(cfg_env) = Config::load(&path, true, &env) else {
+            panic!("valid env registration limits");
+        };
+        assert_eq!(cfg_env.registration_limits.len(), 2);
+        assert_eq!(
+            cfg_env.registration_limits.get("p88-1"),
+            Some(&ResourceLimits {
+                cpus: Some("2".to_owned()),
+                memory: Some("2g".to_owned()),
+            })
+        );
+
+        let clear = env_of(&[("OPENRUNNER_REGISTRATION_LIMITS", "")]);
+        let Ok(cfg_clear) = Config::load(&path, true, &clear) else {
+            panic!("empty env clears registration limits");
+        };
+        assert!(cfg_clear.registration_limits.is_empty());
+
+        for bad in [
+            "p88-1",
+            "../x:cpus=1",
+            "p88-1:cpus=0",
+            "p88-1:cpus=-1",
+            "p88-1:cpus=NaN",
+            "p88-1:cpus=1 --privileged",
+            "p88-1:memory=0",
+            "p88-1:memory=512x",
+            "p88-1:disk=10g",
+            "p88-1:cpus=1,p88-1:cpus=2",
+        ] {
+            let bad_env = env_of(&[("OPENRUNNER_REGISTRATION_LIMITS", bad)]);
+            assert!(
+                matches!(
+                    Config::load(&path, true, &bad_env),
+                    Err(ConfigError::Invalid {
+                        key: "registration_limits",
+                        ..
+                    })
+                ),
+                "expected refusal for {bad:?}"
+            );
+        }
     }
 }

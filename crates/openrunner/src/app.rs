@@ -358,6 +358,7 @@ fn runner_host(
             config.cache_max_size,
         ),
         node_locks: openrunner_worker::node::NodeLocks::default(),
+        registration_limits: config.registration_limits.clone(),
     };
     Ok(Host {
         identity,

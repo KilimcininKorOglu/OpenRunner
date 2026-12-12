@@ -100,6 +100,7 @@ pub(crate) fn no_results() -> JobSettings {
             openrunner_worker::cache::DEFAULT_CACHE_MAX_BYTES,
         ),
         node_locks: openrunner_worker::node::NodeLocks::default(),
+        registration_limits: std::collections::BTreeMap::new(),
     }
 }
 
