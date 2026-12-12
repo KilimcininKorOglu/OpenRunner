@@ -307,6 +307,7 @@ impl Fixture {
         let tools = self.directories.tools.to_string_lossy().into_owned();
         let facts = RunnerFacts {
             name: "runner-1",
+            os: "Linux",
             arch: "ARM64",
             tool_cache: &tools,
             temp: &temp,

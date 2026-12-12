@@ -126,6 +126,7 @@ fn host() -> Host {
     Host {
         default_name: "example-host".to_owned(),
         version: "3.0.0".to_owned(),
+        os: "Linux".to_owned(),
         os_description: "Linux 6.1.0".to_owned(),
         architecture: "ARM64".to_owned(),
         label: "openrunner".to_owned(),
@@ -723,6 +724,32 @@ async fn labels_reach_the_add_after_the_system_labels() {
             "large"
         ]
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn macos_host_sends_macos_arm64_system_labels() {
+    let tls = TlsMock::start().await;
+    pipelines_adding(&tls, body(ADD)).await;
+    let Ok(data) = tempfile::tempdir() else {
+        panic!("tempdir");
+    };
+    let mut mac_host = host();
+    mac_host.os = "macOS".to_owned();
+    mac_host.os_description = "Darwin 24.3.0".to_owned();
+    let (mut cfg, _) = configure(&tls, data.path(), &ARGS, &["unattended"], &[]);
+    cfg.host = mac_host;
+    assert!(run(cfg).await.is_ok());
+    let Ok(sent) = serde_json::from_slice::<Value>(&requests(&tls).await[4].body) else {
+        panic!("valid json");
+    };
+    let Some(items) = sent["labels"].as_array() else {
+        panic!("labels array");
+    };
+    let names: Vec<&str> = items
+        .iter()
+        .filter_map(|label| label["name"].as_str())
+        .collect();
+    assert_eq!(names, ["self-hosted", "macOS", "ARM64", "openrunner"]);
 }
 
 #[tokio::test(flavor = "current_thread")]

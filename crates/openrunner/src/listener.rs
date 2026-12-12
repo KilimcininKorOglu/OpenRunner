@@ -1052,10 +1052,17 @@ where
             settings: Rc::clone(&self.jobs),
             version: self.identity.version.clone(),
             agent_name: self.agent_name.clone(),
+            os: self.identity.os.clone(),
             architecture: self.identity.architecture.clone(),
             work_name,
             label,
         }
+    }
+
+    /// Operating system label reported by this host (`Linux` or `macOS`).
+    #[must_use]
+    pub fn os(&self) -> &str {
+        &self.identity.os
     }
 
     /// Where the listener writes its lines.

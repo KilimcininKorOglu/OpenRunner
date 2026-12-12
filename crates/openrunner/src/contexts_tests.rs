@@ -67,6 +67,7 @@ fn keys(pairs: &Pairs) -> Vec<&str> {
 
 const FACTS: RunnerFacts<'static> = RunnerFacts {
     name: "runner-1",
+    os: "Linux",
     arch: "ARM64",
     tool_cache: "/srv/runner/_work/_tool",
     temp: "/srv/runner/_work/_temp",
@@ -537,6 +538,7 @@ fn set_job_status_writes_lowercase_job_status_strings() {
 fn add_host_sets_host_workspace_only_when_container_path_flag_is_enabled() {
     let facts = RunnerFacts {
         name: "runner",
+        os: "Linux",
         arch: "ARM64",
         tool_cache: "/tools",
         temp: "/work/_temp",
@@ -659,6 +661,7 @@ fn all_eleven_contexts_and_host_workspace_hash_files_evaluate_together() {
     };
     let facts = RunnerFacts {
         name: "r1",
+        os: "Linux",
         arch: "ARM64",
         tool_cache: "/tools",
         temp: "/work/_temp",
@@ -748,4 +751,27 @@ fn job_container_and_services_populate_job_context_dictionaries() {
         redis[2],
         ("network".to_owned(), Some(text("github_network_123")))
     );
+}
+
+#[test]
+fn add_host_sets_macos_runner_os_and_exports_runner_os_env() {
+    let message = github_only();
+    let Ok(mut contexts) = JobContexts::from_message(&message) else {
+        panic!("valid contexts");
+    };
+    let facts = RunnerFacts {
+        name: "mac-mini",
+        os: "macOS",
+        arch: "ARM64",
+        tool_cache: "/Users/runner/_work/_tool",
+        temp: "/Users/runner/_work/_temp",
+        workspace: "/Users/runner/_work/repo",
+    };
+    contexts.add_host(&message, &facts, "/Users/runner/_work/repo/repo");
+    let runner = pairs_of(&contexts, "runner");
+    assert_eq!(runner[0], ("os".to_owned(), Some(text("macOS"))));
+    assert_eq!(runner[1], ("arch".to_owned(), Some(text("ARM64"))));
+    let vars = contexts.step_variables();
+    assert!(vars.contains(&("RUNNER_OS".to_owned(), "macOS".to_owned())));
+    assert!(vars.contains(&("RUNNER_ARCH".to_owned(), "ARM64".to_owned())));
 }

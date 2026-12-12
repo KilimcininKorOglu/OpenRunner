@@ -81,7 +81,7 @@ Config Options:
  --name string          Name of the runner to configure (default: the host name)
  --runnergroup string   Name of the runner group to add this runner to (defaults to the default runner group)
  --labels string        Custom labels that will be added to the runner. This option is mandatory if --no-default-labels is used.
- --no-default-labels    Disables adding the default labels: 'self-hosted,Linux,<architecture>' and the OpenRunner label
+ --no-default-labels    Disables adding the default labels: 'self-hosted,<os>,<architecture>' and the OpenRunner label
  --local                Removes the registration files from your local machine. Used as an option to the remove command
  --work string          Relative runner work directory (default _work)
  --replace              Replace any existing runner with the same name (default false)

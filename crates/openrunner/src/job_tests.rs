@@ -208,6 +208,37 @@ async fn a_job_request_is_acknowledged_acquired_renewed_and_completed_as_failed(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn acquire_sends_host_identity_os_in_runner_os() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    run_service(&tls, "basic").await;
+    let mut mac_host = crate::listener::tests::host();
+    mac_host.identity.os = "macOS".to_owned();
+    mac_host.identity.os_description = "Darwin 24.3.0".to_owned();
+    with_host(
+        &tls,
+        &registration(&tls, false),
+        no_files(),
+        vss::CONNECTION,
+        mac_host,
+        async |listener| {
+            assert!(listener.open().await.is_ok());
+            let mut throttle = AcquireThrottle::default();
+            assert!(
+                handle_and_run(listener, &job_request(&tls), &mut throttle)
+                    .await
+                    .is_ok()
+            );
+        },
+    )
+    .await;
+    let acquired = requests(&tls, "POST", "/run/acquirejob").await;
+    assert_eq!(acquired.len(), 1);
+    assert_eq!(sent(&acquired[0])["runnerOS"], "macOS");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_job_whose_steps_cannot_be_read_is_completed_as_failed_with_the_reason() {
     // A job that cannot run is completed as failed with one annotation.
     // The acquire itself succeeded, so the migration is not deferred.

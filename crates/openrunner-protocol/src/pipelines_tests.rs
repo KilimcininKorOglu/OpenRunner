@@ -66,7 +66,10 @@ fn bearer() -> String {
 fn new_agent(ephemeral: bool, disable_update: bool) -> NewAgent {
     NewAgent {
         name: "example-runner".to_owned(),
-        labels: labels("ARM64", "openrunner", &["gpu".to_owned()], false).unwrap(),
+        labels: match labels("Linux", "ARM64", "openrunner", &["gpu".to_owned()], false) {
+            Ok(labels) => labels,
+            Err(error) => panic!("labels: {error}"),
+        },
         public_key: PublicKey {
             modulus: vec![0xc0, 0x01],
             exponent: vec![0x01, 0x00, 0x01],
@@ -183,6 +186,7 @@ fn group_names_differ_where_a_letter_has_no_upper_case() {
 #[test]
 fn the_system_labels_come_first_then_the_user_labels() {
     let labels = labels(
+        "Linux",
         "X64",
         "openrunner",
         &["gpu".to_owned(), "big".to_owned()],
@@ -205,14 +209,25 @@ fn the_system_labels_come_first_then_the_user_labels() {
 
 #[test]
 fn no_default_labels_keeps_only_the_user_labels() {
-    let labels = labels("X64", "openrunner", &["gpu".to_owned()], true).unwrap();
+    let Ok(labels) = labels("Linux", "X64", "openrunner", &["gpu".to_owned()], true) else {
+        panic!("labels failed");
+    };
     assert_eq!(labels.len(), 1);
     assert_eq!((labels[0].name(), labels[0].is_system()), ("gpu", false));
     assert_eq!(labels_without_user(), Err(NoLabels));
 }
 
+#[test]
+fn macos_arm64_system_labels_use_macos_and_arm64() {
+    let Ok(labels) = labels("macOS", "ARM64", "openrunner", &[], false) else {
+        panic!("valid system labels");
+    };
+    let names: Vec<&str> = labels.iter().map(Label::name).collect();
+    assert_eq!(names, ["self-hosted", "macOS", "ARM64", "openrunner"]);
+}
+
 fn labels_without_user() -> Result<Vec<Label>, NoLabels> {
-    labels("X64", "openrunner", &[], true)
+    labels("Linux", "X64", "openrunner", &[], true)
 }
 
 #[test]

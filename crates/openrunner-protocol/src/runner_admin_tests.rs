@@ -279,7 +279,10 @@ async fn an_answer_without_a_runner_list_is_refused_at_once() {
 fn new_agent(ephemeral: bool, disable_update: bool) -> NewAgent {
     NewAgent {
         name: "example-runner".to_owned(),
-        labels: pipelines::labels("X64", "openrunner", &["gpu".to_owned()], false).unwrap(),
+        labels: match pipelines::labels("Linux", "X64", "openrunner", &["gpu".to_owned()], false) {
+            Ok(labels) => labels,
+            Err(error) => panic!("labels: {error}"),
+        },
         public_key: PublicKey {
             modulus: vec![0xc0, 0x01],
             exponent: vec![0x01, 0x00, 0x01],

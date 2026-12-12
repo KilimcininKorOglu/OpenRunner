@@ -72,6 +72,8 @@ type Pairs = Vec<(String, Option<ContextData>)>;
 /// What the host gives the `runner` context.
 pub struct RunnerFacts<'a> {
     pub name: &'a str,
+    /// `Linux` or `macOS`.
+    pub os: &'a str,
     /// `X64` or `ARM64`.
     pub arch: &'a str,
     pub tool_cache: &'a str,
@@ -142,7 +144,7 @@ impl JobContexts {
     /// Adds the host facts to `runner`, then `github.workspace` (and
     /// `github.host-workspace` when container path translation is enabled).
     pub fn add_host(&mut self, body: &JobBody, facts: &RunnerFacts<'_>, github_workspace: &str) {
-        self.set_runner("os", "Linux");
+        self.set_runner("os", facts.os);
         self.set_runner("arch", facts.arch);
         self.set_runner("name", facts.name);
         if let Some(environment) = variable(body, RUNNER_ENVIRONMENT) {

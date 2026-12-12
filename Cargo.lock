@@ -972,6 +972,7 @@ dependencies = [
  "openrunner-worker",
  "reqwest",
  "rpassword",
+ "rustix",
  "serde",
  "serde_json",
  "tar",

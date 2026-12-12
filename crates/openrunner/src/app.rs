@@ -37,9 +37,6 @@ use crate::serve::{Served, serve_all};
 use crate::setup::JobSettings;
 use crate::{jit, job, update};
 
-/// The operating system name on Linux, the only system `OpenRunner` runs on.
-const OS: &str = "Linux";
-
 /// The directory under the data directory where each job writes its log
 /// blocks until they are uploaded.
 const PAGES: &str = "pages";
@@ -365,7 +362,7 @@ fn runner_host(
         owner_name: format!("{} (PID: {})", detected.default_name, std::process::id()),
         version: detected.version,
         os_description: detected.os_description,
-        os: OS.to_owned(),
+        os: detected.os,
         architecture: detected.architecture,
     };
     let jobs = JobSettings {

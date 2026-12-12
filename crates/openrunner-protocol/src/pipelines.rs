@@ -126,7 +126,7 @@ impl Label {
 pub struct NoLabels;
 
 /// The labels of a registration: the system
-/// labels `self-hosted`, `Linux`, the architecture and the `OpenRunner`
+/// labels `self-hosted`, `os`, the architecture and the `OpenRunner`
 /// label, then the user labels. `--no-default-labels` drops every system
 /// label.
 ///
@@ -134,6 +134,7 @@ pub struct NoLabels;
 ///
 /// Refuses `--no-default-labels` without user labels.
 pub fn labels(
+    os: &str,
     architecture: &str,
     product: &str,
     user: &[String],
@@ -145,7 +146,7 @@ pub fn labels(
     let system = if no_default_labels {
         Vec::new()
     } else {
-        vec!["self-hosted", "Linux", architecture, product]
+        vec!["self-hosted", os, architecture, product]
     };
     let system = system.into_iter().map(|name| Label::new(name, "system"));
     let user = user.iter().map(|name| Label::new(name, "user"));

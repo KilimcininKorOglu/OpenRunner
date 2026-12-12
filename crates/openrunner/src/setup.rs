@@ -756,6 +756,7 @@ fn build_job_contexts<S: Sender, O>(
     let workspace = prepared.workspace.to_string_lossy();
     let facts = RunnerFacts {
         name: &inputs.agent_name,
+        os: &inputs.os,
         arch: &inputs.architecture,
         tool_cache: &tool_cache,
         temp: &temp,

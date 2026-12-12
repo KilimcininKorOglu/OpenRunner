@@ -165,6 +165,8 @@ pub struct JobInputs<O> {
     pub version: String,
     /// `AgentName` of `.runner`.
     pub agent_name: String,
+    /// Operating system label reported in `runner.os` (`Linux` or `macOS`).
+    pub os: String,
     /// Architecture label reported in `runner.arch` (such as `X64` or `ARM64`).
     pub architecture: String,
     /// The name of the registration's work directory: its directory name,
@@ -386,9 +388,10 @@ where
         Ok(service) => service,
         Err(error) => return Ok(skip(listener, &error.to_string())?),
     };
+    let runner_os = listener.os().to_owned();
     let request = JobRequest {
         runner_request_id: id,
-        runner_os: "Linux",
+        runner_os: &runner_os,
         billing_owner_id: job.billing_owner_id.as_deref(),
     };
     match listener

@@ -35,6 +35,8 @@ pub struct Host {
     pub default_name: String,
     /// The version sent to the server.
     pub version: String,
+    /// Operating system label (`Linux` or `macOS`).
+    pub os: String,
     pub os_description: String,
     /// The architecture label, such as `X64`.
     pub architecture: String,
@@ -248,7 +250,7 @@ impl<T: Terminal> Configure<T> {
             self.command.write_line("")?;
             let system = [
                 "self-hosted",
-                "Linux",
+                self.host.os.as_str(),
                 self.host.architecture.as_str(),
                 self.host.label.as_str(),
             ];
@@ -304,6 +306,7 @@ impl<T: Terminal> Configure<T> {
     ) -> Result<NewAgent, NoLabels> {
         Ok(NewAgent {
             labels: pipelines::labels(
+                &self.host.os,
                 &self.host.architecture,
                 &self.host.label,
                 labels,
