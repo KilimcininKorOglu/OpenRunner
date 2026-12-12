@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APPLY=0
+NO_USER=0
+NO_SYSTEMD=0
+BINARY=""
+VERSION="0.1.0"
+CONFIG_DIR="/etc/openrunner"
+DATA_DIR="/var/lib/openrunner"
+BIN_LINK="/usr/local/bin/openrunner"
+UNIT_DIR="/etc/systemd/system"
+
+TMP_PATHS=()
+cleanup_tmps() {
+    local p
+    for p in "${TMP_PATHS[@]:-}"; do
+        if [[ -n "$p" && -e "$p" ]]; then
+            rm -rf -- "$p"
+        fi
+    done
+}
+trap cleanup_tmps EXIT
+
+die() {
+    printf 'error: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+Usage: install.sh [OPTIONS]
+
+Installs the openrunner binary, configuration directory, data directory,
+and systemd service unit. Runs in dry-run mode unless --apply is passed.
+
+Options:
+  --apply              Apply changes to the system (default: dry-run)
+  --binary PATH        Path to the compiled openrunner binary (required)
+  --version VERSION    Version directory name (default: 0.1.0)
+  --config-dir DIR     Configuration directory (default: /etc/openrunner)
+  --data-dir DIR       Data directory (default: /var/lib/openrunner)
+  --bin-link PATH      Symlink path (default: /usr/local/bin/openrunner)
+  --unit-dir DIR       systemd unit directory (default: /etc/systemd/system)
+  --no-user            Skip creating the openrunner user or chowning files
+  --no-systemd         Skip installing/reloading the systemd unit
+  -h, --help           Show this help message
+EOF
+}
+
+require_value() {
+    local flag="$1"
+    if [[ "$#" -lt 2 || -z "${2:-}" ]]; then
+        die "$flag requires a non-empty value"
+    fi
+}
+
+validate_abs_path() {
+    local name="$1"
+    local val="$2"
+    if [[ -z "$val" || "$val" != /* || "$val" == "/" ]]; then
+        die "$name must be a non-root absolute path: $val"
+    fi
+    case "$val" in
+        *$'\n'*|*$'\r'*) die "$name must not contain newlines" ;;
+    esac
+}
+
+validate_version() {
+    local val="$1"
+    if [[ -z "$val" || "$val" == "." || "$val" == ".." ]]; then
+        die "invalid version string: $val"
+    fi
+    if [[ ! "$val" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        die "version may only contain ASCII letters, digits, '.', '_' and '-': $val"
+    fi
+}
+
+parse_args() {
+    while [[ "$#" -gt 0 ]]; do
+        case "$1" in
+            --apply) APPLY=1; shift ;;
+            --no-user) NO_USER=1; shift ;;
+            --no-systemd) NO_SYSTEMD=1; shift ;;
+            --binary)
+                require_value "$@"
+                BINARY="$2"
+                shift 2
+                ;;
+            --version)
+                require_value "$@"
+                VERSION="$2"
+                shift 2
+                ;;
+            --config-dir)
+                require_value "$@"
+                CONFIG_DIR="$2"
+                shift 2
+                ;;
+            --data-dir)
+                require_value "$@"
+                DATA_DIR="$2"
+                shift 2
+                ;;
+            --bin-link)
+                require_value "$@"
+                BIN_LINK="$2"
+                shift 2
+                ;;
+            --unit-dir)
+                require_value "$@"
+                UNIT_DIR="$2"
+                shift 2
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                die "unknown option: $1"
+                ;;
+        esac
+    done
+}
+
+run_or_plan() {
+    if [[ "$APPLY" -eq 0 ]]; then
+        printf '[dry-run]'
+        printf ' %q' "$@"
+        printf '\n'
+        return 0
+    fi
+    "$@"
+}
+
+ensure_user() {
+    if [[ "$NO_USER" -eq 1 ]]; then
+        return 0
+    fi
+    if ! id -u openrunner >/dev/null 2>&1; then
+        run_or_plan useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin --user-group openrunner
+    fi
+    if getent group docker >/dev/null 2>&1; then
+        run_or_plan usermod -aG docker openrunner
+    fi
+}
+
+install_atomic_file() {
+    local src="$1"
+    local dst="$2"
+    local mode="$3"
+    local owner_needed="$4"
+    local dst_dir
+    dst_dir="$(dirname "$dst")"
+    if [[ "$APPLY" -eq 0 ]]; then
+        printf '[dry-run] install -m %s %q -> %q\n' "$mode" "$src" "$dst"
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp "${dst_dir}/.tmp.XXXXXX")"
+    TMP_PATHS+=("$tmp")
+    cp "$src" "$tmp"
+    chmod "$mode" "$tmp"
+    if [[ "$owner_needed" -eq 1 && "$NO_USER" -eq 0 ]]; then
+        chown openrunner:openrunner "$tmp"
+    fi
+    mv -f "$tmp" "$dst"
+}
+
+install_default_config() {
+    local cfg="$CONFIG_DIR/config.toml"
+    if [[ -e "$cfg" ]]; then
+        printf 'config already exists, keeping: %s\n' "$cfg"
+        return 0
+    fi
+    if [[ "$APPLY" -eq 0 ]]; then
+        printf '[dry-run] write default %q (mode 0600)\n' "$cfg"
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp "${CONFIG_DIR}/.config.toml.XXXXXX")"
+    TMP_PATHS+=("$tmp")
+    printf 'data_dir = "%s"\n' "$DATA_DIR" >"$tmp"
+    chmod 0600 "$tmp"
+    if [[ "$NO_USER" -eq 0 ]]; then
+        chown openrunner:openrunner "$tmp"
+    fi
+    mv -f "$tmp" "$cfg"
+}
+
+update_symlink_atomic() {
+    local target="$1"
+    local link_path="$2"
+    local link_dir
+    link_dir="$(dirname "$link_path")"
+    if [[ -d "$link_path" && ! -L "$link_path" ]]; then
+        die "bin link path is a directory: $link_path"
+    fi
+    if [[ "$APPLY" -eq 0 ]]; then
+        printf '[dry-run] symlink %q -> %q\n' "$link_path" "$target"
+        return 0
+    fi
+    run_or_plan mkdir -p "$link_dir"
+    local stage_dir
+    stage_dir="$(mktemp -d "${link_dir}/.link.XXXXXX")"
+    TMP_PATHS+=("$stage_dir")
+    ln -s "$target" "$stage_dir/openrunner"
+    mv -f "$stage_dir/openrunner" "$link_path"
+}
+
+main() {
+    parse_args "$@"
+    [[ -n "$BINARY" ]] || die "--binary is required"
+    [[ -f "$BINARY" && -x "$BINARY" ]] || die "binary does not exist or is not executable: $BINARY"
+    validate_version "$VERSION"
+    validate_abs_path "config-dir" "$CONFIG_DIR"
+    validate_abs_path "data-dir" "$DATA_DIR"
+    validate_abs_path "bin-link" "$BIN_LINK"
+    validate_abs_path "unit-dir" "$UNIT_DIR"
+
+    local script_dir
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    local unit_src="$script_dir/openrunner.service"
+    [[ -f "$unit_src" ]] || die "systemd unit file not found: $unit_src"
+
+    if [[ "$APPLY" -eq 1 && "$NO_USER" -eq 0 ]]; then
+        local uid
+        uid="$(id -u)"
+        if [[ "$uid" -ne 0 ]]; then
+            die "--apply with user creation requires root (or pass --no-user)"
+        fi
+    fi
+
+    local version_dir="$DATA_DIR/versions/$VERSION"
+    local installed_bin="$version_dir/openrunner"
+
+    ensure_user
+    run_or_plan install -d -m 0750 "$CONFIG_DIR"
+    run_or_plan install -d -m 0750 "$DATA_DIR"
+    run_or_plan install -d -m 0750 "$DATA_DIR/versions"
+    run_or_plan install -d -m 0750 "$version_dir"
+    if [[ "$NO_USER" -eq 0 ]]; then
+        run_or_plan chown openrunner:openrunner "$CONFIG_DIR" "$DATA_DIR" "$DATA_DIR/versions" "$version_dir"
+    fi
+
+    install_atomic_file "$BINARY" "$installed_bin" "0755" "1"
+    update_symlink_atomic "$installed_bin" "$BIN_LINK"
+    install_default_config
+
+    if [[ "$NO_SYSTEMD" -eq 0 ]]; then
+        run_or_plan install -d -m 0755 "$UNIT_DIR"
+        install_atomic_file "$unit_src" "$UNIT_DIR/openrunner.service" "0644" "0"
+        run_or_plan systemctl daemon-reload
+    fi
+
+    if [[ "$APPLY" -eq 1 ]]; then
+        printf 'Installed openrunner %s -> %s\n' "$VERSION" "$BIN_LINK"
+    else
+        printf 'Dry-run complete. Re-run with --apply to install.\n'
+    fi
+}
+
+main "$@"

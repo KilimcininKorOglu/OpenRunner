@@ -1,0 +1,31 @@
+[Unit]
+Description=OpenRunner GitHub Actions self-hosted runner
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=openrunner
+Group=openrunner
+SupplementaryGroups=docker
+WorkingDirectory=/var/lib/openrunner
+ExecStart=/usr/local/bin/openrunner run
+Restart=on-failure
+RestartSec=5s
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=90s
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/openrunner
+ProtectKernelTunables=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target
