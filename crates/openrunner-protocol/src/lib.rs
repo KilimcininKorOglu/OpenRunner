@@ -16,6 +16,7 @@ pub mod job_message;
 mod json_tree;
 pub mod jwt;
 pub mod key;
+pub mod launch;
 pub mod oauth;
 pub mod pipelines;
 pub mod proxy;

@@ -754,3 +754,28 @@ fn a_position_string_longer_than_any_integer_is_refused() {
         assert_eq!(error.path, "steps[0].inputs.line", "{json}");
     }
 }
+
+#[test]
+fn actions_dependencies_are_read_and_non_strings_refused() {
+    let valid = json!({
+        "steps": [script_step()],
+        "actionsDependencies": ["actions/checkout@v4", "actions/setup-node@v4"],
+    });
+    let Ok(body) = read(&valid) else {
+        panic!("expected valid actionsDependencies");
+    };
+    assert_eq!(
+        body.actions_dependencies,
+        vec![
+            "actions/checkout@v4".to_owned(),
+            "actions/setup-node@v4".to_owned()
+        ]
+    );
+
+    let invalid = json!({
+        "steps": [script_step()],
+        "actionsDependencies": [123],
+    });
+    let err = refusal(&invalid);
+    assert_eq!(err.path, "actionsDependencies[0]");
+}

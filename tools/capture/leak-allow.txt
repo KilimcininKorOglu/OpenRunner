@@ -203,3 +203,6 @@ shell: /usr/bin/bash -e {0}
 
 # Public runner log line in Complete job.
 Evaluate and set job outputs
+
+# Public GitHub API tarball download path segment.
+tarball

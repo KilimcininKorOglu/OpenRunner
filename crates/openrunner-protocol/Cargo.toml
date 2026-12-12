@@ -31,6 +31,7 @@ url = "2.5"
 
 [dev-dependencies]
 openrunner-testkit = { path = "../openrunner-testkit" }
+tempfile = "3.27"
 tokio = { version = "1.54", features = ["macros", "process", "rt", "test-util"] }
 wiremock = "0.6"
 

@@ -161,6 +161,7 @@ pub struct JobBody {
     pub service_containers: Option<Token>,
     pub job_outputs: Option<Token>,
     pub file_table: Vec<String>,
+    pub actions_dependencies: Vec<String>,
 }
 
 impl JobBody {
@@ -208,6 +209,7 @@ fn read_run_parts(fields: &mut Fields, body: &mut JobBody) -> Result<(), JobMess
     body.job_container = optional(fields, "jobContainer", token)?;
     body.service_containers = optional(fields, "jobServiceContainers", token)?;
     body.job_outputs = optional(fields, "jobOutputs", token)?;
+    body.actions_dependencies = list(fields, "actionsDependencies", string)?;
     Ok(())
 }
 
