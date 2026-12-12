@@ -91,6 +91,9 @@ pub enum ContainerError {
     /// The step's cancel stopped a command.
     #[error("The operation was canceled.")]
     Canceled,
+    /// Workspace entries remained or could not be verified after cleanup.
+    #[error("{0}")]
+    WorkspaceCleanup(String),
     /// A command could not run; the text says why.
     #[error("{0}")]
     Process(String),
@@ -189,20 +192,31 @@ pub async fn start(
     run_start(cli, docker, start, state, log).await
 }
 
+/// Options for workspace cleanup during "Stop containers".
+#[derive(Clone, Copy)]
+pub struct StopOptions<'a> {
+    /// Host workspace directory for the job.
+    pub workspace: &'a Path,
+    /// Whether `SELinux` relabeling (`:z`) is required for bind mounts.
+    pub selinux: bool,
+}
+
 /// "Stop containers".
 ///
 /// # Errors
 ///
-/// [`ContainerError::NoNetwork`] when the network was never created, and
+/// [`ContainerError::NoNetwork`] when the network was never created,
+/// [`ContainerError::WorkspaceCleanup`] when files remain in workspace, and
 /// [`ContainerError::Canceled`] when the cancel stopped a command.
 pub async fn stop(
     cli: &mut Cli<'_, '_>,
     container: &JobContainer,
     state: &State,
+    options: StopOptions<'_>,
     log: &mut dyn Log,
 ) -> Result<(), ContainerError> {
     let docker = cli.docker;
-    run_stop(cli, docker, container, state, log).await
+    run_stop(cli, docker, container, state, options, log).await
 }
 
 /// The commands, the docker path and the log of one step.
@@ -455,9 +469,11 @@ pub(crate) async fn run_stop<R: Run>(
     path: &str,
     container: &JobContainer,
     state: &State,
+    options: StopOptions<'_>,
     log: &mut dyn Log,
 ) -> Result<(), ContainerError> {
     let mut docker = Docker { runner, path, log };
+    clean_workspace(&mut docker, container, state, options).await?;
     if let Some(id) = &state.id {
         docker
             .log
@@ -478,6 +494,54 @@ pub(crate) async fn run_stop<R: Run>(
         docker
             .log
             .warning(&format!("Docker network rm failed with exit code {code}"));
+    }
+    crate::prepare::check_workspace_empty(options.workspace)
+        .map_err(|error| ContainerError::WorkspaceCleanup(error.to_string()))
+}
+
+async fn clean_workspace<R: Run>(
+    docker: &mut Docker<'_, R>,
+    container: &JobContainer,
+    state: &State,
+    options: StopOptions<'_>,
+) -> Result<(), ContainerError> {
+    if matches!(crate::prepare::is_dir_empty(options.workspace), Ok(true)) {
+        return Ok(());
+    }
+    if let Some(id) = &state.id {
+        docker
+            .log
+            .output(&format!("Clean workspace: {}", container.workdir));
+        let code = docker
+            .code(&args::clean_workspace_exec_arguments(
+                id,
+                &container.workdir,
+            ))
+            .await?;
+        if code != 0 {
+            docker.log.warning(&format!(
+                "Workspace cleanup via container exec failed with exit code {code}"
+            ));
+        }
+    }
+    if !matches!(crate::prepare::is_dir_empty(options.workspace), Ok(true)) {
+        docker.log.output(&format!(
+            "Clean workspace with fallback container: {}",
+            container.workdir
+        ));
+        let host_ws = options.workspace.to_string_lossy();
+        let code = docker
+            .code(&args::clean_workspace_run_arguments(
+                container,
+                &host_ws,
+                options.selinux,
+            ))
+            .await?;
+        if code != 0 {
+            docker.log.warning(&format!(
+                "Workspace cleanup container failed with exit code {code}"
+            ));
+        }
     }
     Ok(())
 }

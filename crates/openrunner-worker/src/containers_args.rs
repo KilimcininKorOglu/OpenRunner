@@ -125,6 +125,31 @@ pub(crate) fn escape(value: &str) -> String {
     format!("\"{}\"", double_end_run(&out))
 }
 
+/// Removes every entry under the container working directory as root.
+pub(super) fn clean_workspace_exec_arguments(container_id: &str, workdir: &str) -> String {
+    format!(
+        "exec --user 0 {container_id} sh -c \"find \\\"$1\\\" -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +\" _ {}",
+        escape(workdir)
+    )
+}
+
+/// Removes every entry under the mounted workspace in a fallback root container.
+pub(super) fn clean_workspace_run_arguments(
+    container: &JobContainer,
+    host_workspace: &str,
+    selinux: bool,
+) -> String {
+    let suffix = if selinux { ":z" } else { "" };
+    format!(
+        "run --rm --user 0 --label {} -v \"{}\":\"{}\"{suffix} --entrypoint sh {} -c \"find \\\"$1\\\" -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +\" _ {}",
+        container.label,
+        host_workspace.replace('"', "\\\""),
+        container.workdir.replace('"', "\\\""),
+        container.image,
+        escape(&container.workdir)
+    )
+}
+
 /// The run of backslashes at the end doubles; a run before a `\n` that
 /// ends the text doubles too.
 fn double_end_run(text: &str) -> String {

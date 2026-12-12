@@ -197,6 +197,36 @@ pub fn enforces(read: io::Result<Vec<u8>>) -> Result<bool, PrepareError> {
     }
 }
 
+/// Checks whether `directory` exists and contains no entries.
+///
+/// # Errors
+///
+/// Any I/O error returned while opening or reading `directory`.
+pub fn is_dir_empty(directory: &Path) -> io::Result<bool> {
+    let mut entries = fs::read_dir(directory)?;
+    Ok(entries.next().transpose()?.is_none())
+}
+
+/// Ensures `workspace` is empty after container cleanup.
+///
+/// # Errors
+///
+/// [`PrepareError::Directory`] when `workspace` still contains an entry or
+/// cannot be read.
+pub fn check_workspace_empty(workspace: &Path) -> Result<(), PrepareError> {
+    match is_dir_empty(workspace) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(PrepareError::Directory(format!(
+            "Workspace directory '{}' is not empty after cleanup.",
+            workspace.display()
+        ))),
+        Err(error) => Err(PrepareError::Directory(format!(
+            "Cannot verify workspace directory '{}': {error}",
+            workspace.display()
+        ))),
+    }
+}
+
 /// Makes the directory and its parents, kept when they are there.
 fn make(path: &Path) -> Result<(), PrepareError> {
     fs::create_dir_all(path).map_err(|error| {

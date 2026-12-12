@@ -633,6 +633,24 @@ async fn a_stop_before_the_container_step_skips_it_and_registers_no_post_step() 
 
 const WF_FAKE: &str = r#"#!/bin/sh
 dir='DIR'
+if [ "$1" = "exec" ] && [ "$2" = "--user" ]; then
+  printf '%s\n' "$*" >> "$dir/cleanup_calls"
+  if [ -f "$dir/clean_exec.code" ]; then
+    read code < "$dir/clean_exec.code"
+    exit "$code"
+  fi
+  /usr/bin/find . -mindepth 1 -maxdepth 1 -exec /bin/rm -rf -- {} +
+  exit 0
+fi
+if [ "$1" = "run" ] && [ "$2" = "--rm" ]; then
+  printf '%s\n' "$*" >> "$dir/cleanup_calls"
+  if [ -f "$dir/clean_run.code" ]; then
+    read code < "$dir/clean_run.code"
+    exit "$code"
+  fi
+  /usr/bin/find . -mindepth 1 -maxdepth 1 -exec /bin/rm -rf -- {} +
+  exit 0
+fi
 if [ "$1" = "exec" ]; then
   case "$*" in
     *"command -v bash"*)
@@ -1926,4 +1944,74 @@ async fn fork_pr_uses_and_container_rejections_fail_set_up_without_docker_calls(
     run_rejection_case(true, add_fork_pr_event, crate::set_up::FORK_PULL_REQUEST).await;
     run_rejection_case(false, set_uses_step, crate::set_up::NON_SCRIPT).await;
     run_rejection_case(false, set_job_container, crate::set_up::CONTAINERS).await;
+}
+
+async fn run_cleanup_case(exec_fail: bool, run_fail: bool) -> (Vec<String>, Vec<String>, Value) {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["steps"] = json!([script_step(
+        "01",
+        "s1",
+        "success()",
+        "touch .hidden artifact.txt"
+    )]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let (settings, dir) = on_workflow_fake(&root, &[ok_exec()]);
+    let work_base = root.path().join("work/runner");
+    let ws = work_base.join("example-4de3a61bce0b/example-4de3a61bce0b");
+    assert!(fs::create_dir_all(&ws).is_ok());
+    assert!(fs::write(ws.join(".hidden"), b"1").is_ok());
+    assert!(fs::write(ws.join("artifact.txt"), b"2").is_ok());
+    let actions = work_base.join("_actions");
+    let tool = root.path().join("work/_tool");
+    assert!(fs::create_dir_all(&actions).is_ok());
+    assert!(fs::create_dir_all(&tool).is_ok());
+    assert!(fs::write(actions.join("kept"), b"a").is_ok());
+    assert!(fs::write(tool.join("kept"), b"t").is_ok());
+    if exec_fail {
+        assert!(fs::write(dir.join("clean_exec.code"), "1\n").is_ok());
+    }
+    if run_fail {
+        assert!(fs::write(dir.join("clean_run.code"), "1\n").is_ok());
+    }
+    run_job(&tls, hosting(settings)).await;
+    assert!(actions.join("kept").is_file());
+    assert!(tool.join("kept").is_file());
+    assert_eq!(ws.join("artifact.txt").exists(), run_fail);
+    let recs = records(&tls)
+        .await
+        .into_iter()
+        .map(|(n, c)| format!("{n}:{c}"))
+        .collect();
+    let cleanup = logged(&dir, "cleanup_calls");
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    (
+        cleanup,
+        recs,
+        complete_body(&completes[0].body)["conclusion"].clone(),
+    )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn stop_containers_cleans_workspace_via_exec_then_fallback_and_fails_when_non_empty() {
+    let (calls1, recs1, conc1) = run_cleanup_case(false, false).await;
+    assert_eq!(calls1.len(), 1);
+    assert!(calls1[0].starts_with("exec --user 0 "), "{calls1:?}");
+    assert!(recs1.contains(&format!("{STOP}:{SUCCESS}")), "{recs1:?}");
+    assert_eq!(conc1, "succeeded");
+
+    let (calls2, recs2, conc2) = run_cleanup_case(true, false).await;
+    assert_eq!(calls2.len(), 2);
+    assert!(calls2[1].starts_with("run --rm --user 0 "), "{calls2:?}");
+    assert!(recs2.contains(&format!("{STOP}:{SUCCESS}")), "{recs2:?}");
+    assert_eq!(conc2, "succeeded");
+
+    let (calls3, recs3, conc3) = run_cleanup_case(true, true).await;
+    assert_eq!(calls3.len(), 2);
+    assert!(recs3.contains(&format!("{STOP}:{FAILURE}")), "{recs3:?}");
+    assert_eq!(conc3, "failed");
 }

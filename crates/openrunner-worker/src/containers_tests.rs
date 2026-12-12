@@ -790,10 +790,23 @@ async fn a_canceled_command_ends_the_start_and_runs_no_later_command() {
 }
 
 async fn stop_lines(script: &Script, state: &State) -> (Result<(), ContainerError>, Vec<String>) {
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("create empty temp dir");
+    };
+    stop_lines_in(script, state, dir.path(), false).await
+}
+
+async fn stop_lines_in(
+    script: &Script,
+    state: &State,
+    workspace: &Path,
+    selinux: bool,
+) -> (Result<(), ContainerError>, Vec<String>) {
     let mut lines = Lines::default();
     let mut runner = script;
     let container = job(&Proxies::default());
-    let result = run_stop(&mut runner, DOCKER, &container, state, &mut lines).await;
+    let options = StopOptions { workspace, selinux };
+    let result = run_stop(&mut runner, DOCKER, &container, state, options, &mut lines).await;
     (result, lines.0)
 }
 
@@ -950,4 +963,157 @@ fn whole_seconds_are_written_without_a_fraction() {
     assert_eq!(total_seconds(4120), "4.12");
     assert_eq!(total_seconds(1050), "1.05");
     assert_eq!(total_seconds(10000), "10");
+}
+
+#[test]
+fn clean_workspace_arguments_preserve_shell_positional_arg_and_selinux() {
+    let exec_args = args::clean_workspace_exec_arguments(ID, "/__w/repo/repo");
+    let parts = process::split_arguments(&exec_args);
+    assert_eq!(
+        parts,
+        [
+            "exec",
+            "--user",
+            "0",
+            ID,
+            "sh",
+            "-c",
+            "find \"$1\" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +",
+            "_",
+            "/__w/repo/repo"
+        ]
+    );
+    let run_args = args::clean_workspace_run_arguments(&job(&Proxies::default()), "/srv/ws", true);
+    let run_parts = process::split_arguments(&run_args);
+    assert!(
+        run_parts.contains(&"/srv/ws:/__w/repo/repo:z".to_owned()),
+        "{run_parts:?}"
+    );
+    assert_eq!(run_parts.last().map(String::as_str), Some("/__w/repo/repo"));
+    assert!(
+        run_parts.contains(&"find \"$1\" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +".to_owned()),
+        "{run_parts:?}"
+    );
+}
+
+#[tokio::test]
+async fn real_sh_cleanup_command_removes_regular_and_dot_files() {
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("create temp dir");
+    };
+    let ws = dir.path();
+    assert!(std::fs::write(ws.join("plain.txt"), b"x").is_ok());
+    assert!(std::fs::write(ws.join(".hidden"), b"y").is_ok());
+    assert!(std::fs::create_dir_all(ws.join("sub/.nested")).is_ok());
+    let cmd_str = args::clean_workspace_exec_arguments(ID, &ws.to_string_lossy());
+    let parts = process::split_arguments(&cmd_str);
+    let sh_script = &parts[6];
+    let target = &parts[8];
+    let status = std::process::Command::new("sh")
+        .args(["-c", sh_script, "_", target])
+        .status();
+    let Ok(status) = status else {
+        panic!("run sh");
+    };
+    assert!(status.success());
+    assert_eq!(crate::prepare::is_dir_empty(ws).ok(), Some(true));
+}
+
+#[tokio::test]
+async fn stop_cleans_non_empty_workspace_via_exec_then_removes_container() {
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("create temp dir");
+    };
+    let ws = dir.path();
+    assert!(std::fs::write(ws.join("artifact.txt"), b"data").is_ok());
+    let script = Script::new(vec![out(&[], 0), out(&[ID], 0), out(&[NETWORK], 0)]);
+    // Simulate container exec actually deleting the file when called.
+    let ws_str = ws.to_string_lossy().into_owned();
+    let mut runner = ExecSideEffect {
+        inner: &script,
+        action: Box::new(move |args| {
+            if args.starts_with("exec --user 0 ") {
+                assert!(std::fs::remove_file(Path::new(&ws_str).join("artifact.txt")).is_ok());
+            }
+        }),
+    };
+    let mut lines = Lines::default();
+    let result = run_stop(
+        &mut runner,
+        DOCKER,
+        &job(&Proxies::default()),
+        &started(),
+        StopOptions {
+            workspace: ws,
+            selinux: false,
+        },
+        &mut lines,
+    )
+    .await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        script.texts()[0],
+        args::clean_workspace_exec_arguments(ID, "/__w/repo/repo")
+    );
+    assert_eq!(script.texts()[1], format!("rm --force {ID}"));
+    assert_eq!(script.texts()[2], format!("network rm {NETWORK}"));
+}
+
+#[tokio::test]
+async fn stop_falls_back_to_cleanup_container_when_exec_fails_and_fails_if_not_empty() {
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("create temp dir");
+    };
+    let ws = dir.path();
+    assert!(std::fs::write(ws.join("root-owned"), b"locked").is_ok());
+    let script = Script::new(vec![
+        err(&["exec failed"], 1),
+        err(&["run failed"], 1),
+        out(&[ID], 0),
+        out(&[NETWORK], 0),
+    ]);
+    let (result, lines) = stop_lines_in(&script, &started(), ws, true).await;
+    assert!(
+        matches!(result, Err(ContainerError::WorkspaceCleanup(_))),
+        "{result:?}"
+    );
+    assert_eq!(
+        script.texts()[0],
+        args::clean_workspace_exec_arguments(ID, "/__w/repo/repo")
+    );
+    assert!(
+        script.texts()[1].contains("run --rm --user 0 --label "),
+        "{:?}",
+        script.texts()
+    );
+    assert!(script.texts()[1].contains(":z "), "{:?}", script.texts());
+    assert!(lines.contains_warning("Workspace cleanup via container exec failed with exit code 1"));
+}
+
+trait ContainsWarning {
+    fn contains_warning(&self, text: &str) -> bool;
+}
+
+impl ContainsWarning for Vec<String> {
+    fn contains_warning(&self, text: &str) -> bool {
+        self.iter().any(|line| line.contains(text))
+    }
+}
+
+struct ExecSideEffect<'a> {
+    inner: &'a Script,
+    action: Box<dyn FnMut(&str)>,
+}
+
+impl Run for ExecSideEffect<'_> {
+    async fn run(
+        &mut self,
+        arguments: &str,
+        cancellable: bool,
+        line: &mut dyn FnMut(Stream, String),
+    ) -> Result<Ended, ProcessError> {
+        (self.action)(arguments);
+        let mut r = self.inner;
+        r.run(arguments, cancellable, line).await
+    }
 }

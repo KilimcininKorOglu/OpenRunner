@@ -13,7 +13,7 @@ use openrunner_expr::JobStatus;
 use openrunner_protocol::job_message::{ContextData, JobBody, Step, Token, TokenValue};
 use openrunner_protocol::run_service::{OutputValue, Telemetry};
 use openrunner_template::{Functions, Templates};
-use openrunner_worker::containers::{self, Cli, ContainerError, Start, State};
+use openrunner_worker::containers::{self, Cli, ContainerError, Start, State, StopOptions};
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask;
 use openrunner_worker::matcher::MatcherSet;
@@ -99,6 +99,7 @@ struct LoopState<'a> {
     telemetry: Vec<Telemetry>,
     defaults_run: Option<Vec<(String, String)>>,
     container_state: State,
+    selinux: bool,
     default_shell: Option<String>,
     job_result: Option<TaskResult>,
     stop: &'a watch::Receiver<Stop>,
@@ -196,6 +197,7 @@ pub(crate) async fn run<S: Sender>(
         telemetry: Vec::new(),
         defaults_run: prepared.defaults_run,
         container_state: State::default(),
+        selinux: false,
         default_shell: None,
         job_result: None,
         stop,
@@ -403,7 +405,14 @@ async fn initialize_step<S: Sender>(
         let mut log = StepLog::new(timeline, &mut initialize);
         let stopped = pin!(until_stopped(state.stop));
         let mut cancel = Cancel::new(stopped);
-        let outcome = start(job, &mut cancel, &mut state.container_state, &mut log).await;
+        let outcome = start(
+            job,
+            &mut cancel,
+            &mut state.container_state,
+            &mut state.selinux,
+            &mut log,
+        )
+        .await;
         let outcome = match outcome {
             Err(ContainerError::Canceled) => Initialized::Cut(*state.stop.borrow()),
             Err(error) => Initialized::Failed(error.to_string()),
@@ -995,12 +1004,14 @@ async fn start(
     job: &ContainerJob<'_>,
     cancel: &mut Cancel<'_>,
     state: &mut State,
+    selinux_out: &mut bool,
     log: &mut dyn containers::Log,
 ) -> Result<(), ContainerError> {
     let settings = job.settings;
     let read = |error: prepare::PrepareError| ContainerError::Mount(error.to_string());
     let cgroup = prepare::cgroup(fs::read(&settings.cgroup)).map_err(read)?;
     let selinux = prepare::enforces(fs::read(&settings.selinux_enforce)).map_err(read)?;
+    *selinux_out = selinux;
     let prepared = job.prepared;
     let mut backoff = settings.backoff;
     let mut mount = || prepare::mount(&prepared.directories).map_err(|error| error.to_string());
@@ -1117,6 +1128,10 @@ async fn run_remove_container<S: Sender>(
             &mut cli(job, &mut cancel),
             container,
             &state.container_state,
+            StopOptions {
+                workspace: &job.prepared.workspace,
+                selinux: state.selinux,
+            },
             &mut log,
         )
         .await;

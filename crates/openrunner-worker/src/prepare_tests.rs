@@ -4,8 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::{
-    NAME_LIMIT, PrepareError, cgroup, clean_temp, enforces, init_temp, mount, set_up, workspace,
-    workspace_name,
+    NAME_LIMIT, PrepareError, cgroup, check_workspace_empty, clean_temp, enforces, init_temp,
+    is_dir_empty, mount, set_up, workspace, workspace_name,
 };
 use crate::container::Directories;
 
@@ -250,4 +250,40 @@ fn init_and_clean_temp_clear_nested_and_readonly_files_without_following_symlink
     assert_eq!(after.count(), 0);
 
     clean_temp(&root.path().join("missing"));
+}
+
+#[test]
+fn is_dir_empty_and_check_workspace_empty_handle_files_dotfiles_and_missing() {
+    let Ok(root) = tempfile::tempdir() else {
+        panic!("create temp dir");
+    };
+    let ws = root.path().join("ws");
+    assert!(fs::create_dir_all(&ws).is_ok());
+    assert_eq!(is_dir_empty(&ws).ok(), Some(true));
+    assert_eq!(check_workspace_empty(&ws), Ok(()));
+
+    assert!(fs::write(ws.join(".hidden"), b"1").is_ok());
+    assert_eq!(is_dir_empty(&ws).ok(), Some(false));
+    let Err(PrepareError::Directory(msg)) = check_workspace_empty(&ws) else {
+        panic!("dotfile should fail check_workspace_empty");
+    };
+    assert!(msg.contains("is not empty after cleanup"), "{msg}");
+
+    assert!(fs::remove_file(ws.join(".hidden")).is_ok());
+    assert!(fs::write(ws.join("file.txt"), b"2").is_ok());
+    assert_eq!(is_dir_empty(&ws).ok(), Some(false));
+    assert!(matches!(
+        check_workspace_empty(&ws),
+        Err(PrepareError::Directory(_))
+    ));
+
+    let missing = root.path().join("missing");
+    assert!(is_dir_empty(&missing).is_err());
+    let Err(PrepareError::Directory(err_msg)) = check_workspace_empty(&missing) else {
+        panic!("missing dir should fail check_workspace_empty");
+    };
+    assert!(
+        err_msg.contains("Cannot verify workspace directory"),
+        "{err_msg}"
+    );
 }
