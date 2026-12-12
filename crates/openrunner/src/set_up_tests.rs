@@ -50,6 +50,7 @@ fn settings(root: &Path) -> JobSettings {
             root.join("cache/tools"),
             openrunner_worker::cache::DEFAULT_CACHE_MAX_BYTES,
         ),
+        node_locks: openrunner_worker::node::NodeLocks::default(),
     }
 }
 

@@ -30,6 +30,7 @@ use openrunner_worker::cache::CacheManager;
 use openrunner_worker::container::Directories;
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
+use openrunner_worker::node::NodeLocks;
 use openrunner_worker::prepare::{clean_temp, init_temp};
 use openrunner_worker::process::Waits;
 use openrunner_worker::queue::{Queues, Sender, TaskResult};
@@ -105,6 +106,8 @@ pub struct JobSettings {
     pub fork_pull_requests_disabled: Vec<String>,
     /// Shared action and tool caches with LRU eviction.
     pub cache: CacheManager,
+    /// Per-runtime locks coordinating Node.js externals downloads.
+    pub node_locks: NodeLocks,
 }
 
 impl JobSettings {

@@ -99,6 +99,7 @@ pub(crate) fn no_results() -> JobSettings {
             std::path::PathBuf::from("/nonexistent/openrunner-cache/tools"),
             openrunner_worker::cache::DEFAULT_CACHE_MAX_BYTES,
         ),
+        node_locks: openrunner_worker::node::NodeLocks::default(),
     }
 }
 

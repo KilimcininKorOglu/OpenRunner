@@ -357,6 +357,7 @@ fn runner_host(
             config.data_dir.join(CACHE).join(CACHE_TOOLS),
             config.cache_max_size,
         ),
+        node_locks: openrunner_worker::node::NodeLocks::default(),
     };
     Ok(Host {
         identity,
