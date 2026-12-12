@@ -64,6 +64,61 @@ Side-by-side workflows of a production Go service repository on AlmaLinux arm64 
 
 Notes: OpenRunner ran first and populated the Go toolchain, linter, and Docker layer caches that the official runner reused on the second run. In the cleanup workflow, OpenRunner ran inside the container whereas the official runner ran on the host.
 
+## Installation
+
+Static Linux binaries (`openrunner-linux-x64` and `openrunner-linux-arm64`), `SHA256SUMS`, and `.minisig` signatures are published on the GitHub Releases page.
+
+Verify a downloaded binary with `sha256sum` and `minisign` using the embedded public key:
+
+```sh
+minisign -Vm SHA256SUMS -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+sha256sum -c SHA256SUMS --ignore-missing
+minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+```
+
+Install the `openrunner` system user, `/etc/openrunner`, `/var/lib/openrunner/versions/<version>/openrunner`, `/usr/local/bin/openrunner`, and the `systemd` unit (`deploy/openrunner.service`) with `deploy/install.sh` (dry-run by default; pass `--apply` to write):
+
+```sh
+sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <version> --apply
+```
+
+Add one or more repository, organization, or enterprise registrations, then enable and start the service:
+
+```sh
+sudo -u openrunner openrunner configure --unattended --url <url> --token <token> --registration <name>
+sudo systemctl enable --now openrunner
+```
+
+## Configuration
+
+Settings live in `/etc/openrunner/config.toml` (override path with `OPENRUNNER_CONFIG`). Every TOML key can also be set via an `OPENRUNNER_<KEY>` environment variable, which takes precedence:
+
+| Key | Environment variable | Purpose |
+| --- | --- | --- |
+| `data_dir` | `OPENRUNNER_DATA_DIR` | Data directory for registrations, caches, work and versions |
+| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | Job container image when a job specifies no `container:` |
+| `label` | `OPENRUNNER_LABEL` | System label added to each registration |
+| `log_level` | `OPENRUNNER_LOG_LEVEL` | Minimum log level (`error`, `warn`, `info`, `debug`, `trace`) |
+| `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | Shared action and tool cache limit (for example `10GB`) |
+| `fork_pull_requests_disabled` | `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED` | Registration names that reject fork pull request jobs |
+| `metrics_listen` | `OPENRUNNER_METRICS_LISTEN` | Optional `ip:port` socket address for Prometheus `/metrics` |
+| `update_url` | `OPENRUNNER_UPDATE_URL` | Base HTTPS URL for release metadata queries |
+| `bin_link` | `OPENRUNNER_BIN_LINK` | Symlink path updated by `openrunner update` |
+
+Per-registration container CPU and memory limits can be configured under `[registrations.<name>]` (`cpus`, `memory`) or via `OPENRUNNER_REGISTRATION_LIMITS`. Commands: `openrunner configure`, `openrunner remove`, `openrunner run`, `openrunner update`.
+
+## Updating
+
+`openrunner update` queries GitHub Releases over HTTPS, verifies `SHA256SUMS.minisig`, `SHA256SUMS`, the binary `.minisig` signature against the embedded public key, and the ELF header, writes `<data_dir>/versions/<version>/openrunner`, and atomically swaps `bin_link`:
+
+```sh
+sudo openrunner update --check
+sudo openrunner update
+sudo openrunner update --version <version>
+```
+
+After updating the binary, restart the service (`sudo systemctl restart openrunner`) to switch the running daemon to the new version.
+
 ## Repository layout
 
 - `crates/openrunner-protocol/`: the client for the runner protocol.

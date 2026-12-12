@@ -64,6 +64,61 @@ AlmaLinux arm64 üzerinde gerçek bir Go servis repository'sinin workflow'ları 
 
 Notlar: OpenRunner ilk koşuda Go toolchain, linter ve Docker katman cache'lerini doldurdu; resmi runner ikinci koşuda bu sıcak cache'leri kullandı. Cleanup workflow'unda OpenRunner container içinde, resmi runner ise host üzerinde çalıştı.
 
+## Kurulum
+
+Statik Linux binary'leri (`openrunner-linux-x64` ve `openrunner-linux-arm64`), `SHA256SUMS` ve `.minisig` imzaları GitHub Releases sayfasında yayınlanır.
+
+İndirilen binary'yi `sha256sum` ve `minisign` ile gömülü public key üzerinden doğrulayın:
+
+```sh
+minisign -Vm SHA256SUMS -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+sha256sum -c SHA256SUMS --ignore-missing
+minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+```
+
+`openrunner` sistem kullanıcısını, `/etc/openrunner`, `/var/lib/openrunner/versions/<sürüm>/openrunner`, `/usr/local/bin/openrunner` symlink'ini ve `systemd` unit dosyasını (`deploy/openrunner.service`) `deploy/install.sh` ile kurun (varsayılan olarak dry-run çalışır, yazmak için `--apply` verin):
+
+```sh
+sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <sürüm> --apply
+```
+
+Bir veya daha fazla repository, organization ya da enterprise kaydı ekleyip servisi başlatın:
+
+```sh
+sudo -u openrunner openrunner configure --unattended --url <url> --token <token> --registration <ad>
+sudo systemctl enable --now openrunner
+```
+
+## Yapılandırma
+
+Ayarlar `/etc/openrunner/config.toml` dosyasında tutulur (yolu `OPENRUNNER_CONFIG` ile değiştirebilirsiniz). Her TOML key'i aynı adlı `OPENRUNNER_<AD>` environment variable'ı ile de verilir ve environment variable dosyayı ezer:
+
+| Key | Environment variable | Amaç |
+| --- | --- | --- |
+| `data_dir` | `OPENRUNNER_DATA_DIR` | Kayıtlar, cache, iş dizinleri ve sürümler için veri dizini |
+| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | `container:` vermeyen job'lar için varsayılan container image |
+| `label` | `OPENRUNNER_LABEL` | Her kayda eklenen sistem label'ı |
+| `log_level` | `OPENRUNNER_LOG_LEVEL` | En düşük log düzeyi (`error`, `warn`, `info`, `debug`, `trace`) |
+| `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | Ortak action ve tool cache sınırı (örneğin `10GB`) |
+| `fork_pull_requests_disabled` | `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED` | Fork pull request job'larını reddeden kayıt adları |
+| `metrics_listen` | `OPENRUNNER_METRICS_LISTEN` | Prometheus `/metrics` için isteğe bağlı `ip:port` soket adresi |
+| `update_url` | `OPENRUNNER_UPDATE_URL` | Release metadata sorguları için temel HTTPS URL |
+| `bin_link` | `OPENRUNNER_BIN_LINK` | `openrunner update` komutunun değiştirdiği symlink yolu |
+
+Kayıt başına container CPU ve bellek sınırları `[registrations.<ad>]` (`cpus`, `memory`) altında veya `OPENRUNNER_REGISTRATION_LIMITS` ile verilebilir. Komutlar: `openrunner configure`, `openrunner remove`, `openrunner run`, `openrunner update`.
+
+## Güncelleme
+
+`openrunner update` HTTPS üzerinden GitHub Releases'ı sorgular; `SHA256SUMS.minisig`, `SHA256SUMS`, binary `.minisig` imzasını gömülü public key ile ve ELF başlığını doğrular, `<data_dir>/versions/<sürüm>/openrunner` dosyasını yazar ve `bin_link` symlink'ini atomik değiştirir:
+
+```sh
+sudo openrunner update --check
+sudo openrunner update
+sudo openrunner update --version <sürüm>
+```
+
+Binary güncellendikten sonra çalışan servisi yeni sürüme geçirmek için yeniden başlatın (`sudo systemctl restart openrunner`).
+
 ## Repository yapısı
 
 - `crates/openrunner-protocol/`: runner protokolünün istemcisi.
