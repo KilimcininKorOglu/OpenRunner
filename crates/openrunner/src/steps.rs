@@ -715,6 +715,7 @@ async fn initialize_step<S: Sender>(
             &mut log,
         )
         .await;
+        sync_container_contexts(&state.container_state, &mut state.contexts);
         let outcome = match outcome {
             Err(ContainerError::Canceled) => Initialized::Cut(*state.stop.borrow()),
             Err(error) => Initialized::Failed(error.to_string()),
@@ -1695,13 +1696,25 @@ async fn start(
     let mut start = Start {
         cgroup: &cgroup,
         container: &prepared.container,
-        services: &[],
+        services: &prepared.services,
         temp_dir: &prepared.directories.temp(),
         selinux,
         backoff: &mut backoff,
         mount: &mut mount,
     };
     containers::start(&mut cli(job, cancel), &mut start, state, log).await
+}
+
+fn sync_container_contexts(container_state: &State, contexts: &mut JobContexts) {
+    if let Some(network) = &container_state.network {
+        contexts.set_job_container_network(network);
+    }
+    if let Some(id) = &container_state.id {
+        contexts.set_job_container_id(id);
+    }
+    for svc in &container_state.services {
+        contexts.set_job_service(&svc.alias, &svc.id, &svc.network, &svc.ports);
+    }
 }
 
 /// Completes "Initialize containers" as it ended.

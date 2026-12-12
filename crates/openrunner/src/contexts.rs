@@ -169,6 +169,66 @@ impl JobContexts {
         self.set_in("job", "status", Some(ContextData::String(text.to_owned())));
     }
 
+    /// Records `job.container.network`.
+    pub fn set_job_container_network(&mut self, network: &str) {
+        with_pairs(slot(&mut self.values, "job"), |job, _| {
+            with_pairs(slot(job, "container"), |container, case_sensitive| {
+                set_pair(
+                    container,
+                    "network",
+                    Some(ContextData::String(network.to_owned())),
+                    case_sensitive,
+                );
+            });
+        });
+    }
+
+    /// Records `job.container.id`.
+    pub fn set_job_container_id(&mut self, id: &str) {
+        with_pairs(slot(&mut self.values, "job"), |job, _| {
+            with_pairs(slot(job, "container"), |container, case_sensitive| {
+                set_pair(
+                    container,
+                    "id",
+                    Some(ContextData::String(id.to_owned())),
+                    case_sensitive,
+                );
+            });
+        });
+    }
+
+    /// Records `job.services.<alias>.{id, ports, network}`.
+    pub fn set_job_service(
+        &mut self,
+        alias: &str,
+        id: &str,
+        network: &str,
+        ports: &[openrunner_worker::container::PortMapping],
+    ) {
+        let mut port_pairs = Pairs::new();
+        for port in ports {
+            set_pair(
+                &mut port_pairs,
+                &port.container_port,
+                Some(ContextData::String(port.host_port.clone())),
+                false,
+            );
+        }
+        let entry = dictionary(vec![
+            ("id".to_owned(), Some(ContextData::String(id.to_owned()))),
+            ("ports".to_owned(), Some(dictionary(port_pairs))),
+            (
+                "network".to_owned(),
+                Some(ContextData::String(network.to_owned())),
+            ),
+        ]);
+        with_pairs(slot(&mut self.values, "job"), |job, _| {
+            with_pairs(slot(job, "services"), |services, case_sensitive| {
+                set_pair(services, alias, Some(entry), case_sensitive);
+            });
+        });
+    }
+
     /// Sets `runner.<name>`.
     pub fn set_runner(&mut self, name: &str, value: &str) {
         self.set_in("runner", name, Some(ContextData::String(value.to_owned())));

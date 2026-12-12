@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use openrunner_protocol::job_message::{ContextData, JobBody, Token, TokenValue};
+use openrunner_protocol::job_message::{ContextData, JobBody};
 use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
 use openrunner_worker::prepare;
 use openrunner_worker::which;
@@ -18,9 +18,6 @@ use crate::setup::JobSettings;
 /// The work directory of a registration is named after it; a name that is
 /// not one plain directory name is refused.
 pub const WORK_NAME: &str = "The registration name is not one plain directory name: it must hold only letters, digits, '-', '_' and '.', and not be '.' or '..'.";
-
-/// A job with `container:` or `services:` (stage 5).
-pub const CONTAINERS: &str = "OpenRunner does not run jobs with a container or services yet.";
 
 /// A fork pull request job whose registration disables fork pull requests.
 pub const FORK_PULL_REQUEST: &str = "Fork pull request jobs are disabled for this registration.";
@@ -33,7 +30,9 @@ pub struct Prepared {
     pub pipeline_dir: PathBuf,
     /// The workspace on the host, where the docker commands run.
     pub workspace: PathBuf,
+    pub label: String,
     pub container: JobContainer,
+    pub services: Vec<JobContainer>,
     pub directories: Directories,
 }
 
@@ -68,28 +67,38 @@ pub fn prepare(
         .map_err(|error| error.to_string())?;
     let pipeline_dir = directories.work.join(name);
     let workspace = prepare::set_up(&directories, name).map_err(|error| error.to_string())?;
-    check_supported_job(body)?;
     let docker = which::find_docker(
         settings.variable("PATH").as_deref(),
         &settings.cwd,
         &variable,
     )
     .map_err(|error| error.to_string())?;
-    let label = registered.label.as_deref().map_err(Clone::clone)?;
+    let label = registered
+        .label
+        .as_deref()
+        .map_err(Clone::clone)?
+        .to_owned();
     let names = Names::new(&settings.image).map_err(|error| error.to_string())?;
+    let limits = settings.registration_limits.get(registered.work_name);
     let container = JobContainer::new(&Spec {
         image: &settings.image,
-        label,
+        label: &label,
         names: &names,
         directories: &directories,
         workspace: &workspace,
         proxies: &settings.proxies,
-    });
+    })
+    .with_limits(
+        limits.and_then(|entry| entry.cpus.clone()),
+        limits.and_then(|entry| entry.memory.clone()),
+    );
     Ok(Prepared {
         docker,
         pipeline_dir,
         workspace,
+        label,
         container,
+        services: Vec::new(),
         directories,
     })
 }
@@ -109,17 +118,6 @@ fn check_fork_allowed(
     Ok(())
 }
 
-fn check_supported_job(body: &JobBody) -> Result<(), String> {
-    if has_token(body.job_container.as_ref()) || has_token(body.service_containers.as_ref()) {
-        return Err(CONTAINERS.to_owned());
-    }
-    Ok(())
-}
-
-/// The `repository` of the github context: the member `github` of the
-/// context data, its pairs copied in order into the github context, so the
-/// last `repository` wins; both names compare without case. Only a string
-/// is taken: any other value is no repository name.
 fn repository(body: &JobBody) -> Option<&str> {
     let github = body
         .context_data
@@ -138,10 +136,6 @@ fn repository(body: &JobBody) -> Option<&str> {
         (_, Some(ContextData::String(name))) => Some(name),
         _ => None,
     }
-}
-
-fn has_token(token: Option<&Token>) -> bool {
-    token.is_some_and(|t| !matches!(t.value, TokenValue::Null))
 }
 
 fn dict_lookup<'a>(

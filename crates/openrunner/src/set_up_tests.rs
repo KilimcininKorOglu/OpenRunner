@@ -168,29 +168,41 @@ fn a_repository_that_is_missing_or_not_one_plain_name_is_refused() {
 }
 
 #[test]
-fn a_job_with_a_container_or_services_is_refused_after_its_directories() {
-    // The directories are made before the job container of the message is
-    // read.
+fn a_job_with_a_container_or_services_sets_up_and_applies_registration_limits() {
     for member in ["jobContainer", "jobServiceContainers"] {
-        let root = TempDir::new().unwrap();
+        let Ok(root) = TempDir::new() else {
+            panic!("temp dir");
+        };
         add_docker(root.path());
         let body = body(|message| {
             message[member] = json!("ubuntu:24.04");
             let pairs = json!([{ "k": "repository", "v": "octo-org/hello" }]);
             message["contextData"]["github"] = json!({ "t": 2, "d": pairs });
         });
-        let answer = prepared(root.path(), &body).err();
-        assert_eq!(answer.as_deref(), Some(CONTAINERS), "{member}");
+        let mut s = settings(root.path());
+        s.registration_limits.insert(
+            "runner".to_owned(),
+            crate::config::ResourceLimits {
+                cpus: Some("2".to_owned()),
+                memory: Some("2g".to_owned()),
+            },
+        );
+        let ok = prepare(&s, &registered("runner", &Ok("label".to_owned())), &body);
+        let Ok(ok) = ok else {
+            panic!("container/services job should prepare: {member}");
+        };
+        assert_eq!(ok.container.cpus.as_deref(), Some("2"));
+        assert_eq!(ok.container.memory.as_deref(), Some("2g"));
         let work = root.path().join("work").join("runner");
         assert!(work.join("hello").join("hello").is_dir(), "{member}");
     }
 }
 
 #[test]
-fn docker_is_looked_up_after_the_container_check_and_before_the_label() {
-    // The container is read, then docker is looked up, and then .runner is
-    // read.
-    let root = TempDir::new().unwrap();
+fn docker_is_looked_up_before_the_label() {
+    let Ok(root) = TempDir::new() else {
+        panic!("temp dir");
+    };
     let repository = json!([{ "k": "repository", "v": "octo-org/hello" }]);
     let unreadable = Err(UNREADABLE_RUNNER.to_owned());
     let plain = with_github(&repository);
@@ -200,12 +212,6 @@ fn docker_is_looked_up_after_the_container_check_and_before_the_label() {
         &plain,
     );
     assert_eq!(refused.err().as_deref(), Some(NO_DOCKER));
-    let container = body(|message| {
-        message["jobContainer"] = json!("ubuntu:24.04");
-        message["contextData"]["github"] = json!({ "t": 2, "d": repository });
-    });
-    let refused = prepared(root.path(), &container).err();
-    assert_eq!(refused.as_deref(), Some(CONTAINERS));
     add_docker(root.path());
     let refused = prepare(
         &settings(root.path()),

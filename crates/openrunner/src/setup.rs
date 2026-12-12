@@ -25,9 +25,11 @@ use openrunner_protocol::run_service::{
     AcquiredJob, Annotation, OutputValue, StepResult, Telemetry,
 };
 use openrunner_protocol::vss;
-use openrunner_template::{Contexts, Functions, Templates};
+use openrunner_template::{ContainerCredentials, Contexts, Functions, JobContainerSpec, Templates};
 use openrunner_worker::cache::CacheManager;
-use openrunner_worker::container::Directories;
+use openrunner_worker::container::{
+    ContainerOptions, Directories, JobContainer, Names, RegistryCredentials, ServiceSpec, Spec,
+};
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
 use openrunner_worker::node::NodeLocks;
@@ -673,11 +675,12 @@ async fn prepare_job_state<S: Sender, O>(
         work_name: &inputs.work_name,
         label: &inputs.label,
     };
-    let prepared = prepare(&inputs.settings, &registered, body).map_err(PrepareStepError::Step)?;
+    let mut prepared =
+        prepare(&inputs.settings, &registered, body).map_err(PrepareStepError::Step)?;
     let mut contexts = build_job_contexts(timeline, step_log, inputs, body, &prepared)?;
     timeline.debug(step_log, "Evaluating job-level environment variables")?;
     let job_env = evaluate_job_env(body, &mut contexts).map_err(PrepareStepError::Step)?;
-    log_container_evaluations(timeline, step_log)?;
+    evaluate_job_containers(timeline, step_log, inputs, body, &contexts, &mut prepared)?;
     let defaults_run = evaluate_job_defaults(body, &contexts).map_err(PrepareStepError::Step)?;
     let display_names = evaluate_display_names(timeline, step_log, body)?;
     let prepared_actions = prepare_job_actions(
@@ -757,13 +760,151 @@ fn build_job_contexts<S: Sender, O>(
     Ok(contexts)
 }
 
-fn log_container_evaluations<S: Sender>(
+fn evaluate_job_containers<S: Sender, O>(
     timeline: &mut Timeline<'_, S>,
     step_log: &mut StepRun,
-) -> Result<(), LogError> {
+    inputs: &JobInputs<O>,
+    body: &JobBody,
+    contexts: &JobContexts,
+    prepared: &mut Prepared,
+) -> Result<(), PrepareStepError> {
+    let limits = inputs.settings.registration_limits.get(&inputs.work_name);
     timeline.debug(step_log, "Evaluating job container")?;
+    apply_primary_container(timeline, &inputs.settings, body, contexts, prepared, limits)?;
     timeline.debug(step_log, "Evaluating job service containers")?;
-    timeline.debug(step_log, "Evaluating job defaults")
+    apply_service_containers(
+        timeline,
+        step_log,
+        &inputs.settings,
+        body,
+        contexts,
+        prepared,
+        limits,
+    )?;
+    timeline.debug(step_log, "Evaluating job defaults")?;
+    Ok(())
+}
+
+fn apply_primary_container<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    settings: &JobSettings,
+    body: &JobBody,
+    contexts: &JobContexts,
+    prepared: &mut Prepared,
+    limits: Option<&ResourceLimits>,
+) -> Result<(), PrepareStepError> {
+    let Some(spec) = evaluate_primary_container_spec(body, contexts)? else {
+        return Ok(());
+    };
+    mask_credentials(timeline, spec.credentials.as_ref())?;
+    let names = Names::new(&spec.image).map_err(|err| PrepareStepError::Step(err.to_string()))?;
+    let image = spec.image.clone();
+    prepared.container = JobContainer::with_options(
+        &Spec {
+            image: &image,
+            label: &prepared.label,
+            names: &names,
+            directories: &prepared.directories,
+            workspace: &prepared.workspace,
+            proxies: &settings.proxies,
+        },
+        to_container_options(spec, limits),
+    );
+    Ok(())
+}
+
+fn apply_service_containers<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    settings: &JobSettings,
+    body: &JobBody,
+    contexts: &JobContexts,
+    prepared: &mut Prepared,
+    limits: Option<&ResourceLimits>,
+) -> Result<(), PrepareStepError> {
+    let allow_command =
+        variable(body, "actions_service_container_command").is_some_and(contexts::is_true);
+    for (alias, maybe_spec) in evaluate_service_specs(body, contexts, allow_command)? {
+        let Some(spec) = maybe_spec else {
+            timeline.output(
+                step_log,
+                &format!(
+                    "The service '{alias}' will not be started because the container definition has an empty image."
+                ),
+            )?;
+            continue;
+        };
+        mask_credentials(timeline, spec.credentials.as_ref())?;
+        let names = Names::for_service(&spec.image, &prepared.container.network)
+            .map_err(|err| PrepareStepError::Step(err.to_string()))?;
+        let image = spec.image.clone();
+        let entrypoint = spec.entrypoint.clone();
+        let command_args = spec.command.clone();
+        prepared.services.push(JobContainer::service(&ServiceSpec {
+            alias: &alias,
+            image: &image,
+            label: &prepared.label,
+            names: &names,
+            proxies: &settings.proxies,
+            config: to_container_options(spec, limits),
+            entrypoint,
+            command_args,
+        }));
+    }
+    Ok(())
+}
+
+fn evaluate_primary_container_spec(
+    body: &JobBody,
+    contexts: &JobContexts,
+) -> Result<Option<JobContainerSpec>, PrepareStepError> {
+    let values = contexts.contexts();
+    let templates = Templates::new(&body.file_table, &values, Functions::Job);
+    templates
+        .job_container(body.job_container.as_ref())
+        .map_err(|error| PrepareStepError::Step(error.to_string()))
+}
+
+fn evaluate_service_specs(
+    body: &JobBody,
+    contexts: &JobContexts,
+    allow_command: bool,
+) -> Result<Vec<(String, Option<JobContainerSpec>)>, PrepareStepError> {
+    let values = contexts.contexts();
+    let templates = Templates::new(&body.file_table, &values, Functions::Job);
+    templates
+        .job_service_containers(body.service_containers.as_ref(), allow_command)
+        .map_err(|error| PrepareStepError::Step(error.to_string()))
+}
+
+fn mask_credentials<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    creds: Option<&ContainerCredentials>,
+) -> Result<(), PrepareStepError> {
+    if let Some(password) = creds.map(|c| c.password.as_str()).filter(|p| !p.is_empty()) {
+        timeline
+            .add_mask(password)
+            .map_err(|error| PrepareStepError::Step(error.to_string()))?;
+    }
+    Ok(())
+}
+
+fn to_container_options(
+    spec: JobContainerSpec,
+    limits: Option<&ResourceLimits>,
+) -> ContainerOptions {
+    ContainerOptions {
+        options: spec.options,
+        env: spec.env,
+        ports: spec.ports,
+        volumes: spec.volumes,
+        credentials: spec.credentials.map(|creds| RegistryCredentials {
+            username: creds.username,
+            password: creds.password,
+        }),
+        cpus: limits.and_then(|entry| entry.cpus.clone()),
+        memory: limits.and_then(|entry| entry.memory.clone()),
+    }
 }
 
 fn log_complete_job_name<S: Sender>(

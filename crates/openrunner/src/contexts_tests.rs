@@ -691,3 +691,61 @@ fn all_eleven_contexts_and_host_workspace_hash_files_evaluate_together() {
         "workflow_dispatch|/__w/repo/repo|openrunner|staging|top-secret|success|yes|ARM64|ubuntu|1|success|v2:16c4bd80b05bc247a85e70258a972f0e05e9c50f9867f970e2d2dfe921621695"
     );
 }
+
+#[test]
+fn job_container_and_services_populate_job_context_dictionaries() {
+    let Ok(mut contexts) = JobContexts::from_message(&github_only()) else {
+        panic!("valid contexts");
+    };
+    contexts.set_job_container_network("github_network_123");
+    contexts.set_job_container_id("ctr_456");
+    let ports = [
+        openrunner_worker::container::PortMapping {
+            host_port: "32768".to_owned(),
+            container_port: "6379".to_owned(),
+            protocol: "tcp".to_owned(),
+        },
+        openrunner_worker::container::PortMapping {
+            host_port: "32768".to_owned(),
+            container_port: "6379".to_owned(),
+            protocol: "tcp".to_owned(),
+        },
+    ];
+    contexts.set_job_service("redis", "svc_789", "github_network_123", &ports);
+
+    let job = pairs_of(&contexts, "job");
+    let Some((_, Some(ContextData::Dictionary(container)))) =
+        job.iter().find(|(k, _)| k == "container")
+    else {
+        panic!("missing job.container dictionary: {job:?}");
+    };
+    assert_eq!(
+        container.as_slice(),
+        &[
+            ("network".to_owned(), Some(text("github_network_123"))),
+            ("id".to_owned(), Some(text("ctr_456"))),
+        ]
+    );
+    let Some((_, Some(ContextData::Dictionary(services)))) =
+        job.iter().find(|(k, _)| k == "services")
+    else {
+        panic!("missing job.services dictionary: {job:?}");
+    };
+    let Some((_, Some(ContextData::Dictionary(redis)))) =
+        services.iter().find(|(k, _)| k == "redis")
+    else {
+        panic!("missing job.services.redis dictionary");
+    };
+    assert_eq!(redis[0], ("id".to_owned(), Some(text("svc_789"))));
+    assert_eq!(
+        redis[1],
+        (
+            "ports".to_owned(),
+            Some(dict(&[("6379", Some(text("32768")))])),
+        )
+    );
+    assert_eq!(
+        redis[2],
+        ("network".to_owned(), Some(text("github_network_123")))
+    );
+}
