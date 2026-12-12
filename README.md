@@ -4,7 +4,7 @@
 
 OpenRunner is an open-source self-hosted runner for GitHub Actions, written in Rust.
 
-OpenRunner is in early development. It cannot run jobs yet.
+OpenRunner runs container-based GitHub Actions jobs for multiple registrations from a single process.
 
 ## Goals
 
@@ -13,6 +13,43 @@ OpenRunner is in early development. It cannot run jobs yet.
 - Every job runs in a new Docker container, and the container is removed when the job ends.
 - Linux on x64 and arm64.
 - github.com.
+
+## Comparison on a test repository
+
+Idle memory and workflow compatibility were measured side by side on AlmaLinux arm64 against the official runner (`actions/runner` at commit `d1eb12d4b115c301201de27d667284e1a80f2ab5`).
+
+### Idle memory
+
+Measured from `/proc/<pid>/smaps_rollup` and `/proc/<pid>/status` while connected and idle (OpenRunner metrics disabled):
+
+| Runner | Registrations | Processes | Threads | `Pss` (kB) | `Pss_Anon` (kB) | `Pss_File` (kB) | `Pss_Shmem` (kB) | `VmRSS` (kB) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Official `actions/runner` | 1 | 1 (`Runner.Listener`) | 19 | 93898 | 20756 | 55414 | 17728 | 99480 |
+| OpenRunner | 3 | 1 | 1 | 5264 | 976 | 4288 | 0 | 5276 |
+
+`Pss_Anon` shows the private anonymous heap memory. `Pss_File` varies with the Linux page cache.
+
+### Test repository workflows
+
+All 13 workflows on the test repository produced the same conclusion, outputs, secret masking (`***`), and check-run annotations on both runners. Two additional registrations running from the same OpenRunner process also passed the basic workflow (`14.0s`, `success`).
+
+| Workflow | Conclusion | OpenRunner duration | Official duration | Notes |
+| --- | --- | --- | --- | --- |
+| `basic` | `success` | `15.0s` | `16.0s` | Environment, output, `PATH`, annotations |
+| `action` | `success` | `14.0s` | `15.0s` | Repository checkout archive and directory |
+| `secrets` | `success` | `13.0s` | `14.0s` | Inline, env, multi-line and `::add-mask::` masking |
+| `steps` | `success` | `77.0s` | `77.0s` | Step ordering, `continue-on-error`, `always()` |
+| Dependent jobs (`needs`) | `success` | `19.0s` | `19.0s` | Job `needs` outputs and results |
+| `large-log` | `success` | `21.0s` | `19.0s` | Multi-line large log stream integrity |
+| `container` | `success` | `10.0s` | `12.0s` | Job container environment and execution |
+| `services` | `success` | `14.0s` | `16.0s` | Service container healthcheck and networking |
+| `docker-build` | `success` | `10.0s` | `14.0s` | Building and running a Docker image |
+| Composite and container actions | `success` | `23.0s` | `75.0s` | Tool cache, cache action, artifacts, composite, Dockerfile, registry action |
+| `cancel` | `cancelled` | `17.0s` | `30.0s` | Run cancellation and `if: cancelled()` |
+| `timeout` | `failure` | `71.0s` | `83.0s` | Step timeout error, `failure()`, `always()`, skipped `cancelled()` |
+| `pull-request` | `success` | `10.0s` | `10.0s` | Pull request metadata and checkout |
+
+Observed environment differences without functional divergence: the official runner opens a separate pull step for registry container actions whereas OpenRunner pulls inside the action step, and the official runner emits a Node runtime deprecation warning when upgrading action runtimes.
 
 ## Repository layout
 
