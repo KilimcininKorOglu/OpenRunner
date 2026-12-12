@@ -1539,3 +1539,72 @@ async fn file_command_summary_uploads_and_command_failed_respects_continue_on_er
         Some("3|FOO=|KEEP=|SEEN=failure-success")
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn workflow_commands_end_to_end_mask_annotation_and_stop_token_continue_on_error() {
+    let tls = TlsMock::start().await;
+    let mut s1 = script_step("01", "s1", "success()", "echo cmd");
+    s1["continueOnError"] = json!({ "type": 5, "bool": true });
+    let mut s2 = script_step("02", "s2", "success()", "echo next");
+    s2["environment"] = json!({
+        "type": 2,
+        "map": [{
+            "Key": { "type": 0, "lit": "SEEN" },
+            "Value": { "type": 3, "expr": "format('{0}-{1}', steps.s1.outcome, steps.s1.conclusion)" }
+        }]
+    });
+    let mut body = job_body(&tls);
+    body["variables"]["DistributedTask.EnhancedAnnotations"]["value"] = json!("true");
+    body["steps"] = json!([s1, s2]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    let execs = [
+        ExecSpec {
+            out: concat!(
+                "::add-mask::dyn-mask-val\n",
+                "hidden=dyn-mask-val\n",
+                "::error file=/__w/example-4de3a61bce0b/example-4de3a61bce0b/src/app.rs,line=7,title=TitleOne::boom msg\n",
+                "::stop-commands::pause-logging\n",
+            ),
+            code: 0,
+            hold: false,
+            late: false,
+        },
+        ExecSpec {
+            out: "next-step\n",
+            code: 0,
+            hold: false,
+            late: false,
+        },
+    ];
+    let (settings, dir) = on_workflow_fake(&root, &execs);
+    run_job(&tls, hosting(settings)).await;
+
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    assert_eq!(completes.len(), 1);
+    let sent = complete_body(&completes[0].body);
+    assert_eq!(sent["conclusion"], "succeeded");
+    let Some(results) = sent["stepResults"].as_array() else {
+        panic!("stepResults array");
+    };
+    let Some(anns) = results[2]["annotations"].as_array() else {
+        panic!("step annotations array");
+    };
+    assert_eq!(anns.len(), 2);
+    assert_eq!(anns[0]["level"], "failure");
+    assert_eq!(anns[0]["message"], "boom msg");
+    assert_eq!(anns[0]["path"], "src/app.rs");
+    assert_eq!(anns[0]["startLine"], 7);
+    assert_eq!(anns[0]["title"], "TitleOne");
+    let log = job_log(&tls).await;
+    assert!(log.contains(&"hidden=***".to_owned()), "{log:?}");
+    assert!(!log.contains(&"hidden=dyn-mask-val".to_owned()), "{log:?}");
+    assert_eq!(
+        logged(&dir, "exec_env").last().map(String::as_str),
+        Some("2|FOO=|KEEP=|SEEN=failure-success")
+    );
+}

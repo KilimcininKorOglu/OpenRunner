@@ -10,13 +10,16 @@ use std::pin::pin;
 
 use openrunner_expr::JobStatus;
 use openrunner_protocol::job_message::{ContextData, JobBody, Step, Token, TokenValue};
+use openrunner_protocol::run_service::Telemetry;
 use openrunner_template::{Functions, Templates};
 use openrunner_worker::containers::{self, Cli, ContainerError, Start, State};
 use openrunner_worker::log::LogError;
+use openrunner_worker::mask;
 use openrunner_worker::prepare;
 use openrunner_worker::process::Cancel;
 use openrunner_worker::queue::{Sender, TaskResult};
-use openrunner_worker::timeline::{COMPLETE_JOB, StepLog, StepRun, Timeline};
+use openrunner_worker::timeline::{COMPLETE_JOB, Issue, StepLog, StepRun, Timeline};
+use openrunner_worker::workflow_commands::CommandState;
 use tokio::sync::watch;
 
 use crate::contexts::{JobContexts, StepResult};
@@ -86,6 +89,8 @@ struct LoopState<'a> {
     job_env: Vec<(String, String)>,
     prepend_path: Vec<String>,
     step_states: HashMap<String, Vec<(String, String)>>,
+    command_state: CommandState,
+    telemetry: Vec<Telemetry>,
     defaults_run: Option<Vec<(String, String)>>,
     container_state: State,
     default_shell: Option<String>,
@@ -180,6 +185,8 @@ pub(crate) async fn run<S: Sender>(
         job_env: prepared.job_env,
         prepend_path: Vec::new(),
         step_states: HashMap::new(),
+        command_state: CommandState::default(),
+        telemetry: Vec::new(),
         defaults_run: prepared.defaults_run,
         container_state: State::default(),
         default_shell: None,
@@ -488,6 +495,8 @@ async fn run_script_step<S: Sender>(
         env: std::mem::take(&mut state.job_env),
         prepend_path: std::mem::take(&mut state.prepend_path),
         step_states: std::mem::take(&mut state.step_states),
+        command_state: std::mem::take(&mut state.command_state),
+        telemetry: std::mem::take(&mut state.telemetry),
     };
     let cancel_ctx = (started_stop == Stop::Run).then(|| {
         let mut copy = state.contexts.clone();
@@ -523,6 +532,8 @@ async fn run_script_step<S: Sender>(
     state.job_env = script_job.env;
     state.prepend_path = script_job.prepend_path;
     state.step_states = script_job.step_states;
+    state.command_state = script_job.command_state;
+    state.telemetry = script_job.telemetry;
     flush_cancel_notes(timeline, record, notes.into_inner(), state)?;
     Ok(outcome)
 }
@@ -579,8 +590,16 @@ impl<S: Sender> script::Sink for ScriptSink<'_, '_, S> {
         self.keep(|timeline, step| timeline.debug(step, text));
     }
 
+    fn issue(&mut self, issue: Issue) {
+        self.keep(|timeline, step| timeline.issue(step, issue));
+    }
+
     fn mask(&self, text: &str) -> String {
         self.timeline.mask(text)
+    }
+
+    fn add_mask(&mut self, value: &str) -> Result<bool, mask::Error> {
+        self.timeline.add_mask(value)
     }
 
     fn queue_summary(&mut self, step_id: &str, path: PathBuf) {

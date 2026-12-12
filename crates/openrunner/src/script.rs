@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use openrunner_protocol::guid::new_guid;
 use openrunner_protocol::job_message::{ContextData, Endpoint, JobBody, Step};
+use openrunner_protocol::run_service::{AnnotationLevel, Telemetry};
 use openrunner_template::{Functions, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
 use openrunner_worker::event;
@@ -21,8 +22,13 @@ use openrunner_worker::file_commands::{
     self, SET_ENV_BLOCKLIST, SummaryOutcome, append_prepend_path, blocked_env_message,
     for_each_env_entry, is_blocked_env, parse_path_file, scrub_summary_file, summary_size_error,
 };
+use openrunner_worker::mask;
 use openrunner_worker::process::{self, Cancel, Command, Ended, Stream, Waits};
 use openrunner_worker::script::{self as text, Exec, Shell};
+use openrunner_worker::timeline::Issue;
+use openrunner_worker::workflow_commands::{
+    CommandConfig, CommandEffect, CommandOutcome, CommandState, IssueLevel, ParsedIssue,
+};
 
 use crate::contexts::{self, JobContexts};
 
@@ -54,6 +60,10 @@ const ORCHESTRATION_FLAG: &str = "actions_set_orchestration_id_env_for_actions";
 const ORCHESTRATION_ID: &str = "system.orchestrationId";
 /// The error of a shell option whose command is empty.
 const EMPTY_COMMAND: &str = "Value cannot be null. (Parameter 'command')";
+const ALLOW_UNSECURE_COMMANDS: &str = "ACTIONS_ALLOW_UNSECURE_COMMANDS";
+const ALLOW_UNSECURE_STOP_TOKENS: &str = "ACTIONS_ALLOW_UNSECURE_STOPCOMMAND_TOKENS";
+const ENHANCED_ANNOTATIONS: &str = "DistributedTask.EnhancedAnnotations";
+const DEPRECATE_STEP_OUTPUT: &str = "DistributedTask.DeprecateStepOutputCommands";
 
 /// Where a script step runs.
 pub struct Host<'a> {
@@ -77,7 +87,14 @@ pub trait Sink {
     fn error(&mut self, text: &str);
     fn warning(&mut self, text: &str);
     fn debug(&mut self, text: &str);
+    fn issue(&mut self, issue: Issue);
     fn mask(&self, text: &str) -> String;
+    /// Adds `value` to the runtime secret masker.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the masker rejects `value`.
+    fn add_mask(&mut self, value: &str) -> Result<bool, mask::Error>;
     fn queue_summary(&mut self, step_id: &str, path: PathBuf);
 }
 
@@ -95,6 +112,10 @@ pub struct Job<'a> {
     pub prepend_path: Vec<String>,
     /// Per-step saved state keyed by step id (`GITHUB_STATE` / `::save-state::`).
     pub step_states: HashMap<String, Vec<(String, String)>>,
+    /// Workflow command parser state preserved across steps of a job.
+    pub command_state: CommandState,
+    /// Telemetry entries emitted by workflow commands during the job.
+    pub telemetry: Vec<Telemetry>,
 }
 
 /// How a script step ended.
@@ -187,6 +208,7 @@ impl Run<'_, '_, '_, '_> {
         write_event(self.host.directories, self.contexts)?;
         self.contexts.set_github("action_repository", None);
         self.contexts.set_github("action_ref", None);
+        self.job.command_state.set_echo(self.contexts.step_debug());
         initialize_files(self.host.directories, self.contexts)
             .map_err(|failure| error(&failure))?;
         self.log.debug("Loading inputs");
@@ -206,7 +228,9 @@ impl Run<'_, '_, '_, '_> {
         let arguments = self.script_file(&shell, script)?;
         let env = self.variables(&step.id, env)?;
         self.log.debug(&format!("{} {arguments}", shell.program));
-        let outcome = self.execute(&shell, &arguments, &workdir, &env).await;
+        let outcome = self
+            .execute(&shell, &arguments, &workdir, &env, step, command_failed)
+            .await;
         self.process_files(step, command_failed);
         outcome
     }
@@ -360,6 +384,8 @@ impl Run<'_, '_, '_, '_> {
         arguments: &str,
         workdir: &str,
         env: &[(String, String)],
+        step: &Step,
+        command_failed: &mut bool,
     ) -> Result<Outcome, Outcome> {
         let host = self.host;
         let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
@@ -388,16 +414,171 @@ impl Run<'_, '_, '_, '_> {
             directory: &host.directories.work,
             env: &process_env,
         };
+        let config = command_config(self.job.body, host.env, env);
+        let step_name = step.context_name.as_deref().unwrap_or_default();
+        let job = &mut *self.job;
+        let contexts = &mut *self.contexts;
         let log = &mut *self.log;
-        let mut write = |_, line: String| log.output(&text::output_line(&line));
-        let ended = process::run(&command, host.waits, Some(&mut *self.cancel), &mut write).await;
+        let cancel = &mut *self.cancel;
+        let mut runtime = OutputRuntime {
+            host,
+            job,
+            contexts,
+            log,
+            step_id: &step.id,
+            step_name,
+            config,
+            command_failed,
+        };
+        let mut write = |_, line: String| handle_output_line(&mut runtime, &line);
+        let ended = process::run(&command, host.waits, Some(cancel), &mut write).await;
         Ok(match ended.map_err(|failure| error(&failure))? {
             Ended::Exited(0) => Outcome::Succeeded,
             Ended::Exited(code) => Outcome::Failed(code),
             Ended::Canceled => Outcome::Canceled,
         })
     }
+}
 
+struct OutputRuntime<'a, 'h, 'j> {
+    host: &'a Host<'h>,
+    job: &'a mut Job<'j>,
+    contexts: &'a mut JobContexts,
+    log: &'a mut dyn Sink,
+    step_id: &'a str,
+    step_name: &'a str,
+    config: CommandConfig,
+    command_failed: &'a mut bool,
+}
+
+fn command_config(
+    body: &JobBody,
+    host_env: &[(String, String)],
+    step_env: &[(String, String)],
+) -> CommandConfig {
+    CommandConfig {
+        allow_unsecure_commands: flag_from_env(host_env, step_env, ALLOW_UNSECURE_COMMANDS),
+        allow_unsecure_stop_tokens: flag_from_env(host_env, step_env, ALLOW_UNSECURE_STOP_TOKENS),
+        enhanced_annotations: contexts::variable(body, ENHANCED_ANNOTATIONS)
+            .is_some_and(contexts::is_true),
+        deprecate_step_output: contexts::variable(body, DEPRECATE_STEP_OUTPUT)
+            .is_some_and(contexts::is_true),
+    }
+}
+
+fn flag_from_env(host_env: &[(String, String)], step_env: &[(String, String)], name: &str) -> bool {
+    let from_host = host_env
+        .iter()
+        .rfind(|(key, _)| key == name)
+        .is_some_and(|(_, val)| contexts::is_true(val));
+    if from_host {
+        return true;
+    }
+    step_env
+        .iter()
+        .rfind(|(key, _)| key == name)
+        .is_some_and(|(_, val)| contexts::is_true(val))
+}
+
+fn handle_output_line(rt: &mut OutputRuntime<'_, '_, '_>, line: &str) {
+    if !line.is_empty() && (line.contains("##[") || line.contains("::")) {
+        match rt.job.command_state.process(line, rt.config) {
+            CommandOutcome::Handled(effects) => {
+                for effect in effects {
+                    apply_effect(rt, effect);
+                }
+                return;
+            }
+            CommandOutcome::NotHandled { debug } => {
+                if let Some(msg) = debug {
+                    rt.log.debug(&msg);
+                }
+            }
+        }
+    }
+    rt.log.output(&text::output_line(line));
+}
+
+fn apply_effect(rt: &mut OutputRuntime<'_, '_, '_>, effect: CommandEffect) {
+    match effect {
+        CommandEffect::Output(s) => rt.log.output(&s),
+        CommandEffect::Debug(s) => rt.log.debug(&s),
+        CommandEffect::AddMask { data } => {
+            if let Err(err) = rt.log.add_mask(&data) {
+                rt.log.error(&err.to_string());
+            }
+        }
+        CommandEffect::Issue(parsed) => {
+            let workspace = github_text(rt.contexts, "workspace").ok();
+            rt.log
+                .issue(to_timeline_issue(parsed, rt.host, workspace.as_deref()));
+        }
+        CommandEffect::Telemetry(message) => rt.job.telemetry.push(Telemetry {
+            message,
+            telemetry_type: "ActionCommand".to_owned(),
+        }),
+        CommandEffect::FailCommand => *rt.command_failed = true,
+        other => apply_state_effect(rt, other),
+    }
+}
+
+fn apply_state_effect(rt: &mut OutputRuntime<'_, '_, '_>, effect: CommandEffect) {
+    match effect {
+        CommandEffect::SetOutput { name, value } => {
+            rt.contexts.set_step_output(rt.step_name, &name, &value);
+            rt.log.debug(&format!("Set output {name} = {value}"));
+        }
+        CommandEffect::SaveState { name, value } => {
+            let entry = rt.job.step_states.entry(rt.step_id.to_owned()).or_default();
+            set_ignore_case(entry, name.clone(), value.clone());
+            rt.log
+                .debug(&format!("Save intra-action state {name} = {value}"));
+        }
+        CommandEffect::SetEnv { name, value } => {
+            set(&mut rt.job.env, name.clone(), value.clone());
+            rt.contexts.set_env(&name, &value);
+        }
+        CommandEffect::AddPath(path) => append_prepend_path(&mut rt.job.prepend_path, &path),
+        _ => {}
+    }
+}
+
+fn to_timeline_issue(parsed: ParsedIssue, host: &Host<'_>, workspace: Option<&str>) -> Issue {
+    let level = match parsed.level {
+        IssueLevel::Error => AnnotationLevel::Failure,
+        IssueLevel::Warning => AnnotationLevel::Warning,
+        IssueLevel::Notice => AnnotationLevel::Notice,
+    };
+    let file = parsed
+        .file
+        .map(|raw| translate_issue_file(&raw, host, workspace));
+    Issue {
+        level,
+        message: parsed.message,
+        file,
+        start_line: parsed.line.unwrap_or(0),
+        end_line: parsed.end_line.unwrap_or(0),
+        start_column: parsed.col.unwrap_or(0),
+        end_column: parsed.end_col.unwrap_or(0),
+        title: parsed.title,
+        log_override: None,
+    }
+}
+
+fn translate_issue_file(raw: &str, host: &Host<'_>, workspace: Option<&str>) -> String {
+    let translated = host.container.translate_to_host(raw);
+    let base = workspace.map(|w| w.trim_end_matches('/'));
+    if let Some(base) = base.filter(|b| !b.is_empty())
+        && let Some(rest) = translated.strip_prefix(base)
+        && let Some(rel) = rest.strip_prefix('/')
+        && !rel.is_empty()
+    {
+        return rel.replace('\\', "/");
+    }
+    translated
+}
+
+impl Run<'_, '_, '_, '_> {
     fn process_files(&mut self, step: &Step, command_failed: &mut bool) {
         self.process_path_file();
         if let Err(err) = self.process_env_file() {

@@ -63,32 +63,92 @@ const WAITS: Waits = Waits {
 
 /// The lines a step wrote.
 #[derive(Default)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "test sink keeps short `lines` field for assertions"
+)]
 struct Lines {
     lines: Vec<String>,
     summaries: Vec<(String, PathBuf)>,
+    issues: Vec<openrunner_worker::timeline::Issue>,
+    masks: Vec<String>,
+}
+
+fn apply_masks(masks: &[String], text: &str) -> String {
+    let mut out = text.replace("top-secret", "***");
+    for secret in masks {
+        if !secret.is_empty() {
+            out = out.replace(secret, "***");
+        }
+    }
+    out
+}
+
+fn record_mask(masks: &mut Vec<String>, value: &str) -> bool {
+    if value.trim().is_empty() {
+        return false;
+    }
+    masks.push(value.to_owned());
+    for part in value
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if part != value {
+            masks.push(part.to_owned());
+        }
+    }
+    true
+}
+
+fn push_issue(
+    lines: &mut Vec<String>,
+    issues: &mut Vec<openrunner_worker::timeline::Issue>,
+    masks: &[String],
+    issue: openrunner_worker::timeline::Issue,
+) {
+    let tag = match issue.level {
+        openrunner_protocol::run_service::AnnotationLevel::Failure => "##[error]",
+        openrunner_protocol::run_service::AnnotationLevel::Warning => "##[warning]",
+        openrunner_protocol::run_service::AnnotationLevel::Notice => "##[notice]",
+    };
+    let msg = apply_masks(masks, &issue.message);
+    if !msg.trim().is_empty() {
+        lines.push(format!("{tag}{msg}"));
+    }
+    issues.push(issue);
 }
 
 impl Sink for Lines {
     fn command(&mut self, text: &str) {
-        self.lines.push(format!("##[command]{text}"));
+        self.lines.push(format!("##[command]{}", self.mask(text)));
     }
 
     fn output(&mut self, line: &str) {
-        self.lines.push(line.to_owned());
+        let masked = self.mask(line);
+        self.lines.push(masked);
     }
 
     fn error(&mut self, text: &str) {
-        self.lines.push(format!("##[error]{text}"));
+        self.lines.push(format!("##[error]{}", self.mask(text)));
     }
 
     fn warning(&mut self, text: &str) {
-        self.lines.push(format!("##[warning]{text}"));
+        self.lines.push(format!("##[warning]{}", self.mask(text)));
     }
 
     fn debug(&mut self, _: &str) {}
 
+    fn issue(&mut self, issue: openrunner_worker::timeline::Issue) {
+        push_issue(&mut self.lines, &mut self.issues, &self.masks, issue);
+    }
+
     fn mask(&self, text: &str) -> String {
-        text.replace("top-secret", "***")
+        apply_masks(&self.masks, text)
+    }
+
+    fn add_mask(&mut self, value: &str) -> Result<bool, openrunner_worker::mask::Error> {
+        Ok(record_mask(&mut self.masks, value))
     }
 
     fn queue_summary(&mut self, step_id: &str, path: PathBuf) {
@@ -100,33 +160,44 @@ impl Sink for Lines {
 struct DebugLines {
     lines: Vec<String>,
     summaries: Vec<(String, PathBuf)>,
+    issues: Vec<openrunner_worker::timeline::Issue>,
+    masks: Vec<String>,
 }
 
 impl Sink for DebugLines {
     fn command(&mut self, text: &str) {
-        self.lines.push(format!("##[command]{text}"));
+        self.lines.push(format!("##[command]{}", self.mask(text)));
     }
 
     fn output(&mut self, line: &str) {
-        self.lines.push(line.to_owned());
+        let masked = self.mask(line);
+        self.lines.push(masked);
     }
 
     fn error(&mut self, text: &str) {
-        self.lines.push(format!("##[error]{text}"));
+        self.lines.push(format!("##[error]{}", self.mask(text)));
     }
 
     fn warning(&mut self, text: &str) {
-        self.lines.push(format!("##[warning]{text}"));
+        self.lines.push(format!("##[warning]{}", self.mask(text)));
     }
 
     fn debug(&mut self, text: &str) {
         for line in text.replace("\r\n", "\n").split('\n') {
-            self.lines.push(format!("##[debug]{line}"));
+            self.lines.push(format!("##[debug]{}", self.mask(line)));
         }
     }
 
+    fn issue(&mut self, issue: openrunner_worker::timeline::Issue) {
+        push_issue(&mut self.lines, &mut self.issues, &self.masks, issue);
+    }
+
     fn mask(&self, text: &str) -> String {
-        text.replace("top-secret", "***")
+        apply_masks(&self.masks, text)
+    }
+
+    fn add_mask(&mut self, value: &str) -> Result<bool, openrunner_worker::mask::Error> {
+        Ok(record_mask(&mut self.masks, value))
     }
 
     fn queue_summary(&mut self, step_id: &str, path: PathBuf) {
@@ -282,6 +353,8 @@ fn job(body: &JobBody) -> Job<'_> {
         env: Vec::new(),
         prepend_path: Vec::new(),
         step_states: HashMap::new(),
+        command_state: openrunner_worker::workflow_commands::CommandState::default(),
+        telemetry: Vec::new(),
     }
 }
 
@@ -1224,4 +1297,203 @@ async fn run_step_with_host(
     let mut sink = Lines::default();
     let ran = run(host, job, step, contexts, &mut cancel, &mut sink).await;
     (ran, sink)
+}
+
+#[tokio::test]
+async fn workflow_commands_mask_stop_tokens_issues_echo_and_escape_action_markers() {
+    let fixture = fixture();
+    fixture.answer(
+        "run",
+        concat!(
+            "::add-mask::runtime-secret\n",
+            "leaked=runtime-secret\n",
+            "::error file=/__w/repo/repo/src/lib.rs,line=12,endLine=12,col=3,endColumn=9,title=MyTitle::bad line\n",
+            "::notice::should be ignored\n",
+            "::stop-commands::stop-xyz-123\n",
+            "::error::ignored while stopped\n",
+            "literal=stop-xyz-123\n",
+            "::stop-xyz-123::\n",
+            "::warning::after resume\n",
+            "::echo::on\n",
+            "::group::Section One\n",
+            "::endgroup::\n",
+            "##[start-action]\n",
+            "##[end-action]\n",
+        ),
+        0,
+    );
+    let body = body(|b| {
+        b["variables"]["DistributedTask.EnhancedAnnotations"]["value"] = json!("true");
+    });
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let host = fixture.host();
+    let (ran, sink) =
+        run_step_with_host(&host, &mut job_state, &body.steps[0], &mut contexts).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    assert!(!ran.command_failed);
+    assert!(
+        sink.lines.iter().any(|l| l == "leaked=***"),
+        "{:?}",
+        sink.lines
+    );
+    assert!(
+        sink.lines.iter().any(|l| l == "literal=***"),
+        "{:?}",
+        sink.lines
+    );
+    assert!(
+        sink.lines
+            .iter()
+            .any(|l| l == "::error::ignored while stopped"),
+        "{:?}",
+        sink.lines
+    );
+    assert!(
+        !sink
+            .lines
+            .iter()
+            .any(|l| l == "##[error]ignored while stopped"),
+        "{:?}",
+        sink.lines
+    );
+    assert!(
+        sink.lines.iter().any(|l| l == "##[warning]after resume"),
+        "{:?}",
+        sink.lines
+    );
+    assert!(sink.lines.iter().any(|l| l == "::group::Section One"));
+    assert!(sink.lines.iter().any(|l| l == "##[group]Section One"));
+    assert!(sink.lines.iter().any(|l| l == "##[endgroup]"));
+    assert!(sink.lines.iter().any(|l| l == "##[\\start-action]"));
+    assert!(sink.lines.iter().any(|l| l == "##[\\end-action]"));
+    assert_eq!(sink.issues.len(), 3);
+    assert_eq!(sink.issues[0].file.as_deref(), Some("src/lib.rs"));
+    assert_eq!(sink.issues[0].start_line, 12);
+    assert_eq!(sink.issues[0].end_line, 12);
+    assert_eq!(sink.issues[0].start_column, 3);
+    assert_eq!(sink.issues[0].end_column, 9);
+    assert_eq!(sink.issues[0].title.as_deref(), Some("MyTitle"));
+    assert_eq!(
+        sink.issues[1].level,
+        openrunner_protocol::run_service::AnnotationLevel::Notice
+    );
+}
+
+#[tokio::test]
+async fn workflow_commands_gate_notice_unsecure_commands_and_stop_tokens() {
+    let fixture = fixture();
+    fixture.answer(
+        "run",
+        "::notice::skipped without flag\n::set-env name=X::1\n::add-path::/bad\n::stop-commands::pause-logging\n",
+        0,
+    );
+    let body = body(|b| {
+        b["variables"]["DistributedTask.EnhancedAnnotations"]["value"] = json!("false");
+    });
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let mut debug_sink = DebugLines::default();
+    let ran = run_with_log(&fixture, &mut job_state, &mut contexts, &mut debug_sink).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    assert!(ran.command_failed);
+    assert_eq!(job_state.env, Vec::<(String, String)>::new());
+    assert_eq!(job_state.prepend_path, Vec::<String>::new());
+    assert!(
+        debug_sink
+            .lines
+            .iter()
+            .any(|l| l.contains("Enhanced Annotations not enabled on the server"))
+    );
+    assert!(
+        debug_sink
+            .lines
+            .iter()
+            .any(|l| l == "::notice::skipped without flag")
+    );
+    assert_eq!(job_state.telemetry.len(), 1);
+    assert_eq!(job_state.telemetry[0].telemetry_type, "ActionCommand");
+    assert_eq!(
+        job_state.telemetry[0].message,
+        "Invoked ::stopCommand:: with token: [pause-logging]"
+    );
+}
+
+#[tokio::test]
+async fn workflow_commands_apply_unsecure_env_path_and_dedup_deprecation_telemetry() {
+    let fixture = fixture();
+    fixture.answer(
+        "run",
+        "::set-env name=APP_MODE::fast\n::add-path::/opt/tools/bin\n::set-output name=out1::val1\n::save-state name=cur::42\n",
+        0,
+    );
+    let body = body(|b| {
+        b["variables"]["DistributedTask.DeprecateStepOutputCommands"]["value"] = json!("true");
+        let second = b["steps"][0].clone();
+        if let Some(arr) = b["steps"].as_array_mut() {
+            arr[0]["contextName"] = json!("s1");
+            arr.push(second);
+            arr[1]["id"] = json!("22222222-2222-2222-2222-222222222222");
+            arr[1]["contextName"] = json!("s2");
+        }
+    });
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let mut host = fixture.host();
+    let mut env_with_allow = host.env.to_vec();
+    env_with_allow.push((
+        "ACTIONS_ALLOW_UNSECURE_COMMANDS".to_owned(),
+        "true".to_owned(),
+    ));
+    host.env = &env_with_allow;
+
+    let (ran1, sink1) =
+        run_step_with_host(&host, &mut job_state, &body.steps[0], &mut contexts).await;
+    assert!(!ran1.command_failed);
+    assert_eq!(
+        job_state.env,
+        vec![("APP_MODE".to_owned(), "fast".to_owned())]
+    );
+    assert_eq!(job_state.prepend_path, vec!["/opt/tools/bin".to_owned()]);
+    assert_eq!(sink1.issues.len(), 2);
+    assert_eq!(job_state.telemetry.len(), 2);
+    let (ran2, sink2) =
+        run_step_with_host(&host, &mut job_state, &body.steps[1], &mut contexts).await;
+    assert!(!ran2.command_failed);
+    assert_eq!(sink2.issues.len(), 2);
+    assert_eq!(job_state.telemetry.len(), 2);
+    assert_eq!(
+        step_output_value(&contexts, "s2", "out1").as_deref(),
+        Some("val1")
+    );
+    let state_len = job_state.step_states.get(&body.steps[0].id).map(Vec::len);
+    assert_eq!(state_len, Some(1));
+}
+
+fn step_output_value(contexts: &JobContexts, step: &str, key: &str) -> Option<String> {
+    let ContextData::Dictionary(steps) = contexts.get("steps")? else {
+        return None;
+    };
+    let Some(ContextData::Dictionary(entry)) = steps
+        .iter()
+        .find(|(k, _)| k == step)
+        .and_then(|(_, v)| v.as_ref())
+    else {
+        return None;
+    };
+    let Some(ContextData::Dictionary(outputs)) = entry
+        .iter()
+        .find(|(k, _)| k == "outputs")
+        .and_then(|(_, v)| v.as_ref())
+    else {
+        return None;
+    };
+    match outputs
+        .iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| v.as_ref())
+    {
+        Some(ContextData::String(val)) => Some(val.clone()),
+        _ => None,
+    }
 }

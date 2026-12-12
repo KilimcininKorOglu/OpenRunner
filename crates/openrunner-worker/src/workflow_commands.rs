@@ -276,6 +276,10 @@ impl CommandState {
         self.echo
     }
 
+    pub fn set_echo(&mut self, echo: bool) {
+        self.echo = echo;
+    }
+
     #[must_use]
     pub fn stop_token(&self) -> Option<&str> {
         self.stop_token.as_deref()
