@@ -11,7 +11,7 @@ OpenRunner runs GitHub Actions jobs for multiple registrations from a single pro
 - One process serves many repository, organization and enterprise registrations.
 - Low memory use while the runner waits for jobs.
 - On Linux (`x64` and `arm64`), every job runs in a fresh Docker container, and the container is removed when the job ends.
-- On Apple Silicon macOS (`arm64`), jobs execute directly on the host matching the official runner (`container:`, `services:`, and Docker actions are refused).
+- On Apple Silicon macOS (`arm64`), `execution_mode` defaults to `auto` (hybrid): jobs without `container:` or `services:` execute directly on the host using pinned `darwin-arm64` Node.js runtimes, while jobs defining `container:`, `services:`, or Docker/Dockerfile actions run via Docker when available; `execution_mode` can also pin `host` or `container` globally or per registration.
 - github.com.
 
 ## Comparison on a test repository
@@ -115,7 +115,8 @@ Settings live in `/etc/openrunner/config.toml` on Linux installs (`$HOME/.config
 | Key | Environment variable | Purpose |
 | --- | --- | --- |
 | `data_dir` | `OPENRUNNER_DATA_DIR` | Data directory for registrations, caches, work and versions |
-| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | Linux job container image when a job specifies no `container:` |
+| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | Job container image when no `container:` is specified (Linux jobs and macOS `container`/service-only jobs) |
+| `execution_mode` | `OPENRUNNER_EXECUTION_MODE` | Job execution policy on macOS (`auto`, `host`, or `container`; default `auto`) |
 | `label` | `OPENRUNNER_LABEL` | System label added to each registration |
 | `log_level` | `OPENRUNNER_LOG_LEVEL` | Minimum log level (`error`, `warn`, `info`, `debug`, `trace`) |
 | `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | Shared action and tool cache limit (for example `10GB`) |
@@ -124,7 +125,7 @@ Settings live in `/etc/openrunner/config.toml` on Linux installs (`$HOME/.config
 | `update_url` | `OPENRUNNER_UPDATE_URL` | Base HTTPS URL for release metadata queries |
 | `bin_link` | `OPENRUNNER_BIN_LINK` | Symlink path updated by `openrunner update` |
 
-Per-registration Linux container CPU and memory limits can be configured under `[registrations.<name>]` (`cpus`, `memory`) or via `OPENRUNNER_REGISTRATION_LIMITS`. Commands: `openrunner configure`, `openrunner remove`, `openrunner run`, `openrunner update`.
+Per-registration container CPU/memory limits and execution mode overrides can be configured under `[registrations.<name>]` (`cpus`, `memory`, `execution_mode`) or via `OPENRUNNER_REGISTRATION_LIMITS` and `OPENRUNNER_REGISTRATION_EXECUTION_MODES`. Commands: `openrunner configure`, `openrunner remove`, `openrunner run`, `openrunner update`.
 
 ## Updating
 

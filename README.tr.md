@@ -11,7 +11,7 @@ OpenRunner, tek süreçten birçok kayıt için GitHub Actions job'larını çal
 - Tek süreç, birçok repository, organization ve enterprise kaydına hizmet verir.
 - Runner job beklerken az bellek kullanır.
 - Linux (`x64` ve `arm64`) üzerinde her job yeni bir Docker container'ında çalışır. Job bitince container silinir.
-- Apple Silicon macOS (`arm64`) üzerinde job'lar resmi runner ile uyumlu şekilde doğrudan host üzerinde çalışır (`container:`, `services:` ve Docker/container action'ları reddedilir).
+- Apple Silicon macOS (`arm64`) üzerinde `execution_mode` varsayılan olarak `auto` (hibrit) çalışır: `container:` ve `services:` tanımlamayan job'lar sabitlenmiş `darwin-arm64` Node.js runtime'larıyla doğrudan host üzerinde yürütülür; `container:`, `services:` veya Docker/Dockerfile action kullanan job'lar Docker mevcutsa container ile çalıştırılır. `execution_mode` ayarı global olarak ya da kayıt bazında `host` veya `container` olarak sabitlenebilir.
 - github.com.
 
 ## Test repository karşılaştırması
@@ -115,7 +115,8 @@ Ayarlar Linux kurulumlarında `/etc/openrunner/config.toml`, macOS `LaunchAgent`
 | Key | Environment variable | Amaç |
 | --- | --- | --- |
 | `data_dir` | `OPENRUNNER_DATA_DIR` | Kayıtlar, cache, iş dizinleri ve sürümler için veri dizini |
-| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | `container:` vermeyen Linux job'ları için varsayılan container image |
+| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | `container:` vermeyen Linux ve macOS `container`/yalnız servis job'ları için varsayılan container image |
+| `execution_mode` | `OPENRUNNER_EXECUTION_MODE` | macOS üzerinde job yürütme ilkesi (`auto`, `host` veya `container`; varsayılan `auto`) |
 | `label` | `OPENRUNNER_LABEL` | Her kayda eklenen sistem label'ı |
 | `log_level` | `OPENRUNNER_LOG_LEVEL` | En düşük log düzeyi (`error`, `warn`, `info`, `debug`, `trace`) |
 | `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | Ortak action ve tool cache sınırı (örneğin `10GB`) |
@@ -124,7 +125,7 @@ Ayarlar Linux kurulumlarında `/etc/openrunner/config.toml`, macOS `LaunchAgent`
 | `update_url` | `OPENRUNNER_UPDATE_URL` | Release metadata sorguları için temel HTTPS URL |
 | `bin_link` | `OPENRUNNER_BIN_LINK` | `openrunner update` komutunun değiştirdiği symlink yolu |
 
-Kayıt başına Linux container CPU ve bellek sınırları `[registrations.<ad>]` (`cpus`, `memory`) altında veya `OPENRUNNER_REGISTRATION_LIMITS` ile verilebilir. Komutlar: `openrunner configure`, `openrunner remove`, `openrunner run`, `openrunner update`.
+Kayıt başına container CPU/bellek sınırları ve çalışma modu geçersiz kılmaları `[registrations.<ad>]` (`cpus`, `memory`, `execution_mode`) altında veya `OPENRUNNER_REGISTRATION_LIMITS` ve `OPENRUNNER_REGISTRATION_EXECUTION_MODES` ile verilebilir. Komutlar: `openrunner configure`, `openrunner remove`, `openrunner run`, `openrunner update`.
 
 ## Güncelleme
 
