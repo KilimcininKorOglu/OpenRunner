@@ -32,6 +32,12 @@ pub(crate) const DEFAULTS_RUN: Names = Names {
     value: "defaults run value",
 };
 
+pub(crate) const JOB_OUTPUTS: Names = Names {
+    mapping: "outputs",
+    key: "output key",
+    value: "output value",
+};
+
 /// The type name a token is described by in errors.
 fn type_name(value: &TokenValue) -> &'static str {
     match value {

@@ -113,6 +113,7 @@ impl Run<'_> {
             "defaults" => t
                 .job_defaults_run(token)
                 .map(|p| p.map_or(Value::Null, |p| pairs_json(&p))),
+            "outputs" => t.job_outputs(token).map(|p| pairs_json(&p)),
             "if" => t.step_if(token, self.status).map(Value::Bool),
             "name" => t
                 .step_display_name(token)
@@ -572,4 +573,42 @@ fn a_context_name_given_twice_keeps_the_later_value() {
             .unwrap();
     let got = Run::plain("env").outcome(&contexts, Some(&token));
     assert_eq!(got, Outcome::Value(json!([["A", "late"]])));
+}
+
+#[test]
+fn job_outputs_evaluates_steps_preserves_first_key_casing_and_refuses_bad_shapes() {
+    let body = context_body(
+        r#"{"t":2,"d":[{"k":"steps","v":{"t":2,"d":[{"k":"build","v":{"t":2,"d":[{"k":"outputs","v":{"t":2,"d":[{"k":"ver","v":"1.2.3"}]}}]}}]}}]}"#,
+    );
+    let contexts = contexts_of(&body);
+    let empty_got = Run::plain("outputs").outcome(&contexts, None);
+    assert_eq!(empty_got, Outcome::Value(json!([])));
+
+    let Ok(Some(token)) = read_token(
+        r#"{"type":2,"map":[{"key":"Version","value":{"type":3,"expr":"steps.build.outputs.ver"}},{"key":"StatusFn","value":{"type":3,"expr":"success()"}}]}"#,
+    ) else {
+        panic!("invalid token");
+    };
+    let mut run = Run::plain("outputs");
+    run.functions = Functions::Job;
+    let got = run.outcome(&contexts, Some(&token));
+    assert_eq!(
+        got,
+        Outcome::Value(json!([["Version", "1.2.3"], ["StatusFn", ""]]))
+    );
+
+    let Ok(Some(bad_shape)) = read_token(r#""scalar-not-mapping""#) else {
+        panic!("invalid bad_shape token");
+    };
+    let refused = run.outcome(&contexts, Some(&bad_shape));
+    assert!(matches!(refused, Outcome::Invalid(_)), "{refused:?}");
+
+    let Ok(Some(empty_key)) = read_token(r#"{"type":2,"map":[{"key":"","value":"x"}]}"#) else {
+        panic!("invalid empty_key token");
+    };
+    let refused_empty = run.outcome(&contexts, Some(&empty_key));
+    assert!(
+        matches!(refused_empty, Outcome::Invalid(_)),
+        "{refused_empty:?}"
+    );
 }

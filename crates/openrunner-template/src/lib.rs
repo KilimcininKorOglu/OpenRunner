@@ -22,7 +22,7 @@ pub use data::Contexts;
 pub use display::{scalar_display_string, scalar_display_string_with, trim_display};
 pub use expand::Functions;
 
-use convert::{DEFAULTS_RUN, ENVIRONMENT, INPUTS, Names};
+use convert::{DEFAULTS_RUN, ENVIRONMENT, INPUTS, JOB_OUTPUTS, Names};
 use expand::Expressions;
 use memory::Limits;
 use schema::Def;
@@ -129,6 +129,19 @@ impl<'t> Templates<'t> {
         token: Option<&Token>,
     ) -> Result<Option<Vec<(String, String)>>, TemplateError> {
         self.string_pairs(token, Def::JobDefaultsRun, &DEFAULTS_RUN, true)
+    }
+
+    /// The `outputs` mapping of a job, evaluated after steps run.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn job_outputs(
+        &self,
+        token: Option<&Token>,
+    ) -> Result<Vec<(String, String)>, TemplateError> {
+        self.string_pairs(token, Def::StringMapping, &JOB_OUTPUTS, true)
+            .map(Option::unwrap_or_default)
     }
 
     fn string_pairs(

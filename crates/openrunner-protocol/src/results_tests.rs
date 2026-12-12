@@ -13,6 +13,12 @@ const STEP_URL: &str = include_str!(
 const STEP_METADATA: &str = include_str!(
     "../../../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-CreateStepLogsMetadata-200.json"
 );
+const SUMMARY_URL: &str = include_str!(
+    "../../../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-GetStepSummarySignedBlobURL-200.json"
+);
+const SUMMARY_METADATA: &str = include_str!(
+    "../../../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-CreateStepSummaryMetadata-200.json"
+);
 const JOB_URL: &str = include_str!(
     "../../../tests/fixtures/protocol/official/post-twirp-results-services-receiver-Receiver-GetJobLogsSignedBlobURL-200.json"
 );
@@ -590,6 +596,153 @@ fn a_signed_url_shows_no_credential_in_debug() {
         "SignedUrl(https://blob.example.com/c/b)"
     );
     assert_eq!(signed.expose().as_str(), url);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn step_summary_url_sends_recorded_request_and_reads_limit() {
+    let recorded = fixture(SUMMARY_URL);
+    let tls = TlsMock::start().await;
+    mount_recorded(&tls, &recorded).await;
+    let sent = &recorded["request"]["body"];
+    let Some(step) = sent["step_backend_id"].as_str() else {
+        panic!("missing step_backend_id");
+    };
+    let Ok(upload) = results_at(&tls.url("/"))
+        .step_summary_url(&tls.trusting_client(), job_ids(sent), step)
+        .await
+    else {
+        panic!("step_summary_url failed");
+    };
+    assert_sent(&tls, &recorded, sent).await;
+    let given = &recorded["response"]["body"];
+    assert_eq!(upload.url.expose().as_str(), given["summary_url"]);
+    let Some(limit_str) = given["soft_size_limit"].as_str() else {
+        panic!("missing soft_size_limit");
+    };
+    let Ok(limit) = limit_str.parse::<i64>() else {
+        panic!("invalid soft_size_limit");
+    };
+    assert_eq!(upload.soft_size_limit, Some(limit));
+    assert_eq!(
+        upload.blob_storage_type.as_deref(),
+        given["blob_storage_type"].as_str()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn step_summary_url_refuses_wrong_field_and_unsafe_urls() {
+    let recorded = fixture(SUMMARY_URL);
+    let sent = &recorded["request"]["body"];
+    let Some(step) = sent["step_backend_id"].as_str() else {
+        panic!("missing step_backend_id");
+    };
+    for body in [
+        json!({ "logs_url": format!("https://blob.example.com/s?{PLANTED}") }),
+        json!({ "summary_url": format!("http://blob.example.com/s?{PLANTED}") }),
+        json!({ "summary_url": "https://blob.example.com/s" }),
+        json!({}),
+    ] {
+        let tls = TlsMock::start().await;
+        mount(&tls, &route(&recorded), answer(200, &body)).await;
+        let Err(error) = results_at(&tls.url("/"))
+            .step_summary_url(&tls.trusting_client(), job_ids(sent), step)
+            .await
+        else {
+            panic!("expected error for {body}");
+        };
+        assert!(matches!(error, ResultsError::Invalid { .. }), "{body}");
+        assert_hides_planted(&error);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn step_summary_metadata_sends_recorded_request_with_size() {
+    let recorded = fixture(SUMMARY_METADATA);
+    let tls = TlsMock::start().await;
+    mount_recorded(&tls, &recorded).await;
+    let mut sent = recorded["request"]["body"].clone();
+    let Some(step) = sent["step_backend_id"].as_str() else {
+        panic!("missing step_backend_id");
+    };
+    let step = step.to_owned();
+    let Some(size) = sent["size"].as_i64() else {
+        panic!("missing size");
+    };
+    let Ok(()) = results_at(&tls.url("/"))
+        .step_summary_complete(
+            &tls.trusting_client(),
+            job_ids(&sent),
+            &step,
+            size,
+            moment(),
+        )
+        .await
+    else {
+        panic!("step_summary_complete failed");
+    };
+    sent["uploaded_at"] = json!(MOMENT);
+    assert_sent(&tls, &recorded, &sent).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn job_diag_log_url_sends_request_and_reads_url() {
+    let path_diag = "/twirp/results.services.receiver.Receiver/GetJobDiagLogsSignedBlobURL";
+    let tls = TlsMock::start().await;
+    let diag_url = "https://blob.example.com/diag/log.zip?sp=cw&sig=test";
+    mount(
+        &tls,
+        path_diag,
+        answer(
+            200,
+            &json!({ "diag_logs_url": diag_url, "blob_storage_type": "BLOB_STORAGE_TYPE_AZURE" }),
+        ),
+    )
+    .await;
+    let job = JobIds {
+        plan_id: "11111111-1111-1111-1111-111111111111",
+        job_id: "22222222-2222-2222-2222-222222222222",
+    };
+    let Ok(upload) = results_at(&tls.url("/"))
+        .job_diag_log_url(&tls.trusting_client(), job)
+        .await
+    else {
+        panic!("job_diag_log_url failed");
+    };
+    assert_eq!(upload.url.expose().as_str(), diag_url);
+    assert_eq!(
+        upload.blob_storage_type.as_deref(),
+        Some("BLOB_STORAGE_TYPE_AZURE")
+    );
+    let requests = received(&tls).await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url.path(), path_diag);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn job_diag_log_url_refuses_missing_diag_logs_url() {
+    let path_diag = "/twirp/results.services.receiver.Receiver/GetJobDiagLogsSignedBlobURL";
+    let job = JobIds {
+        plan_id: "11111111-1111-1111-1111-111111111111",
+        job_id: "22222222-2222-2222-2222-222222222222",
+    };
+    let bad_tls = TlsMock::start().await;
+    mount(
+        &bad_tls,
+        path_diag,
+        answer(
+            200,
+            &json!({ "logs_url": format!("https://blob.example.com/d?{PLANTED}") }),
+        ),
+    )
+    .await;
+    let Err(error) = results_at(&bad_tls.url("/"))
+        .job_diag_log_url(&bad_tls.trusting_client(), job)
+        .await
+    else {
+        panic!("expected error when diag_logs_url missing");
+    };
+    assert!(matches!(error, ResultsError::Invalid { .. }));
+    assert_hides_planted(&error);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

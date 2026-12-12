@@ -30,8 +30,14 @@ const JSON_UTF8: &str = "application/json; charset=utf-8";
 
 const STEP_LOGS_URL: &str = "twirp/results.services.receiver.Receiver/GetStepLogsSignedBlobURL";
 const STEP_LOGS_METADATA: &str = "twirp/results.services.receiver.Receiver/CreateStepLogsMetadata";
+const STEP_SUMMARY_URL: &str =
+    "twirp/results.services.receiver.Receiver/GetStepSummarySignedBlobURL";
+const STEP_SUMMARY_METADATA: &str =
+    "twirp/results.services.receiver.Receiver/CreateStepSummaryMetadata";
 const JOB_LOGS_URL: &str = "twirp/results.services.receiver.Receiver/GetJobLogsSignedBlobURL";
 const JOB_LOGS_METADATA: &str = "twirp/results.services.receiver.Receiver/CreateJobLogsMetadata";
+const JOB_DIAG_LOGS_URL: &str =
+    "twirp/results.services.receiver.Receiver/GetJobDiagLogsSignedBlobURL";
 const STEPS_UPDATE: &str =
     "twirp/github.actions.results.api.v1.WorkflowStepUpdateService/WorkflowStepsUpdate";
 
@@ -198,7 +204,27 @@ impl Results {
             step: step_id,
         };
         let (url, bytes) = self.post(client, STEP_LOGS_URL, &body).await?;
-        upload_from(&url, &bytes)
+        upload_from(&url, &bytes, UploadUrlField::Logs)
+    }
+
+    /// `GetStepSummarySignedBlobURL`.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a failed call and on an answer without an https upload URL.
+    pub async fn step_summary_url(
+        &self,
+        client: &Client,
+        job: JobIds<'_>,
+        step_id: &str,
+    ) -> Result<LogUpload, ResultsError> {
+        let body = StepRequest {
+            job: job.job_id,
+            plan: job.plan_id,
+            step: step_id,
+        };
+        let (url, bytes) = self.post(client, STEP_SUMMARY_URL, &body).await?;
+        upload_from(&url, &bytes, UploadUrlField::Summary)
     }
 
     /// `GetJobLogsSignedBlobURL`.
@@ -216,7 +242,25 @@ impl Results {
             workflow_run_backend_id: job.plan_id,
         };
         let (url, bytes) = self.post(client, JOB_LOGS_URL, &body).await?;
-        upload_from(&url, &bytes)
+        upload_from(&url, &bytes, UploadUrlField::Logs)
+    }
+
+    /// `GetJobDiagLogsSignedBlobURL`.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a failed call and on an answer without an https upload URL.
+    pub async fn job_diag_log_url(
+        &self,
+        client: &Client,
+        job: JobIds<'_>,
+    ) -> Result<LogUpload, ResultsError> {
+        let body = JobRequest {
+            workflow_job_run_backend_id: job.job_id,
+            workflow_run_backend_id: job.plan_id,
+        };
+        let (url, bytes) = self.post(client, JOB_DIAG_LOGS_URL, &body).await?;
+        upload_from(&url, &bytes, UploadUrlField::DiagLogs)
     }
 
     /// `CreateStepLogsMetadata`: the step log is uploaded, `line_count`
@@ -241,6 +285,31 @@ impl Results {
             line_count,
         };
         let (url, bytes) = self.post(client, STEP_LOGS_METADATA, &body).await?;
+        created(&url, &bytes)
+    }
+
+    /// `CreateStepSummaryMetadata`: the step summary is uploaded with `size`
+    /// bytes at `now`.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a failed call and on an answer that is not `ok`.
+    pub async fn step_summary_complete(
+        &self,
+        client: &Client,
+        job: JobIds<'_>,
+        step_id: &str,
+        size: i64,
+        now: SystemTime,
+    ) -> Result<(), ResultsError> {
+        let body = StepSummaryMetadata {
+            step_backend_id: step_id,
+            workflow_run_backend_id: job.plan_id,
+            workflow_job_run_backend_id: job.job_id,
+            size,
+            uploaded_at: millisecond_utc(now),
+        };
+        let (url, bytes) = self.post(client, STEP_SUMMARY_METADATA, &body).await?;
         created(&url, &bytes)
     }
 
@@ -351,12 +420,22 @@ fn parse<T: DeserializeOwned>(url: &Url, bytes: &[u8]) -> Result<T, ResultsError
     })
 }
 
+#[derive(Clone, Copy)]
+enum UploadUrlField {
+    Logs,
+    Summary,
+    DiagLogs,
+}
+
 /// The upload URL an answer gives; an answer without one fails.
-fn upload_from(url: &Url, bytes: &[u8]) -> Result<LogUpload, ResultsError> {
+fn upload_from(url: &Url, bytes: &[u8], field: UploadUrlField) -> Result<LogUpload, ResultsError> {
     let answer: UrlAnswer = parse(url, bytes)?;
-    let logs_url = answer
-        .logs_url
-        .ok_or_else(|| invalid(url, "the answer carries no upload URL"))?;
+    let selected = match field {
+        UploadUrlField::Logs => answer.logs_url,
+        UploadUrlField::Summary => answer.summary_url,
+        UploadUrlField::DiagLogs => answer.diag_logs_url,
+    };
+    let logs_url = selected.ok_or_else(|| invalid(url, "the answer carries no upload URL"))?;
     let signed = SignedUrl::parse(&logs_url)
         .ok_or_else(|| invalid(url, "the upload URL is not a signed https URL"))?;
     let soft_size_limit = match answer.soft_size_limit {
@@ -418,6 +497,15 @@ struct StepLogsMetadata<'a> {
 }
 
 #[derive(Serialize)]
+struct StepSummaryMetadata<'a> {
+    step_backend_id: &'a str,
+    workflow_run_backend_id: &'a str,
+    workflow_job_run_backend_id: &'a str,
+    size: i64,
+    uploaded_at: String,
+}
+
+#[derive(Serialize)]
 struct JobLogsMetadata<'a> {
     workflow_run_backend_id: &'a str,
     workflow_job_run_backend_id: &'a str,
@@ -463,6 +551,8 @@ impl<'a> From<&Step<'a>> for StepBody<'a> {
 #[derive(Deserialize)]
 struct UrlAnswer {
     logs_url: Option<String>,
+    summary_url: Option<String>,
+    diag_logs_url: Option<String>,
     soft_size_limit: Option<SizeLimit>,
     blob_storage_type: Option<String>,
 }
