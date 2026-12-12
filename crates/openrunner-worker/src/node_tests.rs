@@ -154,6 +154,11 @@ fn pinned_bundle_table_has_all_eight_valid_entries() {
         assert_eq!(spec.libc, libc);
         assert_eq!(spec.dir_name, dir_name);
         assert_eq!(spec.strip_top_dir, strip_top_dir);
+        if matches!((arch, libc), (NodeArch::Arm64, ContainerLibc::Musl)) {
+            assert_eq!(spec.extra_lib, Some(ALPINE_ARM64_LIBGCC));
+        } else {
+            assert_eq!(spec.extra_lib, None);
+        }
         assert!(spec.url.starts_with("https://"), "{}", spec.url);
         assert_eq!(spec.sha256.len(), 64);
         assert!(spec.sha256.chars().all(|c| c.is_ascii_hexdigit()));
@@ -253,6 +258,7 @@ async fn ensure_node_downloads_verifies_extracts_and_reuses_cache() {
         url: url_static,
         sha256: sha_static,
         strip_top_dir: true,
+        extra_lib: None,
     };
     let locks = NodeLocks::default();
 
@@ -305,6 +311,7 @@ async fn ensure_node_extracts_musl_without_stripping_and_refuses_bad_checksum() 
         url: ok_url,
         sha256: "0000000000000000000000000000000000000000000000000000000000000000",
         strip_top_dir: false,
+        extra_lib: None,
     };
     let err = ensure_node(&externals, &bad_spec, &client, &locks, |_| Duration::ZERO).await;
     assert!(matches!(err, Err(NodeError::ChecksumMismatch { .. })));
@@ -336,4 +343,168 @@ fn parse_libc_probe_output_distinguishes_musl_and_glibc() {
         ContainerLibc::Glibc
     );
     assert_eq!(parse_libc_probe_output(&[]), ContainerLibc::Glibc);
+}
+
+fn gzip_tar_segment(path: &str, data: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    {
+        let mut builder = Builder::new(&mut encoder);
+        let mut header = Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        if let Err(err) = builder.append_data(&mut header, path, data) {
+            panic!("append apk segment: {err}");
+        }
+        if let Err(err) = builder.finish() {
+            panic!("finish tar segment: {err}");
+        }
+    }
+    let Ok(bytes) = encoder.finish() else {
+        panic!("finish gzip segment");
+    };
+    bytes
+}
+
+fn sha256_bytes(dir: &Path, name: &str, bytes: &[u8]) -> &'static str {
+    let p = dir.join(name);
+    assert!(fs::write(&p, bytes).is_ok());
+    let Ok(digest) = sha256_file(&p) else {
+        panic!("hash bytes");
+    };
+    Box::leak(digest.into_boxed_str())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ensure_node_extracts_extra_lib_from_multi_stream_apk_and_revalidates() {
+    let Ok(work) = tempdir() else {
+        panic!("tempdir");
+    };
+    let (node_bytes, node_sha) = make_node_tarball(work.path(), Some("node-arm64"), b"musl-arm64");
+    let node_sha_static: &'static str = Box::leak(node_sha.into_boxed_str());
+
+    let mut apk_bytes = gzip_tar_segment(".PKGINFO", b"pkgname = libgcc\n");
+    apk_bytes.extend_from_slice(&gzip_tar_segment("usr/lib/libgcc_s.so.1", b"ELF-LIBGCC"));
+    let apk_sha = sha256_bytes(work.path(), "libgcc.apk", &apk_bytes);
+
+    let tls = TlsMock::start().await;
+    let node_url: &'static str = Box::leak(tls.url("/node.tar.gz").into_boxed_str());
+    let apk_url: &'static str = Box::leak(tls.url("/libgcc.apk").into_boxed_str());
+    Mock::given(method("GET"))
+        .and(path("/node.tar.gz"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(node_bytes))
+        .mount(tls.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/libgcc.apk"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(apk_bytes))
+        .mount(tls.server())
+        .await;
+
+    let client = build_tls_client(&tls);
+    let externals = work.path().join("externals");
+    let locks = NodeLocks::default();
+    let spec = NodeBundleSpec {
+        major: NodeMajor::Node24,
+        arch: NodeArch::Arm64,
+        libc: ContainerLibc::Musl,
+        dir_name: "node24_alpine",
+        url: node_url,
+        sha256: node_sha_static,
+        strip_top_dir: true,
+        extra_lib: Some(ExtraSharedLib {
+            url: apk_url,
+            sha256: apk_sha,
+            archive_member: "usr/lib/libgcc_s.so.1",
+            target_rel: "lib/libgcc_s.so.1",
+        }),
+    };
+
+    let Ok(bin) = ensure_node(&externals, &spec, &client, &locks, |_| Duration::ZERO).await else {
+        panic!("ensure_node with extra lib");
+    };
+    assert_eq!(bin, externals.join("node24_alpine/bin/node"));
+    let lib_path = externals.join("node24_alpine/lib/libgcc_s.so.1");
+    assert_eq!(
+        fs::read(&lib_path).ok().as_deref(),
+        Some(b"ELF-LIBGCC".as_slice())
+    );
+
+    assert!(fs::remove_file(&lib_path).is_ok());
+    assert!(
+        ensure_node(&externals, &spec, &client, &locks, |_| Duration::ZERO)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        fs::read(&lib_path).ok().as_deref(),
+        Some(b"ELF-LIBGCC".as_slice())
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ensure_node_refuses_bad_extra_lib_checksum_or_missing_member() {
+    let Ok(work) = tempdir() else {
+        panic!("tempdir");
+    };
+    let (node_bytes, node_sha) = make_node_tarball(work.path(), Some("node-arm64"), b"musl-arm64");
+    let node_sha_static: &'static str = Box::leak(node_sha.into_boxed_str());
+
+    let apk_no_lib = gzip_tar_segment(".PKGINFO", b"pkgname = empty\n");
+    let missing_sha = sha256_bytes(work.path(), "missing.apk", &apk_no_lib);
+
+    let tls = TlsMock::start().await;
+    let node_url: &'static str = Box::leak(tls.url("/node.tar.gz").into_boxed_str());
+    let apk_url: &'static str = Box::leak(tls.url("/missing.apk").into_boxed_str());
+    Mock::given(method("GET"))
+        .and(path("/node.tar.gz"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(node_bytes))
+        .mount(tls.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/missing.apk"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(apk_no_lib))
+        .mount(tls.server())
+        .await;
+
+    let client = build_tls_client(&tls);
+    let externals = work.path().join("externals");
+    let locks = NodeLocks::default();
+
+    let bad_hash = NodeBundleSpec {
+        major: NodeMajor::Node24,
+        arch: NodeArch::Arm64,
+        libc: ContainerLibc::Musl,
+        dir_name: "node24_alpine",
+        url: node_url,
+        sha256: node_sha_static,
+        strip_top_dir: true,
+        extra_lib: Some(ExtraSharedLib {
+            url: apk_url,
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+            archive_member: "usr/lib/libgcc_s.so.1",
+            target_rel: "lib/libgcc_s.so.1",
+        }),
+    };
+    let err_hash = ensure_node(&externals, &bad_hash, &client, &locks, |_| Duration::ZERO).await;
+    assert!(matches!(err_hash, Err(NodeError::ChecksumMismatch { .. })));
+
+    let missing_member = NodeBundleSpec {
+        extra_lib: Some(ExtraSharedLib {
+            url: apk_url,
+            sha256: missing_sha,
+            archive_member: "usr/lib/libgcc_s.so.1",
+            target_rel: "lib/libgcc_s.so.1",
+        }),
+        ..bad_hash
+    };
+    let err_missing = ensure_node(&externals, &missing_member, &client, &locks, |_| {
+        Duration::ZERO
+    })
+    .await;
+    assert!(matches!(
+        err_missing,
+        Err(NodeError::MissingExtraLib { .. })
+    ));
+    assert!(!externals.join("node24_alpine").exists());
 }

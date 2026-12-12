@@ -2,22 +2,26 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, DirBuilder};
-use std::io;
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use flate2::bufread::GzDecoder;
 use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::launch::{DownloadAuth, LaunchError, download_tarball};
 use reqwest::Client;
+use tar::{Archive, Entry, EntryType};
 use tokio::sync::Mutex;
 
 use crate::archive::{ArchiveError, DEFAULT_MAX_EXTRACT_BYTES, extract_tar_gz, sha256_file};
 use crate::process::{self, Cancel, Command, Ended, Stream, Waits};
 
 const MAX_NODE_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_EXTRA_LIB_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_APK_MEMBER_BYTES: u64 = 4 * 1024 * 1024;
 const FORCE_NODE24_VAR: &str = "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24";
 const ALLOW_UNSECURE_NODE_VAR: &str = "ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION";
 
@@ -95,6 +99,22 @@ impl NodeMajor {
     }
 }
 
+/// Pinned extra shared library archive extracted alongside the Node.js runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtraSharedLib {
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub archive_member: &'static str,
+    pub target_rel: &'static str,
+}
+
+const ALPINE_ARM64_LIBGCC: ExtraSharedLib = ExtraSharedLib {
+    url: "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libgcc-14.2.0-r4.apk",
+    sha256: "7cfdc00f102d3b98fe563b31e7a59a7b7ab61850c1751915f34e419e83ef2653",
+    archive_member: "usr/lib/libgcc_s.so.1",
+    target_rel: "lib/libgcc_s.so.1",
+};
+
 /// Pinned Node.js archive coordinates and SHA-256 verification metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeBundleSpec {
@@ -105,6 +125,7 @@ pub struct NodeBundleSpec {
     pub url: &'static str,
     pub sha256: &'static str,
     pub strip_top_dir: bool,
+    pub extra_lib: Option<ExtraSharedLib>,
 }
 
 const BUNDLES: [NodeBundleSpec; 8] = [
@@ -116,6 +137,7 @@ const BUNDLES: [NodeBundleSpec; 8] = [
         url: "https://nodejs.org/dist/v20.20.2/node-v20.20.2-linux-x64.tar.gz",
         sha256: "19e56f0825510207dd904f087fe52faa0a4eb6b2aab5f0ea7a33830d04888b8b",
         strip_top_dir: true,
+        extra_lib: None,
     },
     NodeBundleSpec {
         major: NodeMajor::Node20,
@@ -125,6 +147,7 @@ const BUNDLES: [NodeBundleSpec; 8] = [
         url: "https://nodejs.org/dist/v20.20.2/node-v20.20.2-linux-arm64.tar.gz",
         sha256: "47ef73d543ecf6eb19435f6c03a0ac4809b3bf0dd6b26c7c571efc2a6572a74d",
         strip_top_dir: true,
+        extra_lib: None,
     },
     NodeBundleSpec {
         major: NodeMajor::Node24,
@@ -134,6 +157,7 @@ const BUNDLES: [NodeBundleSpec; 8] = [
         url: "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.gz",
         sha256: "eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c",
         strip_top_dir: true,
+        extra_lib: None,
     },
     NodeBundleSpec {
         major: NodeMajor::Node24,
@@ -143,6 +167,7 @@ const BUNDLES: [NodeBundleSpec; 8] = [
         url: "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-arm64.tar.gz",
         sha256: "33c37be234ba8bee041961047b19160f4d7d0f164e8e246f78bdd10feff148b3",
         strip_top_dir: true,
+        extra_lib: None,
     },
     NodeBundleSpec {
         major: NodeMajor::Node20,
@@ -152,6 +177,7 @@ const BUNDLES: [NodeBundleSpec; 8] = [
         url: "https://github.com/actions/alpine_nodejs/releases/download/v20.20.2/node-v20.20.2-alpine-x64.tar.gz",
         sha256: "f21a2253025a5d1a14332a0b1ed48871689c5ca9aa37a6141428944b75de7d91",
         strip_top_dir: false,
+        extra_lib: None,
     },
     NodeBundleSpec {
         major: NodeMajor::Node24,
@@ -161,6 +187,7 @@ const BUNDLES: [NodeBundleSpec; 8] = [
         url: "https://github.com/actions/alpine_nodejs/releases/download/v24.22.1/node-v24.22.1-alpine-x64.tar.gz",
         sha256: "8fcd43dd6fd73cd450fc6a077d0d62d816cadcf28d85cca51ff85c65587ca707",
         strip_top_dir: false,
+        extra_lib: None,
     },
     NodeBundleSpec {
         major: NodeMajor::Node20,
@@ -170,6 +197,7 @@ const BUNDLES: [NodeBundleSpec; 8] = [
         url: "https://unofficial-builds.nodejs.org/download/release/v20.20.2/node-v20.20.2-linux-arm64-musl.tar.gz",
         sha256: "7549872a8d1be4670d5219f39dc0aed6e6432c976f3cd25543bc249aa850f041",
         strip_top_dir: true,
+        extra_lib: Some(ALPINE_ARM64_LIBGCC),
     },
     NodeBundleSpec {
         major: NodeMajor::Node24,
@@ -179,6 +207,7 @@ const BUNDLES: [NodeBundleSpec; 8] = [
         url: "https://unofficial-builds.nodejs.org/download/release/v24.22.1/node-v24.22.1-linux-arm64-musl.tar.gz",
         sha256: "8254125825a3e5e834bd8a260dab4c8303f720464a741506ec27989b9ba1769b",
         strip_top_dir: true,
+        extra_lib: Some(ALPINE_ARM64_LIBGCC),
     },
 ];
 
@@ -250,6 +279,11 @@ pub enum NodeError {
     },
     #[error("downloaded Node.js archive for {dir_name} did not contain bin/node")]
     MissingBinary { dir_name: String },
+    #[error("downloaded extra shared library archive for {dir_name} did not contain {member}")]
+    MissingExtraLib {
+        dir_name: String,
+        member: &'static str,
+    },
     #[error("I/O error preparing Node.js runtime: {0}")]
     Io(#[from] io::Error),
 }
@@ -387,7 +421,10 @@ pub async fn ensure_node(
     let _locked = guard.lock().await;
     let target = externals_dir.join(spec.dir_name);
     let bin = target.join("bin").join("node");
-    if bin.is_file() && target.join(".completed").is_file() {
+    let extra_ready = spec
+        .extra_lib
+        .is_none_or(|lib| target.join(lib.target_rel).is_file());
+    if bin.is_file() && target.join(".completed").is_file() && extra_ready {
         return Ok(bin);
     }
 
@@ -395,10 +432,20 @@ pub async fn ensure_node(
     create_dir_0755(&tmp_root)?;
     let id = new_guid()?;
     let archive_path = tmp_root.join(format!("{}-{id}.tar.gz", spec.dir_name));
+    let apk_path = tmp_root.join(format!("{}-{id}.apk", spec.dir_name));
     let staging = tmp_root.join(format!("{}-{id}", spec.dir_name));
 
-    let res = install_from_archive(spec, client, pause, &archive_path, &staging, &target).await;
+    let res = install_from_archive(
+        spec,
+        client,
+        pause,
+        (&archive_path, &apk_path),
+        &staging,
+        &target,
+    )
+    .await;
     let _ = fs::remove_file(&archive_path);
+    let _ = fs::remove_file(&apk_path);
     let _ = fs::remove_dir_all(&staging);
     res?;
     Ok(bin)
@@ -408,7 +455,7 @@ async fn install_from_archive(
     spec: &NodeBundleSpec,
     client: &Client,
     pause: fn(Duration) -> Duration,
-    archive_path: &Path,
+    (archive_path, apk_path): (&Path, &Path),
     staging: &Path,
     target: &Path,
 ) -> Result<(), NodeError> {
@@ -449,8 +496,132 @@ async fn install_from_archive(
             dir_name: spec.dir_name.to_owned(),
         });
     }
+    if let Some(extra) = spec.extra_lib {
+        install_extra_shared_lib(spec.dir_name, &extra, client, pause, apk_path, staging).await?;
+    }
     fs::write(staging.join(".completed"), b"")?;
     replace_dir(staging, target)?;
+    Ok(())
+}
+
+async fn install_extra_shared_lib(
+    dir_name: &str,
+    extra: &ExtraSharedLib,
+    client: &Client,
+    pause: fn(Duration) -> Duration,
+    apk_path: &Path,
+    staging: &Path,
+) -> Result<(), NodeError> {
+    download_tarball(
+        client,
+        extra.url,
+        DownloadAuth {
+            token: None,
+            use_bearer_for_codeload: false,
+        },
+        apk_path,
+        MAX_EXTRA_LIB_ARCHIVE_BYTES,
+        pause,
+    )
+    .await
+    .map_err(|source| NodeError::Download {
+        url: extra.url.to_owned(),
+        source,
+    })?;
+    let actual = sha256_file(apk_path)?;
+    if !actual.eq_ignore_ascii_case(extra.sha256) {
+        return Err(NodeError::ChecksumMismatch {
+            dir_name: dir_name.to_owned(),
+            expected: extra.sha256.to_owned(),
+            actual,
+        });
+    }
+    extract_apk_member(apk_path, staging, extra, dir_name)
+}
+
+fn extract_apk_member(
+    apk_path: &Path,
+    staging: &Path,
+    extra: &ExtraSharedLib,
+    dir_name: &str,
+) -> Result<(), NodeError> {
+    let mut reader = BufReader::new(File::open(apk_path)?);
+    while !reader.fill_buf()?.is_empty() {
+        let mut gz = GzDecoder::new(&mut reader);
+        if read_capped_member(&mut gz, staging, extra)? {
+            return Ok(());
+        }
+    }
+    Err(NodeError::MissingExtraLib {
+        dir_name: dir_name.to_owned(),
+        member: extra.archive_member,
+    })
+}
+
+fn read_capped_member(
+    mut gz: impl Read,
+    staging: &Path,
+    extra: &ExtraSharedLib,
+) -> Result<bool, NodeError> {
+    let mut limited = (&mut gz).take(MAX_APK_MEMBER_BYTES + 1);
+    if find_matching_regular(&mut limited, staging, extra)? {
+        return Ok(true);
+    }
+    io::copy(&mut limited, &mut io::sink())?;
+    if limited.limit() == 0 {
+        return Err(ArchiveError::TooLarge {
+            limit: MAX_APK_MEMBER_BYTES,
+        }
+        .into());
+    }
+    Ok(false)
+}
+
+fn find_matching_regular<R: Read>(
+    stream: R,
+    staging: &Path,
+    extra: &ExtraSharedLib,
+) -> Result<bool, NodeError> {
+    let mut tar = Archive::new(stream);
+    for item in tar.entries()? {
+        let mut entry = item?;
+        if is_matching_regular(&entry, extra.archive_member)? {
+            write_extra_lib_entry(&mut entry, staging, extra.target_rel)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_matching_regular<R: Read>(entry: &Entry<'_, R>, expected: &str) -> Result<bool, io::Error> {
+    let kind = entry.header().entry_type();
+    if kind != EntryType::Regular && kind != EntryType::Continuous {
+        return Ok(false);
+    }
+    let path = entry.path()?;
+    let text = path.to_string_lossy();
+    let trimmed = text.strip_prefix("./").unwrap_or(&text);
+    Ok(trimmed == expected)
+}
+
+fn write_extra_lib_entry<R: Read>(
+    entry: &mut Entry<'_, R>,
+    staging: &Path,
+    target_rel: &str,
+) -> Result<(), NodeError> {
+    let dest = staging.join(target_rel);
+    if let Some(parent) = dest.parent() {
+        create_dir_0755(parent)?;
+    }
+    let mut out = File::create(&dest)?;
+    let copied = io::copy(&mut entry.take(MAX_APK_MEMBER_BYTES + 1), &mut out)?;
+    if copied > MAX_APK_MEMBER_BYTES {
+        return Err(ArchiveError::TooLarge {
+            limit: MAX_APK_MEMBER_BYTES,
+        }
+        .into());
+    }
+    fs::set_permissions(&dest, fs::Permissions::from_mode(0o644))?;
     Ok(())
 }
 

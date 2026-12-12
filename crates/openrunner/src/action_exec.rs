@@ -596,6 +596,7 @@ async fn run_node_process(
     command_failed: &mut bool,
 ) -> Outcome {
     action_env.retain(|(k, _)| !k.eq_ignore_ascii_case("NODE_ICU_DATA"));
+    apply_node_extra_lib_env(host.container, node_bin, action_env);
     let container_node = host.container.resolve(&node_bin.to_string_lossy());
     let container_script = host.container.resolve(&host_script.to_string_lossy());
     let mut arguments = format!("\"{}\"", container_script.replace('"', "\\\""));
@@ -636,6 +637,37 @@ async fn run_node_process(
     .await
     {
         Ok(outcome) | Err(outcome) => outcome,
+    }
+}
+
+fn apply_node_extra_lib_env(
+    container: &JobContainer,
+    node_bin: &Path,
+    action_env: &mut Vec<(String, String)>,
+) {
+    let Some(lib_dir) = node_bin
+        .parent()
+        .and_then(Path::parent)
+        .map(|root| root.join("lib"))
+    else {
+        return;
+    };
+    if !lib_dir.join("libgcc_s.so.1").is_file() {
+        return;
+    }
+    let container_lib = container.resolve(&lib_dir.to_string_lossy());
+    let fallback = format!("/usr/lib:/lib:{container_lib}");
+    if let Some((_, val)) = action_env
+        .iter_mut()
+        .find(|(k, _)| k.eq_ignore_ascii_case("LD_LIBRARY_PATH"))
+    {
+        if val.is_empty() {
+            *val = fallback;
+        } else {
+            *val = format!("{val}:{fallback}");
+        }
+    } else {
+        action_env.push(("LD_LIBRARY_PATH".to_owned(), fallback));
     }
 }
 

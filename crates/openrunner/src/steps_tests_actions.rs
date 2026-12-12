@@ -418,3 +418,52 @@ async fn docker_container_action_refuses_flag_injected_image_ref() {
         );
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn node_runner_sets_fallback_ld_library_path_when_extra_lib_exists() {
+    let tls = TlsMock::start().await;
+    let (mut body, plan_id, job_id) = js_actions_job_body(&tls);
+    body["steps"][1]["environment"] = json!({
+        "type": 2,
+        "map": [{
+            "Key": { "type": 0, "lit": "LD_LIBRARY_PATH" },
+            "Value": { "type": 0, "lit": "/custom/lib" }
+        }]
+    });
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+
+    let Ok(root) = TempDir::new() else {
+        panic!("create temp dir");
+    };
+    mount_js_action_mocks(&tls, root.path(), &plan_id, &job_id).await;
+    let execs: [ExecSpec; 6] = std::array::from_fn(|_| ExecSpec {
+        out: "",
+        code: 0,
+        hold: false,
+        late: false,
+    });
+    let (settings, fake_dir) = on_workflow_fake(&root, &execs);
+    prepare_js_fake_env(root.path(), &fake_dir);
+    let extra_lib = root.path().join("externals/node20/lib/libgcc_s.so.1");
+    assert!(fs::create_dir_all(extra_lib.parent().unwrap_or(root.path())).is_ok());
+    assert!(fs::write(&extra_lib, b"fake-so").is_ok());
+    for idx in 1..=6 {
+        let capture = "printf '%s\\n' \"${LD_LIBRARY_PATH:-}\" >> \"$dir/ld_paths\"\n";
+        assert!(fs::write(fake_dir.join(format!("exec_{idx}.sh")), capture).is_ok());
+    }
+    run_job(&tls, hosting(settings)).await;
+
+    let seen = logged(&fake_dir, "ld_paths");
+    assert_eq!(
+        seen,
+        vec![
+            "/usr/lib:/lib:/__e/node20/lib",
+            "/custom/lib:/usr/lib:/lib:/__e/node20/lib",
+            "/usr/lib:/lib:/__e/node20/lib",
+            "/custom/lib:/usr/lib:/lib:/__e/node20/lib",
+            "/custom/lib:/usr/lib:/lib:/__e/node20/lib",
+            "/usr/lib:/lib:/__e/node20/lib",
+        ]
+    );
+}
