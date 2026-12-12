@@ -330,6 +330,21 @@ fn remove_runs_on_the_registrations_of_the_data_directory() {
 }
 
 #[test]
+fn update_command_validates_options_before_network() {
+    let (result, _) = run_with(&["update", "--version"], Vec::new());
+    assert!(matches!(
+        result,
+        Err(AppError::Update(update::UpdateError::InvalidVersion(_)))
+    ));
+
+    let (result, _) = run_with(&["update", "--bin-link", "/"], Vec::new());
+    assert!(matches!(
+        result,
+        Err(AppError::Update(update::UpdateError::Config(_)))
+    ));
+}
+
+#[test]
 fn metrics_endpoint_responds_while_serving() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

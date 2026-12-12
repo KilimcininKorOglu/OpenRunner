@@ -213,6 +213,31 @@ pub fn upgrade_client(proxies: &Proxies) -> Result<Client, HttpError> {
         .map_err(HttpError::Build)
 }
 
+/// The builder for a client that downloads release files: follows redirects up
+/// to `max_redirects` while keeping `https_only` and no automatic proxies.
+pub fn download_builder(max_redirects: usize) -> ClientBuilder {
+    client_builder().redirect(redirect::Policy::limited(max_redirects))
+}
+
+/// The download client for production use, with `proxies`, `settings`
+/// timeout, redirect limit `max_redirects` and the system certificate store.
+///
+/// # Errors
+///
+/// Fails when the TLS settings or the client cannot be built.
+pub fn download_client(
+    proxies: &Proxies,
+    settings: &Settings,
+    max_redirects: usize,
+) -> Result<Client, HttpError> {
+    proxies
+        .apply(download_builder(max_redirects))
+        .tls_backend_preconfigured(system_tls(ALPN)?)
+        .timeout(settings.timeout)
+        .build()
+        .map_err(HttpError::Build)
+}
+
 /// The body of `response`, refused when the status is not a success or the
 /// body is larger than [`MAX_BODY_BYTES`].
 ///
@@ -221,9 +246,20 @@ pub fn upgrade_client(proxies: &Proxies) -> Result<Client, HttpError> {
 /// Fails on a non-success status (with the body of the answer), on a
 /// transport error and on a body over the limit.
 pub async fn success_body(response: Response) -> Result<Vec<u8>, HttpError> {
+    success_body_within(response, MAX_BODY_BYTES).await
+}
+
+/// The body of `response`, refused when the status is not a success or the
+/// body is larger than `limit` bytes.
+///
+/// # Errors
+///
+/// Fails on a non-success status (with the body of the answer), on a
+/// transport error and on a body over `limit`.
+pub async fn success_body_within(response: Response, limit: usize) -> Result<Vec<u8>, HttpError> {
     let url = response.url().to_string();
     let status = response.status();
-    let body = capped_body(response, &url).await?;
+    let body = body_within(response, &url, limit).await?;
     if !status.is_success() {
         let body = String::from_utf8_lossy(&body).into_owned();
         return Err(HttpError::Status { url, status, body });

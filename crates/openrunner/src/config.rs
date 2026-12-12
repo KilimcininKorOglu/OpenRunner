@@ -15,6 +15,9 @@ use crate::registrations;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/openrunner/config.toml";
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/openrunner";
+pub const DEFAULT_UPDATE_URL: &str =
+    "https://api.github.com/repos/KilimcininKorOglu/OpenRunner/releases";
+pub const DEFAULT_BIN_LINK: &str = "/usr/local/bin/openrunner";
 /// The version sent to GitHub. GitHub refuses versions it considers too old.
 pub const DEFAULT_REPORTED_VERSION: &str = "3.0.0";
 /// The system label that marks an `OpenRunner` registration.
@@ -95,6 +98,10 @@ pub struct Config {
     pub registration_limits: BTreeMap<String, ResourceLimits>,
     /// Optional TCP socket address for Prometheus `/metrics`.
     pub metrics_listen: Option<SocketAddr>,
+    /// Base URL for release metadata queries during `update`.
+    pub update_url: String,
+    /// Symlink path replaced atomically by `update`.
+    pub bin_link: PathBuf,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -116,6 +123,8 @@ struct FileValues {
     cache_max_size: Option<toml::Value>,
     registrations: Option<BTreeMap<String, FileRegistrationLimits>>,
     metrics_listen: Option<String>,
+    update_url: Option<String>,
+    bin_link: Option<String>,
 }
 
 /// One setting as read, with where it came from for error messages.
@@ -147,14 +156,15 @@ impl Config {
         origin: &str,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
-        let setting =
-            |key: &'static str, file_value: Option<String>| pick(key, file_value, origin, env);
+        let (data_dir, reported_version, log_level, label, default_image) =
+            parse_core_settings(&file, origin, env)?;
+        let (update_url, bin_link) = parse_update_settings(&file, origin, env)?;
         Ok(Self {
-            data_dir: parse_data_dir(setting("data_dir", file.data_dir))?,
-            reported_version: parse_version(setting("reported_version", file.reported_version))?,
-            log_level: parse_log_level(setting("log_level", file.log_level))?,
-            label: parse_label(setting("label", file.label))?,
-            default_image: parse_image(setting("default_image", file.default_image))?,
+            data_dir,
+            reported_version,
+            log_level,
+            label,
+            default_image,
             fork_pull_requests_disabled: parse_fork_disabled(
                 file.fork_pull_requests_disabled,
                 origin,
@@ -162,9 +172,43 @@ impl Config {
             )?,
             cache_max_size: parse_cache_max_size(file.cache_max_size, origin, env)?,
             registration_limits: parse_registration_limits(file.registrations, origin, env)?,
-            metrics_listen: parse_metrics_listen(setting("metrics_listen", file.metrics_listen))?,
+            metrics_listen: parse_metrics_listen(pick(
+                "metrics_listen",
+                file.metrics_listen,
+                origin,
+                env,
+            ))?,
+            update_url,
+            bin_link,
         })
     }
+}
+
+fn parse_core_settings(
+    file: &FileValues,
+    origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(PathBuf, String, LogLevel, String, String), ConfigError> {
+    let setting =
+        |key: &'static str, file_value: Option<String>| pick(key, file_value, origin, env);
+    Ok((
+        parse_data_dir(setting("data_dir", file.data_dir.clone()))?,
+        parse_version(setting("reported_version", file.reported_version.clone()))?,
+        parse_log_level(setting("log_level", file.log_level.clone()))?,
+        parse_label(setting("label", file.label.clone()))?,
+        parse_image(setting("default_image", file.default_image.clone()))?,
+    ))
+}
+
+fn parse_update_settings(
+    file: &FileValues,
+    origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(String, PathBuf), ConfigError> {
+    Ok((
+        parse_update_url(pick("update_url", file.update_url.clone(), origin, env))?,
+        parse_bin_link(pick("bin_link", file.bin_link.clone(), origin, env))?,
+    ))
 }
 
 fn parse_registration_limits(
@@ -524,6 +568,52 @@ fn parse_image((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
     Ok(value.clone())
 }
 
+/// Validates an HTTPS update base URL without whitespace, query or fragment.
+pub(crate) fn validate_update_url(raw: &str) -> Result<String, String> {
+    if raw.is_empty()
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Err("must be an https URL without whitespace".to_owned());
+    }
+    let parsed = url::Url::parse(raw).map_err(|err| format!("must be an https URL: {err}"))?;
+    let valid = parsed.scheme() == "https"
+        && parsed.host_str().is_some()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none();
+    if !valid {
+        return Err("must be an https URL with host and without query or fragment".to_owned());
+    }
+    Ok(raw.trim_end_matches('/').to_owned())
+}
+
+fn parse_update_url((key, raw): (&'static str, Raw)) -> Result<String, ConfigError> {
+    let Some(value) = &raw.value else {
+        return Ok(DEFAULT_UPDATE_URL.to_owned());
+    };
+    validate_update_url(value).map_err(|reason| invalid(key, &raw, reason))
+}
+
+/// Validates a target symlink path: non-empty absolute file path, not root.
+pub(crate) fn validate_bin_link(raw: &str) -> Result<PathBuf, &'static str> {
+    if raw.is_empty() || raw.contains(['\n', '\r']) || raw == "/" || raw.ends_with('/') {
+        return Err("must be a non-root absolute file path");
+    }
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err("must be a non-root absolute file path");
+    }
+    Ok(path)
+}
+
+fn parse_bin_link((key, raw): (&'static str, Raw)) -> Result<PathBuf, ConfigError> {
+    let Some(value) = &raw.value else {
+        return Ok(PathBuf::from(DEFAULT_BIN_LINK));
+    };
+    validate_bin_link(value).map_err(|reason| invalid(key, &raw, reason))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,6 +655,8 @@ mod tests {
                 cache_max_size: DEFAULT_CACHE_MAX_BYTES,
                 registration_limits: BTreeMap::new(),
                 metrics_listen: None,
+                update_url: DEFAULT_UPDATE_URL.to_owned(),
+                bin_link: PathBuf::from(DEFAULT_BIN_LINK),
             }
         );
     }
@@ -926,6 +1018,63 @@ mod tests {
                     })
                 ),
                 "expected refusal for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_url_and_bin_link_read_toml_env_and_refuse_invalid_values() {
+        let (_dir, path) = config_file(
+            "update_url = \"https://example.test/releases/\"\nbin_link = \"/opt/bin/openrunner\"\n",
+        );
+        let Ok(cfg) = Config::load(&path, true, &no_env) else {
+            panic!("valid update settings");
+        };
+        assert_eq!(cfg.update_url, "https://example.test/releases");
+        assert_eq!(cfg.bin_link, PathBuf::from("/opt/bin/openrunner"));
+
+        let env = env_of(&[
+            ("OPENRUNNER_UPDATE_URL", "https://mirror.example/rel"),
+            ("OPENRUNNER_BIN_LINK", "/srv/bin/or"),
+        ]);
+        let Ok(cfg_env) = Config::load(&path, true, &env) else {
+            panic!("valid env update settings");
+        };
+        assert_eq!(cfg_env.update_url, "https://mirror.example/rel");
+        assert_eq!(cfg_env.bin_link, PathBuf::from("/srv/bin/or"));
+
+        for bad_url in [
+            "",
+            "http://example.test/releases",
+            " https://example.test/releases",
+            "https://example.test/releases?x=1",
+            "https://example.test/releases#frag",
+            "not-a-url",
+        ] {
+            let bad = env_of(&[("OPENRUNNER_UPDATE_URL", bad_url)]);
+            assert!(
+                matches!(
+                    Config::load(&path, true, &bad),
+                    Err(ConfigError::Invalid {
+                        key: "update_url",
+                        ..
+                    })
+                ),
+                "{bad_url:?}"
+            );
+        }
+
+        for bad_link in ["", "/", "relative/openrunner", "/usr/local/bin/", "/a\nb"] {
+            let bad = env_of(&[("OPENRUNNER_BIN_LINK", bad_link)]);
+            assert!(
+                matches!(
+                    Config::load(&path, true, &bad),
+                    Err(ConfigError::Invalid {
+                        key: "bin_link",
+                        ..
+                    })
+                ),
+                "{bad_link:?}"
             );
         }
     }

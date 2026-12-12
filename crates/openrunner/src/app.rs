@@ -35,7 +35,7 @@ use crate::registrations::{Registrations, StoreError};
 use crate::remove::{Remove, RemoveError};
 use crate::serve::{Served, serve_all};
 use crate::setup::JobSettings;
-use crate::{jit, job};
+use crate::{jit, job, update};
 
 /// The operating system name on Linux, the only system `OpenRunner` runs on.
 const OS: &str = "Linux";
@@ -96,6 +96,8 @@ pub enum AppError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Registration(#[from] RegistrationError),
+    #[error(transparent)]
+    Update(#[from] update::UpdateError),
 }
 
 /// Runs the command `words` names with `terminal`; returns the exit code.
@@ -116,7 +118,7 @@ pub fn run<T: Terminal + 'static>(
         terminal.write(cli::USAGE)?;
         return Ok(0);
     }
-    if line.has_flag("version") {
+    if line.has_flag("version") && !line.has_command(cli::UPDATE) {
         terminal.write(&format!("{}\n", env!("CARGO_PKG_VERSION")))?;
         return Ok(0);
     }
@@ -140,6 +142,9 @@ fn dispatch<T: Terminal + 'static>(
     }
     if line.has_command(cli::REMOVE) {
         return remove(line, env, config_path, terminal);
+    }
+    if line.has_command(cli::UPDATE) {
+        return run_update(&line, &env, config_path, terminal);
     }
     if line.has_command(cli::RUN) {
         let command = CommandSettings::new(line.args, line.flags, env.clone(), terminal);
@@ -274,6 +279,26 @@ fn configure<T: Terminal>(
         pause: |wait| wait,
     };
     runtime()?.block_on(configure.run())?;
+    Ok(0)
+}
+
+fn run_update<T: Terminal>(
+    line: &CommandLine,
+    env: &[(String, String)],
+    config_path: &Path,
+    mut terminal: T,
+) -> Result<u8, AppError> {
+    let config = load_config(config_path, env)?;
+    let options = update::options_from_cli(
+        line,
+        &config,
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+    )?;
+    let proxies = proxies(env, &mut terminal)?;
+    let settings = http::Settings::from_env(&|name| lookup(env, name));
+    let client = http::download_client(&proxies, &settings, update::MAX_REDIRECTS)?;
+    runtime()?.block_on(update::run(&client, &options, &mut terminal))?;
     Ok(0)
 }
 

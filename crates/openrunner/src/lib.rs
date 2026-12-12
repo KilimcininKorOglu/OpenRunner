@@ -33,3 +33,4 @@ pub mod serve;
 pub mod set_up;
 pub mod setup;
 pub mod steps;
+pub mod update;

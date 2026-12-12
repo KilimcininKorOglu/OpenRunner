@@ -209,3 +209,21 @@ fn the_unknown_input_message_names_the_help_command() {
         "This command does not recognize the command-line input arguments: 'badcommand'. For usage refer to: openrunner --help"
     );
 }
+
+#[test]
+fn update_accepts_its_options_and_rejects_others() {
+    let parsed = line(&[
+        "UPDATE",
+        "--check",
+        "--force",
+        "--version",
+        "0.2.0",
+        "--bin-link",
+        "/usr/local/bin/openrunner",
+    ]);
+    assert!(parsed.has_command("update"));
+    assert_eq!(parsed.unknown(), Vec::<String>::new());
+
+    let bad = line(&["update", "--url", "https://example.test", "--local"]);
+    assert_eq!(bad.unknown(), owned(&["local", "url"]));
+}

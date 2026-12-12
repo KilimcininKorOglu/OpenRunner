@@ -325,6 +325,46 @@ async fn the_production_client_refuses_a_self_signed_certificate() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_upgrade_client_refuses_a_self_signed_certificate() {
-    let client = upgrade_client(&Proxies::default()).unwrap();
+    let Ok(client) = upgrade_client(&Proxies::default()) else {
+        panic!("upgrade client");
+    };
     untrusted_call(&client).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn download_client_follows_https_redirects_and_enforces_limit_and_https() {
+    let tls = TlsMock::start().await;
+    Mock::given(method("GET"))
+        .and(path("/release"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", tls.url("/binary")))
+        .mount(tls.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/binary"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"ok-bin".to_vec()))
+        .mount(tls.server())
+        .await;
+    let Ok(client) = tls.trusting(download_builder(5)).build() else {
+        panic!("build download client");
+    };
+    let Ok(resp) = client.get(tls.url("/release")).send().await else {
+        panic!("redirect request");
+    };
+    let Ok(body) = success_body_within(resp, 16).await else {
+        panic!("body");
+    };
+    assert_eq!(body, b"ok-bin");
+
+    // Plain HTTP redirect target is refused.
+    let http_server = wiremock::MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/downgrade"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/bin", http_server.uri())),
+        )
+        .mount(tls.server())
+        .await;
+    assert!(client.get(tls.url("/downgrade")).send().await.is_err());
+    assert!(download_client(&Proxies::default(), &Settings::default(), 5).is_ok());
 }
