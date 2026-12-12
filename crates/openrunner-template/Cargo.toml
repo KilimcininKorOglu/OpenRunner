@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 openrunner-expr = { path = "../openrunner-expr" }
 openrunner-protocol = { path = "../openrunner-protocol" }
+saphyr-parser = "0.4.1"
 
 [dev-dependencies]
 serde_json = "1.0"

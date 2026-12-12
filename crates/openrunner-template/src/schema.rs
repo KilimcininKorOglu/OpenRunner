@@ -18,6 +18,12 @@ pub(crate) enum Def {
     StepIfResult,
     /// The `shell` and `working-directory` of job defaults.
     JobDefaultsRun,
+    /// Sequence of strings for Docker container action `args`.
+    ContainerArgs,
+    /// One composite output entry (`description` and `value`).
+    CompositeOutput,
+    /// Mapping of composite output names to output entries.
+    CompositeOutputs,
 }
 
 /// A definition that is not a choice between others.
@@ -76,6 +82,15 @@ fn shape(def: Def) -> Shape {
                 ("working-directory", Def::NonEmptyString),
             ],
             loose: None,
+        })),
+        Def::ContainerArgs => Shape::One(Body::Sequence { item: Def::String }),
+        Def::CompositeOutput => Shape::One(Body::Mapping(MappingBody {
+            properties: &[("description", Def::String), ("value", Def::String)],
+            loose: None,
+        })),
+        Def::CompositeOutputs => Shape::One(Body::Mapping(MappingBody {
+            properties: &[],
+            loose: Some((Def::NonEmptyString, Def::CompositeOutput)),
         })),
     }
 }

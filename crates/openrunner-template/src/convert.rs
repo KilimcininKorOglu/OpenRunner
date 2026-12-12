@@ -129,3 +129,33 @@ pub(crate) fn condition(token: &Token) -> Result<bool, String> {
         _ => true,
     })
 }
+
+pub(crate) fn string_sequence(token: &Token, reading: &str) -> Result<Vec<String>, String> {
+    let TokenValue::Sequence(items) = &token.value else {
+        return Err(unexpected(token, reading, "SequenceToken"));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        out.push(string(item, reading)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn composite_outputs(token: &Token) -> Result<Vec<(String, String)>, String> {
+    let TokenValue::Mapping(pairs) = &token.value else {
+        return Err(unexpected(token, "composite outputs", "MappingToken"));
+    };
+    let mut out = Vec::with_capacity(pairs.len());
+    for (name_tok, def_tok) in pairs {
+        let name = string(name_tok, "output name")?;
+        let TokenValue::Mapping(fields) = &def_tok.value else {
+            return Err(unexpected(def_tok, "output definition", "MappingToken"));
+        };
+        if let Some((_, val_tok)) = fields.iter().rev().find(
+            |(k, _)| matches!(&k.value, TokenValue::String(s) if s.eq_ignore_ascii_case("value")),
+        ) {
+            out.push((name, string(val_tok, "output value")?));
+        }
+    }
+    Ok(out)
+}

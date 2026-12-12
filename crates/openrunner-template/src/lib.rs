@@ -8,10 +8,12 @@ mod display;
 mod error;
 mod evaluate;
 mod expand;
+pub mod manifest;
 mod memory;
 mod node;
 mod reader;
 mod schema;
+mod yaml;
 
 use std::fmt::{self, Display, Formatter};
 
@@ -21,6 +23,11 @@ use openrunner_protocol::job_message::{Token, TokenValue};
 pub use data::Contexts;
 pub use display::{scalar_display_string, scalar_display_string_with, trim_display};
 pub use expand::Functions;
+pub use manifest::{
+    ActionInputDef, ActionManifest, ActionRuns, CompositeRuns, CompositeStep, CompositeStepKind,
+    DockerRuns, NodeRuns, parse_action_manifest,
+};
+pub use yaml::ManifestError;
 
 use convert::{DEFAULTS_RUN, ENVIRONMENT, INPUTS, JOB_OUTPUTS, Names};
 use expand::Expressions;
@@ -203,6 +210,86 @@ impl<'t> Templates<'t> {
         self.evaluate(token, Def::Boolean, None, |value| {
             convert::boolean(value, "step continue-on-error")
         })
+    }
+
+    /// The default value of an action input; empty string without a token.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn default_input(&self, token: Option<&Token>) -> Result<String, TemplateError> {
+        let Some(token) = given(token) else {
+            return Ok(String::new());
+        };
+        self.evaluate(token, Def::String, None, |value| {
+            convert::string(value, "default input")
+        })
+    }
+
+    /// Evaluated container action arguments.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn container_args(&self, token: Option<&Token>) -> Result<Vec<String>, TemplateError> {
+        let Some(token) = given(token) else {
+            return Ok(Vec::new());
+        };
+        self.evaluate(token, Def::ContainerArgs, None, |value| {
+            convert::string_sequence(value, "container args")
+        })
+    }
+
+    /// Evaluated container action environment variables.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn container_env(
+        &self,
+        token: Option<&Token>,
+    ) -> Result<Vec<(String, String)>, TemplateError> {
+        self.string_pairs(token, Def::StringMapping, &ENVIRONMENT, true)
+            .map(Option::unwrap_or_default)
+    }
+
+    /// Evaluated composite action outputs `(name, value)`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn composite_outputs(
+        &self,
+        token: Option<&Token>,
+    ) -> Result<Vec<(String, String)>, TemplateError> {
+        let Some(token) = given(token) else {
+            return Ok(Vec::new());
+        };
+        self.evaluate(
+            token,
+            Def::CompositeOutputs,
+            None,
+            convert::composite_outputs,
+        )
+    }
+
+    /// Evaluated scalar field such as composite `run`, `shell`, or `working-directory`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the template or of its value.
+    pub fn step_scalar(
+        &self,
+        token: Option<&Token>,
+        reading: &str,
+    ) -> Result<Option<String>, TemplateError> {
+        let Some(token) = given(token) else {
+            return Ok(None);
+        };
+        self.evaluate(token, Def::String, None, |value| {
+            convert::string(value, reading)
+        })
+        .map(Some)
     }
 }
 
