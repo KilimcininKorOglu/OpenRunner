@@ -10,7 +10,8 @@ The probe runs cases through the `Sdk` library of actions/runner and writes the 
 - the `string.ToLowerInvariant` of each Unicode scalar value, which the runner applies to the `.runner` text before it hashes the container label (`IOUtil.GetSha256Hash`), to `tests/fixtures/unicode/`;
 - the lines the runner reads from a step process's output (`ProcessInvoker.StartReadStream` over a real child process) to `tests/fixtures/output/`;
 - the docker path the runner finds in PATH (`WhichUtil.Which` of `src/Runner.Sdk/Util`, the Linux branch) to `tests/fixtures/docker/`;
-- the event payload file the runner writes before each step (`ExecutionContext.WriteWebhookPayload` with `GetGitHubContext`, over the context data of `src/Sdk/DTPipelines`) to `tests/fixtures/event/`.
+- the event payload file the runner writes before each step (`ExecutionContext.WriteWebhookPayload` with `GetGitHubContext`, over the context data of `src/Sdk/DTPipelines`) to `tests/fixtures/event/`;
+- composite string formatting (`string.Format(CultureInfo.InvariantCulture, ...)` for script formats and dynamic display names) to `tests/fixtures/format/`.
 
 The actions/runner commit is in `.github/upstream-runner.sha`.
 
@@ -23,6 +24,7 @@ The actions/runner commit is in `.github/upstream-runner.sha`.
 - `WhichProbe.cs`: the `which` mode. For each case it builds a file tree in a new temporary directory, sets PATH, the case's variables and the current directory, and calls `WhichUtil.Which("docker", require: true)` as `DockerCommandManager` does. `WhichUtil.cs` and the files it needs (`ArgUtil`, `PathUtil`, `IOUtil`, `StringUtil`, `ITraceWriter`) are compiled in unchanged, without `OS_WINDOWS`.
 - `TemplateProbe.cs`: the `template` mode. It evaluates each case with the runner's `PipelineTemplateEvaluator` as `ExecutionContext.ToPipelineTemplateEvaluator` builds it (workflow schema, no truncated error messages) and with the functions `StepsRunner.cs` registers. It also searches for limits: the least memory limit a case passes with, and the most items a built token passes with.
 - `EventProbe.cs`: the `event` mode. It reads each case's github context with the runner's `JsonUtility`, then writes the event payload file with copies of `WriteWebhookPayload` and `GetGitHubContext` (`Runner.Worker/ExecutionContext.cs`, outside the Sdk project; the probe cites them), and reads the file's bytes back.
+- `FormatProbe.cs`: the `format` mode. It parses each JSON line (`name`, `format`, `args`) and writes either the `string.Format(CultureInfo.InvariantCulture, ...)` `output` string or the exception `error`.
 - `Program.cs`: picks the mode. Without a mode name it reads a context and a case file and prints one JSON line per case. The `lower` mode prints each Unicode scalar value that `ToLowerInvariant` changes. `ContextValue` and `Status` are ports of the runner's `ContextValueNode` and status functions; each cites its source file.
 - `Probe.csproj`: the .NET project. Its assembly name is `Test`, because the Sdk project gives `InternalsVisibleTo("Test")` and `ParseException.Kind` is internal. It targets the .NET release of the runner.
 - `run.sh`: builds the probe in the .NET SDK container that the script names by digest, and writes the result files.
@@ -71,6 +73,8 @@ In `tests/fixtures/docker/` (`WhichProbe.cs`), `which-cases.jsonl` holds one cas
 
 In `tests/fixtures/event/` (`EventProbe.cs`), `cases.tsv` holds one case per line: a name, a tab and the github context in job message form. The text after the tab goes to the reader unchanged, so its number tokens reach the runner's reader as written. `results-<machine>.jsonl` holds, for each case, the file bytes as lowercase hex (`null` when no file is written), or the stage that failed (`read` for the job message reader, `write` for the file) with the exception type and message. `<machine>` is the `uname -m` of the probe container, because the runner's conversion of the number 2^63 to a 64-bit integer differs between processors.
 
+In `tests/fixtures/format/` (`FormatProbe.cs`), `cases.jsonl` holds one case per line (`name`, `format`, `args`) and `results.jsonl` holds each `output` string or `error` type and message.
+
 ## Run
 
 Docker must run Linux containers, and both paths must be visible to Docker. On the project's OrbStack machine:
@@ -81,4 +85,4 @@ git -C ../actions-runner checkout "$(cat .github/upstream-runner.sha)"
 orb -m openrunner-arm64 sh tools/expr-probe/run.sh ../actions-runner
 ```
 
-Check the changed result lines with `git diff tests/fixtures/expressions tests/fixtures/masking tests/fixtures/blob tests/fixtures/feed tests/fixtures/unicode tests/fixtures/output tests/fixtures/docker tests/fixtures/event`. The event results are per machine: run the script once on `openrunner-arm64` and once on `openrunner-amd64`. A user outside the `docker` group runs it with `sudo`, for example `orb -m openrunner-amd64 sudo sh tools/expr-probe/run.sh ../actions-runner`. Both machines give the same results for every other fixture.
+Check the changed result lines with `git diff tests/fixtures/expressions tests/fixtures/masking tests/fixtures/blob tests/fixtures/feed tests/fixtures/unicode tests/fixtures/output tests/fixtures/docker tests/fixtures/event tests/fixtures/format`. The event results are per machine: run the script once on `openrunner-arm64` and once on `openrunner-amd64`. A user outside the `docker` group runs it with `sudo`, for example `orb -m openrunner-amd64 sudo sh tools/expr-probe/run.sh ../actions-runner`. Both machines give the same results for every other fixture.
