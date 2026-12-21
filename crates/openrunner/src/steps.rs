@@ -2027,6 +2027,7 @@ async fn run_remove_container<S: Sender>(
             StopOptions {
                 workspace: &job.prepared.workspace,
                 selinux: state.selinux,
+                tools: containers::tools_owner(&job.prepared.directories.tools),
             },
             &mut log,
         )

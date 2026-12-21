@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::container::Directories;
@@ -118,6 +118,37 @@ pub fn mount(directories: &Directories) -> Result<(), PrepareError> {
 pub fn init_temp(temp: &Path) -> Result<(), PrepareError> {
     clean_temp(temp);
     make(temp)
+}
+
+/// Whether `path` or an entry under it has another owner than `uid`. Symlinks
+/// are not followed. An entry that cannot be read counts as foreign; a
+/// missing entry does not.
+#[must_use]
+pub fn foreign_owned(path: &Path, uid: u32) -> bool {
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let meta = match fs::symlink_metadata(&current) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return true,
+        };
+        if meta.uid() != uid {
+            return true;
+        }
+        if !meta.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&current) else {
+            return true;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            pending.push(entry.path());
+        }
+    }
+    false
 }
 
 /// Removes all contents inside `temp` without following symlinks or deleting `temp` itself.

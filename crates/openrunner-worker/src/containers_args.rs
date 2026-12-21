@@ -165,6 +165,15 @@ pub(super) fn clean_workspace_exec_arguments(container_id: &str, workdir: &str) 
     )
 }
 
+/// Gives every entry under `dir` that `uid` does not own to `uid:gid`, as
+/// root, without following symlinks.
+pub(super) fn own_dir_exec_arguments(container_id: &str, dir: &str, uid: u32, gid: u32) -> String {
+    format!(
+        "exec --user 0 {container_id} sh -c \"find \\\"$1\\\" ! -user \\\"$2\\\" -exec chown -h \\\"$2:$3\\\" {{}} +\" _ {} {uid} {gid}",
+        escape(dir)
+    )
+}
+
 /// Removes every entry under a mounted directory in a fallback root container.
 pub(super) fn clean_dir_run_arguments(
     label: &str,

@@ -261,6 +261,31 @@ pub struct StopOptions<'a> {
     pub workspace: &'a Path,
     /// Whether `SELinux` relabeling (`:z`) is required for bind mounts.
     pub selinux: bool,
+    /// The tool cache whose entries go back to this process's ids.
+    pub tools: Option<ToolsOwner<'a>>,
+}
+
+/// A host tool cache directory and the ids its entries belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolsOwner<'a> {
+    pub dir: &'a Path,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// The tool cache `dir` with this process's effective ids, or `None` when
+/// the process runs as root or not on Linux.
+#[must_use]
+pub fn tools_owner(dir: &Path) -> Option<ToolsOwner<'_>> {
+    let uid = rustix::process::geteuid().as_raw();
+    if !cfg!(target_os = "linux") || uid == 0 {
+        return None;
+    }
+    Some(ToolsOwner {
+        dir,
+        uid,
+        gid: rustix::process::getegid().as_raw(),
+    })
 }
 
 /// "Stop containers".
@@ -575,6 +600,7 @@ pub(crate) async fn run_stop<R: Run>(
 ) -> Result<(), ContainerError> {
     let mut docker = Docker { runner, path, log };
     clean_workspace(&mut docker, container, state, options).await?;
+    restore_tools_owner(&mut docker, container, state, options.tools).await?;
     if let Some(id) = &state.id {
         docker
             .log
@@ -646,6 +672,43 @@ async fn clean_workspace<R: Run>(
         }
     }
     Ok(())
+}
+
+/// Gives the tool cache entries another user owns back to `tools`' ids
+/// through the job container, when any exist on the host.
+async fn restore_tools_owner<R: Run>(
+    docker: &mut Docker<'_, R>,
+    container: &JobContainer,
+    state: &State,
+    tools: Option<ToolsOwner<'_>>,
+) -> Result<(), ContainerError> {
+    let (Some(id), Some(tools)) = (&state.id, tools) else {
+        return Ok(());
+    };
+    if !has_foreign_entry(tools.dir, tools.uid).await {
+        return Ok(());
+    }
+    let dir = container.translate(&tools.dir.to_string_lossy());
+    docker
+        .log
+        .output(&format!("Restore tool cache owner: {dir}"));
+    let arguments = args::own_dir_exec_arguments(id, &dir, tools.uid, tools.gid);
+    let code = docker.code(&arguments).await?;
+    if code != 0 {
+        docker.log.warning(&format!(
+            "Tool cache owner restore failed with exit code {code}"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `dir` holds an entry `uid` does not own, read off the runtime
+/// thread. A walk that did not finish counts as foreign.
+async fn has_foreign_entry(dir: &Path, uid: u32) -> bool {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || crate::prepare::foreign_owned(&dir, uid))
+        .await
+        .unwrap_or(true)
 }
 
 #[cfg(test)]

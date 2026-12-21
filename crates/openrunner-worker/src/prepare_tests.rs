@@ -4,13 +4,68 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::{
-    NAME_LIMIT, PrepareError, cgroup, check_workspace_empty, clean_temp, enforces, init_temp,
-    is_dir_empty, mount, set_up, workspace, workspace_name,
+    NAME_LIMIT, PrepareError, cgroup, check_workspace_empty, clean_temp, enforces, foreign_owned,
+    init_temp, is_dir_empty, mount, set_up, workspace, workspace_name,
 };
 use crate::container::Directories;
 
 fn directories(root: &Path) -> Directories {
     Directories::new(root.join("work/r1"), root.join("externals"), &|_| None)
+}
+
+/// The effective user id of the test process.
+fn own_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+fn temp_dir() -> tempfile::TempDir {
+    let Ok(dir) = tempfile::tempdir() else {
+        panic!("create temp dir");
+    };
+    dir
+}
+
+#[test]
+fn a_missing_path_has_no_foreign_entry() {
+    let dir = temp_dir();
+    assert!(!foreign_owned(&dir.path().join("missing"), own_uid()));
+}
+
+/// The walk reaches a file two levels down: the tree is the test user's, and
+/// any other user finds it foreign.
+#[test]
+fn a_tree_is_foreign_only_to_another_user() {
+    let dir = temp_dir();
+    assert!(fs::create_dir_all(dir.path().join("go/1.0.0")).is_ok());
+    assert!(fs::write(dir.path().join("go/1.0.0/bin"), b"x").is_ok());
+    assert!(!foreign_owned(dir.path(), own_uid()));
+    assert!(foreign_owned(dir.path(), own_uid().wrapping_add(1)));
+}
+
+/// A directory the walk cannot list counts as foreign, so its owner is restored.
+#[test]
+fn a_directory_that_cannot_be_listed_counts_as_foreign() {
+    let dir = temp_dir();
+    let locked = dir.path().join("locked");
+    assert!(fs::create_dir(&locked).is_ok());
+    assert!(fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).is_ok());
+    let found = foreign_owned(dir.path(), own_uid());
+    assert!(fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).is_ok());
+    assert!(found);
+}
+
+/// A symlink is an entry of its own: the walk does not enter the directory
+/// it points to, here one the walk could not list.
+#[test]
+fn the_walk_does_not_follow_a_symlink() {
+    let (dir, outside) = (temp_dir(), temp_dir());
+    let locked = outside.path().join("locked");
+    assert!(fs::create_dir(&locked).is_ok());
+    assert!(std::os::unix::fs::symlink(&locked, dir.path().join("link")).is_ok());
+    assert!(fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).is_ok());
+    let found = foreign_owned(dir.path(), own_uid());
+    assert!(fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).is_ok());
+    assert!(!found);
 }
 
 #[test]

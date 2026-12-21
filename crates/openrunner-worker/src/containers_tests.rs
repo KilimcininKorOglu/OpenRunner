@@ -843,7 +843,11 @@ async fn stop_lines_in(
     let mut lines = Lines::default();
     let mut runner = script;
     let container = job(&Proxies::default());
-    let options = StopOptions { workspace, selinux };
+    let options = StopOptions {
+        workspace,
+        selinux,
+        tools: None,
+    };
     let result = run_stop(&mut runner, DOCKER, &container, state, options, &mut lines).await;
     (result, lines.0)
 }
@@ -1085,6 +1089,7 @@ async fn stop_cleans_non_empty_workspace_via_exec_then_removes_container() {
         StopOptions {
             workspace: ws,
             selinux: false,
+            tools: None,
         },
         &mut lines,
     )
@@ -1127,6 +1132,138 @@ async fn stop_falls_back_to_cleanup_container_when_exec_fails_and_fails_if_not_e
     );
     assert!(script.texts()[1].contains(":z "), "{:?}", script.texts());
     assert!(lines.contains_warning("Workspace cleanup via container exec failed with exit code 1"));
+}
+
+/// The group id the tool cache entries go back to in the owner restore tests.
+const TOOLS_GID: u32 = 4242;
+
+/// The effective user id of the test process.
+fn own_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// The argument text of the owner restore of [`ID`]'s `/__t` for `uid`.
+fn own_text(uid: u32) -> String {
+    format!(
+        "exec --user 0 {ID} sh -c \"find \\\"$1\\\" ! -user \\\"$2\\\" -exec chown -h \\\"$2:$3\\\" {{}} +\" _ \"/__t\" {uid} {TOOLS_GID}"
+    )
+}
+
+/// Runs the stop with a tool cache that holds one file of the test user,
+/// maps to `/__t`, and whose entries go back to `uid`.
+async fn stop_with_tools(
+    script: &Script,
+    state: &State,
+    uid: u32,
+) -> (Result<(), ContainerError>, Vec<String>) {
+    let (Ok(tools), Ok(workspace)) = (tempfile::tempdir(), tempfile::tempdir()) else {
+        panic!("create temp dirs");
+    };
+    assert!(std::fs::write(tools.path().join("tool"), b"x").is_ok());
+    let host = tools.path().to_string_lossy().into_owned();
+    let container = job(&Proxies::default()).with_translations(vec![(host, "/__t".to_owned())]);
+    let options = StopOptions {
+        workspace: workspace.path(),
+        selinux: false,
+        tools: Some(ToolsOwner {
+            dir: tools.path(),
+            uid,
+            gid: TOOLS_GID,
+        }),
+    };
+    let mut lines = Lines::default();
+    let mut runner = script;
+    let result = run_stop(&mut runner, DOCKER, &container, state, options, &mut lines).await;
+    (result, lines.0)
+}
+
+/// An entry another user owns goes back to the service's ids while the job
+/// container still mounts the tool cache, so before the container is removed.
+#[tokio::test]
+async fn a_foreign_tool_cache_entry_goes_back_before_the_container_is_removed() {
+    let uid = own_uid().wrapping_add(1);
+    let script = Script::new(vec![out(&[], 0), out(&[ID], 0), out(&[NETWORK], 0)]);
+    let (result, lines) = stop_with_tools(&script, &started(), uid).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        script.calls(),
+        [
+            (own_text(uid), true),
+            (format!("rm --force {ID}"), true),
+            (format!("network rm {NETWORK}"), true),
+        ]
+    );
+    assert_eq!(
+        lines[..2],
+        [
+            "Restore tool cache owner: /__t".to_owned(),
+            command(&own_text(uid))
+        ]
+    );
+}
+
+/// A tool cache whose entries all belong to the service needs no command,
+/// so the stop runs the same commands as without a tool cache.
+#[tokio::test]
+async fn a_tool_cache_the_service_owns_gets_no_owner_restore() {
+    let script = Script::new(vec![out(&[ID], 0), out(&[NETWORK], 0)]);
+    let (result, lines) = stop_with_tools(&script, &started(), own_uid()).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        script.texts(),
+        [format!("rm --force {ID}"), format!("network rm {NETWORK}")]
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("tool cache")),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_owner_restore_is_a_warning_and_the_container_is_still_removed() {
+    let uid = own_uid().wrapping_add(1);
+    let script = Script::new(vec![
+        err(&["chown: denied"], 1),
+        out(&[ID], 0),
+        out(&[NETWORK], 0),
+    ]);
+    let (result, lines) = stop_with_tools(&script, &started(), uid).await;
+    assert_eq!(result, Ok(()));
+    assert!(
+        lines.contains(&"##[warning]Tool cache owner restore failed with exit code 1".to_owned()),
+        "{lines:?}"
+    );
+    assert_eq!(
+        script.texts()[1..],
+        [format!("rm --force {ID}"), format!("network rm {NETWORK}")]
+    );
+}
+
+/// A cancel during the owner restore ends the stop there, as it ends every
+/// later command of the step.
+#[tokio::test]
+async fn a_canceled_owner_restore_ends_the_stop() {
+    let uid = own_uid().wrapping_add(1);
+    let script = Script::new(vec![canceled()]);
+    let (result, _) = stop_with_tools(&script, &started(), uid).await;
+    assert_eq!(result, Err(ContainerError::Canceled));
+    assert_eq!(script.texts(), [own_text(uid)]);
+}
+
+/// The shell gets the script as one argument and the directory and the ids
+/// as its positional parameters, so a directory text is never shell code.
+#[test]
+fn the_owner_restore_passes_the_script_and_its_parameters_apart() {
+    let script = "find \"$1\" ! -user \"$2\" -exec chown -h \"$2:$3\" {} +";
+    for dir in ["/__t", "/t \"$(id)\" \\"] {
+        let text = args::own_dir_exec_arguments(ID, dir, 1001, 1002);
+        assert_eq!(
+            crate::process::split_arguments(&text),
+            [
+                "exec", "--user", "0", ID, "sh", "-c", script, "_", dir, "1001", "1002"
+            ]
+        );
+    }
 }
 
 trait ContainsWarning {
@@ -1417,6 +1554,7 @@ async fn start_and_stop_manage_services_ports_and_healthcheck_backoff() {
         StopOptions {
             workspace: &ws,
             selinux: false,
+            tools: None,
         },
         &mut stop_lines,
     )
@@ -1508,6 +1646,7 @@ async fn unhealthy_service_logs_error_marks_failed_and_skips_duplicate_stop_logs
         StopOptions {
             workspace: &ws,
             selinux: false,
+            tools: None,
         },
         &mut stop_lines,
     )
