@@ -165,12 +165,36 @@ pub(super) fn clean_workspace_exec_arguments(container_id: &str, workdir: &str) 
     )
 }
 
+/// The shell script, quoted for the argument text, that gives every entry
+/// under `$1` that user `$2` does not own to `$2:$3`, without following
+/// symlinks.
+const OWN_SCRIPT: &str = "find \\\"$1\\\" ! -user \\\"$2\\\" -exec chown -h \\\"$2:$3\\\" {} +";
+
+/// The tool cache directory inside the containers that mount it.
+const TOOLS_TARGET: &str = "/__t";
+
 /// Gives every entry under `dir` that `uid` does not own to `uid:gid`, as
 /// root, without following symlinks.
 pub(super) fn own_dir_exec_arguments(container_id: &str, dir: &str, uid: u32, gid: u32) -> String {
     format!(
-        "exec --user 0 {container_id} sh -c \"find \\\"$1\\\" ! -user \\\"$2\\\" -exec chown -h \\\"$2:$3\\\" {{}} +\" _ {} {uid} {gid}",
+        "exec --user 0 {container_id} sh -c \"{OWN_SCRIPT}\" _ {} {uid} {gid}",
         escape(dir)
+    )
+}
+
+/// Gives every entry under the host directory `host_dir` that `uid` does not
+/// own to `uid:gid` in a root container of `image` that mounts it.
+pub(super) fn own_dir_run_arguments(
+    image: &str,
+    host_dir: &str,
+    (uid, gid): (u32, u32),
+    selinux: bool,
+) -> String {
+    let suffix = if selinux { ":z" } else { "" };
+    format!(
+        "run --rm --user 0 -v \"{}\":\"{TOOLS_TARGET}\"{suffix} --entrypoint sh {image} -c \"{OWN_SCRIPT}\" _ {} {uid} {gid}",
+        host_dir.replace('"', "\\\""),
+        escape(TOOLS_TARGET)
     )
 }
 

@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use openrunner_protocol::config_refresh::ConfigType;
-use openrunner_worker::container::instance_label;
-use openrunner_worker::containers::{StaleCleanup, cleanup_stale};
+use openrunner_worker::container::{Directories, instance_label};
+use openrunner_worker::containers::{
+    StaleCleanup, ToolsOwner, ToolsRepair, cleanup_stale, repair_tools_owner, tools_owner,
+};
 use openrunner_worker::prepare;
 use openrunner_worker::which;
 
@@ -42,7 +44,8 @@ impl StartupCleanupReport {
 }
 
 /// Cleans leftover `pages/` blocks and per-registration stale containers,
-/// networks, `_temp` folders and workspaces before serving begins.
+/// networks, `_temp` folders and workspaces before serving begins, then
+/// gives the tool cache entries another user owns back to the service.
 ///
 /// # Errors
 ///
@@ -52,7 +55,22 @@ pub async fn run<T: Terminal>(
     jobs: &JobSettings,
     terminal: &Rc<RefCell<T>>,
 ) -> io::Result<StartupCleanupReport> {
-    run_with_mode(served, jobs, terminal, None).await
+    let tools = Directories::with_tools(
+        jobs.work.clone(),
+        jobs.externals.clone(),
+        jobs.cache.tools_dir(),
+        &|name| jobs.variable(name),
+    )
+    .tools;
+    run_with_mode(served, jobs, terminal, None, tools_owner(&tools)).await
+}
+
+/// The docker path found in the job `PATH`.
+fn find_docker(jobs: &JobSettings) -> Option<String> {
+    which::find_docker(jobs.variable("PATH").as_deref(), &jobs.cwd, &|name| {
+        jobs.variable(name)
+    })
+    .ok()
 }
 
 struct CleanupTarget {
@@ -81,6 +99,7 @@ async fn run_with_mode<T: Terminal>(
     jobs: &JobSettings,
     terminal: &Rc<RefCell<T>>,
     forced: Option<(bool, bool)>,
+    tools: Option<ToolsOwner<'_>>,
 ) -> io::Result<StartupCleanupReport> {
     let mut report = StartupCleanupReport::default();
     clean_pages(&jobs.pages, &mut report);
@@ -90,10 +109,7 @@ async fn run_with_mode<T: Terminal>(
             .iter()
             .any(|target| !cleanup_flags(jobs, &target.work_name, forced).0);
         let docker = if needs_docker {
-            which::find_docker(jobs.variable("PATH").as_deref(), &jobs.cwd, &|name| {
-                jobs.variable(name)
-            })
-            .ok()
+            find_docker(jobs)
         } else {
             None
         };
@@ -118,6 +134,16 @@ async fn run_with_mode<T: Terminal>(
             .await;
             merge_worker_report(&mut report, worker_report);
         }
+        let repair = ToolsRepair {
+            owner: tools,
+            cwd: &cwd,
+            env: &jobs.env,
+            waits: jobs.docker_waits,
+            image: &jobs.image,
+            selinux: selinux_enforcing,
+        };
+        let warnings = repair_tools_owner(&repair, &|| find_docker(jobs)).await;
+        report.warnings.extend(warnings);
     }
     for warning in &report.warnings {
         terminal.borrow_mut().write_error(warning)?;
@@ -309,7 +335,8 @@ mod tests {
 
         let served = [make_reg(root.path(), "reg-a", 11)];
         let terminal = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(report) = run_with_mode(&served, &settings, &terminal, Some((false, false))).await
+        let Ok(report) =
+            run_with_mode(&served, &settings, &terminal, Some((false, false)), None).await
         else {
             panic!("cleanup run failed");
         };
@@ -334,6 +361,69 @@ mod tests {
         assert!(calls.contains("network rm net-stale"), "{calls}");
     }
 
+    /// With two registrations the tool cache repair runs once, after the
+    /// stale containers of both are removed.
+    #[tokio::test(flavor = "current_thread")]
+    async fn startup_cleanup_repairs_the_tool_cache_once_after_the_registrations() {
+        use std::os::unix::fs::MetadataExt;
+
+        let Ok(root) = tempfile::tempdir() else {
+            panic!("temp dir");
+        };
+        let settings = with_docker(root.path());
+        let docker_log = install_fake_docker(root.path());
+        let tools = root.path().join("tools");
+        let locked = tools.join("go");
+        assert!(fs::create_dir_all(&locked).is_ok());
+        let Ok(meta) = fs::metadata(root.path()) else {
+            panic!("read temp dir owner");
+        };
+        let owner = ToolsOwner {
+            dir: &tools,
+            uid: meta.uid(),
+            gid: meta.gid(),
+        };
+        let served = [
+            make_reg(root.path(), "reg-a", 1),
+            make_reg(root.path(), "reg-b", 2),
+        ];
+        let terminal = Rc::new(RefCell::new(Recorder::default()));
+        assert!(fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).is_ok());
+        let result = run_with_mode(
+            &served,
+            &settings,
+            &terminal,
+            Some((false, false)),
+            Some(owner),
+        )
+        .await;
+        assert!(fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).is_ok());
+        let Ok(report) = result else {
+            panic!("cleanup run failed");
+        };
+        let Ok(calls) = fs::read_to_string(&docker_log) else {
+            panic!("read docker log");
+        };
+        let lines: Vec<&str> = calls.lines().collect();
+        let repairs: Vec<usize> = (0..lines.len())
+            .filter(|&index| lines[index].starts_with("run --rm --user 0 -v "))
+            .collect();
+        assert_eq!(repairs.len(), 1, "{calls}");
+        let last_rm = lines
+            .iter()
+            .rposition(|line| line.starts_with("rm --force"));
+        assert!(last_rm.is_some_and(|rm| rm < repairs[0]), "{calls}");
+        // The fake docker changes no owner, so the entry stays foreign.
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.ends_with("still has entries another user owns.")),
+            "{:?}",
+            report.warnings
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn startup_cleanup_warns_once_without_docker_and_skips_broken_registrations() {
         let Ok(root) = tempfile::tempdir() else {
@@ -350,7 +440,8 @@ mod tests {
             make_reg(root.path(), "reg-2", 2),
         ];
         let terminal = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(report) = run_with_mode(&served, &settings, &terminal, Some((false, false))).await
+        let Ok(report) =
+            run_with_mode(&served, &settings, &terminal, Some((false, false)), None).await
         else {
             panic!("cleanup run failed");
         };
@@ -374,8 +465,14 @@ mod tests {
             store: ConfigStore::Dir(root.path().join("missing")),
         }];
         let terminal_broken = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(broken_report) =
-            run_with_mode(&broken, &settings, &terminal_broken, Some((false, false))).await
+        let Ok(broken_report) = run_with_mode(
+            &broken,
+            &settings,
+            &terminal_broken,
+            Some((false, false)),
+            None,
+        )
+        .await
         else {
             panic!("cleanup run failed");
         };
@@ -400,7 +497,8 @@ mod tests {
 
         let served = [make_reg(root.path(), "reg-mac", 3)];
         let terminal = Rc::new(RefCell::new(Recorder::default()));
-        let Ok(report) = run_with_mode(&served, &settings, &terminal, Some((true, false))).await
+        let Ok(report) =
+            run_with_mode(&served, &settings, &terminal, Some((true, false)), None).await
         else {
             panic!("host cleanup run failed");
         };
@@ -439,7 +537,7 @@ mod tests {
         assert!(fs::create_dir_all(no_docker.work.join("reg-a/_temp/nested")).is_ok());
         let quiet_term = Rc::new(RefCell::new(Recorder::default()));
         let Ok(quiet_report) =
-            run_with_mode(&served, &no_docker, &quiet_term, Some((false, true))).await
+            run_with_mode(&served, &no_docker, &quiet_term, Some((false, true)), None).await
         else {
             panic!("quiet cleanup run failed");
         };

@@ -30,7 +30,7 @@ pub use args::{
     healthcheck_inspect_arguments, is_dockerfile, login_arguments, port_arguments, pull_arguments,
 };
 use args::{Ps, VersionPart};
-pub use cleanup::{CleanupReport, StaleCleanup, cleanup_stale};
+pub use cleanup::{CleanupReport, StaleCleanup, ToolsRepair, cleanup_stale, repair_tools_owner};
 
 /// The writer of the step's log lines.
 pub trait Log {

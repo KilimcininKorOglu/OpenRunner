@@ -1266,6 +1266,186 @@ fn the_owner_restore_passes_the_script_and_its_parameters_apart() {
     }
 }
 
+/// The host path reaches the bind mount as one argument and the script and
+/// the ids reach the shell apart from it.
+#[test]
+fn the_repair_container_mounts_the_host_path_as_one_argument() {
+    let script = "find \"$1\" ! -user \"$2\" -exec chown -h \"$2:$3\" {} +";
+    let host = "/srv/a b\"c";
+    let text = args::own_dir_run_arguments("ubuntu:24.04", host, (1001, 1002), true);
+    assert_eq!(
+        crate::process::split_arguments(&text),
+        [
+            "run",
+            "--rm",
+            "--user",
+            "0",
+            "-v",
+            "/srv/a b\"c:/__t:z",
+            "--entrypoint",
+            "sh",
+            "ubuntu:24.04",
+            "-c",
+            script,
+            "_",
+            "/__t",
+            "1001",
+            "1002"
+        ]
+    );
+}
+
+/// The repair of a tool cache at `dir` that gives entries back to `uid`.
+fn repair_spec<'a>(dir: &'a Path, uid: u32, image: &'a str) -> ToolsRepair<'a> {
+    ToolsRepair {
+        owner: Some(ToolsOwner {
+            dir,
+            uid,
+            gid: TOOLS_GID,
+        }),
+        cwd: dir,
+        env: &[],
+        waits: Waits::default(),
+        image,
+        selinux: false,
+    }
+}
+
+/// A tool cache with one file of the test user and one directory the walk
+/// cannot list until the returned path gets its mode back.
+fn tools_with_locked_dir() -> (tempfile::TempDir, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(tools) = tempfile::tempdir() else {
+        panic!("create tools dir");
+    };
+    assert!(std::fs::write(tools.path().join("tool"), b"x").is_ok());
+    let locked = tools.path().join("go");
+    assert!(std::fs::create_dir(&locked).is_ok());
+    assert!(std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).is_ok());
+    (tools, locked)
+}
+
+/// The repair container step of `spec`, run by `runner`.
+async fn run_repair<R: Run>(runner: &mut R, spec: &ToolsRepair<'_>) -> Vec<String> {
+    let Some(owner) = spec.owner else {
+        panic!("repair without owner");
+    };
+    cleanup::run_repair_tools_owner(runner, DOCKER, owner, spec).await
+}
+
+fn unlock(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    assert!(std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).is_ok());
+}
+
+/// A tool cache the service owns, or no owner at all, needs no repair, so
+/// startup looks up no docker program for it.
+#[tokio::test]
+async fn a_tool_cache_the_service_owns_needs_no_repair_and_no_docker() {
+    let Ok(tools) = tempfile::tempdir() else {
+        panic!("create tools dir");
+    };
+    assert!(std::fs::write(tools.path().join("tool"), b"x").is_ok());
+    let looked_up = std::cell::Cell::new(false);
+    let find = || {
+        looked_up.set(true);
+        Some(DOCKER.to_owned())
+    };
+    let spec = repair_spec(tools.path(), own_uid(), "ubuntu:24.04");
+    assert_eq!(repair_tools_owner(&spec, &find).await, Vec::<String>::new());
+    let none = ToolsRepair {
+        owner: None,
+        ..spec
+    };
+    assert_eq!(repair_tools_owner(&none, &find).await, Vec::<String>::new());
+    assert!(!looked_up.get());
+}
+
+#[tokio::test]
+async fn a_foreign_tool_cache_without_docker_is_a_warning() {
+    let Ok(tools) = tempfile::tempdir() else {
+        panic!("create tools dir");
+    };
+    let spec = repair_spec(tools.path(), own_uid().wrapping_add(1), "ubuntu:24.04");
+    assert_eq!(
+        repair_tools_owner(&spec, &|| None).await,
+        [format!(
+            "Docker CLI unavailable; tool cache '{}' keeps entries another user owns.",
+            tools.path().display()
+        )]
+    );
+}
+
+/// The root container gives the entries back; once the walk finds no foreign
+/// entry, the repair ends without a warning.
+#[tokio::test]
+async fn the_repair_container_gives_the_tool_cache_back_without_a_warning() {
+    let (tools, locked) = tools_with_locked_dir();
+    let uid = own_uid();
+    let script = Script::new(vec![out(&[], 0)]);
+    let unlocked = locked.clone();
+    let mut runner = ExecSideEffect {
+        inner: &script,
+        action: Box::new(move |arguments| {
+            if arguments.starts_with("run --rm --user 0 -v ") {
+                unlock(&unlocked);
+            }
+        }),
+    };
+    let spec = repair_spec(tools.path(), uid, "ubuntu:24.04");
+    let warnings = run_repair(&mut runner, &spec).await;
+    unlock(&locked);
+    assert_eq!(warnings, Vec::<String>::new());
+    assert_eq!(
+        script.calls(),
+        [(
+            format!(
+                "run --rm --user 0 -v \"{}\":\"/__t\" --entrypoint sh ubuntu:24.04 -c \"find \\\"$1\\\" ! -user \\\"$2\\\" -exec chown -h \\\"$2:$3\\\" {{}} +\" _ \"/__t\" {uid} {TOOLS_GID}",
+                tools.path().display()
+            ),
+            false
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_repair_container_warns_with_its_code_and_the_entries_left() {
+    let (tools, locked) = tools_with_locked_dir();
+    let script = Script::new(vec![err(&["denied"], 1)]);
+    let mut runner = &script;
+    let spec = repair_spec(tools.path(), own_uid(), "ubuntu:24.04");
+    let warnings = run_repair(&mut runner, &spec).await;
+    unlock(&locked);
+    assert_eq!(
+        warnings,
+        [
+            "Tool cache owner restore container exited with code 1.".to_owned(),
+            format!(
+                "Tool cache '{}' still has entries another user owns.",
+                tools.path().display()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_empty_image_skips_the_repair_container() {
+    let Ok(tools) = tempfile::tempdir() else {
+        panic!("create tools dir");
+    };
+    let script = Script::new(Vec::new());
+    let mut runner = &script;
+    let spec = repair_spec(tools.path(), own_uid().wrapping_add(1), " ");
+    let warnings = run_repair(&mut runner, &spec).await;
+    assert_eq!(
+        warnings,
+        ["Skipped tool cache owner restore container due to an empty image."]
+    );
+    assert_eq!(script.texts(), Vec::<String>::new());
+}
+
 trait ContainsWarning {
     fn contains_warning(&self, text: &str) -> bool;
 }

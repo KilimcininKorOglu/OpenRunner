@@ -5,8 +5,8 @@ use std::fs;
 use std::path::Path;
 use std::pin::pin;
 
-use super::Run;
 use super::args::{self, Ps};
+use super::{Run, ToolsOwner};
 use crate::containers::Cli;
 use crate::prepare;
 use crate::process::{Cancel, Ended, Stream, Waits};
@@ -25,6 +25,18 @@ pub struct StaleCleanup<'a> {
     pub selinux: bool,
     pub host_only: bool,
     pub quiet_docker_errors: bool,
+}
+
+/// Inputs for giving the shared tool cache back to the service at startup.
+pub struct ToolsRepair<'a> {
+    /// The tool cache and the ids its entries go back to; `None` skips the
+    /// repair.
+    pub owner: Option<ToolsOwner<'a>>,
+    pub cwd: &'a Path,
+    pub env: &'a [(String, String)],
+    pub waits: Waits,
+    pub image: &'a str,
+    pub selinux: bool,
 }
 
 /// Summary of resources removed or warnings produced during startup cleanup.
@@ -56,6 +68,70 @@ pub async fn cleanup_stale(spec: &StaleCleanup<'_>) -> CleanupReport {
         }
         None => run_cleanup_stale::<Cli<'_, '_>>(None, spec).await,
     }
+}
+
+/// Gives the tool cache entries another user owns back to the owner's ids
+/// through a root container, when the host walk finds any; `find_docker`
+/// runs only then. Returns the warnings.
+pub async fn repair_tools_owner(
+    spec: &ToolsRepair<'_>,
+    find_docker: &dyn Fn() -> Option<String>,
+) -> Vec<String> {
+    let Some(owner) = spec.owner else {
+        return Vec::new();
+    };
+    if !super::has_foreign_entry(owner.dir, owner.uid).await {
+        return Vec::new();
+    }
+    let Some(docker) = find_docker() else {
+        return vec![format!(
+            "Docker CLI unavailable; tool cache '{}' keeps entries another user owns.",
+            owner.dir.display()
+        )];
+    };
+    let pending = pin!(std::future::pending::<()>());
+    let mut cancel = Cancel::new(pending);
+    let mut cli = Cli {
+        docker: &docker,
+        directory: spec.cwd,
+        env: spec.env,
+        waits: spec.waits,
+        cancel: &mut cancel,
+    };
+    run_repair_tools_owner(&mut cli, &docker, owner, spec).await
+}
+
+/// Runs the root container that gives the tool cache back to `owner`, then
+/// warns when an entry still belongs to another user.
+pub(crate) async fn run_repair_tools_owner<R: Run>(
+    runner: &mut R,
+    docker_path: &str,
+    owner: ToolsOwner<'_>,
+    spec: &ToolsRepair<'_>,
+) -> Vec<String> {
+    if spec.image.trim().is_empty() {
+        return vec![
+            "Skipped tool cache owner restore container due to an empty image.".to_owned(),
+        ];
+    }
+    let host = owner.dir.to_string_lossy();
+    let arguments =
+        args::own_dir_run_arguments(spec.image, &host, (owner.uid, owner.gid), spec.selinux);
+    let mut warnings = Vec::new();
+    match run_code(runner, docker_path, &arguments).await {
+        Ok(0) => {}
+        Ok(code) => warnings.push(format!(
+            "Tool cache owner restore container exited with code {code}."
+        )),
+        Err(warning) => warnings.push(warning),
+    }
+    if super::has_foreign_entry(owner.dir, owner.uid).await {
+        warnings.push(format!(
+            "Tool cache '{}' still has entries another user owns.",
+            owner.dir.display()
+        ));
+    }
+    warnings
 }
 
 pub(crate) async fn run_cleanup_stale<R: Run>(
