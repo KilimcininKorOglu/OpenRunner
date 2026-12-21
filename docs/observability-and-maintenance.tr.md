@@ -19,15 +19,15 @@ Sunucu sınırları ve davranışı:
 
 ### Yayınlanan Metrikler
 
-| Metrik | Tür | Label'lar | Açıklama |
-| --- | --- | --- | --- |
-| `openrunner_registrations_connected` | `gauge` | Yok | Bağlı olan kayıt sayısı |
-| `openrunner_reconnects_total` | `counter` | Yok | Kayıtlar genelindeki toplam session veya poll yeniden bağlanma sayısı |
-| `openrunner_jobs_running` | `gauge` | Yok | Şu anda çalışan job sayısı |
-| `openrunner_jobs_total` | `counter` | `result` (`succeeded`, `failed`, `canceled`) | Sonuca göre ayrılmış tamamlanan job toplamı |
-| `openrunner_job_duration_seconds` | `summary` | Yok (`_sum`, `_count`) | Tamamlanan job'ların saniye cinsinden çalışma süresi özeti |
-| `openrunner_lock_renew_errors_total` | `counter` | Yok | Başarısız job lock yenileme denemesi toplamı |
-| `openrunner_crash_cleanups_total` | `counter` | Yok | Açılış crash cleanup sırasında silinen eski artifakt toplamı |
+| Metrik                               | Tür       | Label'lar                                    | Açıklama                                                              |
+|--------------------------------------|-----------|----------------------------------------------|-----------------------------------------------------------------------|
+| `openrunner_registrations_connected` | `gauge`   | Yok                                          | Bağlı olan kayıt sayısı                                               |
+| `openrunner_reconnects_total`        | `counter` | Yok                                          | Kayıtlar genelindeki toplam session veya poll yeniden bağlanma sayısı |
+| `openrunner_jobs_running`            | `gauge`   | Yok                                          | Şu anda çalışan job sayısı                                            |
+| `openrunner_jobs_total`              | `counter` | `result` (`succeeded`, `failed`, `canceled`) | Sonuca göre ayrılmış tamamlanan job toplamı                           |
+| `openrunner_job_duration_seconds`    | `summary` | Yok (`_sum`, `_count`)                       | Tamamlanan job'ların saniye cinsinden çalışma süresi özeti            |
+| `openrunner_lock_renew_errors_total` | `counter` | Yok                                          | Başarısız job lock yenileme denemesi toplamı                          |
+| `openrunner_crash_cleanups_total`    | `counter` | Yok                                          | Açılış crash cleanup sırasında silinen eski artifakt toplamı          |
 
 ### Örnek Prometheus Scrape Yapılandırması
 
@@ -47,7 +47,8 @@ OpenRunner daemon'u job çalışırken beklenmedik biçimde durursa, kayıt sorg
    - Kaydın etkin `execution_mode` ayarı `auto` veya `container` ise eski container'ları ve Docker ağlarını kaldırır.
    - `<data_dir>/_work/<kayıt>` altındaki artık `_temp` klasörlerini ve çalışma dizinlerini temizler.
    - `execution_mode = "host"` olan kayıtlarda Docker sorgularını tamamen atlar; `auto` modunda ise Docker yokluğu uyarılarını bastırır.
-3. Temizlenen toplam öğe sayısını `openrunner_crash_cleanups_total` metriğine ekler.
+3. Linux üzerinde servis `root` olarak çalışmıyorsa tool cache dizinini bir kez tarar. Başka bir kullanıcıya ait bir girdi bulursa `default_image` ile bir `docker run --rm --user 0` container'ı çalıştırır. Bu container tool cache dizinini `/__t` olarak mount eder ve bu girdileri servis kullanıcısına geri verir. Şu durumların her biri açılışta bir uyarı yazar: Docker yoktur, `default_image` boştur, container sıfırdan farklı bir exit code ile biter veya container'dan sonra bir girdi hâlâ başka bir kullanıcıya aittir. Bu onarım `openrunner_crash_cleanups_total` sayacına girmez.
+4. Temizlenen toplam öğe sayısını `openrunner_crash_cleanups_total` metriğine ekler.
 
 ## Ortak Action ve Tool Cache
 
@@ -56,6 +57,8 @@ Aynı `data_dir` dizinini paylaşan tüm kayıtlar indirilen action'ları (`<dat
 - `cache_max_size` (`OPENRUNNER_CACHE_MAX_SIZE`, varsayılan `10 GiB`) ile sınırlandırılır.
 - Tam sayı byte veya boyut metni (`KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`) destekler.
 - Kullanım `cache_max_size` sınırını aştığında OpenRunner bütçe içinde kalmak için en eski girdileri siler.
+- Silinemeyen bir girdi toplam boyutta kalır ve silme işlemi sonraki girdiyle devam eder. Step debug log açıksa (`ACTIONS_STEP_DEBUG`) job logunda `cache entries could not be removed: <yollar>` debug satırı görünür.
+- Container job'ları tool cache içine sahibi `root` olan girdiler yazabilir. OpenRunner bu girdileri servis kullanıcısına geri verir. Böylece silme işlemi bu girdileri de silebilir ([Tool Cache Sahipliği](execution-modes.tr.md#tool-cache-sahipligi) bölümüne bakın).
 
 ## Loglama ve Tanılama
 

@@ -19,15 +19,15 @@ Server limits and behavior:
 
 ### Exported Metrics
 
-| Metric | Type | Labels | Description |
-| --- | --- | --- | --- |
-| `openrunner_registrations_connected` | `gauge` | None | Number of currently connected registrations |
-| `openrunner_reconnects_total` | `counter` | None | Total session or poll reconnections across registrations |
-| `openrunner_jobs_running` | `gauge` | None | Number of currently executing jobs |
-| `openrunner_jobs_total` | `counter` | `result` (`succeeded`, `failed`, `canceled`) | Total completed jobs partitioned by final result |
-| `openrunner_job_duration_seconds` | `summary` | None (`_sum`, `_count`) | Execution duration summary across completed jobs in seconds |
-| `openrunner_lock_renew_errors_total` | `counter` | None | Total failed job lock renewal attempts |
-| `openrunner_crash_cleanups_total` | `counter` | None | Total stale artifacts removed during startup crash cleanup |
+| Metric                               | Type      | Labels                                       | Description                                                 |
+|--------------------------------------|-----------|----------------------------------------------|-------------------------------------------------------------|
+| `openrunner_registrations_connected` | `gauge`   | None                                         | Number of currently connected registrations                 |
+| `openrunner_reconnects_total`        | `counter` | None                                         | Total session or poll reconnections across registrations    |
+| `openrunner_jobs_running`            | `gauge`   | None                                         | Number of currently executing jobs                          |
+| `openrunner_jobs_total`              | `counter` | `result` (`succeeded`, `failed`, `canceled`) | Total completed jobs partitioned by final result            |
+| `openrunner_job_duration_seconds`    | `summary` | None (`_sum`, `_count`)                      | Execution duration summary across completed jobs in seconds |
+| `openrunner_lock_renew_errors_total` | `counter` | None                                         | Total failed job lock renewal attempts                      |
+| `openrunner_crash_cleanups_total`    | `counter` | None                                         | Total stale artifacts removed during startup crash cleanup  |
 
 ### Example Prometheus Scrape Configuration
 
@@ -47,7 +47,8 @@ If the OpenRunner daemon stops unexpectedly while jobs are running, startup cras
    - Removes leftover per-registration stale containers and networks when the registration's effective `execution_mode` is `auto` or `container`.
    - Cleans stale `_temp` folders and workspaces under `<data_dir>/_work/<registration>`.
    - Skips Docker entirely for registrations configured with `execution_mode = "host"` and suppresses Docker missing warnings when `execution_mode = "auto"`.
-3. Records total cleaned items into `openrunner_crash_cleanups_total`.
+3. On Linux, when the service does not run as `root`, scans the tool cache once. If an entry belongs to another user, it runs a `docker run --rm --user 0` container of `default_image` that mounts the tool cache at `/__t` and gives those entries back to the service user. Each of these cases prints a startup warning: Docker is missing, `default_image` is empty, the container exits with a non-zero code, or an entry still belongs to another user after the container. The repair does not count toward `openrunner_crash_cleanups_total`.
+4. Records total cleaned items into `openrunner_crash_cleanups_total`.
 
 ## Shared Action and Tool Cache
 
@@ -56,6 +57,8 @@ All registrations sharing a `data_dir` reuse downloaded actions (`<data_dir>/_ac
 - Controlled by `cache_max_size` (`OPENRUNNER_CACHE_MAX_SIZE`, default `10 GiB`).
 - Supports byte integers or size strings (`KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`).
 - When usage exceeds `cache_max_size`, OpenRunner evicts the oldest entries to stay within the configured budget.
+- An entry that eviction cannot delete stays in the size total, and eviction goes on with the next entry. With step debug logging on (`ACTIONS_STEP_DEBUG`), the job log shows the debug line `cache entries could not be removed: <paths>`.
+- Container jobs can write `root`-owned entries into the tool cache. OpenRunner gives them back to the service user so eviction can delete them (see [Tool Cache Owner](execution-modes.md#tool-cache-owner)).
 
 ## Logging and Diagnostics
 

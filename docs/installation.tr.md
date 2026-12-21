@@ -6,14 +6,14 @@ OpenRunner; Linux ve Apple Silicon macOS için önceden derlenmiş release binar
 
 Her GitHub Release aşağıdaki dosyaları yayınlar:
 
-| Dosya | Hedef | Notlar |
-| --- | --- | --- |
-| `openrunner-linux-x64` | Linux `x86_64` | Statik `musl` ELF binary |
-| `openrunner-linux-arm64` | Linux `aarch64` | Statik `musl` ELF binary |
-| `openrunner-darwin-arm64` | macOS `arm64` | Apple Silicon 64-bit Mach-O binary |
-| `openrunner-<target>.minisig` | İmza | Her binary için `minisign` imzası |
-| `SHA256SUMS` | Checksum | Yayınlanan tüm binary'lerin SHA-256 özetleri |
-| `SHA256SUMS.minisig` | İmza | `SHA256SUMS` dosyasının `minisign` imzası |
+| Dosya                         | Hedef           | Notlar                                       |
+|-------------------------------|-----------------|----------------------------------------------|
+| `openrunner-linux-x64`        | Linux `x86_64`  | Statik `musl` ELF binary                     |
+| `openrunner-linux-arm64`      | Linux `aarch64` | Statik `musl` ELF binary                     |
+| `openrunner-darwin-arm64`     | macOS `arm64`   | Apple Silicon 64-bit Mach-O binary           |
+| `openrunner-<target>.minisig` | İmza            | Her binary için `minisign` imzası            |
+| `SHA256SUMS`                  | Checksum        | Yayınlanan tüm binary'lerin SHA-256 özetleri |
+| `SHA256SUMS.minisig`          | İmza            | `SHA256SUMS` dosyasının `minisign` imzası    |
 
 ### İndirilen Dosyaları Doğrulama
 
@@ -37,27 +37,31 @@ sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <sürüm> --app
 
 ### `deploy/install.sh` Seçenekleri
 
-| Seçenek | Varsayılan | Amaç |
-| --- | --- | --- |
-| `--apply` | Kapalı (dry-run) | Dosya sistemi, kullanıcı, SELinux ve `systemd` değişikliklerini uygular |
-| `--binary PATH` | Zorunlu | Derlenmiş çalıştırılabilir `openrunner` binary yolu |
-| `--version VERSION` | Script varsayılanı | `<data_dir>/versions/` altındaki alt dizin adı (`A-Za-z0-9._-`) |
-| `--config-dir DIR` | `/etc/openrunner` | `config.toml` dizini (`0750`, config dosyası `0600` ile yazılır) |
-| `--data-dir DIR` | `/var/lib/openrunner` | `versions/`, `registrations/`, `_work/`, `_actions/` ve `externals/` dizini |
-| `--bin-link PATH` | `/usr/local/bin/openrunner` | `<data_dir>/versions/<sürüm>/openrunner` dosyasına atomik symlink |
-| `--unit-dir DIR` | `/etc/systemd/system` | `openrunner.service` hedef dizini |
-| `--no-user` | Kapalı | `openrunner` kullanıcısı oluşturmayı ve `chown` adımını atlar |
-| `--no-systemd` | Kapalı | `openrunner.service` kopyalamayı ve `systemctl daemon-reload` adımını atlar |
+| Seçenek             | Varsayılan                  | Amaç                                                                                                                                                            |
+|---------------------|-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `--apply`           | Kapalı (dry-run)            | Dosya sistemi, kullanıcı, SELinux ve `systemd` değişikliklerini uygular                                                                                         |
+| `--binary PATH`     | Zorunlu                     | Derlenmiş çalıştırılabilir `openrunner` binary yolu                                                                                                             |
+| `--version VERSION` | Script varsayılanı          | `<data_dir>/versions/` altındaki alt dizin adı (`A-Za-z0-9._-`)                                                                                                 |
+| `--config-dir DIR`  | `/etc/openrunner`           | `config.toml` dizini (`0750`, config dosyası `0600` ile yazılır)                                                                                                |
+| `--data-dir DIR`    | `/var/lib/openrunner`       | `versions/`, `registrations/`, `_work/`, `_actions/` ve `externals/` dizini                                                                                     |
+| `--bin-link PATH`   | `/usr/local/bin/openrunner` | `<data_dir>/versions/<sürüm>/openrunner` dosyasına atomik symlink                                                                                               |
+| `--unit-dir DIR`    | `/etc/systemd/system`       | `openrunner.service` hedef dizini                                                                                                                               |
+| `--no-user`         | Kapalı                      | `openrunner` kullanıcısı oluşturmayı ve `chown` adımını atlar                                                                                                   |
+| `--no-systemd`      | Kapalı                      | `openrunner.service` kopyalamayı ve `systemctl daemon-reload` adımını atlar                                                                                     |
+| `--host-sudo`       | Kapalı                      | Host job'larının `sudo` çalıştırmasına izin verir: [Host Job'larında `sudo`](#host-joblarnda-sudo) bölümündeki sudoers kuralını ve unit drop-in dosyasını kurar |
+| `--sudoers-dir DIR` | `/etc/sudoers.d`            | `--host-sudo` seçeneğinin yazdığı sudoers kuralının dizini                                                                                                      |
 
 ### `deploy/install.sh` Neler Yapar
 
-1. `--no-user` verilmediyse `openrunner` sistem kullanıcısını ve grubunu (`<data_dir>` ev dizini, `/usr/sbin/nologin` shell) oluşturur.
-2. Makinede `docker` grubu varsa `openrunner` kullanıcısını `docker` grubuna ekler. Docker isteğe bağlıdır; Docker olmayan makinelerde düz job'lar `auto` veya `host` modunda çalışmaya devam eder.
-3. `<config_dir>`, `<data_dir>`, `<data_dir>/versions` ve `<data_dir>/versions/<sürüm>` dizinlerini `0750` izniyle oluşturur.
-4. Binary'yi `<data_dir>/versions/<sürüm>/openrunner` konumuna atomik olarak (`0755`) kopyalar ve henüz yoksa başlangıç `<config_dir>/config.toml` (`0600`) dosyasını yazar.
-5. SELinux enforcing çalışan makinelerde (`selinuxenabled` başarılıysa) `systemd`'nin sürüm dizinindeki binary'leri çalıştırabilmesi için `<data_dir>/versions` dizinini `bin_t` olarak etiketler. `root` olarak çalışırken `semanage` ve `restorecon` mevcutsa (`policycoreutils-python-utils`) kalıcı context kuralı ekleyip `restorecon -RF` çalıştırır; aksi halde `chcon -R -t bin_t` uygular.
-6. `--bin-link` yolunu kurulan binary'ye atomik olarak bağlar.
-7. `--no-systemd` verilmediyse `deploy/openrunner.service` dosyasını `--unit-dir` dizinine kurar ve `systemd` yapılandırmasını yeniden yükler.
+1. `--apply --host-sudo` verildiyse hiçbir dosya yazılmadan önce üç denetim yapılır: `visudo` `PATH` içinde olmalıdır, `--sudoers-dir` dizini bulunmalıdır ve `visudo -cf -` kuralı kabul etmelidir. Bir denetim başarısız olursa script durur ve hiçbir dosya yazmaz.
+2. `--no-user` verilmediyse `openrunner` sistem kullanıcısını ve grubunu (`<data_dir>` ev dizini, `/usr/sbin/nologin` shell) oluşturur.
+3. Makinede `docker` grubu varsa `openrunner` kullanıcısını `docker` grubuna ekler. Docker isteğe bağlıdır; Docker olmayan makinelerde düz job'lar `auto` veya `host` modunda çalışmaya devam eder.
+4. `<config_dir>`, `<data_dir>`, `<data_dir>/versions` ve `<data_dir>/versions/<sürüm>` dizinlerini `0750` izniyle oluşturur.
+5. Binary'yi `<data_dir>/versions/<sürüm>/openrunner` konumuna atomik olarak (`0755`) kopyalar ve henüz yoksa başlangıç `<config_dir>/config.toml` (`0600`) dosyasını yazar.
+6. SELinux enforcing çalışan makinelerde (`selinuxenabled` başarılıysa) `systemd`'nin sürüm dizinindeki binary'leri çalıştırabilmesi için `<data_dir>/versions` dizinini `bin_t` olarak etiketler. `root` olarak çalışırken `semanage` ve `restorecon` mevcutsa (`policycoreutils-python-utils`) kalıcı context kuralı ekleyip `restorecon -RF` çalıştırır; aksi halde `chcon -R -t bin_t` uygular.
+7. `--bin-link` yolunu kurulan binary'ye atomik olarak bağlar.
+8. `--host-sudo` verildiyse `<sudoers_dir>/openrunner` (`0440`) sudoers kuralını atomik olarak yazar.
+9. `--no-systemd` verilmediyse `deploy/openrunner.service` dosyasını `--unit-dir` dizinine kurar ve `systemd` yapılandırmasını yeniden yükler. `--host-sudo` verildiyse yeniden yüklemeden önce `<unit_dir>/openrunner.service.d/host-sudo.conf` (`0644`) drop-in dosyasını yazar.
 
 ### Linux Üzerinde Kayıt ve Etkinleştirme
 
@@ -70,6 +74,32 @@ sudo systemctl enable --now openrunner
 
 Unit dosyası `ExecStart=/usr/local/bin/openrunner run` komutunu `openrunner:openrunner` kullanıcısıyla ve `ProtectSystem=strict`, `ProtectHome=true`, `ReadWritePaths=/var/lib/openrunner`, `NoNewPrivileges=true`, `PrivateTmp=true` sertleştirmeleriyle çalıştırır. Özel bir `--data-dir` veya `--bin-link` seçerseniz kurulu `openrunner.service` dosyasını buna göre güncelleyin.
 
+### Host Job'larında `sudo`
+
+Host job'ları unit sandbox'ı içinde `openrunner` kullanıcısıyla çalışır. Kurulan unit ile `sudo`, `The "no new privileges" flag is set` hatasıyla başarısız olur. `/usr` gibi sistem yolları `root` için bile salt okunurdur. Bu yüzden host üzerinde paket kuran adımlar başarısız olur. Container job'ları etkilenmez, çünkü container'larını Docker unit dışında başlatır.
+
+Host job'larının `sudo` çalıştırması için kurulum komutuna `--host-sudo` ekleyin:
+
+```sh
+sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <sürüm> --host-sudo --apply
+sudo systemctl restart openrunner
+```
+
+Seçenek iki dosya yazar:
+
+- `<sudoers_dir>/openrunner` (`0440`): `openrunner ALL=(ALL) NOPASSWD: ALL` kuralı.
+- `<unit_dir>/openrunner.service.d/host-sudo.conf` (`0644`): `NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `ProtectKernelTunables`, `LockPersonality` ve `RestrictRealtime` ayarlarını `false` yapar. `User=` tanımlıyken son üç ayarın her biri de "no new privileges" flag'ini açar. Bu yüzden biri açık kaldığı sürece `sudo` başarısız olur. `PrivateTmp` ve `ProtectControlGroups` açık kalır.
+
+Çalışan servis drop-in dosyasını yalnızca `systemctl restart openrunner` komutundan sonra alır. Bundan sonra host modundaki bir kaydın her job'ı her komutu `root` olarak çalıştırabilir. Bu yüzden seçeneği yalnızca güvenilir workflow'lar çalıştıran kayıtlar için kullanın.
+
+`--host-sudo` olmadan yapılan sonraki bir `deploy/install.sh` çalıştırması (örneğin sürüm yükseltme) iki dosyayı korur. `openrunner update` yalnızca binary'yi ve `bin_link` symlink'ini değiştirir. Seçeneği kaldırmak için:
+
+```sh
+sudo rm /etc/sudoers.d/openrunner /etc/systemd/system/openrunner.service.d/host-sudo.conf
+sudo systemctl daemon-reload
+sudo systemctl restart openrunner
+```
+
 ## macOS (Apple Silicon, `LaunchAgent`)
 
 OpenRunner'ı kullanıcı `LaunchAgent` servisi olarak kurmak için `deploy/install-macos.sh` script'ini kullanın. Script `--apply` verilmedikçe dry-run çalışır.
@@ -80,18 +110,18 @@ deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <sürüm> -
 
 ### `deploy/install-macos.sh` Seçenekleri
 
-| Seçenek | Varsayılan | Amaç |
-| --- | --- | --- |
-| `--apply` | Kapalı (dry-run) | Binary, config, symlink, plist yazar ve `launchctl` ile yükler |
-| `--binary PATH` | Zorunlu | Apple Silicon `openrunner` binary yolu |
-| `--version VERSION` | Script varsayılanı | `<data_dir>/versions/` altındaki alt dizin adı |
-| `--config-dir DIR` | `$HOME/.config/openrunner` | `config.toml` (`0600`) dizini |
-| `--data-dir DIR` | `$HOME/.local/share/openrunner` | Runner veri dizini |
-| `--bin-link PATH` | `$HOME/.local/bin/openrunner` | `openrunner update` komutunun güncelleyeceği symlink yolu |
-| `--agent-dir DIR` | `$HOME/Library/LaunchAgents` | `<label>.plist` hedef dizini |
-| `--log-dir DIR` | `$HOME/Library/Logs/openrunner` | `openrunner.out.log` ve `openrunner.err.log` dizini |
-| `--label LABEL` | `com.openrunner.agent` | `LaunchAgent` label adı |
-| `--no-launchctl` | Kapalı | `launchctl bootout` ve `launchctl bootstrap` adımlarını atlar |
+| Seçenek             | Varsayılan                      | Amaç                                                           |
+|---------------------|---------------------------------|----------------------------------------------------------------|
+| `--apply`           | Kapalı (dry-run)                | Binary, config, symlink, plist yazar ve `launchctl` ile yükler |
+| `--binary PATH`     | Zorunlu                         | Apple Silicon `openrunner` binary yolu                         |
+| `--version VERSION` | Script varsayılanı              | `<data_dir>/versions/` altındaki alt dizin adı                 |
+| `--config-dir DIR`  | `$HOME/.config/openrunner`      | `config.toml` (`0600`) dizini                                  |
+| `--data-dir DIR`    | `$HOME/.local/share/openrunner` | Runner veri dizini                                             |
+| `--bin-link PATH`   | `$HOME/.local/bin/openrunner`   | `openrunner update` komutunun güncelleyeceği symlink yolu      |
+| `--agent-dir DIR`   | `$HOME/Library/LaunchAgents`    | `<label>.plist` hedef dizini                                   |
+| `--log-dir DIR`     | `$HOME/Library/Logs/openrunner` | `openrunner.out.log` ve `openrunner.err.log` dizini            |
+| `--label LABEL`     | `com.openrunner.agent`          | `LaunchAgent` label adı                                        |
+| `--no-launchctl`    | Kapalı                          | `launchctl bootout` ve `launchctl bootstrap` adımlarını atlar  |
 
 ### macOS Üzerinde Kayıt ve Yönetim
 

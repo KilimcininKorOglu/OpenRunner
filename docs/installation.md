@@ -6,14 +6,14 @@ OpenRunner ships prebuilt release binaries for Linux and Apple Silicon macOS, de
 
 Each GitHub Release publishes:
 
-| File | Target | Notes |
-| --- | --- | --- |
-| `openrunner-linux-x64` | Linux `x86_64` | Static `musl` ELF binary |
-| `openrunner-linux-arm64` | Linux `aarch64` | Static `musl` ELF binary |
-| `openrunner-darwin-arm64` | macOS `arm64` | Apple Silicon 64-bit Mach-O binary |
-| `openrunner-<target>.minisig` | Signature | Minisign signature for each binary |
-| `SHA256SUMS` | Checksums | SHA-256 digests for all published binaries |
-| `SHA256SUMS.minisig` | Signature | Minisign signature for `SHA256SUMS` |
+| File                          | Target          | Notes                                      |
+|-------------------------------|-----------------|--------------------------------------------|
+| `openrunner-linux-x64`        | Linux `x86_64`  | Static `musl` ELF binary                   |
+| `openrunner-linux-arm64`      | Linux `aarch64` | Static `musl` ELF binary                   |
+| `openrunner-darwin-arm64`     | macOS `arm64`   | Apple Silicon 64-bit Mach-O binary         |
+| `openrunner-<target>.minisig` | Signature       | Minisign signature for each binary         |
+| `SHA256SUMS`                  | Checksums       | SHA-256 digests for all published binaries |
+| `SHA256SUMS.minisig`          | Signature       | Minisign signature for `SHA256SUMS`        |
 
 ### Verifying Downloads
 
@@ -37,27 +37,31 @@ sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <version> --app
 
 ### `deploy/install.sh` Options
 
-| Option | Default | Purpose |
-| --- | --- | --- |
-| `--apply` | Off (dry-run) | Apply filesystem, user, SELinux, and `systemd` changes |
-| `--binary PATH` | Required | Path to the compiled executable `openrunner` binary |
-| `--version VERSION` | Script default | Subdirectory name under `<data_dir>/versions/` (`A-Za-z0-9._-`) |
-| `--config-dir DIR` | `/etc/openrunner` | Directory holding `config.toml` (`0750`, config written with `0600`) |
-| `--data-dir DIR` | `/var/lib/openrunner` | Directory for `versions/`, `registrations/`, `_work/`, `_actions/`, and `externals/` |
-| `--bin-link PATH` | `/usr/local/bin/openrunner` | Symlink updated atomically to `<data_dir>/versions/<version>/openrunner` |
-| `--unit-dir DIR` | `/etc/systemd/system` | Target directory for `openrunner.service` |
-| `--no-user` | Off | Skip creating the `openrunner` user or running `chown` |
-| `--no-systemd` | Off | Skip copying `openrunner.service` and running `systemctl daemon-reload` |
+| Option              | Default                     | Purpose                                                                                                                            |
+|---------------------|-----------------------------|------------------------------------------------------------------------------------------------------------------------------------|
+| `--apply`           | Off (dry-run)               | Apply filesystem, user, SELinux, and `systemd` changes                                                                             |
+| `--binary PATH`     | Required                    | Path to the compiled executable `openrunner` binary                                                                                |
+| `--version VERSION` | Script default              | Subdirectory name under `<data_dir>/versions/` (`A-Za-z0-9._-`)                                                                    |
+| `--config-dir DIR`  | `/etc/openrunner`           | Directory holding `config.toml` (`0750`, config written with `0600`)                                                               |
+| `--data-dir DIR`    | `/var/lib/openrunner`       | Directory for `versions/`, `registrations/`, `_work/`, `_actions/`, and `externals/`                                               |
+| `--bin-link PATH`   | `/usr/local/bin/openrunner` | Symlink updated atomically to `<data_dir>/versions/<version>/openrunner`                                                           |
+| `--unit-dir DIR`    | `/etc/systemd/system`       | Target directory for `openrunner.service`                                                                                          |
+| `--no-user`         | Off                         | Skip creating the `openrunner` user or running `chown`                                                                             |
+| `--no-systemd`      | Off                         | Skip copying `openrunner.service` and running `systemctl daemon-reload`                                                            |
+| `--host-sudo`       | Off                         | Let host jobs run `sudo`: install the sudoers rule and the unit drop-in described in [Host Jobs with `sudo`](#host-jobs-with-sudo) |
+| `--sudoers-dir DIR` | `/etc/sudoers.d`            | Directory for the sudoers rule that `--host-sudo` writes                                                                           |
 
 ### What `deploy/install.sh` Does
 
-1. Creates the system user and group `openrunner` (home directory `<data_dir>`, shell `/usr/sbin/nologin`) unless `--no-user` is passed.
-2. If the `docker` group exists on the host, adds `openrunner` to `docker`. Docker is optional; hosts without Docker can still run native jobs under `auto` or `host` mode.
-3. Creates `<config_dir>`, `<data_dir>`, `<data_dir>/versions`, and `<data_dir>/versions/<version>` with mode `0750`.
-4. Atomically installs the binary at `<data_dir>/versions/<version>/openrunner` (`0755`) and writes a starter `<config_dir>/config.toml` (`0600`) if one does not already exist.
-5. On SELinux-enforcing systems (`selinuxenabled` succeeds), labels `<data_dir>/versions` as `bin_t` so `systemd` can execute versioned binaries. When running as `root` with `semanage` and `restorecon` available (`policycoreutils-python-utils`), it installs a persistent file context rule and runs `restorecon -RF`; otherwise it falls back to `chcon -R -t bin_t`.
-6. Atomically links `--bin-link` to the installed binary.
-7. Installs `deploy/openrunner.service` into `--unit-dir` and reloads `systemd` unless `--no-systemd` is passed.
+1. With `--apply --host-sudo`, checks before any write that `visudo` is on `PATH`, that `--sudoers-dir` exists, and that `visudo -cf -` accepts the rule. If one check fails, the script stops and writes nothing.
+2. Creates the system user and group `openrunner` (home directory `<data_dir>`, shell `/usr/sbin/nologin`) unless `--no-user` is passed.
+3. If the `docker` group exists on the host, adds `openrunner` to `docker`. Docker is optional; hosts without Docker can still run native jobs under `auto` or `host` mode.
+4. Creates `<config_dir>`, `<data_dir>`, `<data_dir>/versions`, and `<data_dir>/versions/<version>` with mode `0750`.
+5. Atomically installs the binary at `<data_dir>/versions/<version>/openrunner` (`0755`) and writes a starter `<config_dir>/config.toml` (`0600`) if one does not already exist.
+6. On SELinux-enforcing systems (`selinuxenabled` succeeds), labels `<data_dir>/versions` as `bin_t` so `systemd` can execute versioned binaries. When running as `root` with `semanage` and `restorecon` available (`policycoreutils-python-utils`), it installs a persistent file context rule and runs `restorecon -RF`; otherwise it falls back to `chcon -R -t bin_t`.
+7. Atomically links `--bin-link` to the installed binary.
+8. With `--host-sudo`, atomically writes the sudoers rule `<sudoers_dir>/openrunner` (`0440`).
+9. Installs `deploy/openrunner.service` into `--unit-dir` and reloads `systemd` unless `--no-systemd` is passed. With `--host-sudo`, it writes the drop-in `<unit_dir>/openrunner.service.d/host-sudo.conf` (`0644`) before the reload.
 
 ### Configuring and Enabling on Linux
 
@@ -70,6 +74,32 @@ sudo systemctl enable --now openrunner
 
 The unit runs `ExecStart=/usr/local/bin/openrunner run` as `openrunner:openrunner` with `ProtectSystem=strict`, `ProtectHome=true`, `ReadWritePaths=/var/lib/openrunner`, `NoNewPrivileges=true`, and `PrivateTmp=true`. If you change `--data-dir` or `--bin-link` to custom paths, adjust the installed `openrunner.service` accordingly.
 
+### Host Jobs with `sudo`
+
+Host jobs run as the `openrunner` user inside the unit sandbox. With the shipped unit, `sudo` fails with `The "no new privileges" flag is set`, and system paths such as `/usr` are read-only even for `root`. Steps that install packages on the host therefore fail. Container jobs are not affected, because Docker starts their containers outside the unit.
+
+To let host jobs run `sudo`, add `--host-sudo` to the install command:
+
+```sh
+sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <version> --host-sudo --apply
+sudo systemctl restart openrunner
+```
+
+The option writes two files:
+
+- `<sudoers_dir>/openrunner` (`0440`) with the rule `openrunner ALL=(ALL) NOPASSWD: ALL`.
+- `<unit_dir>/openrunner.service.d/host-sudo.conf` (`0644`), which sets `NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `ProtectKernelTunables`, `LockPersonality`, and `RestrictRealtime` to `false`. With `User=` set, each of the last three settings also sets the "no new privileges" flag, so `sudo` fails while one of them is on. `PrivateTmp` and `ProtectControlGroups` stay on.
+
+A running service gets the drop-in only after `systemctl restart openrunner`. Every job of a host-mode registration can then run any command as `root`, so use the option only for registrations that run trusted workflows.
+
+A later `deploy/install.sh` run without `--host-sudo`, such as a version upgrade, keeps both files. `openrunner update` changes only the binary and the `bin_link` symlink. To remove the option:
+
+```sh
+sudo rm /etc/sudoers.d/openrunner /etc/systemd/system/openrunner.service.d/host-sudo.conf
+sudo systemctl daemon-reload
+sudo systemctl restart openrunner
+```
+
 ## macOS (Apple Silicon, `LaunchAgent`)
 
 Use `deploy/install-macos.sh` to install OpenRunner as a per-user `LaunchAgent`. The script runs in dry-run mode unless `--apply` is passed.
@@ -80,18 +110,18 @@ deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <version> -
 
 ### `deploy/install-macos.sh` Options
 
-| Option | Default | Purpose |
-| --- | --- | --- |
-| `--apply` | Off (dry-run) | Write binary, config, symlink, plist, and load agent via `launchctl` |
-| `--binary PATH` | Required | Path to the Apple Silicon `openrunner` binary |
-| `--version VERSION` | Script default | Subdirectory name under `<data_dir>/versions/` |
-| `--config-dir DIR` | `$HOME/.config/openrunner` | Directory holding `config.toml` (`0600`) |
-| `--data-dir DIR` | `$HOME/.local/share/openrunner` | Runner data directory |
-| `--bin-link PATH` | `$HOME/.local/bin/openrunner` | Symlink target updated by `openrunner update` |
-| `--agent-dir DIR` | `$HOME/Library/LaunchAgents` | Destination directory for `<label>.plist` |
-| `--log-dir DIR` | `$HOME/Library/Logs/openrunner` | Directory for `openrunner.out.log` and `openrunner.err.log` |
-| `--label LABEL` | `com.openrunner.agent` | `LaunchAgent` label |
-| `--no-launchctl` | Off | Skip `launchctl bootout` and `launchctl bootstrap` |
+| Option              | Default                         | Purpose                                                              |
+|---------------------|---------------------------------|----------------------------------------------------------------------|
+| `--apply`           | Off (dry-run)                   | Write binary, config, symlink, plist, and load agent via `launchctl` |
+| `--binary PATH`     | Required                        | Path to the Apple Silicon `openrunner` binary                        |
+| `--version VERSION` | Script default                  | Subdirectory name under `<data_dir>/versions/`                       |
+| `--config-dir DIR`  | `$HOME/.config/openrunner`      | Directory holding `config.toml` (`0600`)                             |
+| `--data-dir DIR`    | `$HOME/.local/share/openrunner` | Runner data directory                                                |
+| `--bin-link PATH`   | `$HOME/.local/bin/openrunner`   | Symlink target updated by `openrunner update`                        |
+| `--agent-dir DIR`   | `$HOME/Library/LaunchAgents`    | Destination directory for `<label>.plist`                            |
+| `--log-dir DIR`     | `$HOME/Library/Logs/openrunner` | Directory for `openrunner.out.log` and `openrunner.err.log`          |
+| `--label LABEL`     | `com.openrunner.agent`          | `LaunchAgent` label                                                  |
+| `--no-launchctl`    | Off                             | Skip `launchctl bootout` and `launchctl bootstrap`                   |
 
 ### Configuring and Managing on macOS
 

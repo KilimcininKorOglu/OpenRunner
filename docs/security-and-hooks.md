@@ -56,6 +56,8 @@ The unit file `deploy/openrunner.service` runs under the unprivileged `openrunne
 - `LockPersonality=true`
 - `RestrictRealtime=true`
 
+`deploy/install.sh --host-sudo` turns off `NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `ProtectKernelTunables`, `LockPersonality`, and `RestrictRealtime` with a drop-in, and gives the `openrunner` user passwordless `sudo` for all commands. Every job of a host-mode registration can then run commands as `root`. Use it only for registrations that run trusted workflows. Membership in the `docker` group already gives the `openrunner` user access equal to `root`. See [Host Jobs with `sudo`](installation.md#host-jobs-with-sudo).
+
 On SELinux-enforcing distributions, `deploy/install.sh` labels `<data_dir>/versions` as `bin_t` so `systemd` can execute the binary without relaxing SELinux policy.
 
 ### Prometheus Endpoint Binding
@@ -66,10 +68,10 @@ Bind `metrics_listen` to a loopback address (`127.0.0.1:9090` or `[::1]:9090`) s
 
 OpenRunner runs custom host scripts before and after every job when configured via environment variables in the runner environment (such as in the `systemd` unit override, `LaunchAgent` plist, or an `/etc/openrunner` env file).
 
-| Environment Variable | Stage Name | When It Runs |
-| --- | --- | --- |
-| `ACTIONS_RUNNER_HOOK_JOB_STARTED` | `Set up runner` | Before job container startup and workflow steps |
-| `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` | `Complete runner` | After workflow steps and container teardown |
+| Environment Variable                | Stage Name        | When It Runs                                    |
+|-------------------------------------|-------------------|-------------------------------------------------|
+| `ACTIONS_RUNNER_HOOK_JOB_STARTED`   | `Set up runner`   | Before job container startup and workflow steps |
+| `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` | `Complete runner` | After workflow steps and container teardown     |
 
 ### Supported Hook Script Extensions
 

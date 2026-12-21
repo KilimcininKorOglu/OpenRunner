@@ -10,12 +10,12 @@ OpenRunner, job'ların doğrudan host üzerinde mi yoksa Docker container'ları 
 
 ## Karar Matrisi
 
-| Job Tanımı | `execution_mode = "auto"` | `execution_mode = "host"` | `execution_mode = "container"` |
-| --- | --- | --- | --- |
-| Düz step'ler ve JavaScript/composite action'lar | Doğrudan host üzerinde çalışır | Doğrudan host üzerinde çalışır | `default_image` container içinde çalışır |
-| `container:` tanımlı job | Docker container moduna yükseltilir | `Set up job` aşamasında reddedilir | Belirtilen container içinde çalışır |
-| `services:` tanımlı job (`container:` yok) | Ortak Docker ağı üzerinde `default_image` + service container'ları ile çalışır | `Set up job` aşamasında reddedilir | `default_image` + service container'ları ile çalışır |
-| Docker registry veya Dockerfile action | `docker build` / `docker run` ile çalışır | Reddedilir (Linux'ta `Container action is disabled in host execution mode`, macOS'ta `Container action is only supported on Linux`) | Docker socket üzerinden sibling container olarak çalışır |
+| Job Tanımı                                      | `execution_mode = "auto"`                                                      | `execution_mode = "host"`                                                                                                           | `execution_mode = "container"`                           |
+|-------------------------------------------------|--------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------|
+| Düz step'ler ve JavaScript/composite action'lar | Doğrudan host üzerinde çalışır                                                 | Doğrudan host üzerinde çalışır                                                                                                      | `default_image` container içinde çalışır                 |
+| `container:` tanımlı job                        | Docker container moduna yükseltilir                                            | `Set up job` aşamasında reddedilir                                                                                                  | Belirtilen container içinde çalışır                      |
+| `services:` tanımlı job (`container:` yok)      | Ortak Docker ağı üzerinde `default_image` + service container'ları ile çalışır | `Set up job` aşamasında reddedilir                                                                                                  | `default_image` + service container'ları ile çalışır     |
+| Docker registry veya Dockerfile action          | `docker build` / `docker run` ile çalışır                                      | Reddedilir (Linux'ta `Container action is disabled in host execution mode`, macOS'ta `Container action is only supported on Linux`) | Docker socket üzerinden sibling container olarak çalışır |
 
 Container veya service kullanan job'larda açılan tüm container'lar ve job'a özel Docker ağları job bitince temizlenir.
 
@@ -31,15 +31,23 @@ Host üzerinde Docker kurulu değilse:
 - `container:`, `services:` veya Docker action içermeyen tüm job'lar Docker olmadan host üzerinde çalışır.
 - Yalnız gerçekten container isteyen bir job geldiğinde `PATH` içinde `docker` bulunamadığı raporlanır.
 
+## Host Job'larında `sudo`
+
+Host job'ları `openrunner` kullanıcısıyla çalışır. Kurulan `systemd` unit'i altında `sudo` başarısız olur ve `/usr` gibi sistem yolları salt okunurdur. Bu yüzden host üzerinde paket kuran adımlar başarısız olur. `sudo` izni için kurulumu `deploy/install.sh --host-sudo` ile yapın ([Host Job'larında `sudo`](installation.tr.md#host-joblarnda-sudo) bölümüne bakın) veya bu job'ları container içinde çalıştırın.
+
+## Tool Cache Sahipliği
+
+Container job'ları ortak tool cache dizinini `/__t` olarak mount eder. `ubuntu:24.04` gibi image'lar `root` olarak çalışır. Bu yüzden `actions/setup-go` gibi action'lar cache içine sahibi `root` olan girdiler yazar. Linux üzerinde servis `root` olarak çalışmıyorsa `Stop containers` adımı job container'ını silmeden önce bu girdileri servis kullanıcısına geri verir. Adım `Restore tool cache owner: /__t` satırını yazar ve job container'ında `root` olarak `find "$1" ! -user "$2" -exec chown -h "$2:$3" {} +` komutunu çalıştırır. Sıfırdan farklı exit code bir uyarıdır ve job'ı başarısız yapmaz. Durmuş bir servisin bıraktığı girdileri açılıştaki crash cleanup onarır ([Açılışta Crash Cleanup](observability-and-maintenance.tr.md#aclsta-crash-cleanup) bölümüne bakın).
+
 ## Otomatik Node.js `externals` Yönetimi
 
 OpenRunner, JavaScript action veya `.js` hook çalıştırırken sabitlenmiş Node.js runtime paketlerini `<data_dir>/externals` altına otomatik indirir ve doğrular:
 
-| Çalışma Hedefi | `externals` Dizini | Mimari / Libc |
-| --- | --- | --- |
-| Linux `glibc` host veya container | `node20`, `node24` | Resmi Linux `x64` / `arm64` glibc paketi |
+| Çalışma Hedefi                            | `externals` Dizini               | Mimari / Libc                                                                       |
+|-------------------------------------------|----------------------------------|-------------------------------------------------------------------------------------|
+| Linux `glibc` host veya container         | `node20`, `node24`               | Resmi Linux `x64` / `arm64` glibc paketi                                            |
 | Linux `musl` (Alpine) host veya container | `node20_alpine`, `node24_alpine` | Linux `x64` / `arm64` musl paketi (`arm64` için sabitlenmiş `libgcc_s.so.1` içerir) |
-| Apple Silicon macOS host | `node20_darwin`, `node24_darwin` | Resmi macOS `darwin-arm64` paketi |
+| Apple Silicon macOS host                  | `node20_darwin`, `node24_darwin` | Resmi macOS `darwin-arm64` paketi                                                   |
 
 OpenRunner host libc (`/lib/ld-musl-*.so.*`) ve container libc (`ldd --version`) bilgisini tespit eder, indirilen paketlerin SHA-256 özetini doğrular ve `<data_dir>/externals/<dizin>` altında saklar.
 

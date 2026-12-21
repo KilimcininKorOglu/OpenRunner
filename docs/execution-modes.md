@@ -10,12 +10,12 @@ OpenRunner controls whether jobs execute directly on the host or inside Docker c
 
 ## Decision Matrix
 
-| Job Definition | `execution_mode = "auto"` | `execution_mode = "host"` | `execution_mode = "container"` |
-| --- | --- | --- | --- |
-| Plain steps and JavaScript/composite actions | Runs directly on the host | Runs directly on the host | Runs in `default_image` container |
-| Job with `container:` | Promoted to Docker container (Linux only if OS is Linux; refused on macOS runners if unsupported) | Refused in Set up job | Runs in specified container |
-| Job with `services:` (without `container:`) | Promoted to `default_image` + service containers on a shared Docker network | Refused in Set up job | Runs in `default_image` + service containers |
-| Docker registry or Dockerfile action | Runs via `docker build` / `docker run` | Refused (`Container action is disabled in host execution mode` on Linux, `Container action is only supported on Linux` on macOS) | Runs as sibling container on Docker socket |
+| Job Definition                               | `execution_mode = "auto"`                                                                         | `execution_mode = "host"`                                                                                                        | `execution_mode = "container"`               |
+|----------------------------------------------|---------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------|
+| Plain steps and JavaScript/composite actions | Runs directly on the host                                                                         | Runs directly on the host                                                                                                        | Runs in `default_image` container            |
+| Job with `container:`                        | Promoted to Docker container (Linux only if OS is Linux; refused on macOS runners if unsupported) | Refused in Set up job                                                                                                            | Runs in specified container                  |
+| Job with `services:` (without `container:`)  | Promoted to `default_image` + service containers on a shared Docker network                       | Refused in Set up job                                                                                                            | Runs in `default_image` + service containers |
+| Docker registry or Dockerfile action         | Runs via `docker build` / `docker run`                                                            | Refused (`Container action is disabled in host execution mode` on Linux, `Container action is only supported on Linux` on macOS) | Runs as sibling container on Docker socket   |
 
 When `services:` or `container:` runs on Linux, created containers and per-job Docker networks are removed when the job finishes.
 
@@ -31,15 +31,23 @@ If Docker is not installed on the host:
 - Any job that does not declare `container:`, `services:`, or Docker actions runs normally on the host without Docker.
 - Only jobs that actually request containers fail if Docker is unavailable in `PATH`.
 
+## `sudo` in Host Jobs
+
+Host jobs run as the `openrunner` user. Under the shipped `systemd` unit, `sudo` fails and system paths such as `/usr` are read-only, so steps that install packages on the host fail. Install with `deploy/install.sh --host-sudo` to allow `sudo` (see [Host Jobs with `sudo`](installation.md#host-jobs-with-sudo)), or run such jobs in a container.
+
+## Tool Cache Owner
+
+Container jobs mount the shared tool cache at `/__t`. Images such as `ubuntu:24.04` run as `root`, so actions such as `actions/setup-go` write `root`-owned entries into the cache. On Linux, when the service does not run as `root`, `Stop containers` gives these entries back to the service user before it removes the job container. It prints `Restore tool cache owner: /__t` and runs `find "$1" ! -user "$2" -exec chown -h "$2:$3" {} +` as `root` in the job container. A non-zero exit code is a warning and does not fail the job. Startup crash cleanup repairs entries that a stopped service left behind (see [Startup Crash Cleanup](observability-and-maintenance.md#startup-crash-cleanup)).
+
 ## Automatic Node.js `externals` Provisioning
 
 OpenRunner downloads and verifies pinned Node.js runtimes automatically into `<data_dir>/externals` when executing JavaScript actions or JavaScript hooks:
 
-| Execution Target | `externals` Directory | Source Architecture / Libc |
-| --- | --- | --- |
-| Linux `glibc` host or container | `node20`, `node24` | Linux `x64` / `arm64` official glibc build |
+| Execution Target                        | `externals` Directory            | Source Architecture / Libc                                                    |
+|-----------------------------------------|----------------------------------|-------------------------------------------------------------------------------|
+| Linux `glibc` host or container         | `node20`, `node24`               | Linux `x64` / `arm64` official glibc build                                    |
 | Linux `musl` (Alpine) host or container | `node20_alpine`, `node24_alpine` | Linux `x64` / `arm64` musl build (includes pinned `libgcc_s.so.1` on `arm64`) |
-| Apple Silicon macOS host | `node20_darwin`, `node24_darwin` | macOS `darwin-arm64` official build |
+| Apple Silicon macOS host                | `node20_darwin`, `node24_darwin` | macOS `darwin-arm64` official build                                           |
 
 OpenRunner detects host libc (`/lib/ld-musl-*.so.*`) and container libc (`ldd --version` inside the running container), verifies SHA-256 checksums of the downloaded archives, and caches them under `<data_dir>/externals/<dir_name>`.
 

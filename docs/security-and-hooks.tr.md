@@ -56,6 +56,8 @@ Maskelenen değerler log blokları yüklenmeden veya canlı log akışına gönd
 - `LockPersonality=true`
 - `RestrictRealtime=true`
 
+`deploy/install.sh --host-sudo`, bir drop-in dosyasıyla `NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `ProtectKernelTunables`, `LockPersonality` ve `RestrictRealtime` ayarlarını kapatır. `openrunner` kullanıcısına da tüm komutlar için parolasız `sudo` verir. Bundan sonra host modundaki bir kaydın her job'ı komutları `root` olarak çalıştırabilir. Seçeneği yalnızca güvenilir workflow'lar çalıştıran kayıtlar için kullanın. `docker` grubu üyeliği `openrunner` kullanıcısına zaten `root` ile eşit erişim verir. Ayrıntı için [Host Job'larında `sudo`](installation.tr.md#host-joblarnda-sudo) bölümüne bakın.
+
 SELinux enforcing sistemlerde `deploy/install.sh`, SELinux politikasını gevşetmeye gerek kalmadan `systemd`'nin binary çalıştırabilmesi için `<data_dir>/versions` dizinini `bin_t` olarak etiketler.
 
 ### Prometheus Endpoint Bağlaması
@@ -66,10 +68,10 @@ SELinux enforcing sistemlerde `deploy/install.sh`, SELinux politikasını gevşe
 
 Runner ortamında ilgili environment variable'lar tanımlandığında OpenRunner her job'ın başında ve sonunda özel host script'leri çalıştırır.
 
-| Environment Variable | Adım Adı | Ne Zaman Çalışır |
-| --- | --- | --- |
-| `ACTIONS_RUNNER_HOOK_JOB_STARTED` | `Set up runner` | Job container başlatılmadan ve workflow adımlarından önce |
-| `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` | `Complete runner` | Workflow adımları ve container temizliğinden sonra |
+| Environment Variable                | Adım Adı          | Ne Zaman Çalışır                                          |
+|-------------------------------------|-------------------|-----------------------------------------------------------|
+| `ACTIONS_RUNNER_HOOK_JOB_STARTED`   | `Set up runner`   | Job container başlatılmadan ve workflow adımlarından önce |
+| `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` | `Complete runner` | Workflow adımları ve container temizliğinden sonra        |
 
 ### Desteklenen Hook Script Uzantıları
 
