@@ -10,6 +10,20 @@ CONFIG_DIR="/etc/openrunner"
 DATA_DIR="/var/lib/openrunner"
 BIN_LINK="/usr/local/bin/openrunner"
 UNIT_DIR="/etc/systemd/system"
+HOST_SUDO=0
+SUDOERS_DIR="/etc/sudoers.d"
+
+# Turns off the unit settings that block sudo and system writes for host jobs.
+HOST_SUDO_DROPIN='[Service]
+NoNewPrivileges=false
+ProtectSystem=false
+ProtectHome=false
+ProtectKernelTunables=false
+LockPersonality=false
+RestrictRealtime=false
+'
+HOST_SUDO_RULE='openrunner ALL=(ALL) NOPASSWD: ALL
+'
 
 TMP_PATHS=()
 cleanup_tmps() {
@@ -44,6 +58,11 @@ Options:
   --unit-dir DIR       systemd unit directory (default: /etc/systemd/system)
   --no-user            Skip creating the openrunner user or chowning files
   --no-systemd         Skip installing/reloading the systemd unit
+  --host-sudo          Let host jobs run sudo: install the drop-in
+                       openrunner.service.d/host-sudo.conf and the sudoers
+                       rule 'openrunner ALL=(ALL) NOPASSWD: ALL'. A later run
+                       without this option keeps both files.
+  --sudoers-dir DIR    sudoers include directory (default: /etc/sudoers.d)
   -h, --help           Show this help message
 EOF
 }
@@ -82,6 +101,12 @@ parse_args() {
             --apply) APPLY=1; shift ;;
             --no-user) NO_USER=1; shift ;;
             --no-systemd) NO_SYSTEMD=1; shift ;;
+            --host-sudo) HOST_SUDO=1; shift ;;
+            --sudoers-dir)
+                require_value "$@"
+                SUDOERS_DIR="$2"
+                shift 2
+                ;;
             --binary)
                 require_value "$@"
                 BINARY="$2"
@@ -167,6 +192,53 @@ install_atomic_file() {
     mv -f "$tmp" "$dst"
 }
 
+# Refuses --host-sudo before any write when sudo cannot read the rule.
+check_host_sudo() {
+    if [[ "$HOST_SUDO" -eq 0 || "$APPLY" -eq 0 ]]; then
+        return 0
+    fi
+    command -v visudo >/dev/null 2>&1 || die "--host-sudo requires visudo; install sudo first"
+    [[ -d "$SUDOERS_DIR" ]] || die "sudoers include directory does not exist: $SUDOERS_DIR"
+    printf '%s' "$HOST_SUDO_RULE" | visudo -cf - >/dev/null || die "visudo rejected the sudoers rule"
+}
+
+# Writes TEXT to DST with MODE through a temporary file in the same directory.
+write_text_atomic() {
+    local text="$1"
+    local dst="$2"
+    local mode="$3"
+    if [[ "$APPLY" -eq 0 ]]; then
+        printf '[dry-run] write %q (mode %s)\n' "$dst" "$mode"
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp "$(dirname "$dst")/.tmp.XXXXXX")"
+    TMP_PATHS+=("$tmp")
+    printf '%s' "$text" >"$tmp"
+    chmod "$mode" "$tmp"
+    mv -f "$tmp" "$dst"
+}
+
+install_sudoers_rule() {
+    if [[ "$HOST_SUDO" -eq 1 ]]; then
+        write_text_atomic "$HOST_SUDO_RULE" "$SUDOERS_DIR/openrunner" 0440
+    fi
+}
+
+install_unit() {
+    local unit_src="$1"
+    if [[ "$NO_SYSTEMD" -eq 1 ]]; then
+        return 0
+    fi
+    run_or_plan install -d -m 0755 "$UNIT_DIR"
+    install_atomic_file "$unit_src" "$UNIT_DIR/openrunner.service" "0644" "0"
+    if [[ "$HOST_SUDO" -eq 1 ]]; then
+        run_or_plan install -d -m 0755 "$UNIT_DIR/openrunner.service.d"
+        write_text_atomic "$HOST_SUDO_DROPIN" "$UNIT_DIR/openrunner.service.d/host-sudo.conf" 0644
+    fi
+    run_or_plan systemctl daemon-reload
+}
+
 install_default_config() {
     local cfg="$CONFIG_DIR/config.toml"
     if [[ -e "$cfg" ]]; then
@@ -247,6 +319,8 @@ main() {
     validate_abs_path "data-dir" "$DATA_DIR"
     validate_abs_path "bin-link" "$BIN_LINK"
     validate_abs_path "unit-dir" "$UNIT_DIR"
+    validate_abs_path "sudoers-dir" "$SUDOERS_DIR"
+    check_host_sudo
 
     local script_dir
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -278,11 +352,8 @@ main() {
     update_symlink_atomic "$installed_bin" "$BIN_LINK"
     install_default_config
 
-    if [[ "$NO_SYSTEMD" -eq 0 ]]; then
-        run_or_plan install -d -m 0755 "$UNIT_DIR"
-        install_atomic_file "$unit_src" "$UNIT_DIR/openrunner.service" "0644" "0"
-        run_or_plan systemctl daemon-reload
-    fi
+    install_sudoers_rule
+    install_unit "$unit_src"
 
     if [[ "$APPLY" -eq 1 ]]; then
         printf 'Installed openrunner %s -> %s\n' "$VERSION" "$BIN_LINK"
