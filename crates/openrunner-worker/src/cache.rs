@@ -22,6 +22,16 @@ pub enum CacheError {
     Io(#[from] io::Error),
     #[error("cached symlink escapes action directory: {0}")]
     UnsafeSymlink(String),
+    #[error("cache entries could not be removed: {}", join_paths(.0))]
+    NotRemoved(Vec<PathBuf>),
+}
+
+fn join_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -185,7 +195,9 @@ impl CacheManager {
     ///
     /// # Errors
     ///
-    /// Returns [`CacheError::Io`] when walking or deleting fails.
+    /// Returns [`CacheError::Io`] when walking fails, and
+    /// [`CacheError::NotRemoved`] with the entries that still exist after
+    /// removal; their size still counts against the cap.
     pub fn evict_if_needed(&self) -> Result<(), CacheError> {
         let (actions_dir, tools_dir, max_bytes, active_jobs, pinned_keys) = {
             let state = self.inner.borrow();
@@ -206,8 +218,12 @@ impl CacheManager {
         if active_jobs == 0 {
             entries.extend(collect_tool_entries(&tools_dir)?);
         }
-        evict_oldest(&mut entries, max_bytes);
-        Ok(())
+        let kept = evict_oldest(&mut entries, max_bytes);
+        if kept.is_empty() {
+            Ok(())
+        } else {
+            Err(CacheError::NotRemoved(kept))
+        }
     }
 }
 
@@ -250,10 +266,14 @@ struct CacheItem {
     last_used_ns: u128,
 }
 
-fn evict_oldest(entries: &mut [CacheItem], max_bytes: u64) {
+/// Removes the least recently used entries until the total fits `max_bytes`.
+/// An entry that still exists after removal keeps its size in the total and
+/// is returned.
+fn evict_oldest(entries: &mut [CacheItem], max_bytes: u64) -> Vec<PathBuf> {
     let mut total: u64 = entries.iter().map(|item| item.bytes).sum();
+    let mut kept = Vec::new();
     if total <= max_bytes {
-        return;
+        return kept;
     }
     entries.sort_by_key(|item| item.last_used_ns);
     for item in entries {
@@ -261,6 +281,10 @@ fn evict_oldest(entries: &mut [CacheItem], max_bytes: u64) {
             break;
         }
         remove_tree(&item.path);
+        if fs::symlink_metadata(&item.path).is_ok() {
+            kept.push(item.path.clone());
+            continue;
+        }
         for sidecar in &item.sidecars {
             let _ = fs::remove_file(sidecar);
         }
@@ -269,6 +293,7 @@ fn evict_oldest(entries: &mut [CacheItem], max_bytes: u64) {
         }
         total = total.saturating_sub(item.bytes);
     }
+    kept
 }
 
 fn collect_action_entries(

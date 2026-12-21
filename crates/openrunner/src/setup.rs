@@ -339,13 +339,24 @@ async fn run_timeline<O, S: Sender>(
         (stop, ran),
     )
     .await?;
-    let _ = settings.cache.evict_if_needed();
+    evict_cache(&mut timeline, settings)?;
     timeline.job_debug(&format!("Finishing: {}", job.display_name))?;
     let completed = timeline.end()?;
     let mut guard = ran.borrow_mut();
     guard.step_results = Some(completed.step_results);
     if send_job_annotations {
         guard.job_annotations = completed.job_annotations;
+    }
+    Ok(())
+}
+
+/// Runs cache eviction and writes its error as a job debug line.
+fn evict_cache<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    settings: &JobSettings,
+) -> Result<(), LogError> {
+    if let Err(error) = settings.cache.evict_if_needed() {
+        timeline.job_debug(&error.to_string())?;
     }
     Ok(())
 }
@@ -482,7 +493,7 @@ async fn set_up<S: Sender, O>(
     match prepare_job_state(timeline, &mut step, inputs, job, body).await {
         Ok(state) => finish_setup(timeline, step, ids, &inputs.settings, body, state).map(Some),
         Err(PrepareStepError::Step(error)) => {
-            let _ = inputs.settings.cache.evict_if_needed();
+            evict_cache(timeline, &inputs.settings)?;
             timeline.error(&mut step, &error)?;
             timeline.debug(&mut step, "Finishing: Set up job")?;
             timeline.complete(step, TaskResult::Failed)?;

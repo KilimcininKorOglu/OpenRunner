@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -165,4 +165,49 @@ fn lru_eviction_respects_active_pins_and_tool_cache_idle_guard() {
     assert!(!tool_entry.exists());
     assert!(!tools.join("node").exists());
     assert!(manager.cached_action_dir(&k3).is_some());
+}
+
+fn write_tool_entry(entry: &Path, last_used: &[u8]) {
+    write_sample_action(entry, &[b't'; 80]);
+    if let Err(err) = fs::write(marker_path(entry, ".last_used"), last_used) {
+        panic!("tool last_used: {err}");
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    if let Err(err) = fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
+        panic!("chmod {}: {err}", path.display());
+    }
+}
+
+// Source: the cache cap. An entry the service cannot delete (here: its parent
+// is not writable, as with a directory another user owns) still takes disk
+// space, so it must stay counted and be reported, and the next entry goes.
+#[test]
+fn eviction_counts_and_reports_an_entry_it_cannot_remove() {
+    let Ok(dir) = tempdir() else {
+        panic!("tempdir");
+    };
+    let tools = dir.path().join("cache/tools");
+    let manager = CacheManager::with_clock(
+        dir.path().join("cache/actions"),
+        tools.clone(),
+        100,
+        test_clock,
+    );
+    let stuck = tools.join("go/1.0.0/x64");
+    let next = tools.join("node/2.0.0/x64");
+    write_tool_entry(&stuck, b"100");
+    write_tool_entry(&next, b"200");
+    set_mode(&tools.join("go/1.0.0"), 0o555);
+
+    let result = manager.evict_if_needed();
+    set_mode(&tools.join("go/1.0.0"), 0o755);
+
+    match result {
+        Err(CacheError::NotRemoved(paths)) => assert_eq!(paths, vec![stuck.clone()]),
+        other => panic!("expected NotRemoved, got {other:?}"),
+    }
+    assert!(stuck.exists());
+    assert!(!next.exists());
 }
