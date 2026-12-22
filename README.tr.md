@@ -6,6 +6,10 @@ OpenRunner, GitHub Actions (`github.com`) için Rust ile yazılmış açık kayn
 
 Tek bir `openrunner` süreci birçok repository, organization ve enterprise kaydına eşzamanlı hizmet verir ve boşta beklerken çok az bellek kullanır.
 
+[![OpenRunner'ın tanıtım filmi: resmi runner ile bellek karşılaştırması, çalışan job'lar, canlı log, hata veren bir job, yeni kayıt, ayarlar ve MCP ile bağlanan bir yapay zekâ istemcisi](docs/assets/openrunner-demo.webp)](https://kilimcininkoroglu.github.io/OpenRunner/assets/openrunner-demo.mp4)
+
+Filmi yüksek kalitede ve sesli açmak için görüntüye tıklayın. Web arayüzünün nasıl açılacağı [Web Arayüzü ve MCP](docs/web-interface.tr.md) kılavuzunda anlatılır.
+
 ## Hedefler
 
 - Tek süreç, birçok repository, organization ve enterprise kaydına hizmet verir.
@@ -34,14 +38,14 @@ Tam dokümantasyon sitesini **https://kilimcininkoroglu.github.io/OpenRunner/tr/
 
 ## Performans Özeti
 
-Boştaki bellek kullanımı ve workflow uyumluluğu AlmaLinux arm64 üzerinde resmi runner (`actions/runner`, commit `d1eb12d4b115c301201de27d667284e1a80f2ab5`) ile yan yana ölçüldü:
+Boştaki bellek kullanımı AlmaLinux arm64 üzerinde, iki runner da aynı üç repository'ye hizmet verirken ölçüldü. Tablo, resmi runner'ın (`actions/runner`, commit `2c08e0f25a4a47d58d3b7a04f70bb13cd84861e6`) en düşük sonucunu OpenRunner'ın en yüksek sonucuyla karşılaştırır. OpenRunner bu karşılaştırmada 33 kat az bellek kullandı:
 
-| Runner                 | Kayıt | Süreç                 | Thread | `Pss` (kB) | `Pss_Anon` (kB) | `Pss_File` (kB) | `Pss_Shmem` (kB) | `VmRSS` (kB) |
-|------------------------|-------|-----------------------|--------|------------|-----------------|-----------------|------------------|--------------|
-| Resmi `actions/runner` | 1     | 1 (`Runner.Listener`) | 19     | 93898      | 20756           | 55414           | 17728            | 99480        |
-| OpenRunner             | 3     | 1                     | 1      | 5264       | 976             | 4288            | 0                | 5276         |
+| Runner                 | Kayıt | Servis | Süreç | Thread | `Pss` (kB) | `Pss_Anon` (kB) | `Pss_File` (kB) | `Pss_Shmem` (kB) | `VmRSS` (kB) |
+|------------------------|-------|--------|-------|--------|------------|-----------------|-----------------|------------------|--------------|
+| Resmi `actions/runner` | 3     | 3      | 6     | 65     | 272278     | 104336          | 115754          | 52190            | 299072       |
+| OpenRunner             | 3     | 1      | 1     | 1      | 8156       | 1064            | 7092            | 0                | 8168         |
 
-13 test repository workflow'unun tamamı (`container`, `services`, `docker-build`, composite/container action'lar, `cancel`, `timeout` ve `pull-request` dahil) ile gerçek bir Go servis repository'sinin CI ve temizlik workflow'ları iki runner'da da aynı sonuçları, secret maskelerini (`***`) ve annotation'ları üretti. Tüm tablolar için [Performans Karşılaştırmaları](docs/benchmarks.tr.md) sayfasına bakın.
+Workflow uyumluluğu `actions/runner` commit `d1eb12d4b115c301201de27d667284e1a80f2ab5` ile karşılaştırıldı. 13 test repository workflow'unun tamamı (`container`, `services`, `docker-build`, composite/container action'lar, `cancel`, `timeout` ve `pull-request` dahil) ile gerçek bir Go servis repository'sinin CI ve temizlik workflow'ları iki runner'da da aynı sonuçları, secret maskelerini (`***`) ve annotation'ları üretti. Tüm tablolar için [Performans Karşılaştırmaları](docs/benchmarks.tr.md) sayfasına bakın.
 
 ## Hızlı Başlangıç
 

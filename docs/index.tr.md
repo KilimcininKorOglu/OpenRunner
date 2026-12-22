@@ -7,7 +7,7 @@ Tek bir `openrunner` süreci birden fazla repository, organization ve enterprise
 ## Temel Özellikler
 
 - **Tek süreçte çoklu kayıt**: Aynı `data_dir` altında birden fazla repository, organization veya enterprise kaydı yapılandırıp hepsini tek bir service üzerinden çalıştırabilirsiniz.
-- **Düşük boşta bellek tüketimi**: Tek thread'li Tokio runtime, az bağımlılık ve Linux'ta statik musl binary'leri kullanır. AlmaLinux arm64 üzerinde yapılan boşta bellek ölçümlerinde 3 kayıtlı OpenRunner 5264 kB `Pss` (`976` kB `Pss_Anon`), tek kayıtlı resmi runner ise 93898 kB `Pss` (`20756` kB `Pss_Anon`) kullandı.
+- **Düşük boşta bellek tüketimi**: Tek thread'li Tokio runtime, az bağımlılık ve Linux'ta statik musl binary'leri kullanır. AlmaLinux arm64 üzerinde 3 kayıtla yapılan boşta bellek ölçümlerinde OpenRunner en çok 8156 kB `Pss`, resmi runner ise en az 272278 kB `Pss` kullandı. Bütün değerler [Performans Karşılaştırmaları](benchmarks.tr.md) sayfasındadır.
 - **Hibrit çalışma (`auto`, `host`, `container`)**: Varsayılan `execution_mode = "auto"` modunda düz job'lar Docker gerekmeden doğrudan host üzerinde çalışır; `container:`, `services:`, Docker registry action veya Dockerfile action tanımlayan job'lar ise Docker mevcutsa container içinde çalışır.
 - **Çoklu platform desteği**: Statik Linux binary'leri (`linux-x64` ve `linux-arm64`) ile Apple Silicon macOS binary'si (`darwin-arm64`) `minisign` imzalı olarak yayınlanır ve `openrunner update` sırasında doğrulanır.
 - **`systemd` ve `LaunchAgent` kurulumları**: Kurulum script'leri (`deploy/install.sh` ve `deploy/install-macos.sh`) varsayılan olarak dry-run çalışır, `config.toml` dosyasını `0600` izniyle yazar, enforcing SELinux sistemlerde `bin_t` etiketini uygular ve atomik symlink yönetir.

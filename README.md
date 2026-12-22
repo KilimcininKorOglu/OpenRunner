@@ -6,6 +6,10 @@ OpenRunner is an open-source self-hosted runner for GitHub Actions (`github.com`
 
 One `openrunner` process serves many repository, organization, and enterprise registrations concurrently while using minimal memory while idle.
 
+[![Film of OpenRunner: idle memory next to the official runner, running jobs, a live log, a failed job, a new registration, the settings, and an AI client over MCP](docs/assets/openrunner-demo.webp)](https://kilimcininkoroglu.github.io/OpenRunner/assets/openrunner-demo.mp4)
+
+Select the picture to open the film in full quality and with sound. The [Web Interface and MCP](docs/web-interface.md) guide explains how to turn the web interface on.
+
 ## Goals
 
 - One process serves many repository, organization, and enterprise registrations.
@@ -34,14 +38,14 @@ Browse the full documentation site at **https://kilimcininkoroglu.github.io/Open
 
 ## Benchmarks Summary
 
-Idle memory and workflow compatibility were measured side by side on AlmaLinux arm64 against the official runner (`actions/runner` at commit `d1eb12d4b115c301201de27d667284e1a80f2ab5`):
+Idle memory was measured on AlmaLinux arm64 with the same three repositories for both runners. The table compares the lowest result of the official runner (`actions/runner` at commit `2c08e0f25a4a47d58d3b7a04f70bb13cd84861e6`) with the highest result of OpenRunner, which used 33 times less memory:
 
-| Runner                    | Registrations | Processes             | Threads | `Pss` (kB) | `Pss_Anon` (kB) | `Pss_File` (kB) | `Pss_Shmem` (kB) | `VmRSS` (kB) |
-|---------------------------|---------------|-----------------------|---------|------------|-----------------|-----------------|------------------|--------------|
-| Official `actions/runner` | 1             | 1 (`Runner.Listener`) | 19      | 93898      | 20756           | 55414           | 17728            | 99480        |
-| OpenRunner                | 3             | 1                     | 1       | 5264       | 976             | 4288            | 0                | 5276         |
+| Runner                    | Registrations | Services | Processes | Threads | `Pss` (kB) | `Pss_Anon` (kB) | `Pss_File` (kB) | `Pss_Shmem` (kB) | `VmRSS` (kB) |
+|---------------------------|---------------|----------|-----------|---------|------------|-----------------|-----------------|------------------|--------------|
+| Official `actions/runner` | 3             | 3        | 6         | 65      | 272278     | 104336          | 115754          | 52190            | 299072       |
+| OpenRunner                | 3             | 1        | 1         | 1       | 8156       | 1064            | 7092            | 0                | 8168         |
 
-All 13 test repository workflows (including `container`, `services`, `docker-build`, composite/container actions, `cancel`, `timeout`, and `pull-request`) and production Go service repository CI and cleanup workflows produced matching conclusions, outputs, secret masking (`***`), and check-run annotations. See [Benchmarks](docs/benchmarks.md) for the full tables.
+Workflow compatibility was compared with `actions/runner` at commit `d1eb12d4b115c301201de27d667284e1a80f2ab5`. All 13 test repository workflows (including `container`, `services`, `docker-build`, composite/container actions, `cancel`, `timeout`, and `pull-request`) and production Go service repository CI and cleanup workflows produced matching conclusions, outputs, secret masking (`***`), and check-run annotations. See [Benchmarks](docs/benchmarks.md) for the full tables.
 
 ## Quick Start
 
