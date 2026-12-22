@@ -12,6 +12,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use openrunner_protocol::guid::new_guid;
 use openrunner_protocol::job_message::{ContextData, Endpoint, JobBody, Step};
@@ -25,7 +26,7 @@ use openrunner_worker::file_commands::{
 };
 use openrunner_worker::mask;
 use openrunner_worker::matcher::{IssueMatchersConfig, MatchContext, MatcherSet};
-use openrunner_worker::node;
+use openrunner_worker::node::{self, NodeArch, NodeLocks};
 use openrunner_worker::process::{self, Cancel, Command, Ended, Stream, Waits};
 use openrunner_worker::script::{self as text, Exec, Shell};
 use openrunner_worker::timeline::Issue;
@@ -34,6 +35,7 @@ use openrunner_worker::workflow_commands::{
     CommandConfig, CommandEffect, CommandOutcome, CommandState, IssueLevel, ParsedIssue,
 };
 
+use crate::action_exec::apply_node_extra_lib_env;
 use crate::contexts::{self, JobContexts};
 
 /// The directory of the file command files, under `_temp`.
@@ -82,6 +84,9 @@ pub struct HookHost<'a> {
     pub cwd: &'a str,
     pub env: &'a [(String, String)],
     pub waits: Waits,
+    pub node_locks: &'a NodeLocks,
+    pub http_client: &'a reqwest::Client,
+    pub pause: fn(Duration) -> Duration,
 }
 
 /// Parameters describing one hook execution.
@@ -146,7 +151,7 @@ async fn run_hook_inner(
     }
     write_event(host.directories, contexts)?;
     job.command_state.set_echo(contexts.step_debug());
-    let shell = resolve_hook_shell(host, &job.prepend_path, script_path)?;
+    let shell = resolve_hook_shell(host, &job.prepend_path, script_path).await?;
     log.output(&format!("##[group]Run '{script_path}'"));
     log.output(&format!(
         "shell: {} {}",
@@ -162,7 +167,10 @@ async fn run_hook_inner(
     .arguments(&text::quoted_path(script_path))
     .map_err(|failure| error(&failure))?;
     let workdir = github_text(contexts, "workspace")?;
-    let process_env = build_hook_env(host, job, contexts)?;
+    let mut process_env = build_hook_env(host, job, contexts)?;
+    if shell.is_node {
+        apply_node_extra_lib_env(None, Path::new(&shell.program), &mut process_env);
+    }
     log.debug(&format!("{} {arguments}", shell.program));
     let outcome = run_hook_process(
         host,
@@ -180,6 +188,7 @@ struct HookShell {
     program: String,
     details_format: &'static str,
     exec_format: &'static str,
+    is_node: bool,
 }
 
 fn lookup_env(env: &[(String, String)], name: &str) -> Option<String> {
@@ -197,7 +206,7 @@ fn find_host_cmd(
         .map_err(|failure| error(&failure))
 }
 
-fn resolve_hook_shell(
+async fn resolve_hook_shell(
     host: &HookHost<'_>,
     prepend_path: &[String],
     script_path: &str,
@@ -215,40 +224,36 @@ fn resolve_hook_shell(
                 program,
                 details_format: text::arguments_format("pwsh"),
                 exec_format: text::arguments_format("pwsh"),
+                is_node: false,
             })
         }
-        Some("js") => resolve_js_hook(host, path_ref),
+        Some("js") => resolve_js_hook(host).await,
         _ => Err(error(&format!(
             "{script_path} is not a valid path to a script. Make sure it ends in '.sh', '.ps1' or '.js'."
         ))),
     }
 }
 
-fn resolve_js_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookShell, Outcome> {
-    let candidate = resolve_js_candidate(&host.directories.externals);
-    let program = find_host_cmd(host, path_ref, &candidate.to_string_lossy())?;
+/// The Node.js runtime of this machine, downloaded first when it is missing.
+async fn resolve_js_hook(host: &HookHost<'_>) -> Result<HookShell, Outcome> {
+    let spec = NodeArch::host()
+        .and_then(|arch| node::host_bundle_spec(arch, node::host_libc()))
+        .map_err(|failure| error(&failure))?;
+    let program = node::ensure_node(
+        &host.directories.externals,
+        spec,
+        host.http_client,
+        host.node_locks,
+        host.pause,
+    )
+    .await
+    .map_err(|failure| error(&failure))?;
     Ok(HookShell {
-        program,
+        program: program.to_string_lossy().into_owned(),
         details_format: "{0}",
         exec_format: "{0}",
+        is_node: true,
     })
-}
-
-fn resolve_js_candidate(externals: &Path) -> PathBuf {
-    let preferred = if cfg!(target_os = "macos") {
-        Some("node24_darwin")
-    } else if node::detect_host_libc() == node::ContainerLibc::Musl {
-        Some("node24_alpine")
-    } else {
-        None
-    };
-    if let Some(dir) = preferred {
-        let candidate = externals.join(dir).join("bin").join("node");
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    externals.join("node24").join("bin").join("node")
 }
 
 fn resolve_sh_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookShell, Outcome> {
@@ -257,6 +262,7 @@ fn resolve_sh_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookSh
             program,
             details_format: text::arguments_format("bash"),
             exec_format: text::arguments_format("sh"),
+            is_node: false,
         });
     }
     let program = find_host_cmd(host, path_ref, "sh")?;
@@ -264,6 +270,7 @@ fn resolve_sh_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookSh
         program,
         details_format: text::arguments_format("sh"),
         exec_format: text::arguments_format("sh"),
+        is_node: false,
     })
 }
 

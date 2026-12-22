@@ -11,7 +11,7 @@ use std::pin::pin;
 use openrunner_protocol::job_message::{
     ContextData, JobBody, Step, StepReference, Token, TokenValue,
 };
-use openrunner_worker::node::{NodeArch, detect_host_libc, host_bundle_spec};
+use openrunner_worker::node::{NodeArch, host_bundle_spec, host_libc};
 use openrunner_worker::process::Cancel;
 use serde_json::json;
 use tempfile::TempDir;
@@ -68,8 +68,7 @@ impl Bench {
 
     /// A `node` that runs its script with `sh`.
     fn install_node(&self) {
-        let libc = (!cfg!(target_os = "macos")).then(detect_host_libc);
-        let spec = host_bundle_spec(NodeArch::host().unwrap(), libc).unwrap();
+        let spec = host_bundle_spec(NodeArch::host().unwrap(), host_libc()).unwrap();
         let dir = self.fix.dirs.externals.join(spec.dir_name);
         fs::create_dir_all(dir.join("bin")).unwrap();
         let node = dir.join("bin/node");

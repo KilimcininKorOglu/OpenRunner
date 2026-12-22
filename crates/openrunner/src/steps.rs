@@ -647,11 +647,15 @@ async fn execute_hook_step<S: Sender>(
     body: &JobBody,
     state: &mut LoopState<'_>,
 ) -> Result<ScriptRan, LogError> {
+    let http_client = state.http_client.clone();
     let host = HookHost {
         directories: &prepared.directories,
         cwd: &settings.cwd,
         env: &settings.env,
         waits: settings.docker_waits,
+        node_locks: &settings.node_locks,
+        http_client: &http_client,
+        pause: settings.pause,
     };
     let step_id = record.id().to_owned();
     let defaults = state.defaults_run.clone();

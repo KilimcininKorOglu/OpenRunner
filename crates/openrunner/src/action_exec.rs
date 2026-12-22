@@ -9,8 +9,8 @@ use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference
 use openrunner_template::{ActionRuns, Functions, NodeRuns, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
 use openrunner_worker::node::{
-    ContainerLibc, NodeArch, NodeLocks, detect_container_libc, detect_host_libc, ensure_node,
-    host_bundle_spec,
+    ContainerLibc, NodeArch, NodeLocks, detect_container_libc, ensure_node, host_bundle_spec,
+    host_libc,
 };
 use openrunner_worker::process::Cancel;
 
@@ -541,10 +541,8 @@ async fn execute_node_stage(
     };
     let libc = if host.container.is_some() {
         Some(ensure_container_libc(host, container_libc, cancel).await)
-    } else if cfg!(target_os = "macos") {
-        None
     } else {
-        Some(detect_host_libc())
+        host_libc()
     };
     let spec = match NodeArch::host().and_then(|arch| host_bundle_spec(arch, libc)) {
         Ok(spec) => spec,
@@ -646,7 +644,8 @@ async fn run_node_process(
     }
 }
 
-fn apply_node_extra_lib_env(
+/// Adds the libraries that a runtime brings with it to `LD_LIBRARY_PATH`.
+pub(crate) fn apply_node_extra_lib_env(
     container: Option<&JobContainer>,
     node_bin: &Path,
     action_env: &mut Vec<(String, String)>,

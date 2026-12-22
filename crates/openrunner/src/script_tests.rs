@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use openrunner_protocol::job_message::{self, ContextData, JobBody};
 use openrunner_protocol::proxy::Proxies;
 use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
+use openrunner_worker::node::{NodeArch, NodeLocks, host_bundle_spec, host_libc};
 use openrunner_worker::process::{Cancel, Waits};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1628,6 +1629,26 @@ fn make_hook_shell_bin(root: &Path, with_bash: bool) -> (String, PathBuf) {
     (bin.to_string_lossy().into_owned(), bin)
 }
 
+/// A client whose every request fails, so no test downloads a runtime.
+fn offline_client() -> reqwest::Client {
+    let nowhere = reqwest::Proxy::all("http://127.0.0.1:1").unwrap();
+    reqwest::Client::builder().proxy(nowhere).build().unwrap()
+}
+
+/// Puts a `node` that runs its script with `sh` into the directory of the
+/// runtime of this machine, with `marker` as the text of its marker file.
+fn install_hook_node(externals: &Path, marker: Option<&str>) -> PathBuf {
+    let spec = host_bundle_spec(NodeArch::host().unwrap(), host_libc()).unwrap();
+    let dir = externals.join(spec.dir_name);
+    let node = dir.join("bin/node");
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    fs::write(&node, "#!/bin/sh\nexec /bin/sh \"$1\"\n").unwrap();
+    fs::set_permissions(&node, Permissions::from_mode(0o755)).unwrap();
+    let text = marker.map_or_else(|| spec.marker(), str::to_owned);
+    fs::write(dir.join(".completed"), text).unwrap();
+    node
+}
+
 async fn exec_hook(
     host: &HookHost<'_>,
     job_state: &mut Job<'_>,
@@ -1674,6 +1695,9 @@ async fn run_hook_sh_processes_files_commands_masks_and_warnings() {
         cwd: &root.to_string_lossy(),
         env: &env,
         waits: WAITS,
+        node_locks: &NodeLocks::default(),
+        http_client: &offline_client(),
+        pause: |_| Duration::ZERO,
     };
     let mut sink = DebugLines::default();
     let hook_str = hook_path.to_string_lossy().into_owned();
@@ -1733,6 +1757,9 @@ async fn run_hook_rejects_missing_files_and_unsupported_extensions() {
         cwd: &root.to_string_lossy(),
         env: &env,
         waits: WAITS,
+        node_locks: &NodeLocks::default(),
+        http_client: &offline_client(),
+        pause: |_| Duration::ZERO,
     };
     let mut sink = DebugLines::default();
     let missing = root.join("nope.sh").to_string_lossy().into_owned();
@@ -1790,14 +1817,15 @@ async fn run_hook_js_always_runs_on_node24() {
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let (bin_path, _) = make_hook_shell_bin(&root, false);
 
-    for ver in ["node24", "node20"] {
-        let node = fixture.directories.externals.join(ver).join("bin/node");
-        assert!(fs::create_dir_all(node.parent().unwrap_or(Path::new("/"))).is_ok());
-        assert!(fs::write(&node, "#!/bin/sh\nprintf 'NODE=%s\\n' \"$1\"\n").is_ok());
-        assert!(fs::set_permissions(&node, Permissions::from_mode(0o755)).is_ok());
-    }
+    let externals = &fixture.directories.externals;
+    let node = install_hook_node(externals, None);
+    let lib = node.ancestors().nth(2).unwrap().join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(lib.join("libgcc_s.so.1"), "").unwrap();
+    fs::create_dir_all(externals.join("node20/bin")).unwrap();
+    fs::copy(&node, externals.join("node20/bin/node")).unwrap();
     let js_hook = root.join("hook.js");
-    assert!(fs::write(&js_hook, "console.log('ignored');\n").is_ok());
+    fs::write(&js_hook, "echo \"libraries=$LD_LIBRARY_PATH\"\n").unwrap();
     let js_str = js_hook.to_string_lossy().into_owned();
 
     let env = vec![
@@ -1812,6 +1840,9 @@ async fn run_hook_js_always_runs_on_node24() {
         cwd: &root.to_string_lossy(),
         env: &env,
         waits: WAITS,
+        node_locks: &NodeLocks::default(),
+        http_client: &offline_client(),
+        pause: |_| Duration::ZERO,
     };
     let mut sink = DebugLines::default();
     let ran = exec_hook(
@@ -1827,13 +1858,57 @@ async fn run_hook_js_always_runs_on_node24() {
     )
     .await;
     assert_eq!(ran.outcome, Outcome::Succeeded, "{:?}", sink.lines);
-    assert!(
-        sink.lines
-            .iter()
-            .any(|l| l.contains("/node24/bin/node {0}")),
-        "{:?}",
-        sink.lines
-    );
+    for line in [
+        format!("shell: {} {{0}}", node.display()),
+        format!("libraries=/usr/lib:/lib:{}", lib.display()),
+    ] {
+        assert!(sink.lines.contains(&line), "{line}: {:?}", sink.lines);
+    }
+}
+
+/// A runtime of another version is not good enough for a hook, and it stays
+/// in place when the right one cannot be downloaded.
+#[tokio::test]
+async fn run_hook_js_gets_the_runtime_like_an_action_does() {
+    let fixture = fixture();
+    let body = body(|_| {});
+    let mut contexts = fixture.contexts(&body);
+    let mut job_state = job(&body);
+    let root = fixture.directories.work.parent().unwrap().to_path_buf();
+    let node = install_hook_node(&fixture.directories.externals, Some(""));
+    let before = fs::read(&node).unwrap();
+    let js_hook = root.join("hook.js");
+    fs::write(&js_hook, "echo ran\n").unwrap();
+    let js_str = js_hook.to_string_lossy().into_owned();
+    let env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    let host = HookHost {
+        directories: &fixture.directories,
+        cwd: &root.to_string_lossy(),
+        env: &env,
+        waits: WAITS,
+        node_locks: &NodeLocks::default(),
+        http_client: &offline_client(),
+        pause: |_| Duration::ZERO,
+    };
+    let mut sink = DebugLines::default();
+    let ran = exec_hook(
+        &host,
+        &mut job_state,
+        HookSpec {
+            stage: HookStage::Pre,
+            path: &js_str,
+            step_id: "77777777-7777-7777-7777-777777777777",
+        },
+        &mut contexts,
+        &mut sink,
+    )
+    .await;
+    let Outcome::Error(message) = &ran.outcome else {
+        panic!("the hook ran: {:?} {:?}", ran.outcome, sink.lines);
+    };
+    assert!(message.contains("https://nodejs.org/dist/"), "{message}");
+    assert!(!sink.lines.contains(&"ran".to_owned()), "{:?}", sink.lines);
+    assert_eq!(fs::read(&node).unwrap(), before);
 }
 
 #[tokio::test]
@@ -1854,6 +1929,9 @@ async fn run_hook_failing_script_still_processes_env_file() {
         cwd: &root.to_string_lossy(),
         env: &env,
         waits: WAITS,
+        node_locks: &NodeLocks::default(),
+        http_client: &offline_client(),
+        pause: |_| Duration::ZERO,
     };
     let mut sink = DebugLines::default();
     let fail_sh = root.join("fail.sh");

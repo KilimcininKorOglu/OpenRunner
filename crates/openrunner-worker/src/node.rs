@@ -527,10 +527,10 @@ pub async fn detect_container_libc(
     }
 }
 
-/// Detects whether the current host root (`/lib`) uses musl or glibc.
+/// The libc of this machine for [`host_bundle_spec`]; `None` on macOS.
 #[must_use]
-pub fn detect_host_libc() -> ContainerLibc {
-    detect_host_libc_in(Path::new("/lib"))
+pub fn host_libc() -> Option<ContainerLibc> {
+    (!cfg!(target_os = "macos")).then(|| detect_host_libc_in(Path::new("/lib")))
 }
 
 pub(crate) fn detect_host_libc_in(lib_dir: &Path) -> ContainerLibc {
