@@ -17,8 +17,15 @@ fi
 rust=0
 code=()
 python=()
+text=()
 for file in "${files[@]}"; do
     case $file in
+    *.png | *.jpg | *.jpeg | *.gif | *.webp | *.ico | *.mp4 | *.webm)
+        # The leak check searches text, so it cannot see what a picture shows,
+        # and it takes many minutes for a file of some megabytes.
+        echo "openrunner pre-commit: no leak check for $file, look at it yourself"
+        continue
+        ;;
     *.rs)
         rust=1
         code+=("$file")
@@ -31,6 +38,7 @@ for file in "${files[@]}"; do
         code+=("$file")
         ;;
     esac
+    text+=("$file")
 done
 
 if [ "$rust" -eq 1 ]; then
@@ -44,4 +52,6 @@ if [ "${#code[@]}" -gt 0 ]; then
     lizard -C 10 -w "${code[@]}"
 fi
 
-tools/hooks/leakcheck.sh "${files[@]}"
+if [ "${#text[@]}" -gt 0 ]; then
+    tools/hooks/leakcheck.sh "${text[@]}"
+fi
