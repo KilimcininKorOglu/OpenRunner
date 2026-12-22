@@ -234,7 +234,7 @@ fn launch_config(
             PrepareActionError::Step(format!("Missing required variable '{LAUNCH_ENDPOINT_VAR}'"))
         })?;
     let token = launch_access_token(body)?;
-    let launch = LaunchService::new(launch_url, token, settings.pause)
+    let launch = LaunchService::new(launch_url, token, settings.policy, settings.pause)
         .map_err(|e| PrepareActionError::Step(e.to_string()))?;
     let use_bearer =
         contexts::variable(body, USE_BEARER_CODELOAD_VAR).is_some_and(contexts::is_true);

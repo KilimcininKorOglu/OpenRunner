@@ -63,7 +63,28 @@ fn report(session_id: &str, status: Status) -> Report<'_> {
 }
 
 fn broker(tls: &TlsMock) -> Broker {
-    Broker::new(&tls.url("/")).unwrap()
+    Broker::new(&tls.url("/"), vss::CONNECTION).unwrap()
+}
+
+fn agent() -> Agent {
+    Agent {
+        id: 1,
+        name: "runner".to_owned(),
+        version: "2.338.2".to_owned(),
+        os_description: "Linux".to_owned(),
+    }
+}
+
+/// Answers the first `verb` call with 503 and each later one with `then`.
+async fn busy_once(tls: &TlsMock, verb: &str, then: ResponseTemplate) {
+    Mock::given(method(verb))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(tls.server())
+        .await;
+    answering(tls, verb, then, 1).await;
 }
 
 async fn sent_queries(tls: &TlsMock) -> Vec<String> {
@@ -131,6 +152,7 @@ async fn the_session_request_matches_the_recorded_one() {
             &token(),
             sent["ownerName"].as_str().unwrap(),
             &agent,
+            |_| Duration::ZERO,
         )
         .await
         .unwrap();
@@ -143,16 +165,32 @@ async fn the_session_request_matches_the_recorded_one() {
 async fn session_error(status: u16, body: &Value) -> BrokerError {
     let tls = TlsMock::start().await;
     answering(&tls, "POST", json_answer(status, body), 1).await;
-    let agent = Agent {
-        id: 1,
-        name: "runner".to_owned(),
-        version: "2.338.2".to_owned(),
-        os_description: "Linux".to_owned(),
-    };
-    broker(&tls)
-        .create_session(&tls.trusting_client(), &token(), "host (PID: 1)", &agent)
+    open_session(&tls).await.unwrap_err()
+}
+
+async fn open_session(tls: &TlsMock) -> Result<String, BrokerError> {
+    broker(tls)
+        .create_session(
+            &tls.trusting_client(),
+            &token(),
+            "host (PID: 1)",
+            &agent(),
+            |_| Duration::ZERO,
+        )
         .await
-        .unwrap_err()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_busy_broker_is_asked_for_the_session_again() {
+    let session = "dbd22351-0821-4840-8573-9afc5693f75d";
+    let tls = TlsMock::start().await;
+    busy_once(
+        &tls,
+        "POST",
+        json_answer(201, &json!({ "sessionId": session })),
+    )
+    .await;
+    assert_eq!(open_session(&tls).await.unwrap(), session);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -201,16 +239,7 @@ async fn a_session_id_is_written_in_the_lower_case_d_form() {
     let body = json!({ "sessionId": "{DBD22351-0821-4840-8573-9AFC5693F75D}" });
     let tls = TlsMock::start().await;
     answering(&tls, "POST", json_answer(201, &body), 1).await;
-    let agent = Agent {
-        id: 1,
-        name: "runner".to_owned(),
-        version: "2.338.2".to_owned(),
-        os_description: "Linux".to_owned(),
-    };
-    let session = broker(&tls)
-        .create_session(&tls.trusting_client(), &token(), "host (PID: 1)", &agent)
-        .await
-        .unwrap();
+    let session = open_session(&tls).await.unwrap();
     assert_eq!(session, "dbd22351-0821-4840-8573-9afc5693f75d");
 }
 
@@ -226,32 +255,53 @@ async fn the_delete_request_matches_the_recorded_one() {
         .expect(1)
         .mount(tls.server())
         .await;
-    broker(&tls)
-        .delete_session(&tls.trusting_client(), &token(), RECORDED_SESSION)
-        .await
-        .unwrap();
+    delete_recorded(&tls, |_| Duration::ZERO).await.unwrap();
     assert_eq!(sent_queries(&tls).await, [recorded_query(DELETE)]);
 }
 
-#[test]
-fn the_delete_gives_up_after_thirty_seconds() {
-    // The delete is cancelled after thirty seconds.
-    let broker = Broker::new("https://broker.example.com/").unwrap();
-    let (request, _) = broker
-        .delete_request(&Client::new(), &token(), RECORDED_SESSION)
-        .unwrap();
-    let request = request.build().unwrap();
-    assert_eq!(request.timeout(), Some(&Duration::from_secs(30)));
+async fn delete_recorded(
+    tls: &TlsMock,
+    pause: impl FnMut(Duration) -> Duration,
+) -> Result<(), BrokerError> {
+    broker(tls)
+        .delete_session(&tls.trusting_client(), &token(), RECORDED_SESSION, pause)
+        .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_busy_broker_is_asked_to_delete_the_session_again() {
+    let tls = TlsMock::start().await;
+    busy_once(&tls, "DELETE", ResponseTemplate::new(204)).await;
+    delete_recorded(&tls, |_| Duration::ZERO).await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_delete_gives_up_after_thirty_seconds() {
+    // The thirty seconds cover every attempt and the waits between them. The
+    // clock stands still from the first wait on, so the test does not wait.
+    let tls = TlsMock::start().await;
+    let busy = ResponseTemplate::new(503).insert_header("Retry-After", "42");
+    answering(&tls, "DELETE", busy, 1).await;
+    let mut started = None;
+    let error = delete_recorded(&tls, |wait| {
+        tokio::time::pause();
+        started = Some(tokio::time::Instant::now());
+        wait
+    })
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, BrokerError::DeleteTimedOut { .. }),
+        "{error:?}"
+    );
+    assert!(started.unwrap().elapsed() <= Duration::from_secs(30));
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_delete_is_an_error() {
     let tls = TlsMock::start().await;
     answering(&tls, "DELETE", ResponseTemplate::new(404), 1).await;
-    let error = broker(&tls)
-        .delete_session(&tls.trusting_client(), &token(), RECORDED_SESSION)
-        .await
-        .unwrap_err();
+    let error = delete_recorded(&tls, |_| Duration::ZERO).await.unwrap_err();
     assert!(
         matches!(error, BrokerError::Http(HttpError::Status { .. })),
         "{error:?}"
@@ -396,7 +446,7 @@ async fn a_401_ends_the_poll_whatever_the_body() {
 async fn a_failed_poll_is_tried_again_until_it_succeeds() {
     let tls = TlsMock::start().await;
     Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(503))
+        .respond_with(ResponseTemplate::new(500))
         .up_to_n_times(2)
         .expect(2)
         .mount(tls.server())
@@ -405,6 +455,19 @@ async fn a_failed_poll_is_tried_again_until_it_succeeds() {
     let waits = RefCell::new(Vec::new());
     assert_eq!(poll_with(&tls, &waits).await.unwrap(), None);
     assert_eq!(waits.borrow().len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_poll_attempt_asks_a_busy_broker_four_times() {
+    // The connection sends a request four times, with waits from ten seconds
+    // on; five attempts with waits below fifteen seconds go around it.
+    let (error, waits) = poll_error(503, &json!({}), 20).await;
+    assert!(error.is_retryable(), "{error:?}");
+    assert_eq!(waits.len(), 19);
+    for (index, wait) in waits.iter().enumerate() {
+        let least = if index % 4 == 3 { 5 } else { 10 };
+        assert!(*wait >= Duration::from_secs(least), "{index}: {wait:?}");
+    }
 }
 
 async fn poll_answer(template: ResponseTemplate) -> (Option<Message>, usize) {
@@ -555,7 +618,10 @@ async fn acknowledge_gives_up_after_five_seconds() {
 fn a_broker_url_that_is_not_https_is_refused() {
     for url in ["http://broker.example.com/", "not a url", ""] {
         assert!(
-            matches!(Broker::new(url), Err(BrokerError::NotHttps(_))),
+            matches!(
+                Broker::new(url, vss::CONNECTION),
+                Err(BrokerError::NotHttps(_))
+            ),
             "{url}"
         );
     }
@@ -565,12 +631,12 @@ fn a_broker_url_that_is_not_https_is_refused() {
 fn paths_resolve_against_the_base_like_new_uri() {
     // RFC 3986 section 5.2.3: the last segment of a base without a trailing
     // slash is replaced.
-    let broker = Broker::new("https://broker.example.com/a/b").unwrap();
+    let broker = Broker::new("https://broker.example.com/a/b", vss::CONNECTION).unwrap();
     assert_eq!(
         broker.endpoint("session").unwrap().as_str(),
         "https://broker.example.com/a/session"
     );
-    let broker = Broker::new("https://broker.example.com/").unwrap();
+    let broker = Broker::new("https://broker.example.com/", vss::CONNECTION).unwrap();
     assert_eq!(
         broker.endpoint("message").unwrap().as_str(),
         "https://broker.example.com/message"

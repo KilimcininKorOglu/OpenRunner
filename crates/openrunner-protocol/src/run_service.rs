@@ -3,14 +3,15 @@
 //!
 //! The job is acquired at the `run_service_url` of the broker message with
 //! the registration's access token. Renew and complete go to the URL and token of
-//! the job's `SystemVssConnection` endpoint.
+//! the job's `SystemVssConnection` endpoint. Every attempt of a call retries a
+//! busy service as the [`vss::Policy`] of the connection says.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
+use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 
 use crate::github::Secret;
@@ -18,7 +19,7 @@ use crate::guid::Guid;
 use crate::http::{self, HttpError};
 use crate::job_message::{self, JobBody, JobMessageError};
 use crate::json_tree::{Fields, Node};
-use crate::{retry, timestamp};
+use crate::{retry, timestamp, vss};
 
 /// Only error answers from the run service itself are read as its errors.
 const RUN_SERVICE_SOURCE: &str = "actions-run-service";
@@ -397,17 +398,18 @@ struct ErrorBody {
 #[derive(Clone, Debug)]
 pub struct RunService {
     base: Url,
+    policy: vss::Policy,
 }
 
 impl RunService {
     /// # Errors
     ///
     /// Fails when `url` is not an https URL.
-    pub fn new(url: &str) -> Result<Self, RunServiceError> {
+    pub fn new(url: &str, policy: vss::Policy) -> Result<Self, RunServiceError> {
         Url::parse(url)
             .ok()
             .filter(|url| url.scheme() == "https")
-            .map(|base| Self { base })
+            .map(|base| Self { base, policy })
             .ok_or_else(|| RunServiceError::NotHttps(url.to_owned()))
     }
 
@@ -425,7 +427,7 @@ impl RunService {
         pause: P,
     ) -> Result<AcquiredJob, RunServiceError>
     where
-        P: FnMut(Duration) -> Duration,
+        P: FnMut(Duration) -> Duration + Copy,
     {
         let url = self.endpoint("acquirejob")?;
         let body = AcquireBody {
@@ -434,8 +436,9 @@ impl RunService {
             billing_owner_id: job.billing_owner_id,
         };
         retry::retry_request(RunServiceError::acquire_is_retryable, pause, || async {
-            let text = post(client, token, &url, &body, MAX_JOB_MESSAGE_BYTES).await?;
-            acquired_from(&url, &text)
+            let limit = MAX_JOB_MESSAGE_BYTES;
+            let text = self.post(client, token, &url, &body, limit, pause).await?;
+            acquired_from(&url, &text, self.policy)
         })
         .await
     }
@@ -456,12 +459,13 @@ impl RunService {
         pause: P,
     ) -> Result<Option<SystemTime>, RunServiceError>
     where
-        P: FnMut(Duration) -> Duration,
+        P: FnMut(Duration) -> Duration + Copy,
     {
         let url = self.endpoint("renewjob")?;
         let body = JobIds { plan_id, job_id };
         retry::retry_request(RunServiceError::renew_is_retryable, pause, || async {
-            let text = post(client, token, &url, &body, http::MAX_BODY_BYTES).await?;
+            let limit = http::MAX_BODY_BYTES;
+            let text = self.post(client, token, &url, &body, limit, pause).await?;
             locked_until(&url, &text)
         })
         .await
@@ -480,7 +484,7 @@ impl RunService {
         pause: P,
     ) -> Result<(), RunServiceError>
     where
-        P: FnMut(Duration) -> Duration,
+        P: FnMut(Duration) -> Duration + Copy,
     {
         let url = self.endpoint("completejob")?;
         let body = CompleteBody {
@@ -494,11 +498,44 @@ impl RunService {
             billing_owner_id: completion.billing_owner_id,
         };
         retry::retry_request(RunServiceError::complete_is_retryable, pause, || async {
-            post(client, token, &url, &body, http::MAX_BODY_BYTES)
+            self.post(client, token, &url, &body, http::MAX_BODY_BYTES, pause)
                 .await
                 .map(drop)
         })
         .await
+    }
+
+    /// Sends `body` with the retries of the connection and returns the text
+    /// of a successful answer.
+    async fn post<T: Serialize, P>(
+        &self,
+        client: &Client,
+        token: &Secret,
+        url: &Url,
+        body: &T,
+        limit: usize,
+        pause: P,
+    ) -> Result<String, RunServiceError>
+    where
+        P: FnMut(Duration) -> Duration,
+    {
+        let (bearer, text) = (bearer(token, url)?, json_text(body, url)?);
+        let build = || {
+            client
+                .post(url.clone())
+                .header(AUTHORIZATION, bearer.clone())
+                .header(ACCEPT, JSON)
+                .header(CONTENT_TYPE, JSON_UTF8)
+                .body(text.clone())
+        };
+        let response = vss::send_with(self.policy, url.as_str(), build, pause).await?;
+        let status = response.status();
+        let bytes = http::body_within(response, url.as_str(), limit).await?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if status.is_success() {
+            return Ok(text);
+        }
+        Err(failure(url, status, text))
     }
 
     /// The path resolved against the request URL: RFC 3986 reference resolution.
@@ -531,31 +568,8 @@ fn locked_until(url: &Url, text: &str) -> Result<Option<SystemTime>, RunServiceE
     }
 }
 
-/// Sends `body` and returns the text of a successful answer.
-async fn post<T: Serialize>(
-    client: &Client,
-    token: &Secret,
-    url: &Url,
-    body: &T,
-    limit: usize,
-) -> Result<String, RunServiceError> {
-    let request = json_body(authorized(client.post(url.clone()), token, url)?, body, url)?;
-    let response = send(request, url).await?;
-    let status = response.status();
-    let bytes = http::body_within(response, url.as_str(), limit).await?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    if status.is_success() {
-        return Ok(text);
-    }
-    Err(failure(url, status, text))
-}
-
 /// `Bearer {token}`, marked sensitive so reqwest never prints it.
-fn authorized(
-    request: RequestBuilder,
-    token: &Secret,
-    url: &Url,
-) -> Result<RequestBuilder, RunServiceError> {
+fn bearer(token: &Secret, url: &Url) -> Result<HeaderValue, RunServiceError> {
     let mut value = HeaderValue::from_str(&format!("Bearer {}", token.expose())).map_err(|_| {
         RunServiceError::Invalid {
             url: url.to_string(),
@@ -563,27 +577,13 @@ fn authorized(
         }
     })?;
     value.set_sensitive(true);
-    Ok(request.header(AUTHORIZATION, value).header(ACCEPT, JSON))
+    Ok(value)
 }
 
-fn json_body<T: Serialize>(
-    request: RequestBuilder,
-    body: &T,
-    url: &Url,
-) -> Result<RequestBuilder, RunServiceError> {
-    let text = serde_json::to_string(body).map_err(|_| RunServiceError::Invalid {
+fn json_text<T: Serialize>(body: &T, url: &Url) -> Result<String, RunServiceError> {
+    serde_json::to_string(body).map_err(|_| RunServiceError::Invalid {
         url: url.to_string(),
         reason: "the request body cannot be written as JSON",
-    })?;
-    Ok(request.header(CONTENT_TYPE, JSON_UTF8).body(text))
-}
-
-async fn send(request: RequestBuilder, url: &Url) -> Result<Response, RunServiceError> {
-    request.send().await.map_err(|source| {
-        RunServiceError::Http(HttpError::Transport {
-            url: url.to_string(),
-            source: source.without_url(),
-        })
     })
 }
 
@@ -618,7 +618,12 @@ fn service_error(text: &str) -> Option<RunServiceError> {
     }
 }
 
-fn acquired_from(url: &Url, text: &str) -> Result<AcquiredJob, RunServiceError> {
+/// The job of an acquire answer; its own connection retries as `policy` says.
+fn acquired_from(
+    url: &Url,
+    text: &str,
+    policy: vss::Policy,
+) -> Result<AcquiredJob, RunServiceError> {
     let message: JobMessage =
         serde_json::from_str(text).map_err(|error| RunServiceError::JobMessage {
             url: url.to_string(),
@@ -641,7 +646,7 @@ fn acquired_from(url: &Url, text: &str) -> Result<AcquiredJob, RunServiceError> 
     let connection = message
         .resources
         .and_then(|resources| resources.endpoints)
-        .and_then(system_connection)
+        .and_then(|endpoints| system_connection(endpoints, policy))
         .ok_or_else(|| invalid("the job message has no usable SystemVssConnection"))?;
     Ok(AcquiredJob {
         plan_id,
@@ -661,14 +666,14 @@ fn valid_guid(text: &str) -> Option<String> {
 
 /// The `SystemVssConnection` endpoint (name compared without case), with an
 /// https URL and an `OAuth` access token.
-fn system_connection(endpoints: Vec<Endpoint>) -> Option<JobConnection> {
+fn system_connection(endpoints: Vec<Endpoint>, policy: vss::Policy) -> Option<JobConnection> {
     let endpoint = endpoints.into_iter().find(|endpoint| {
         endpoint
             .name
             .as_deref()
             .is_some_and(|name| name.eq_ignore_ascii_case(SYSTEM_CONNECTION))
     })?;
-    let service = RunService::new(endpoint.url.as_deref()?).ok()?;
+    let service = RunService::new(endpoint.url.as_deref()?, policy).ok()?;
     let authorization = endpoint.authorization?;
     if authorization.scheme.as_deref() != Some("OAuth") {
         return None;

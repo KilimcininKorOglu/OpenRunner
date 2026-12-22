@@ -8,6 +8,7 @@ use openrunner_protocol::http;
 use openrunner_protocol::job_message::{self, JobBody, StepReference};
 use openrunner_protocol::results::Step as ResultsStep;
 use openrunner_protocol::run_service::{AcquiredJob, JobConnection, RunService};
+use openrunner_protocol::vss;
 use openrunner_testkit::TlsMock;
 use openrunner_worker::container::Directories;
 use openrunner_worker::mask::SecretMasker;
@@ -132,7 +133,7 @@ fn sample_job(tls: &TlsMock, ref_name: &str, ref_ver: &str) -> (AcquiredJob, Job
     let Ok(body) = job_message::parse(&raw.to_string()) else {
         panic!("parse job body");
     };
-    let Ok(service) = RunService::new(&tls.url("/results")) else {
+    let Ok(service) = RunService::new(&tls.url("/results"), vss::CONNECTION) else {
         panic!("run service");
     };
     let job = AcquiredJob {

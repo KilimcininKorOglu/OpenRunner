@@ -521,7 +521,7 @@ async fn failing_polls_wait_get_new_tokens_and_stop_on_the_tenth() {
     let tls = TlsMock::start().await;
     mount(&tls, "POST", "/token", token_answer("token-1"), 100).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
-    mount(&tls, "GET", "/message", ResponseTemplate::new(503), 100).await;
+    mount(&tls, "GET", "/message", ResponseTemplate::new(500), 100).await;
     let (ended, run) = with_listener(&tls, false, async |listener| {
         listener.next_message().await.unwrap_err()
     })
@@ -690,6 +690,26 @@ async fn the_pipelines_calls_get_the_policy_of_the_listener() {
     })
     .await;
     assert_eq!(given.unwrap(), policy);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_busy_broker_is_asked_again_as_the_policy_of_the_listener_says() {
+    let tls = TlsMock::start().await;
+    mount(&tls, "POST", "/token", token_answer("token-1"), 10).await;
+    mount(&tls, "POST", "/session", ResponseTemplate::new(503), 5).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
+    let registration = registration(&tls, false);
+    let policy = vss::Policy::connection(5);
+    let (opened, run) = with_listener_using(&tls, &registration, no_files(), policy, async |l| {
+        l.open().await
+    })
+    .await;
+    opened.unwrap();
+    // The session request and its five retries are one attempt, so no failure
+    // is written and the access token stays.
+    assert_eq!(requests(&tls, "POST", "/session").await.len(), 6);
+    assert_eq!(requests(&tls, "POST", "/token").await.len(), 1);
+    assert_eq!(run.lines.count("warning: Runner connect error"), 0);
 }
 
 // Setup.

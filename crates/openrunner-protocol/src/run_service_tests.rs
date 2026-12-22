@@ -76,7 +76,7 @@ async fn acquire_answering(
         .await;
     let recorded = fixture(ACQUIRE);
     let waits = RefCell::new(Vec::new());
-    let result = RunService::new(&tls.url("/"))
+    let result = RunService::new(&tls.url("/"), vss::CONNECTION)
         .unwrap()
         .acquire_job(
             &tls.trusting_client(),
@@ -108,7 +108,7 @@ async fn job_call(
 
 /// Renews (`renewjob`) or completes the recorded job with job-token.
 async fn call_job(tls: &TlsMock, call: &str) -> Result<(), RunServiceError> {
-    let service = RunService::new(&tls.url("/")).unwrap();
+    let service = RunService::new(&tls.url("/"), vss::CONNECTION).unwrap();
     let client = tls.trusting_client();
     let job = Secret::new("job-token".to_owned());
     let plan_id = "dfb3bb70-1eec-48d7-8383-703a7f5bdd9b";
@@ -151,7 +151,7 @@ async fn the_acquire_request_matches_the_recorded_one() {
         .expect(1)
         .mount(tls.server())
         .await;
-    let job = RunService::new(&tls.url("/"))
+    let job = RunService::new(&tls.url("/"), vss::CONNECTION)
         .unwrap()
         .acquire_job(
             &tls.trusting_client(),
@@ -211,6 +211,49 @@ async fn the_same_status_from_another_source_is_sent_five_times() {
             .iter()
             .all(|wait| (Duration::from_secs(5)..Duration::from_secs(15)).contains(wait))
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_attempt_of_a_call_asks_a_busy_service_four_times() {
+    // The connection sends a request four times, and each call makes five
+    // attempts.
+    let (result, waits) = acquire_answering(ResponseTemplate::new(503), 20).await;
+    assert!(matches!(
+        result,
+        Err(RunServiceError::Http(HttpError::Status { .. }))
+    ));
+    assert_eq!(waits.len(), 19);
+    for call in ["renewjob", "completejob"] {
+        let tls = TlsMock::start().await;
+        let error = job_call(&tls, call, ResponseTemplate::new(503), 20)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, RunServiceError::Http(HttpError::Status { .. })),
+            "{call}: {error:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_connection_of_the_job_retries_like_the_one_that_acquired_it() {
+    let policy = vss::Policy::connection(10);
+    let tls = TlsMock::start().await;
+    Mock::given(method("POST"))
+        .respond_with(answer(200, &job_message("https://job.example.com/")))
+        .mount(tls.server())
+        .await;
+    let job = RunService::new(&tls.url("/"), policy)
+        .unwrap()
+        .acquire_job(
+            &tls.trusting_client(),
+            &token(),
+            &recorded_job(&fixture(ACQUIRE)),
+            |_| Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    assert_eq!(job.connection.service.policy, policy);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -305,7 +348,7 @@ async fn renew_answering(
         .expect(times)
         .mount(tls.server())
         .await;
-    RunService::new(&tls.url("/"))
+    RunService::new(&tls.url("/"), vss::CONNECTION)
         .unwrap()
         .renew_job(
             &tls.trusting_client(),
@@ -333,7 +376,7 @@ async fn the_renew_request_matches_the_recorded_one_and_returns_the_lock_end() {
         .mount(tls.server())
         .await;
     let sent = &recorded["request"]["body"];
-    let locked = RunService::new(&tls.url("/"))
+    let locked = RunService::new(&tls.url("/"), vss::CONNECTION)
         .unwrap()
         .renew_job(
             &tls.trusting_client(),
@@ -471,11 +514,11 @@ async fn complete_401_and_404_are_sent_once_and_a_404_without_body_five_times() 
 #[test]
 fn a_run_service_url_that_is_not_https_is_refused() {
     assert!(matches!(
-        RunService::new("http://run.example.com/"),
+        RunService::new("http://run.example.com/", vss::CONNECTION),
         Err(RunServiceError::NotHttps(_))
     ));
     assert!(matches!(
-        RunService::new("not a url"),
+        RunService::new("not a url", vss::CONNECTION),
         Err(RunServiceError::NotHttps(_))
     ));
 }
@@ -620,7 +663,7 @@ async fn a_full_completion_writes_outputs_step_results_and_annotations_matching_
         telemetry: Some(&[]),
         billing_owner_id: schema["billingOwnerId"].as_str(),
     };
-    let Ok(service) = RunService::new(&tls.url("/")) else {
+    let Ok(service) = RunService::new(&tls.url("/"), vss::CONNECTION) else {
         panic!("valid service url");
     };
     let sent = service

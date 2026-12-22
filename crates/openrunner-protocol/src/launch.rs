@@ -117,6 +117,7 @@ pub struct DownloadAuth<'a> {
 pub struct LaunchService {
     base: Url,
     token: Secret,
+    policy: vss::Policy,
     pause: fn(Duration) -> Duration,
 }
 
@@ -172,7 +173,8 @@ enum StepFailure {
 }
 
 impl LaunchService {
-    /// Creates a launch client for `endpoint` using bearer `token`.
+    /// Creates a launch client for `endpoint` using bearer `token`; each
+    /// request is retried as `policy` says.
     ///
     /// # Errors
     ///
@@ -180,18 +182,25 @@ impl LaunchService {
     pub fn new(
         endpoint: &str,
         token: Secret,
+        policy: vss::Policy,
         pause: fn(Duration) -> Duration,
     ) -> Result<Self, LaunchError> {
         let base =
             parse_https(endpoint).ok_or_else(|| LaunchError::NotHttps(endpoint.to_owned()))?;
-        Ok(Self { base, token, pause })
+        Ok(Self {
+            base,
+            token,
+            policy,
+            pause,
+        })
     }
 
     /// Resolves download URLs and resolved SHAs for `actions`.
     ///
     /// # Errors
     ///
-    /// Fails on non-retryable 422/429 responses, invalid payloads, or exhausted retries.
+    /// Fails on a 422 answer, a 429 that outlasts the retries of the
+    /// connection, invalid payloads, or exhausted retries.
     pub async fn resolve_actions(
         &self,
         client: &Client,
@@ -204,7 +213,7 @@ impl LaunchService {
         let auth = bearer_header(&self.token, url.as_str())?;
         let payload = serialize_request(&url, actions, dependencies)?;
         for attempt in 1..=RESOLVE_ATTEMPTS {
-            match send_resolve_once(client, &url, &auth, &payload).await {
+            match self.send_resolve_once(client, &url, &auth, &payload).await {
                 Ok(resolved) => return Ok(resolved),
                 Err(StepFailure::Fatal(error)) => return Err(error),
                 Err(StepFailure::Retryable { .. }) => {
@@ -223,6 +232,30 @@ impl LaunchService {
             url: url.to_string(),
             reason: "failed to resolve action download info",
         })
+    }
+
+    async fn send_resolve_once(
+        &self,
+        client: &Client,
+        url: &Url,
+        auth: &HeaderValue,
+        payload: &str,
+    ) -> Result<BTreeMap<String, ActionDownloadInfo>, StepFailure> {
+        let build = || {
+            client
+                .post(url.clone())
+                .header(AUTHORIZATION, auth.clone())
+                .header(ACCEPT, JSON)
+                .header(CONTENT_TYPE, JSON_UTF8)
+                .body(payload.to_owned())
+        };
+        let response = vss::send_with(self.policy, url.as_str(), build, self.pause)
+            .await
+            .map_err(|source| StepFailure::Retryable {
+                reason: source.to_string(),
+                retry_after: None,
+            })?;
+        handle_resolve_response(url, response).await
     }
 }
 
@@ -281,27 +314,6 @@ fn serialize_request(
         url: url.to_string(),
         reason: "the request cannot be formatted as JSON",
     })
-}
-
-async fn send_resolve_once(
-    client: &Client,
-    url: &Url,
-    auth: &HeaderValue,
-    payload: &str,
-) -> Result<BTreeMap<String, ActionDownloadInfo>, StepFailure> {
-    let response = client
-        .post(url.clone())
-        .header(AUTHORIZATION, auth.clone())
-        .header(ACCEPT, JSON)
-        .header(CONTENT_TYPE, JSON_UTF8)
-        .body(payload.to_owned())
-        .send()
-        .await
-        .map_err(|source| StepFailure::Retryable {
-            reason: source.to_string(),
-            retry_after: None,
-        })?;
-    handle_resolve_response(url, response).await
 }
 
 async fn handle_resolve_response(

@@ -1,5 +1,5 @@
-//! The retry policy of the pipelines HTTP client, used for every pipelines
-//! call: 429, 502, 503 and 504 answers and the transient
+//! The retry policy of the service connections (pipelines, broker, run
+//! service, results and launch): 429, 502, 503 and 504 answers and the transient
 //! network errors the client lists are
 //! retried, up to `GITHUB_ACTIONS_RUNNER_HTTP_RETRY` retries plus the first
 //! attempt (four attempts by default), with an exponential wait or the server's

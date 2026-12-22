@@ -256,7 +256,7 @@ async fn new_migrated_credentials_count_from_a_token_refresh_or_a_failed_poll() 
     mount(&tls, "POST", "/token2", token_answer("token-2"), 10).await;
     mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
     // Five broker attempts make one failed poll.
-    mount(&tls, "GET", "/message", ResponseTemplate::new(503), 5).await;
+    mount(&tls, "GET", "/message", ResponseTemplate::new(500), 5).await;
     let message = json_answer(
         200,
         &json!({ "messageId": 1, "messageType": "x", "body": "" }),

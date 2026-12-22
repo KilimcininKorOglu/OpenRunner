@@ -98,7 +98,7 @@ pub struct JobSettings {
     pub feed_client: Client,
     /// The values every job's masker starts with: the proxy passwords.
     pub host_secrets: Vec<String>,
-    /// The retries of the results calls and the log uploads.
+    /// The retries of the launch and results calls and the log uploads.
     pub policy: vss::Policy,
     pub pause: fn(Duration) -> Duration,
     /// The wait between two renews of a running job's lock:

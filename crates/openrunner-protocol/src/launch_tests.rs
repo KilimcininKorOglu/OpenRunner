@@ -48,7 +48,8 @@ impl Respond for SequenceResponder {
 
 #[test]
 fn non_https_launch_url_is_refused() {
-    let err = LaunchService::new("http://launch.example.com/", secret("tok"), no_pause);
+    let url = "http://launch.example.com/";
+    let err = LaunchService::new(url, secret("tok"), vss::CONNECTION, no_pause);
     assert!(matches!(err, Err(LaunchError::NotHttps(_))));
 }
 
@@ -68,7 +69,9 @@ async fn resolve_actions_reads_recorded_response_and_sends_dependencies() {
         .mount(tls.server())
         .await;
 
-    let Ok(service) = LaunchService::new(&tls.url("/"), secret("jwt-tok"), no_pause) else {
+    let Ok(service) =
+        LaunchService::new(&tls.url("/"), secret("jwt-tok"), vss::CONNECTION, no_pause)
+    else {
         panic!("valid launch URL must succeed");
     };
     let refs = [ActionReference {
@@ -117,7 +120,7 @@ async fn resolve_actions_reads_recorded_response_and_sends_dependencies() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn resolve_actions_stops_without_retry_on_422_and_429() {
+async fn resolve_actions_stops_on_422_and_on_a_429_that_outlasts_the_connection() {
     let tls = TlsMock::start().await;
     Mock::given(method("POST"))
         .and(path("/actions/build/p1/jobs/j1/runnerresolve/actions"))
@@ -136,7 +139,8 @@ async fn resolve_actions_stops_without_retry_on_422_and_429() {
         .mount(tls.server())
         .await;
 
-    let Ok(service) = LaunchService::new(&tls.url("/"), secret("tok"), no_pause) else {
+    let Ok(service) = LaunchService::new(&tls.url("/"), secret("tok"), vss::CONNECTION, no_pause)
+    else {
         panic!("service init");
     };
     let refs = [ActionReference {
@@ -163,10 +167,29 @@ async fn resolve_actions_stops_without_retry_on_422_and_429() {
     };
     assert!(msg.contains("internal rate limit"), "{msg}");
 
+    // One request for the 422; the connection sends the other one four times.
     let Some(requests) = tls.server().received_requests().await else {
         panic!("received_requests");
     };
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 5);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_resolve_attempt_asks_a_busy_service_four_times() {
+    let tls = TlsMock::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(12)
+        .mount(tls.server())
+        .await;
+    let Ok(service) = LaunchService::new(&tls.url("/"), secret("tok"), vss::CONNECTION, no_pause)
+    else {
+        panic!("service init");
+    };
+    let result = service
+        .resolve_actions(&tls.trusting_client(), "p1", "j1", &[], None)
+        .await;
+    assert!(result.is_err(), "{result:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -192,7 +215,8 @@ async fn resolve_actions_retries_500_then_succeeds() {
         .mount(tls.server())
         .await;
 
-    let Ok(service) = LaunchService::new(&tls.url("/"), secret("tok"), no_pause) else {
+    let Ok(service) = LaunchService::new(&tls.url("/"), secret("tok"), vss::CONNECTION, no_pause)
+    else {
         panic!("service init");
     };
     let refs = [ActionReference {
@@ -229,7 +253,8 @@ async fn resolve_actions_refuses_non_https_tar_url_and_missing_fields() {
         .mount(tls.server())
         .await;
 
-    let Ok(service) = LaunchService::new(&tls.url("/"), secret("tok"), no_pause) else {
+    let Ok(service) = LaunchService::new(&tls.url("/"), secret("tok"), vss::CONNECTION, no_pause)
+    else {
         panic!("service init");
     };
     let refs = [ActionReference {
@@ -531,7 +556,7 @@ async fn download_tarball_blocks_http_url_too_many_redirects_and_bad_ids() {
     ));
 
     let planted = secret("planted-launch-secret");
-    let Ok(service) = LaunchService::new(&tls.url("/"), planted, no_pause) else {
+    let Ok(service) = LaunchService::new(&tls.url("/"), planted, vss::CONNECTION, no_pause) else {
         panic!("service init");
     };
     assert!(!format!("{service:?}").contains("planted-launch-secret"));

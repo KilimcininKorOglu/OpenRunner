@@ -4,7 +4,8 @@
 //!
 //! The calls hold no state; the caller keeps the access token, renews it
 //! after [`BrokerError::Unauthorized`] and decides what each error means for
-//! the session.
+//! the session. Every call but the acknowledge retries a busy broker as the
+//! [`vss::Policy`] of the connection says.
 
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::github::Secret;
 use crate::guid::Guid;
 use crate::http::{self, HttpError};
-use crate::retry;
+use crate::{retry, vss};
 
 /// The error kind is read only from errors of the broker's listener.
 const LISTENER_SOURCE: &str = "actions-broker-listener";
@@ -26,10 +27,11 @@ const EMPTY_SESSION: &str = "00000000-0000-0000-0000-000000000000";
 const JSON: &str = "application/json";
 const JSON_UTF8: &str = "application/json; charset=utf-8";
 
-/// The acknowledge call gives up after five seconds.
+/// The acknowledge call gives up after five seconds. The shortest wait before
+/// a retry is longer, so the call is sent once.
 pub const ACKNOWLEDGE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The session is deleted within thirty seconds.
+/// The session is deleted within thirty seconds, the retries included.
 pub const DELETE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A poll is sent at most five times, waiting five to fifteen
@@ -120,6 +122,8 @@ pub enum BrokerError {
     },
     #[error("the answer from {url} is refused: {reason}")]
     Invalid { url: String, reason: &'static str },
+    #[error("{url} did not delete the session within {} seconds", DELETE_TIMEOUT.as_secs())]
+    DeleteTimedOut { url: String },
 }
 
 impl BrokerError {
@@ -222,17 +226,18 @@ struct ErrorBody {
 #[derive(Clone, Debug)]
 pub struct Broker {
     base: Url,
+    policy: vss::Policy,
 }
 
 impl Broker {
     /// # Errors
     ///
     /// Fails when `server_url_v2` is not an https URL.
-    pub fn new(server_url_v2: &str) -> Result<Self, BrokerError> {
+    pub fn new(server_url_v2: &str, policy: vss::Policy) -> Result<Self, BrokerError> {
         Url::parse(server_url_v2)
             .ok()
             .filter(|url| url.scheme() == "https")
-            .map(|base| Self { base })
+            .map(|base| Self { base, policy })
             .ok_or_else(|| BrokerError::NotHttps(server_url_v2.to_owned()))
     }
 
@@ -243,13 +248,17 @@ impl Broker {
     ///
     /// 401, 403 and 409 have their own errors; any other failure, an answer
     /// that is not JSON and an answer without a valid session id are errors.
-    pub async fn create_session(
+    pub async fn create_session<P>(
         &self,
         client: &Client,
         token: &Secret,
         owner_name: &str,
         agent: &Agent,
-    ) -> Result<String, BrokerError> {
+        pause: P,
+    ) -> Result<String, BrokerError>
+    where
+        P: FnMut(Duration) -> Duration,
+    {
         let url = self.endpoint("session")?;
         let body = SessionRequest {
             session_id: EMPTY_SESSION,
@@ -266,12 +275,9 @@ impl Broker {
             use_fips_encryption: false,
             broker_session: true,
         };
-        let request = json_body(
-            authorized(client.post(url.clone()), token, &url)?,
-            &body,
-            &url,
-        )?;
-        let response = send(request, &url).await?;
+        let (bearer, text) = (bearer(token, &url)?, json_text(&body, &url)?);
+        let build = || json_body(authorized(client.post(url.clone()), &bearer), &text);
+        let response = vss::send_with(self.policy, url.as_str(), build, pause).await?;
         let status = response.status();
         let text = read(response, &url).await?;
         session_from(&url, status, &text)
@@ -281,34 +287,38 @@ impl Broker {
     ///
     /// # Errors
     ///
-    /// Fails on a transport error and on any status but a success.
-    pub async fn delete_session(
+    /// Fails on a transport error, on any status but a success and after
+    /// [`DELETE_TIMEOUT`].
+    pub async fn delete_session<P>(
         &self,
         client: &Client,
         token: &Secret,
         session_id: &str,
-    ) -> Result<(), BrokerError> {
-        let (request, url) = self.delete_request(client, token, session_id)?;
-        let response = send(request, &url).await?;
-        let status = response.status();
-        let text = read(response, &url).await?;
-        plain_failure(&url, status, &text).map_or(Ok(()), Err)
-    }
-
-    fn delete_request(
-        &self,
-        client: &Client,
-        token: &Secret,
-        session_id: &str,
-    ) -> Result<(RequestBuilder, Url), BrokerError> {
+        pause: P,
+    ) -> Result<(), BrokerError>
+    where
+        P: FnMut(Duration) -> Duration,
+    {
         let mut url = self.endpoint("session")?;
         url.query_pairs_mut().append_pair("sessionId", session_id);
-        let request = authorized(client.delete(url.clone()), token, &url)?.timeout(DELETE_TIMEOUT);
-        Ok((request, url))
+        let bearer = bearer(token, &url)?;
+        let build = || authorized(client.delete(url.clone()), &bearer);
+        let deleted = async {
+            let response = vss::send_with(self.policy, url.as_str(), build, pause).await?;
+            let status = response.status();
+            let text = read(response, &url).await?;
+            plain_failure(&url, status, &text).map_or(Ok(()), Err)
+        };
+        tokio::time::timeout(DELETE_TIMEOUT, deleted)
+            .await
+            .map_err(|_| BrokerError::DeleteTimedOut {
+                url: url.to_string(),
+            })?
     }
 
     /// Long-polls for the next message with retry: up to
-    /// [`POLL_ATTEMPTS`] attempts while the error is retryable. `pause`
+    /// [`POLL_ATTEMPTS`] attempts while the error is retryable, each with the
+    /// retries of the connection. `pause`
     /// turns each wait into the time actually slept. `None` means the broker
     /// had no message.
     ///
@@ -324,28 +334,34 @@ impl Broker {
         pause: P,
     ) -> Result<Option<Message>, BrokerError>
     where
-        P: FnMut(Duration) -> Duration,
+        P: FnMut(Duration) -> Duration + Copy,
     {
         retry::retry_request(BrokerError::is_retryable, pause, || {
-            self.poll_once(client, token, report, disable_update)
+            self.poll_once(client, token, report, disable_update, pause)
         })
         .await
     }
 
-    async fn poll_once(
+    async fn poll_once<P>(
         &self,
         client: &Client,
         token: &Secret,
         report: &Report<'_>,
         disable_update: bool,
-    ) -> Result<Option<Message>, BrokerError> {
+        pause: P,
+    ) -> Result<Option<Message>, BrokerError>
+    where
+        P: FnMut(Duration) -> Duration,
+    {
         let mut url = self.endpoint("message")?;
         append_report(&mut url, report);
         url.query_pairs_mut().append_pair(
             "disableUpdate",
             if disable_update { "true" } else { "false" },
         );
-        let response = send(authorized(client.get(url.clone()), token, &url)?, &url).await?;
+        let bearer = bearer(token, &url)?;
+        let build = || authorized(client.get(url.clone()), &bearer);
+        let response = vss::send_with(self.policy, url.as_str(), build, pause).await?;
         let status = response.status();
         let is_json = is_json(response.headers().get(CONTENT_TYPE));
         let text = read(response, &url).await?;
@@ -371,12 +387,8 @@ impl Broker {
         let mut url = self.endpoint("acknowledge")?;
         append_report(&mut url, report);
         let body = serde_json::json!({ "runnerRequestId": runner_request_id });
-        let request = json_body(
-            authorized(client.post(url.clone()), token, &url)?,
-            &body,
-            &url,
-        )?
-        .timeout(ACKNOWLEDGE_TIMEOUT);
+        let request = authorized(client.post(url.clone()), &bearer(token, &url)?);
+        let request = json_body(request, &json_text(&body, &url)?).timeout(ACKNOWLEDGE_TIMEOUT);
         let response = send(request, &url).await?;
         let status = response.status();
         let text = read(response, &url).await?;
@@ -405,11 +417,7 @@ fn append_report(url: &mut Url, report: &Report<'_>) {
 }
 
 /// `Bearer {token}`, marked sensitive so reqwest never prints it.
-fn authorized(
-    request: RequestBuilder,
-    token: &Secret,
-    url: &Url,
-) -> Result<RequestBuilder, BrokerError> {
+fn bearer(token: &Secret, url: &Url) -> Result<HeaderValue, BrokerError> {
     let mut value = HeaderValue::from_str(&format!("Bearer {}", token.expose())).map_err(|_| {
         BrokerError::Invalid {
             url: url.to_string(),
@@ -417,19 +425,26 @@ fn authorized(
         }
     })?;
     value.set_sensitive(true);
-    Ok(request.header(AUTHORIZATION, value).header(ACCEPT, JSON))
+    Ok(value)
 }
 
-fn json_body<T: Serialize>(
-    request: RequestBuilder,
-    body: &T,
-    url: &Url,
-) -> Result<RequestBuilder, BrokerError> {
-    let text = serde_json::to_string(body).map_err(|source| BrokerError::Json {
+fn authorized(request: RequestBuilder, bearer: &HeaderValue) -> RequestBuilder {
+    request
+        .header(AUTHORIZATION, bearer.clone())
+        .header(ACCEPT, JSON)
+}
+
+fn json_text<T: Serialize>(body: &T, url: &Url) -> Result<String, BrokerError> {
+    serde_json::to_string(body).map_err(|source| BrokerError::Json {
         url: url.to_string(),
         source,
-    })?;
-    Ok(request.header(CONTENT_TYPE, JSON_UTF8).body(text))
+    })
+}
+
+fn json_body(request: RequestBuilder, text: &str) -> RequestBuilder {
+    request
+        .header(CONTENT_TYPE, JSON_UTF8)
+        .body(text.to_owned())
 }
 
 async fn send(request: RequestBuilder, url: &Url) -> Result<Response, BrokerError> {

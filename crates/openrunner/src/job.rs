@@ -453,7 +453,7 @@ where
 {
     let id = job.runner_request_id.as_deref().unwrap_or_default();
     let url = job.run_service_url.as_deref().unwrap_or_default();
-    let service = match RunService::new(url) {
+    let service = match RunService::new(url, listener.policy()) {
         Ok(service) => service,
         Err(error) => return Ok(skip(listener, &error.to_string())?),
     };

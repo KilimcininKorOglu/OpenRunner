@@ -304,14 +304,18 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(settings: &RunnerSettings, identity: &Identity) -> Result<Self, SetupError> {
+    fn new(
+        settings: &RunnerSettings,
+        identity: &Identity,
+        policy: vss::Policy,
+    ) -> Result<Self, SetupError> {
         let server_url_v2 = settings
             .server_url_v2
             .as_deref()
             .filter(|url| !url.is_empty())
             .ok_or(SetupError::NoBroker)?;
         Ok(Self {
-            broker: Broker::new(server_url_v2)?,
+            broker: Broker::new(server_url_v2, policy)?,
             pipelines_url: pipelines_url(settings)?,
             agent: Agent {
                 id: settings.agent_id,
@@ -344,7 +348,7 @@ enum Step {
 /// its connections, so every listener of a process takes a clone.
 pub struct Listener<O, P> {
     client: Client,
-    /// The retries of the pipelines connection.
+    /// The retries of every service connection.
     policy: vss::Policy,
     /// The settings of the open session.
     connection: Connection,
@@ -392,7 +396,7 @@ where
     P: FnMut(Duration) -> Duration + Copy,
 {
     /// A listener for `registration`, whose files `store` holds; its
-    /// pipelines calls retry as `policy` says.
+    /// service calls retry as `policy` says.
     ///
     /// # Errors
     ///
@@ -409,7 +413,7 @@ where
     ) -> Result<Self, SetupError> {
         let Host { identity, jobs } = host;
         let settings = &registration.settings;
-        let original = Connection::new(settings, &identity)?;
+        let original = Connection::new(settings, &identity, policy)?;
         let key = Arc::new(RunnerKey::from_parameters(registration.rsa.clone())?);
         let tokens = Tokens {
             client: client.clone(),
@@ -494,7 +498,7 @@ where
                 return Ok(None);
             }
         };
-        match Connection::new(&settings, &self.identity) {
+        match Connection::new(&settings, &self.identity, self.policy) {
             Ok(connection) => Ok(Some(connection)),
             Err(error) => {
                 let text = format!("Cannot use the migrated settings: {error}");
@@ -619,10 +623,10 @@ where
     async fn create_session(&mut self) -> Result<String, CallError> {
         let (broker, agent) = (&self.connection.broker, &self.connection.agent);
         let client = &self.client;
-        let owner_name = &self.identity.owner_name;
-        authorized(&mut self.tokens, self.pause, async |token| {
+        let (owner_name, pause) = (&self.identity.owner_name, self.pause);
+        authorized(&mut self.tokens, pause, async |token| {
             broker
-                .create_session(client, token, owner_name, agent)
+                .create_session(client, token, owner_name, agent, pause)
                 .await
         })
         .await
@@ -931,9 +935,9 @@ where
         let Some(session) = self.session.take() else {
             return Ok(());
         };
-        let (broker, client) = (&self.connection.broker, &self.client);
-        authorized(&mut self.tokens, self.pause, async |token| {
-            broker.delete_session(client, token, &session).await
+        let (broker, client, pause) = (&self.connection.broker, &self.client, self.pause);
+        authorized(&mut self.tokens, pause, async |token| {
+            broker.delete_session(client, token, &session, pause).await
         })
         .await
     }
@@ -1103,6 +1107,12 @@ where
             work_name: self.name.clone(),
             label,
         }
+    }
+
+    /// The retries of every service connection.
+    #[must_use]
+    pub const fn policy(&self) -> vss::Policy {
+        self.policy
     }
 
     /// Operating system label reported by this host (`Linux` or `macOS`).
