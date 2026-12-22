@@ -66,6 +66,19 @@ SELinux enforcing sistemlerde `deploy/install.sh`, SELinux politikasını gevşe
 
 `/metrics` endpoint'ini dış ağ arayüzlerine açmamak için `metrics_listen` ayarını loopback adresine (`127.0.0.1:9090` veya `[::1]:9090`) bağlayın.
 
+### Web Arayüzü ve MCP Server
+
+İkisi de varsayılan olarak kapalıdır. Açıkken şu kurallar geçerlidir:
+
+- `web_listen` yalnızca loopback adresi kabul eder. Dışarıdan erişimde HTTPS'i aynı makinedeki bir reverse proxy sağlar.
+- `config.toml` şifrenin yalnızca hash'ini (salt ile PBKDF2 ve SHA-256) ve MCP token'ının yalnızca hash'ini (rastgele token'ın SHA-256 değeri) tutar, çünkü bir host job'ı bu dosyayı okuyabilir.
+- Servis, tanımadığı bir host adına gelen istekleri ve başka bir sitenin tarayıcınızdan gönderdiği istekleri reddeder.
+- Yanlış şifrenin cevabı bir saniye sonra gelir. Kimsenin girişi kilitlenmez, bu yüzden bir saldırgan sizin girişinizi de kilitleyemez.
+- Oturumlar yalnızca bellekte durur. Oturum cookie'si `HttpOnly`, `Secure` ve `SameSite=Strict` özelliklidir.
+- Job log'ları ve özetleri metin olarak gösterilir. İçlerindeki HTML çalışmaz ve resimler yüklenmez.
+
+Ayrıntılar: [Web Arayüzü ve MCP](web-interface.tr.md). Bir yapay zekâ istemcisi bağlamadan önce [Yapay Zekâ İstemcisine Erişim Vermeden Önce](web-interface.tr.md#yapay-zeka-istemcisine-erisim-vermeden-once) bölümünü okuyun.
+
 ## Job Yaşam Döngüsü Hook'ları
 
 Runner ortamında ilgili environment variable'lar tanımlandığında OpenRunner her job'ın başında ve sonunda özel host script'leri çalıştırır.

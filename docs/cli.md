@@ -1,6 +1,6 @@
 # CLI Reference
 
-OpenRunner provides five subcommands: `configure`, `remove`, `run`, `update`, and `reload`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
+OpenRunner provides seven subcommands: `configure`, `remove`, `run`, `update`, `reload`, `web-password`, and `mcp-token`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
 
 ## Global Options
 
@@ -112,6 +112,26 @@ sudo -u openrunner openrunner reload
 The exit code is `0` when the reload succeeded. It is `1` when the config file has an error, when the registrations cannot be listed, or when no service answers. The command does not wait for a removed or replaced registration to finish its running job. The command reaches the service through the socket `<data_dir>/control.sock`, which only the service user and `root` can open.
 
 You need this command only when you do not want to wait: the service also finds a changed config file and changed registrations by itself. See [Applying Changes to a Running Service](configuration.md#applying-changes-to-a-running-service).
+
+## `openrunner web-password`
+
+Asks twice for the password of the web interface and prints the `web_admin_password_hash` line for `config.toml`. The password needs at least 15 characters. The command has no options and changes no file.
+
+```sh
+sudo -u openrunner openrunner web-password
+```
+
+The questions go to standard error and the line goes to standard output. See [Turning On the Web Interface](web-interface.md#turning-on-the-web-interface).
+
+## `openrunner mcp-token`
+
+Makes a random token for MCP clients and prints the `mcp_token_hash` line for `config.toml`. The command has no options and changes no file.
+
+```sh
+sudo -u openrunner openrunner mcp-token
+```
+
+The token goes to standard error and the line goes to standard output. The token is shown only this one time, and the config file holds only its hash. See [Turning On the MCP Server](web-interface.md#turning-on-the-mcp-server).
 
 ## Environment Inputs (`ACTIONS_RUNNER_INPUT_*`)
 

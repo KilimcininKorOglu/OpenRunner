@@ -17,19 +17,20 @@ One `openrunner` process serves many repository, organization, and enterprise re
 
 Browse the full documentation site at **https://kilimcininkoroglu.github.io/OpenRunner/** or read any topic directly below:
 
-| Guide                                                                  | Covers                                                                                                |
-|------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
-| [Overview](docs/index.md)                                              | Capabilities, supported platforms, and documentation map                                              |
-| [Quick Start](docs/getting-started.md)                                 | Download, signature verification, service setup, registration, and smoke workflow                     |
-| [Installation](docs/installation.md)                                   | Release artifacts, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, and source builds |
-| [CLI Reference](docs/cli.md)                                           | `configure`, `remove`, `run`, `update`, `reload`, compatibility flags, and `ACTIONS_RUNNER_INPUT_*`   |
-| [Configuration](docs/configuration.md)                                 | `config.toml`, `OPENRUNNER_*` overrides, per-registration limits, proxies, and HTTP tuning            |
-| [Execution Modes](docs/execution-modes.md)                             | `auto`, `host`, and `container` behavior, Docker-less hosts, and Node.js `externals`                  |
-| [Security and Hooks](docs/security-and-hooks.md)                       | Fork PR blocking, `0600` permissions, masking, TLS, `systemd` hardening, and job hooks                |
-| [Observability and Maintenance](docs/observability-and-maintenance.md) | Prometheus `/metrics`, startup crash cleanup, shared caches, and diagnostic logs                      |
-| [Updating and Troubleshooting](docs/updating-and-troubleshooting.md)   | Signed `openrunner update`, service restarts, and common issue fixes                                  |
-| [Benchmarks](docs/benchmarks.md)                                       | Side-by-side idle memory, testbed workflows, and production Go repo comparison                        |
-| [Runner Protocol](docs/protocol.md)                                    | HTTP/WebSocket protocol specification backed by source references and scrubbed captures               |
+| Guide                                                                  | Covers                                                                                                                           |
+|------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
+| [Overview](docs/index.md)                                              | Capabilities, supported platforms, and documentation map                                                                         |
+| [Quick Start](docs/getting-started.md)                                 | Download, signature verification, service setup, registration, and smoke workflow                                                |
+| [Installation](docs/installation.md)                                   | Release artifacts, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, and source builds                            |
+| [CLI Reference](docs/cli.md)                                           | `configure`, `remove`, `run`, `update`, `reload`, `web-password`, `mcp-token`, compatibility flags, and `ACTIONS_RUNNER_INPUT_*` |
+| [Configuration](docs/configuration.md)                                 | `config.toml`, `OPENRUNNER_*` overrides, per-registration limits, proxies, and HTTP tuning                                       |
+| [Web Interface and MCP](docs/web-interface.md)                         | Managing the service from a browser or an AI client, SSH tunnel, reverse proxy, and MCP tools                                    |
+| [Execution Modes](docs/execution-modes.md)                             | `auto`, `host`, and `container` behavior, Docker-less hosts, and Node.js `externals`                                             |
+| [Security and Hooks](docs/security-and-hooks.md)                       | Fork PR blocking, `0600` permissions, masking, TLS, `systemd` hardening, and job hooks                                           |
+| [Observability and Maintenance](docs/observability-and-maintenance.md) | Prometheus `/metrics`, startup crash cleanup, shared caches, and diagnostic logs                                                 |
+| [Updating and Troubleshooting](docs/updating-and-troubleshooting.md)   | Signed `openrunner update`, service restarts, and common issue fixes                                                             |
+| [Benchmarks](docs/benchmarks.md)                                       | Side-by-side idle memory, testbed workflows, and production Go repo comparison                                                   |
+| [Runner Protocol](docs/protocol.md)                                    | HTTP/WebSocket protocol specification backed by source references and scrubbed captures                                          |
 
 ## Benchmarks Summary
 

@@ -62,6 +62,14 @@ Aynı `data_dir` dizinini paylaşan tüm kayıtlar indirilen action'ları (`<dat
 - Silinemeyen bir girdi toplam boyutta kalır ve silme işlemi sonraki girdiyle devam eder. Step debug log açıksa (`ACTIONS_STEP_DEBUG`) job logunda `cache entries could not be removed: <yollar>` debug satırı görünür.
 - Container job'ları tool cache içine sahibi `root` olan girdiler yazabilir. OpenRunner bu girdileri servis kullanıcısına geri verir. Böylece silme işlemi bu girdileri de silebilir ([Tool Cache Sahipliği](execution-modes.tr.md#tool-cache-sahipligi) bölümüne bakın).
 
+## İş Geçmişi
+
+`web_listen` tanımlıyken servis her işin adım log'larını, adım özetlerini ve kaydını `<data_dir>/history/` altında saklar. [Web arayüzü ve MCP server](web-interface.tr.md) işleri buradan okur. `web_listen` tanımlı değilse yeni işler saklanmaz. `--jitconfig` ile çalışan süreç geçmiş tutmaz.
+
+- `history_max_days` (varsayılan `90`) ve `history_max_size` (varsayılan `5 GiB`) geçmişi sınırlar. Önce en eski işler silinir. Çalışan iş hiçbir zaman silinmez.
+- Servis eski işleri açılışta, günde bir kez ve her işin sonunda siler. `web_listen` tanımlı değilken de bunu yapar.
+- Secret'lar saklanan log'larda da GitHub'daki log'lardaki gibi maskelenir.
+
 ## Loglama ve Tanılama
 
 `log_level`, servisin log'una hangi satırları yazacağını belirler. Her düzey, bu tabloda üstünde duran düzeylerin satırlarını da yazar. Varsayılan düzey `info`'dur.

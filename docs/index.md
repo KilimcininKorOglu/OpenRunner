@@ -12,26 +12,28 @@ One `openrunner` process serves multiple repository, organization, and enterpris
 - **Cross-platform support**: Published static Linux binaries (`linux-x64` and `linux-arm64`) and an Apple Silicon macOS binary (`darwin-arm64`), each signed with `minisign` and verified during `openrunner update`.
 - **Drop-in `systemd` and `LaunchAgent` deployment**: Install scripts (`deploy/install.sh` and `deploy/install-macos.sh`) preview changes in dry-run mode first, enforce `0600` config permissions, apply SELinux `bin_t` labels where enforcing, and manage atomic symlinks.
 - **Built-in observability and controls**: Optional Prometheus `/metrics` endpoint, fork pull request rejection per registration, shared action/tool cache size limits, startup crash cleanup, and pre/post-job hook scripts.
+- **Optional web interface and MCP server**: Follow jobs live, read their logs, change settings, add registrations, and install updates from a browser or from an AI client. Both are off by default and listen only on the machine itself.
 
 ## Supported Platforms
 
-| Target | Release Artifact | Service Manager | Hybrid `auto` Behavior |
-| --- | --- | --- | --- |
-| Linux `x86_64` | `openrunner-linux-x64` | `systemd` (`deploy/install.sh`) | Host steps native; `container:`/`services:`/Docker actions via Docker |
-| Linux `aarch64` | `openrunner-linux-arm64` | `systemd` (`deploy/install.sh`) | Host steps native; `container:`/`services:`/Docker actions via Docker |
+| Target              | Release Artifact          | Service Manager                           | Hybrid `auto` Behavior                                                |
+|---------------------|---------------------------|-------------------------------------------|-----------------------------------------------------------------------|
+| Linux `x86_64`      | `openrunner-linux-x64`    | `systemd` (`deploy/install.sh`)           | Host steps native; `container:`/`services:`/Docker actions via Docker |
+| Linux `aarch64`     | `openrunner-linux-arm64`  | `systemd` (`deploy/install.sh`)           | Host steps native; `container:`/`services:`/Docker actions via Docker |
 | macOS Apple Silicon | `openrunner-darwin-arm64` | `LaunchAgent` (`deploy/install-macos.sh`) | Host steps native; `container:`/`services:`/Docker actions via Docker |
 
 ## Documentation Map
 
-| Guide | Topic |
-| --- | --- |
-| [Quick Start](getting-started.md) | Download, verify, install, register, and run your first job |
-| [Installation](installation.md) | Release verification, Linux `systemd`, macOS `LaunchAgent`, and source builds |
-| [CLI Reference](cli.md) | Commands, flags, compatibility options, and `ACTIONS_RUNNER_INPUT_*` variables |
-| [Configuration](configuration.md) | `config.toml`, `OPENRUNNER_*` environment overrides, limits, proxies, and HTTP tuning |
-| [Execution Modes](execution-modes.md) | How `auto`, `host`, and `container` modes select host runtimes and Docker containers |
-| [Security and Hooks](security-and-hooks.md) | Fork PR blocking, file permissions, secret masking, TLS, hardening, and job hooks |
-| [Observability and Maintenance](observability-and-maintenance.md) | Prometheus `/metrics`, startup crash cleanup, shared caches, and diagnostic logs |
-| [Updating and Troubleshooting](updating-and-troubleshooting.md) | Signed `openrunner update`, service restarts, and common issue diagnostics |
-| [Benchmarks](benchmarks.md) | Side-by-side memory and workflow benchmarks against `actions/runner` |
-| [Runner Protocol](protocol.md) | Wire protocol specification backed by source references and scrubbed captures |
+| Guide                                                             | Topic                                                                                                                 |
+|-------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|
+| [Quick Start](getting-started.md)                                 | Download, verify, install, register, and run your first job                                                           |
+| [Installation](installation.md)                                   | Release verification, Linux `systemd`, macOS `LaunchAgent`, and source builds                                         |
+| [CLI Reference](cli.md)                                           | Commands, flags, compatibility options, and `ACTIONS_RUNNER_INPUT_*` variables                                        |
+| [Configuration](configuration.md)                                 | `config.toml`, `OPENRUNNER_*` environment overrides, limits, proxies, and HTTP tuning                                 |
+| [Web Interface and MCP](web-interface.md)                         | Turning both on, SSH tunnel and reverse proxy, the pages, MCP tools, and what to know before you connect an AI client |
+| [Execution Modes](execution-modes.md)                             | How `auto`, `host`, and `container` modes select host runtimes and Docker containers                                  |
+| [Security and Hooks](security-and-hooks.md)                       | Fork PR blocking, file permissions, secret masking, TLS, hardening, and job hooks                                     |
+| [Observability and Maintenance](observability-and-maintenance.md) | Prometheus `/metrics`, startup crash cleanup, shared caches, and diagnostic logs                                      |
+| [Updating and Troubleshooting](updating-and-troubleshooting.md)   | Signed `openrunner update`, service restarts, and common issue diagnostics                                            |
+| [Benchmarks](benchmarks.md)                                       | Side-by-side memory and workflow benchmarks against `actions/runner`                                                  |
+| [Runner Protocol](protocol.md)                                    | Wire protocol specification backed by source references and scrubbed captures                                         |

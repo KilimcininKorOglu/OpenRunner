@@ -66,6 +66,19 @@ On SELinux-enforcing distributions, `deploy/install.sh` labels `<data_dir>/versi
 
 Bind `metrics_listen` to a loopback address (`127.0.0.1:9090` or `[::1]:9090`) so `/metrics` is not exposed directly on external network interfaces.
 
+### Web Interface and MCP Server
+
+Both are off by default. While they are on, these rules hold:
+
+- `web_listen` takes only a loopback address. A reverse proxy on the same machine provides HTTPS for access from outside.
+- `config.toml` holds only a hash of the password (PBKDF2 with SHA-256 and a salt) and of the MCP token (SHA-256 of a random token), because a host job can read this file.
+- The service refuses requests for a host name that it does not know, and requests that another website sends from your browser.
+- The answer to a wrong password comes after one second. Nobody is locked out, so an attacker cannot lock you out either.
+- Sessions are only in memory. The session cookie is `HttpOnly`, `Secure`, and `SameSite=Strict`.
+- Job logs and summaries are shown as text. HTML in them does not run, and images are not loaded.
+
+See [Web Interface and MCP](web-interface.md), and read [Before You Give an AI Client Access](web-interface.md#before-you-give-an-ai-client-access) before you connect an AI client.
+
 ## Job Lifecycle Hooks
 
 OpenRunner runs custom host scripts before and after every job when configured via environment variables in the runner environment (such as in the `systemd` unit override, `LaunchAgent` plist, or an `/etc/openrunner` env file).

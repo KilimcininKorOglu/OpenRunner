@@ -62,6 +62,14 @@ All registrations sharing a `data_dir` reuse downloaded actions (`<data_dir>/cac
 - An entry that eviction cannot delete stays in the size total, and eviction goes on with the next entry. With step debug logging on (`ACTIONS_STEP_DEBUG`), the job log shows the debug line `cache entries could not be removed: <paths>`.
 - Container jobs can write `root`-owned entries into the tool cache. OpenRunner gives them back to the service user so eviction can delete them (see [Tool Cache Owner](execution-modes.md#tool-cache-owner)).
 
+## Job History
+
+While `web_listen` is set, the service keeps the step logs, the step summaries, and a record of each job under `<data_dir>/history/`. The [web interface and the MCP server](web-interface.md) read the jobs from there. Without `web_listen`, no new job is kept. A process that runs with `--jitconfig` keeps no history.
+
+- `history_max_days` (default `90`) and `history_max_size` (default `5 GiB`) limit the history. The oldest jobs leave it first, and a running job is never removed.
+- The service removes old jobs at its start, once a day, and after each job. It also does this while `web_listen` is unset.
+- Secrets are masked in the kept logs in the same way as in the logs on GitHub.
+
 ## Logging and Diagnostics
 
 `log_level` sets which lines the service writes to its log. Each level also writes the lines of the levels above it in this table. The default is `info`.

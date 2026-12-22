@@ -35,7 +35,7 @@ Before touching `bin_link`, `openrunner update` performs every check below:
 
 ### Updating from the Web Interface
 
-While the [web interface](configuration.md) is on, the service looks at `update_url` one minute after its start and then once a day. A newer version appears on the **Status** and **System** pages. **Install the update** on the **System** page then runs the same checks and the same installation as `openrunner update`. Nothing is installed until you press the button.
+While the [web interface or the MCP server](web-interface.md) is on, the service looks at `update_url` one minute after its start and then once a day. A newer version appears on the **Status** and **System** pages. **Install the update** on the **System** page then runs the same checks and the same installation as `openrunner update`. Nothing is installed until you press the button or an MCP client uses the tool `install_update`.
 
 The service runs as a normal user, so it can install a version only when `<data_dir>/versions` and the directory of the symlink it swaps are writable for it. The macOS install script sets it up that way. On Linux, a run of `deploy/install.sh` puts a symlink that the service can swap into `<data_dir>/versions`. An installation from before that link needs one run of the new script; until then, the page names the version and you install it with `openrunner update`.
 

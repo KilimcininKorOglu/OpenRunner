@@ -1,6 +1,6 @@
 # CLI Referansı
 
-OpenRunner beş alt komut sunar: `configure`, `remove`, `run`, `update` ve `reload`. Seçenek adları büyük/küçük harf duyarsız eşleştirilir. Aynı argüman birden fazla kez verilirse ilk değer geçerli olur.
+OpenRunner yedi alt komut sunar: `configure`, `remove`, `run`, `update`, `reload`, `web-password` ve `mcp-token`. Seçenek adları büyük/küçük harf duyarsız eşleştirilir. Aynı argüman birden fazla kez verilirse ilk değer geçerli olur.
 
 ## Genel Seçenekler
 
@@ -112,6 +112,26 @@ sudo -u openrunner openrunner reload
 Yeniden yükleme başarılıysa çıkış kodu `0` olur. Config dosyasında hata varsa, kayıtlar listelenemezse veya hiçbir servis yanıt vermezse çıkış kodu `1` olur. Komut, silinen veya değiştirilen bir kaydın çalışan job'ının bitmesini beklemez. Komut servise `<data_dir>/control.sock` socket'i üzerinden ulaşır. Bu socket'i yalnızca servis kullanıcısı ve `root` açabilir.
 
 Bu komuta yalnızca beklemek istemediğinizde ihtiyacınız olur. Servis, değişen config dosyasını ve kayıtları kendisi de fark eder. Ayrıntılar: [Değişiklikleri Çalışan Servise Uygulama](configuration.tr.md#degisiklikleri-calsan-servise-uygulama).
+
+## `openrunner web-password`
+
+Web arayüzünün şifresini iki kez sorar ve `config.toml` için `web_admin_password_hash` satırını yazdırır. Şifre en az 15 karakter olmalıdır. Komutun seçeneği yoktur ve hiçbir dosyayı değiştirmez.
+
+```sh
+sudo -u openrunner openrunner web-password
+```
+
+Sorular standard error'a, satır standard output'a yazılır. Ayrıntılar: [Web Arayüzünü Açma](web-interface.tr.md#web-arayuzunu-acma).
+
+## `openrunner mcp-token`
+
+MCP istemcileri için rastgele bir token oluşturur ve `config.toml` için `mcp_token_hash` satırını yazdırır. Komutun seçeneği yoktur ve hiçbir dosyayı değiştirmez.
+
+```sh
+sudo -u openrunner openrunner mcp-token
+```
+
+Token standard error'a, satır standard output'a yazılır. Token yalnızca bu bir kez gösterilir ve config dosyasında yalnızca hash'i durur. Ayrıntılar: [MCP Server'ı Açma](web-interface.tr.md#mcp-server-acma).
 
 ## Environment Girişleri (`ACTIONS_RUNNER_INPUT_*`)
 

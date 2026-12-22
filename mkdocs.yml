@@ -76,6 +76,7 @@ plugins:
             User Guide: Kullanıcı Kılavuzu
             CLI Reference: CLI Referansı
             Configuration: Yapılandırma
+            Web Interface and MCP: Web Arayüzü ve MCP
             Execution Modes: Çalışma Modları
             Security and Hooks: Güvenlik ve Hook'lar
             Observability and Maintenance: Gözlemlenebilirlik ve Bakım
@@ -92,6 +93,7 @@ nav:
   - User Guide:
       - CLI Reference: cli.md
       - Configuration: configuration.md
+      - Web Interface and MCP: web-interface.md
       - Execution Modes: execution-modes.md
       - Security and Hooks: security-and-hooks.md
       - Observability and Maintenance: observability-and-maintenance.md
