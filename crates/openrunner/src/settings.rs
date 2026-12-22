@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 
 use crate::app::lookup;
-use crate::config::{Config, ConfigError, env_name, read_file};
+use crate::config::{Config, ConfigError, ExecutionPolicy, LogLevel, env_name, read_file};
 use crate::files::{self, FileError, MAX_FILE_BYTES};
 use crate::restart::{StartCheck, StartError};
 
@@ -44,6 +44,8 @@ pub enum Applies {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Text,
+    /// One of these texts.
+    Choice(&'static [&'static str]),
     /// A byte count with a unit.
     Size,
     /// A whole number of days.
@@ -56,7 +58,7 @@ impl Kind {
     /// `value` as the file holds it; none for a value of another type.
     fn written(self, value: &Json) -> Option<Value> {
         match self {
-            Self::Text | Self::Size => value.as_str().map(Value::from),
+            Self::Text | Self::Choice(_) | Self::Size => value.as_str().map(Value::from),
             Self::Days => value.as_i64().map(Value::from),
             Self::Names => {
                 let names = value.as_array()?.iter().map(Json::as_str);
@@ -122,7 +124,7 @@ pub const SETTINGS: [Setting; 18] = [
     shown(
         "execution_mode",
         Applies::NewJobs,
-        Kind::Text,
+        Kind::Choice(&ExecutionPolicy::NAMES),
         |config| json!(config.execution_mode.name()),
         |old, new| old.execution_mode != new.execution_mode,
     ),
@@ -161,7 +163,7 @@ pub const SETTINGS: [Setting; 18] = [
     shown(
         "log_level",
         Applies::AtOnce,
-        Kind::Text,
+        Kind::Choice(&LogLevel::NAMES),
         |config| json!(config.log_level.name()),
         |old, new| old.log_level != new.log_level,
     ),

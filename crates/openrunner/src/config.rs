@@ -87,9 +87,18 @@ pub enum LogLevel {
 }
 
 impl LogLevel {
+    /// Every value of the setting.
+    pub const NAMES: [&'static str; 5] = [
+        Self::Error.name(),
+        Self::Warn.name(),
+        Self::Info.name(),
+        Self::Debug.name(),
+        Self::Trace.name(),
+    ];
+
     /// The value of the setting.
     #[must_use]
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Error => "error",
             Self::Warn => "warn",
@@ -133,9 +142,13 @@ pub enum ExecutionPolicy {
 }
 
 impl ExecutionPolicy {
+    /// Every name in the settings.
+    pub const NAMES: [&'static str; 3] =
+        [Self::Auto.name(), Self::Host.name(), Self::Container.name()];
+
     /// Its name in the settings.
     #[must_use]
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::Host => "host",

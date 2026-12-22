@@ -131,6 +131,24 @@ async fn each_kind_of_setting_comes_back_as_it_was_written() {
     assert_eq!(file.shown("web_url").value, "");
 }
 
+/// The documentation of the settings lists the values.
+#[tokio::test(start_paused = true)]
+async fn a_setting_with_fixed_values_names_each_of_them() {
+    let file = File::new(None, &[]);
+    let modes = json!(["auto", "host", "container"]);
+    let levels = json!(["error", "warn", "info", "debug", "trace"]);
+    for (key, values) in [("execution_mode", modes), ("log_level", levels)] {
+        let kind = json!(file.shown(key).kind);
+        assert_eq!(kind, json!({ "choice": values }), "{key}");
+        for value in values.as_array().unwrap() {
+            file.change(json!({ "settings": { key: value } }))
+                .await
+                .unwrap();
+            assert_eq!(file.shown(key).value, *value, "{key}");
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_value_of_a_registration_can_be_removed() {
     let file = File::new(Some(COMMENTED), &[]);
