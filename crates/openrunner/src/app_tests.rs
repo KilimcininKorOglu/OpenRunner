@@ -383,6 +383,46 @@ async fn a_process_without_the_data_directory_removes_no_job() {
     assert!(waited.is_err());
 }
 
+/// Whether a process with `jit_config` and `config` has a web interface and
+/// whether it records its jobs.
+fn web_and_history(jit_config: Option<&str>, config: &Config) -> (bool, bool) {
+    let listen = Listen::of(jit_config, config).unwrap();
+    let policy = vss::Policy::connection(0);
+    let host = runner_host(config, &[], &Proxies::default(), policy, &listen).unwrap();
+    (listen.web.is_some(), host.jobs.get().history.is_on())
+}
+
+/// The history is there for the web interface alone. A process with a JIT
+/// config shares the config file with the service that owns both.
+#[test]
+fn only_a_service_with_a_web_interface_records_its_jobs() {
+    let mut config = crate::access::tests::settings(None);
+    assert_eq!(web_and_history(None, &config), (false, false));
+    config.web_listen = "127.0.0.1:0".parse().ok();
+    assert_eq!(web_and_history(None, &config), (true, true));
+    config.web_admin_user = None;
+    assert_eq!(web_and_history(Some("jit"), &config), (false, false));
+    let refused = Listen::of(None, &config);
+    assert!(matches!(refused, Err(ConfigError::NoLogin)));
+}
+
+/// An address in use must not leave the service without the web interface it
+/// was told to open.
+#[test]
+fn an_address_in_use_is_named_and_fails_the_start() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap();
+    let Err(error) = runtime()
+        .unwrap()
+        .block_on(bind("web_listen", Some(address)))
+    else {
+        panic!("two listeners at {address}");
+    };
+    let shown = error.to_string();
+    assert!(shown.contains("web_listen"), "{shown}");
+    assert!(shown.contains(&address.to_string()), "{shown}");
+}
+
 #[test]
 fn metrics_endpoint_responds_while_serving() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -430,20 +470,23 @@ fn metrics_endpoint_responds_while_serving() {
             assert!(read_res.is_ok());
             String::from_utf8_lossy(&buf).into_owned()
         };
+        let terminal = Rc::new(RefCell::new(Recorder::default()));
+        let servers = Servers {
+            metrics: Some((listener, Rc::clone(&metrics))),
+            ..Servers::default()
+        };
         tokio::join!(
-            run_serving_and_metrics(
+            run_serving_and_servers(
                 serving,
                 std::future::pending::<io::Result<()>>(),
-                Some(listener),
-                Rc::clone(&metrics),
+                servers.serve(shutdown, &terminal),
                 &stop,
-                &shutdown,
             ),
             client
         )
     });
     let Ok(code) = result.0 else {
-        panic!("run_serving_and_metrics error");
+        panic!("run_serving_and_servers error");
     };
     assert_eq!(code, 0);
     assert!(result.1.starts_with("HTTP/1.1 200 OK\r\n"), "{}", result.1);

@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::access::Access;
 use crate::app::lookup;
 use crate::command::Terminal;
 use crate::config::{Config, ConfigError};
@@ -103,19 +104,21 @@ pub struct Reloader {
     /// The settings in use.
     config: Config,
     jobs: CurrentSettings,
+    access: Rc<Access>,
     followed: Followed,
 }
 
 impl Reloader {
     /// Follows the file at `path`, which was in the state `file` before
-    /// `config` was read from it, and gives its changes to `jobs`; follows
-    /// the registrations of `followed` too.
+    /// `config` was read from it, and gives its changes to `jobs` and
+    /// `access`; follows the registrations of `followed` too.
     #[must_use]
     pub fn new(
         path: &Path,
         file: Option<FileState>,
         config: Config,
         jobs: CurrentSettings,
+        access: Rc<Access>,
         followed: Followed,
     ) -> Self {
         Self {
@@ -127,6 +130,7 @@ impl Reloader {
             from_file: file.is_some(),
             config,
             jobs,
+            access,
             followed,
         }
     }
@@ -249,8 +253,10 @@ impl Reloader {
     fn reload_settings(&mut self) -> Result<Vec<String>, ConfigError> {
         let env = self.jobs.get();
         let next = Config::load(&self.path, self.from_file, &|name| lookup(&env.env, name))?;
+        next.check_serving()?;
         self.from_file = self.seen.file.is_some();
         let live = live_changes(&self.config, &next);
+        let web = web_changes(&self.config, &next);
         let later = restart_changes(&self.config, &next);
         self.apply(next);
         let mut lines = Vec::new();
@@ -258,6 +264,12 @@ impl Reloader {
             lines.push(format!(
                 "Settings reloaded: {}. Jobs that start now use them.",
                 live.join(", ")
+            ));
+        }
+        if !web.is_empty() {
+            lines.push(format!(
+                "Settings of the web interface reloaded: {}.",
+                web.join(", ")
             ));
         }
         if !later.is_empty() {
@@ -285,11 +297,13 @@ impl Reloader {
         jobs.cache.set_max_bytes(next.cache_max_size);
         jobs.history.set_limits(next.history);
         self.jobs.replace(jobs);
+        self.access.update(&next);
         let started = &self.config;
         self.config = Config {
             data_dir: started.data_dir.clone(),
             bin_link: started.bin_link.clone(),
             metrics_listen: started.metrics_listen,
+            web_listen: started.web_listen,
             reported_version: started.reported_version.clone(),
             ..next
         };
@@ -329,12 +343,25 @@ fn live_changes(old: &Config, new: &Config) -> Vec<&'static str> {
     ])
 }
 
+/// The changed settings of the web interface that hold at once.
+fn web_changes(old: &Config, new: &Config) -> Vec<&'static str> {
+    names(&[
+        ("web_url", old.web_url != new.web_url),
+        ("web_admin_user", old.web_admin_user != new.web_admin_user),
+        (
+            "web_admin_password_hash",
+            old.web_admin_password_hash != new.web_admin_password_hash,
+        ),
+    ])
+}
+
 /// The changed settings that only the start of the process reads.
 fn restart_changes(old: &Config, new: &Config) -> Vec<&'static str> {
     names(&[
         ("data_dir", old.data_dir != new.data_dir),
         ("bin_link", old.bin_link != new.bin_link),
         ("metrics_listen", old.metrics_listen != new.metrics_listen),
+        ("web_listen", old.web_listen != new.web_listen),
         (
             "reported_version",
             old.reported_version != new.reported_version,

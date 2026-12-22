@@ -12,8 +12,10 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::access::Credentials;
 use crate::files::{self, Access, FileError};
 use crate::history::Limits;
+use crate::password::PasswordHash;
 use crate::registrations;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/openrunner/config.toml";
@@ -51,6 +53,10 @@ pub enum ConfigError {
         key: &'static str,
         reason: String,
     },
+    #[error(
+        "web_listen needs web_admin_user and web_admin_password_hash; 'openrunner web-password' makes the hash"
+    )]
+    NoLogin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +138,12 @@ pub struct Config {
     pub registration_execution_modes: BTreeMap<String, ExecutionPolicy>,
     /// Optional TCP socket address for Prometheus `/metrics`.
     pub metrics_listen: Option<SocketAddr>,
+    /// The loopback address of the web interface, which is off without one.
+    pub web_listen: Option<SocketAddr>,
+    /// The origin (`https://host`) the web interface has behind a proxy.
+    pub web_url: Option<String>,
+    pub web_admin_user: Option<String>,
+    pub web_admin_password_hash: Option<PasswordHash>,
     /// Base URL for release metadata queries during `update`.
     pub update_url: String,
     /// Symlink path replaced atomically by `update`.
@@ -161,6 +173,10 @@ struct FileValues {
     history_max_size: Option<toml::Value>,
     registrations: Option<BTreeMap<String, FileRegistrationLimits>>,
     metrics_listen: Option<String>,
+    web_listen: Option<String>,
+    web_url: Option<String>,
+    web_admin_user: Option<String>,
+    web_admin_password_hash: Option<String>,
     update_url: Option<String>,
     bin_link: Option<String>,
 }
@@ -197,6 +213,7 @@ impl Config {
         let (data_dir, reported_version, log_level, label, default_image) =
             parse_core_settings(&file, origin, env)?;
         let (update_url, bin_link) = parse_update_settings(&file, origin, env)?;
+        let servers = parse_server_settings(&file, origin, env)?;
         let execution_mode = parse_execution_mode(pick(
             "execution_mode",
             file.execution_mode.clone(),
@@ -227,15 +244,36 @@ impl Config {
             history: parse_history(file.history_max_days, file.history_max_size, origin, env)?,
             registration_limits: parse_registration_limits(file.registrations, origin, env)?,
             registration_execution_modes,
-            metrics_listen: parse_metrics_listen(pick(
-                "metrics_listen",
-                file.metrics_listen,
-                origin,
-                env,
-            ))?,
+            metrics_listen: servers.metrics_listen,
+            web_listen: servers.web_listen,
+            web_url: servers.web_url,
+            web_admin_user: servers.web_admin_user,
+            web_admin_password_hash: servers.web_admin_password_hash,
             update_url,
             bin_link,
         })
+    }
+
+    /// The login of the web interface; none unless both parts are set.
+    #[must_use]
+    pub fn credentials(&self) -> Option<Credentials> {
+        let user = self.web_admin_user.clone()?;
+        let password = self.web_admin_password_hash.clone()?;
+        Some(Credentials { user, password })
+    }
+
+    /// Checks what a process that serves needs beside valid values. The
+    /// other commands go on without it, the one that makes the password hash
+    /// among them.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the web interface is on and has no login.
+    pub fn check_serving(&self) -> Result<(), ConfigError> {
+        if self.web_listen.is_some() && self.credentials().is_none() {
+            return Err(ConfigError::NoLogin);
+        }
+        Ok(())
     }
 }
 
@@ -264,6 +302,39 @@ fn parse_update_settings(
         parse_update_url(pick("update_url", file.update_url.clone(), origin, env))?,
         parse_bin_link(pick("bin_link", file.bin_link.clone(), origin, env))?,
     ))
+}
+
+/// The settings of the HTTP servers, each off or unset when it is empty.
+struct ServerSettings {
+    metrics_listen: Option<SocketAddr>,
+    web_listen: Option<SocketAddr>,
+    web_url: Option<String>,
+    web_admin_user: Option<String>,
+    web_admin_password_hash: Option<PasswordHash>,
+}
+
+fn parse_server_settings(
+    file: &FileValues,
+    origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<ServerSettings, ConfigError> {
+    let setting =
+        |key: &'static str, file_value: &Option<String>| pick(key, file_value.clone(), origin, env);
+    Ok(ServerSettings {
+        metrics_listen: parse_optional(
+            setting("metrics_listen", &file.metrics_listen),
+            socket_address,
+        )?,
+        web_listen: parse_optional(setting("web_listen", &file.web_listen), loopback_address)?,
+        web_url: parse_optional(setting("web_url", &file.web_url), https_origin)?,
+        web_admin_user: parse_optional(setting("web_admin_user", &file.web_admin_user), |user| {
+            Ok(user.to_owned())
+        })?,
+        web_admin_password_hash: parse_optional(
+            setting("web_admin_password_hash", &file.web_admin_password_hash),
+            |hash| hash.parse().map_err(str::to_owned),
+        )?,
+    })
 }
 
 fn parse_registration_limits(
@@ -636,25 +707,48 @@ fn invalid(key: &'static str, raw: &Raw, reason: impl Into<String>) -> ConfigErr
     }
 }
 
-fn parse_metrics_listen(
+/// A setting that is off when it is missing or empty.
+fn parse_optional<T>(
     (key, raw): (&'static str, Raw),
-) -> Result<Option<SocketAddr>, ConfigError> {
-    let Some(value) = &raw.value else {
+    parse: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<Option<T>, ConfigError> {
+    let Some(value) = raw.value.as_deref().filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    if value.is_empty() {
-        return Ok(None);
-    }
     if value.bytes().any(|byte| byte.is_ascii_control()) {
         return Err(invalid(key, &raw, "must not contain control characters"));
     }
-    value.parse::<SocketAddr>().map(Some).map_err(|error| {
-        invalid(
-            key,
-            &raw,
-            format!("must be host:port socket address: {error}"),
-        )
-    })
+    match parse(value) {
+        Ok(value) => Ok(Some(value)),
+        Err(reason) => Err(invalid(key, &raw, reason)),
+    }
+}
+
+fn socket_address(value: &str) -> Result<SocketAddr, String> {
+    value
+        .parse()
+        .map_err(|error| format!("must be host:port socket address: {error}"))
+}
+
+fn loopback_address(value: &str) -> Result<SocketAddr, String> {
+    let address = socket_address(value)?;
+    if address.ip().is_loopback() {
+        Ok(address)
+    } else {
+        Err("must be a loopback address such as 127.0.0.1:8090; a proxy on this host makes it reachable from outside".to_owned())
+    }
+}
+
+/// The origin of an `https` URL that has nothing after its host and port.
+fn https_origin(value: &str) -> Result<String, String> {
+    let url = url::Url::parse(value).map_err(|error| format!("must be an https URL: {error}"))?;
+    let origin = url.origin().ascii_serialization();
+    // Anything else the URL holds makes its text differ from the origin's.
+    if url.scheme() == "https" && url.as_str().strip_suffix('/') == Some(origin.as_str()) {
+        Ok(origin)
+    } else {
+        Err("must be an https URL with a host and without user, path or query".to_owned())
+    }
 }
 
 fn parse_data_dir((key, raw): (&'static str, Raw)) -> Result<PathBuf, ConfigError> {
@@ -815,6 +909,10 @@ mod tests {
                 registration_limits: BTreeMap::new(),
                 registration_execution_modes: BTreeMap::new(),
                 metrics_listen: None,
+                web_listen: None,
+                web_url: None,
+                web_admin_user: None,
+                web_admin_password_hash: None,
                 update_url: DEFAULT_UPDATE_URL.to_owned(),
                 bin_link: PathBuf::from(DEFAULT_BIN_LINK),
             }
@@ -1231,6 +1329,86 @@ mod tests {
                 ),
                 "expected refusal for {bad:?}"
             );
+        }
+    }
+
+    /// Computed with the PBKDF2 of the Python standard library.
+    const HASH: &str = "pbkdf2-sha256:600000:AAECAwQFBgcICQoLDA0ODw==:7xdxRO7JQgy8EJPSqLNEqSvFBtDU7JwCjdGfgyTYweY=";
+
+    #[test]
+    fn the_web_settings_come_from_the_file_or_the_environment() {
+        let (_dir, path) = config_file(&format!(
+            "web_listen = \"127.0.0.1:8090\"\nweb_url = \"https://Runner.example.com:443/\"\nweb_admin_user = \"admin\"\nweb_admin_password_hash = \"{HASH}\"\n",
+        ));
+        let config = Config::load(&path, true, &no_env).unwrap();
+        assert_eq!(config.web_listen, "127.0.0.1:8090".parse().ok());
+        assert_eq!(
+            config.web_url.as_deref(),
+            Some("https://runner.example.com")
+        );
+        let credentials = config.credentials().unwrap();
+        assert_eq!(credentials.user, "admin");
+        assert_eq!(credentials.password.to_string(), HASH);
+        config.check_serving().unwrap();
+
+        let env = env_of(&[
+            ("OPENRUNNER_WEB_LISTEN", "[::1]:8091"),
+            ("OPENRUNNER_WEB_URL", "https://runner.example.com:8443"),
+            ("OPENRUNNER_WEB_ADMIN_USER", "owner"),
+            ("OPENRUNNER_WEB_ADMIN_PASSWORD_HASH", ""),
+        ]);
+        let config = Config::load(&path, true, &env).unwrap();
+        assert_eq!(config.web_listen, "[::1]:8091".parse().ok());
+        assert_eq!(
+            config.web_url.as_deref(),
+            Some("https://runner.example.com:8443")
+        );
+        assert_eq!(config.web_admin_user.as_deref(), Some("owner"));
+        assert_eq!(config.web_admin_password_hash, None);
+    }
+
+    #[test]
+    fn a_web_setting_that_opens_the_host_or_is_no_address_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, value) in [
+            ("OPENRUNNER_WEB_LISTEN", "0.0.0.0:8090"),
+            ("OPENRUNNER_WEB_LISTEN", "192.0.2.1:8090"),
+            ("OPENRUNNER_WEB_LISTEN", "[::]:8090"),
+            ("OPENRUNNER_WEB_LISTEN", "localhost:8090"),
+            ("OPENRUNNER_WEB_LISTEN", "127.0.0.1"),
+            ("OPENRUNNER_WEB_URL", "http://runner.example.com"),
+            ("OPENRUNNER_WEB_URL", "runner.example.com"),
+            ("OPENRUNNER_WEB_URL", "https://runner.example.com/ui"),
+            ("OPENRUNNER_WEB_URL", "https://runner.example.com?x=1"),
+            ("OPENRUNNER_WEB_URL", "https://runner.example.com/#x"),
+            ("OPENRUNNER_WEB_URL", "https://user@runner.example.com"),
+            ("OPENRUNNER_WEB_ADMIN_USER", "ad\nmin"),
+            ("OPENRUNNER_WEB_ADMIN_PASSWORD_HASH", "a plain password"),
+        ] {
+            let env = env_of(&[(name, value)]);
+            let error = Config::load(&dir.path().join("config.toml"), false, &env).unwrap_err();
+            assert!(error.to_string().contains(name), "{value}: {error}");
+            assert!(!error.to_string().contains("plain password"), "{error}");
+        }
+    }
+
+    /// The hash is made by a command that reads no settings, but the others
+    /// must not stop either while the hash is still missing.
+    #[test]
+    fn a_web_interface_without_a_login_stops_only_a_process_that_serves() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |pairs: &[(&str, &str)]| {
+            Config::load(&dir.path().join("config.toml"), false, &env_of(pairs)).unwrap()
+        };
+        let listen = ("OPENRUNNER_WEB_LISTEN", "127.0.0.1:8090");
+        let user = ("OPENRUNNER_WEB_ADMIN_USER", "admin");
+        let hash = ("OPENRUNNER_WEB_ADMIN_PASSWORD_HASH", HASH);
+        for incomplete in [vec![listen], vec![listen, user], vec![listen, hash]] {
+            let error = load(&incomplete).check_serving().unwrap_err();
+            assert!(matches!(error, ConfigError::NoLogin), "{incomplete:?}");
+        }
+        for complete in [vec![], vec![user], vec![hash], vec![listen, user, hash]] {
+            load(&complete).check_serving().unwrap();
         }
     }
 

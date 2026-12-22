@@ -13,6 +13,7 @@ pub const REMOVE: &str = "remove";
 pub const RUN: &str = "run";
 pub const UPDATE: &str = "update";
 pub const RELOAD: &str = "reload";
+pub const WEB_PASSWORD: &str = "web-password";
 
 /// Flags every command takes; `OpenRunner` has
 /// no `--commit` or `--check`.
@@ -56,22 +57,24 @@ const RUN_OPTIONS: [&str; 2] = ["jitconfig", "startuptype"];
 const UPDATE_OPTIONS: [&str; 4] = ["check", "version", "bin-link", "force"];
 
 /// The commands and their options, in the order they are tested.
-const COMMANDS: [(&str, &[&str]); 5] = [
+const COMMANDS: [(&str, &[&str]); 6] = [
     (CONFIGURE, &CONFIGURE_OPTIONS),
     (REMOVE, &REMOVE_OPTIONS),
     (RUN, &RUN_OPTIONS),
     (UPDATE, &UPDATE_OPTIONS),
     (RELOAD, &[]),
+    (WEB_PASSWORD, &[]),
 ];
 
 /// The usage text of the commands `OpenRunner` has.
 pub const USAGE: &str = "
 Commands:
- openrunner configure   Configures a registration
- openrunner remove      Unconfigures a registration
- openrunner run         Runs every registration
- openrunner update      Updates the openrunner binary from a signed release
- openrunner reload      Makes the running service read its config file again now
+ openrunner configure     Configures a registration
+ openrunner remove        Unconfigures a registration
+ openrunner run           Runs every registration
+ openrunner update        Updates the openrunner binary from a signed release
+ openrunner reload        Makes the running service read its config file again now
+ openrunner web-password  Asks for a password and prints its config line for the web interface
 
 Options:
  --help     Prints the help for each command

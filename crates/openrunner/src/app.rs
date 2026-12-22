@@ -21,6 +21,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::task::LocalSet;
 
+use crate::access::Access;
 use crate::cli::{self, CommandLine, NotText};
 use crate::command::{CommandSettings, Terminal};
 use crate::config::{Config, ConfigError};
@@ -31,6 +32,7 @@ use crate::history::History;
 use crate::host::{self, HostError};
 use crate::listener::{Host, Identity};
 use crate::metrics::{self, Metrics};
+use crate::password::{self, PasswordError};
 use crate::registration::RegistrationError;
 use crate::registrations::{Registrations, StoreError};
 use crate::reload::{FileState, ReloadError, Reloader};
@@ -39,7 +41,7 @@ use crate::restart::Installed;
 use crate::roster::{Changes, Service, serve_all};
 use crate::serve::{Exit, Served, Signals};
 use crate::setup::{CurrentSettings, JobSettings};
-use crate::{jit, job, reload, update};
+use crate::{jit, job, reload, update, web};
 
 /// The directory under the data directory where each job writes its log
 /// blocks until they are uploaded.
@@ -106,6 +108,15 @@ pub enum AppError {
     Update(#[from] update::UpdateError),
     #[error(transparent)]
     Reload(#[from] ReloadError),
+    #[error(transparent)]
+    Password(#[from] PasswordError),
+    #[error("cannot listen on {address} of {key}: {source}")]
+    Listen {
+        key: &'static str,
+        address: SocketAddr,
+        #[source]
+        source: io::Error,
+    },
     #[error("cannot restart with {link}: {source}")]
     Restart {
         link: PathBuf,
@@ -146,10 +157,7 @@ fn dispatch<T: Terminal + 'static>(
     config_path: &Path,
     mut terminal: T,
 ) -> Result<u8, AppError> {
-    let unknown = line.unknown();
-    if !unknown.is_empty() {
-        terminal.write_error(&cli::unknown_message(&line, &unknown))?;
-    }
+    report_unknown(&line, &mut terminal)?;
     // configure is tested before remove.
     if line.has_command(cli::CONFIGURE) {
         return configure(line, env, config_path, terminal);
@@ -173,8 +181,20 @@ fn dispatch<T: Terminal + 'static>(
     if line.has_command(cli::RELOAD) {
         return request_reload(&env, config_path, terminal);
     }
+    if line.has_command(cli::WEB_PASSWORD) {
+        password::ask(&mut terminal)?;
+        return Ok(0);
+    }
     terminal.write(cli::USAGE)?;
     Ok(TERMINATED_ERROR)
+}
+
+fn report_unknown<T: Terminal>(line: &CommandLine, terminal: &mut T) -> io::Result<()> {
+    let unknown = line.unknown();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    terminal.write_error(&cli::unknown_message(line, &unknown))
 }
 
 /// `reload`: asks the process that serves the data directory; the exit code
@@ -337,8 +357,9 @@ fn run_update<T: Terminal>(
 /// `run`: serves every registration until each one ends or a stop signal
 /// comes, and waits for one while there is none. A new binary behind the
 /// link of this process drains the registrations, and the process then runs
-/// that binary. A JIT config is served once, so its process is not restarted
-/// and follows neither the config file nor the registrations.
+/// that binary. A JIT config is served once, so its process is not restarted,
+/// follows neither the config file nor the registrations, and has no web
+/// interface.
 fn run_registrations<T: Terminal + 'static>(
     jit_config: Option<&str>,
     env: &[(String, String)],
@@ -347,7 +368,7 @@ fn run_registrations<T: Terminal + 'static>(
 ) -> Result<u8, AppError> {
     // Before the read, so that a change during the start is seen later.
     let config_file = FileState::of(config_path);
-    let config = load_config(config_path, env)?;
+    let (config, listen) = serving_config(jit_config, config_path, env)?;
     let installed = watched_binary(jit_config, &config);
     let store = Registrations::new(&config.data_dir);
     let (followed, changes) = follow(jit_config, &store)?;
@@ -360,26 +381,125 @@ fn run_registrations<T: Terminal + 'static>(
     };
     let proxies = proxies(env, &mut terminal)?;
     let (client, policy) = client_with(env, &proxies)?;
-    let host = runner_host(&config, env, &proxies, policy)?;
+    let host = runner_host(&config, env, &proxies, policy, &listen)?;
     let terminal = Rc::new(RefCell::new(terminal));
-    let metrics_listen = config.metrics_listen;
     let jobs = host.jobs.clone();
+    let access = Rc::clone(&listen.access);
     let watched = Watched {
         installed: installed.as_ref(),
-        reloader: followed
-            .map(|followed| Reloader::new(config_path, config_file, config, jobs, followed)),
+        reloader: followed.map(|followed| {
+            Reloader::new(config_path, config_file, config, jobs, access, followed)
+        }),
         changes,
     };
-    let exit = serve_until_stopped(
-        served,
-        &client,
-        policy,
-        &host,
-        metrics_listen,
-        watched,
-        &terminal,
-    )?;
+    let exit = serve_until_stopped(served, &client, policy, &host, listen, watched, &terminal)?;
     after_serving(installed.as_ref(), exit, &terminal)
+}
+
+/// The settings of a process that serves and the addresses it listens on.
+fn serving_config(
+    jit_config: Option<&str>,
+    config_path: &Path,
+    env: &[(String, String)],
+) -> Result<(Config, Listen), ConfigError> {
+    let config = load_config(config_path, env)?;
+    let listen = Listen::of(jit_config, &config)?;
+    Ok((config, listen))
+}
+
+/// The addresses other clients reach the process at.
+struct Listen {
+    metrics: Option<SocketAddr>,
+    web: Option<SocketAddr>,
+    access: Rc<Access>,
+}
+
+impl Listen {
+    /// Fails when the web interface is on and has no login. A JIT config has
+    /// no web interface, so its login is not looked at.
+    fn of(jit_config: Option<&str>, config: &Config) -> Result<Self, ConfigError> {
+        if jit_config.is_none() {
+            config.check_serving()?;
+        }
+        Ok(Self {
+            metrics: config.metrics_listen,
+            web: config.web_listen.filter(|_| jit_config.is_none()),
+            access: Rc::new(Access::new(config)),
+        })
+    }
+}
+
+/// The HTTP servers of the process.
+#[derive(Default)]
+struct Servers {
+    metrics: Option<(TcpListener, Rc<Metrics>)>,
+    web: Option<(TcpListener, Rc<Access>)>,
+}
+
+impl Servers {
+    async fn bind(listen: Listen, metrics: Rc<Metrics>) -> Result<Self, AppError> {
+        let for_metrics = bind("metrics_listen", listen.metrics).await?;
+        let for_web = bind("web_listen", listen.web).await?;
+        Ok(Self {
+            metrics: for_metrics.map(|listener| (listener, metrics)),
+            web: for_web.map(|listener| (listener, listen.access)),
+        })
+    }
+
+    /// Tells where the web interface is, since the port may be a free one
+    /// the system chose.
+    fn announce<T: Terminal>(&self, terminal: &Rc<RefCell<T>>) -> io::Result<()> {
+        let Some((listener, _)) = &self.web else {
+            return Ok(());
+        };
+        let address = listener.local_addr()?;
+        terminal
+            .borrow_mut()
+            .write(&format!("The web interface is at http://{address}/\n"))
+    }
+
+    /// Serves until `shutdown` turns true.
+    async fn serve<T: Terminal>(
+        self,
+        shutdown: watch::Receiver<bool>,
+        terminal: &Rc<RefCell<T>>,
+    ) -> io::Result<()> {
+        let metrics = async {
+            if let Some((listener, metrics)) = self.metrics {
+                metrics::serve(listener, metrics, shutdown.clone()).await;
+            }
+        };
+        let web = async {
+            match self.web {
+                Some((listener, access)) => {
+                    web::serve(listener, access, shutdown.clone(), terminal).await
+                }
+                None => Ok(()),
+            }
+        };
+        let ((), served) = LocalSet::new()
+            .run_until(async { tokio::join!(metrics, web) })
+            .await;
+        served
+    }
+}
+
+/// A listener on the address of the setting `key`; none without one.
+async fn bind(
+    key: &'static str,
+    address: Option<SocketAddr>,
+) -> Result<Option<TcpListener>, AppError> {
+    let Some(address) = address else {
+        return Ok(None);
+    };
+    match TcpListener::bind(address).await {
+        Ok(listener) => Ok(Some(listener)),
+        Err(source) => Err(AppError::Listen {
+            key,
+            address,
+            source,
+        }),
+    }
 }
 
 /// Runs the installed binary when the drain ended the serving, else gives
@@ -439,12 +559,14 @@ fn restart<T: Terminal>(installed: &Installed, terminal: &Rc<RefCell<T>>) -> Res
 /// the jobs' results calls retry as `policy` says, and their masker starts
 /// with the proxy passwords. Their containers take the image, the work and
 /// externals directories of `config`, and the docker path is looked up in
-/// the `PATH` of `env`.
+/// the `PATH` of `env`. The jobs are recorded when `listen` has a web
+/// interface that shows them.
 fn runner_host(
     config: &Config,
     env: &[(String, String)],
     proxies: &Proxies,
     policy: vss::Policy,
+    listen: &Listen,
 ) -> Result<Host, AppError> {
     let detected = host::detect(config)?;
     let identity = Identity {
@@ -486,7 +608,11 @@ fn runner_host(
         execution_mode: config.execution_mode,
         registration_execution_modes: config.registration_execution_modes.clone(),
         metrics: Rc::new(Metrics::new()),
-        history: History::new(config.data_dir.join(HISTORY), config.history, false),
+        history: History::new(
+            config.data_dir.join(HISTORY),
+            config.history,
+            listen.web.is_some(),
+        ),
     };
     Ok(Host {
         identity,
@@ -515,7 +641,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
     client: &reqwest::Client,
     policy: vss::Policy,
     host: &Host,
-    metrics_listen: Option<SocketAddr>,
+    listen: Listen,
     watched: Watched<'_>,
     terminal: &Rc<RefCell<T>>,
 ) -> Result<Exit, AppError> {
@@ -524,10 +650,8 @@ fn serve_until_stopped<T: Terminal + 'static>(
         let cleanup = crash_cleanup::run(&served, &jobs, terminal).await?;
         let metrics = Rc::clone(&jobs.metrics);
         metrics.add_crash_cleanups(cleanup.cleaned_items());
-        let metrics_listener = match metrics_listen {
-            Some(addr) => Some(TcpListener::bind(addr).await?),
-            None => None,
-        };
+        let servers = Servers::bind(listen, metrics).await?;
+        servers.announce(terminal)?;
         let (stop, shutdown) = watch::channel(false);
         let (start_drain, drain) = watch::channel(false);
         let service = Service {
@@ -550,13 +674,11 @@ fn serve_until_stopped<T: Terminal + 'static>(
             )
             .map(|_| ())
         });
-        let exit = run_serving_and_metrics(
+        let exit = run_serving_and_servers(
             serving_to_the_end(serving, watching),
             stop_signal(terminal),
-            metrics_listener,
-            metrics,
+            Box::pin(servers.serve(shutdown, terminal)),
             &stop,
-            &shutdown,
         )
         .await??;
         Ok(exit)
@@ -630,13 +752,13 @@ where
     }
 }
 
-async fn run_serving_and_metrics<F, S>(
+/// The end of `serving`, with `servers` run beside it until `stop` is sent. A
+/// failure of `servers` cuts no job: it is returned after both have ended.
+async fn run_serving_and_servers<F, S>(
     serving: F,
     stop_sig: S,
-    metrics_listener: Option<TcpListener>,
-    metrics: Rc<Metrics>,
+    servers: impl std::future::Future<Output = io::Result<()>>,
     stop: &watch::Sender<bool>,
-    shutdown: &watch::Receiver<bool>,
 ) -> Result<F::Output, AppError>
 where
     F: std::future::Future,
@@ -647,25 +769,17 @@ where
         stop.send_replace(true);
         code
     };
-    let metrics_task = async {
-        if let Some(listener) = metrics_listener {
-            let local = LocalSet::new();
-            local
-                .run_until(metrics::serve(listener, metrics, shutdown.clone()))
-                .await;
-        }
-    };
     let run_both = async {
-        let (code, ()) = tokio::join!(run_serve, metrics_task);
-        code
+        let (code, served) = tokio::join!(run_serve, servers);
+        served.map(|()| code)
     };
     tokio::pin!(run_both);
     tokio::select! {
-        code = &mut run_both => return Ok(code),
+        code = &mut run_both => return Ok(code?),
         signal = stop_sig => signal?,
     }
     stop.send_replace(true);
-    Ok(run_both.await)
+    Ok(run_both.await?)
 }
 
 /// The registration of `--jitconfig` alone, else every registration of the

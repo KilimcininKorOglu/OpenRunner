@@ -97,7 +97,15 @@ impl Service {
         config.data_dir = self.dir.path().to_path_buf();
         let (followed, changes) = Followed::new(&self.registrations()).unwrap();
         self.changes.replace(Some(changes));
-        Reloader::new(&self.config(), seen, config, self.jobs.clone(), followed)
+        let access = Rc::new(Access::new(&config));
+        Reloader::new(
+            &self.config(),
+            seen,
+            config,
+            self.jobs.clone(),
+            access,
+            followed,
+        )
     }
 
     fn registrations(&self) -> Registrations {

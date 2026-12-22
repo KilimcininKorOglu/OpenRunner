@@ -1,13 +1,14 @@
 //! Runs the `openrunner` binary through a link, installs another program
-//! behind that link, changes the config file or the registrations, and
-//! checks what the running process does.
+//! behind that link, changes the config file or the registrations, uses the
+//! web interface, and checks what the running process does.
 
 use std::error::Error;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use openrunner::registration::{
@@ -91,6 +92,42 @@ impl Service {
             .output()
     }
 
+    /// The line `web-password` writes for `password`, which it reads twice.
+    fn password_line(&self, password: &str) -> Result<String, Box<dyn Error>> {
+        let mut command = Command::new(self.path("link"))
+            .arg("web-password")
+            .env("OPENRUNNER_CONFIG", self.path("config.toml"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut input = command.stdin.take().ok_or("no input")?;
+        input.write_all(format!("{password}\n{password}\n").as_bytes())?;
+        drop(input);
+        let output = command.wait_with_output()?;
+        assert!(output.status.success(), "{output:?}");
+        Ok(String::from_utf8(output.stdout)?)
+    }
+
+    /// Turns the web interface on, with `password_line` in the config file.
+    fn write_web_settings(&self, password_line: &str) -> io::Result<()> {
+        fs::write(
+            self.path("config.toml"),
+            format!("web_listen = \"127.0.0.1:0\"\nweb_admin_user = \"admin\"\n{password_line}"),
+        )
+    }
+
+    /// The `host:port` the process has written for its web interface.
+    fn web_address(&self) -> Result<String, Box<dyn Error>> {
+        self.wait_until_shown("/\n", 1)?;
+        let log = fs::read_to_string(self.path("out.log"))?;
+        let (_, rest) = log
+            .split_once("web interface is at http://")
+            .ok_or("no address")?;
+        let (address, _) = rest.split_once('/').ok_or("no end of the address")?;
+        Ok(address.to_owned())
+    }
+
     /// Waits until the process serves its registration.
     fn wait_until_serving(&self) -> io::Result<()> {
         self.wait_until_shown("[example]", 1)
@@ -128,6 +165,42 @@ impl Service {
         }
         Ok(None)
     }
+}
+
+/// The whole answer of the server at `address` to a request with `head`,
+/// its request line and own headers, and `body`.
+fn ask(address: &str, head: &str, body: &str) -> io::Result<String> {
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(LIMIT))?;
+    let length = body.len();
+    write!(
+        stream,
+        "{head}\r\nHost: {address}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}"
+    )?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    Ok(answer)
+}
+
+/// The cookie of a new login with `password`; none when it is refused.
+fn login(address: &str, password: &str) -> io::Result<Option<String>> {
+    let head = format!(
+        "POST /api/login HTTP/1.1\r\nOrigin: http://{address}\r\nContent-Type: application/json"
+    );
+    let body = format!("{{\"user\":\"admin\",\"password\":\"{password}\"}}");
+    let answer = ask(address, &head, &body)?;
+    let cookie = answer
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .and_then(|cookie| cookie.split(';').next());
+    Ok(cookie.map(str::to_owned))
+}
+
+/// The status line of the session of `cookie`.
+fn session(address: &str, cookie: &str) -> io::Result<String> {
+    let head = format!("GET /api/session HTTP/1.1\r\nCookie: {cookie}");
+    let answer = ask(address, &head, "")?;
+    Ok(answer.lines().next().unwrap_or_default().to_owned())
 }
 
 fn example() -> Result<Registration, Box<dyn Error>> {
@@ -180,6 +253,54 @@ fn the_reload_command_gives_the_running_process_the_changed_settings() {
     // The process writes the same line to its own log.
     let log = fs::read_to_string(service.path("out.log")).unwrap();
     assert!(log.contains(shown.trim_end()), "{log}");
+}
+
+#[test]
+fn a_new_password_signs_the_web_interface_out_and_a_missing_one_changes_nothing() {
+    let (old, new) = (
+        "correct horse battery staple",
+        "another long enough password",
+    );
+    let service = Service::new().unwrap();
+    service
+        .write_web_settings(&service.password_line(old).unwrap())
+        .unwrap();
+    let _running = service.start(&service.path("link")).unwrap();
+    service.wait_until_serving().unwrap();
+    let address = service.web_address().unwrap();
+    assert_eq!(login(&address, new).unwrap(), None);
+    let cookie = login(&address, old).unwrap().unwrap();
+    assert_eq!(session(&address, &cookie).unwrap(), "HTTP/1.1 200 OK");
+
+    service
+        .write_web_settings(&service.password_line(new).unwrap())
+        .unwrap();
+    let reloaded = service.reload().unwrap();
+    assert_eq!(reloaded.status.code(), Some(0), "{reloaded:?}");
+    let shown = String::from_utf8(reloaded.stdout).unwrap();
+    assert!(shown.contains("web_admin_password_hash"), "{shown}");
+    let ended = session(&address, &cookie).unwrap();
+    assert_eq!(ended, "HTTP/1.1 401 Unauthorized");
+    assert_eq!(login(&address, old).unwrap(), None);
+    let cookie = login(&address, new).unwrap().unwrap();
+
+    service.write_web_settings("").unwrap();
+    let refused = service.reload().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(session(&address, &cookie).unwrap(), "HTTP/1.1 200 OK");
+}
+
+#[test]
+fn a_web_interface_without_a_password_stops_the_start() {
+    let service = Service::new().unwrap();
+    service.write_web_settings("").unwrap();
+    let mut running = service.start(&service.path("link")).unwrap();
+    service
+        .wait_until_shown("openrunner web-password", 1)
+        .unwrap();
+    assert_eq!(running.0.wait().unwrap().code(), Some(1));
+    let log = fs::read_to_string(service.path("out.log")).unwrap();
+    assert!(!log.contains("[example]"), "{log}");
 }
 
 #[test]
