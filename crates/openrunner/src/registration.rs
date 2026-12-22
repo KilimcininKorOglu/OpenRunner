@@ -138,18 +138,32 @@ const HOSTED_BROKER_SUFFIXES: [&str; 5] = [
     ".ghe.localhost",
 ];
 
+/// The variable that makes a registration without `isHostedServer` one of
+/// another server.
+pub const FORCE_GHES: &str = "GITHUB_ACTIONS_RUNNER_FORCE_GHES";
+
+/// The variable that makes a registration without `isHostedServer` and
+/// without a GitHub URL one of github.com.
+pub const FORCE_HOSTED: &str = "GITHUB_ACTIONS_RUNNER_FORCE_EMPTY_GITHUB_URL_IS_HOSTED";
+
 impl RunnerSettings {
     /// Whether the registration belongs to github.com: what
-    /// `isHostedServer` says, else what the first URL that is set says.
-    /// Without a URL it does.
+    /// `isHostedServer` says, else what the environment that `is_on` reads
+    /// says, else what the first URL that is set says. Without a URL it does.
     #[must_use]
-    pub fn is_hosted(&self) -> bool {
+    pub fn is_hosted(&self, is_on: &dyn Fn(&str) -> bool) -> bool {
         if let Some(hosted) = self.is_hosted_server {
             return hosted;
         }
         let set = |url: &Option<String>| url.clone().filter(|url| !url.is_empty());
         if let Some(url) = set(&self.github_url) {
-            return host_is(&url, &HOSTED_GITHUB, &HOSTED_GITHUB_SUFFIXES);
+            return !is_on(FORCE_GHES) && host_is(&url, &HOSTED_GITHUB, &HOSTED_GITHUB_SUFFIXES);
+        }
+        if is_on(FORCE_HOSTED) {
+            return true;
+        }
+        if is_on(FORCE_GHES) {
+            return false;
         }
         if let Some(url) = set(&self.server_url) {
             return host_is(&url, &[], &HOSTED_PIPELINES_SUFFIXES);

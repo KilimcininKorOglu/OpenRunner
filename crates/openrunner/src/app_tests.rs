@@ -193,8 +193,13 @@ fn an_environment_value_that_is_read_must_be_text() {
             "{name}: {result:?}"
         );
     }
-    // So is a request setting; its name is read as it is written.
-    for name in [http::RETRY_VARIABLE, http::TIMEOUT_VARIABLE] {
+    // So is a request or server setting; its name is read as it is written.
+    for name in [
+        http::RETRY_VARIABLE,
+        http::TIMEOUT_VARIABLE,
+        registration::FORCE_GHES,
+        registration::FORCE_HOSTED,
+    ] {
         let (result, _) = run_with(&["--help"], bad(name));
         assert!(
             matches!(&result, Err(AppError::Environment(read)) if read == name),

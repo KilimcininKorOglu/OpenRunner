@@ -38,7 +38,7 @@ use crate::registration::{OAuthCredentials, Registration, RegistrationError, Run
 use crate::retries::{
     PollRetries, PollStep, SESSION_RETRY_WAIT, SessionFailure, SessionRetries, SessionStep,
 };
-use crate::setup::CurrentSettings;
+use crate::setup::{CurrentSettings, to_boolean};
 
 /// The lines a listener writes for the user. A clone writes to
 /// the same place, so a job can write while the listener polls.
@@ -304,12 +304,6 @@ struct Migrated {
     stays: bool,
 }
 
-/// Whether a registration with the migrated `settings` never goes back to
-/// `.runner`.
-fn stays_migrated(settings: &RunnerSettings) -> bool {
-    settings.flow.use_v2_flow && settings.is_hosted()
-}
-
 /// What a session takes from the settings it is opened with.
 #[derive(Clone)]
 struct Connection {
@@ -516,7 +510,9 @@ where
                 return Ok(None);
             }
         };
-        let stays = stays_migrated(&settings);
+        let jobs = self.jobs.get();
+        let is_on = |name: &str| to_boolean(jobs.variable(name).as_deref());
+        let stays = settings.flow.use_v2_flow && settings.is_hosted(&is_on);
         match Connection::new(&settings, &self.identity, self.policy) {
             Ok(connection) => Ok(Some((connection, stays))),
             Err(error) if stays => Err(Ended::MigratedSettings(error)),

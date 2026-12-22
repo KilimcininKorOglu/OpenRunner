@@ -11,10 +11,12 @@ use serde_json::{Value, json};
 use wiremock::ResponseTemplate;
 
 use super::tests::{
-    Run, SESSION_A, fixture_body, json_answer, mount, registration, requests, session_answer,
-    token_answer, with_listener_for,
+    Run, SESSION_A, fixture_body, hosting, json_answer, mount, no_results, registration, requests,
+    session_answer, token_answer, with_host, with_listener_for,
 };
 use super::*;
+use crate::registration::FORCE_GHES;
+use crate::setup::JobSettings;
 
 const SESSION_INVALID: &str = include_str!(
     "../../../tests/fixtures/protocol/github-act-runner/get-message-400-RunnerSessionInvalid.json"
@@ -193,6 +195,34 @@ async fn migrated_settings_of_another_server_or_flow_still_fall_back() {
         let (opened, _) = open_with(&tls, store).await;
         opened.unwrap();
         assert_eq!(requests(&tls, "POST", "/session").await.len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_environment_can_give_the_migrated_settings_of_github_com_a_way_back() {
+    // "no" is not a true value, so it changes nothing.
+    for (value, falls_back) in [("TRUE", true), ("no", false)] {
+        let tls = TlsMock::start().await;
+        mount(&tls, "POST", "/token", token_answer("token-1"), 10).await;
+        mount(&tls, "POST", "/v2/session", ResponseTemplate::new(403), 10).await;
+        mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
+        let mut settings = migrated_runner(&tls);
+        settings["gitHubUrl"] = json!("https://github.com/octo-org");
+        settings["useV2Flow"] = json!(true);
+        let store = store_with(&[(ConfigType::Runner, &settings)]);
+        let host = hosting(JobSettings {
+            env: vec![(FORCE_GHES.to_owned(), value.to_owned())],
+            ..no_results()
+        });
+        let registration = registration(&tls, false);
+        let policy = vss::CONNECTION;
+        let (opened, _) = with_host(&tls, &registration, store, policy, host, async |listener| {
+            listener.open().await
+        })
+        .await;
+        assert_eq!(opened.is_ok(), falls_back, "{value}");
+        let original = requests(&tls, "POST", "/session").await;
+        assert_eq!(original.len(), usize::from(falls_back), "{value}");
     }
 }
 

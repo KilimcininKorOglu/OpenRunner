@@ -1259,7 +1259,7 @@ fn variable<'a>(body: &'a JobBody, name: &str) -> Option<&'a str> {
 }
 
 /// The text read as a boolean, with a false default.
-fn to_boolean(value: Option<&str>) -> bool {
+pub(crate) fn to_boolean(value: Option<&str>) -> bool {
     value.is_some_and(|text| ["1", "true", "$true"].contains(&text.to_lowercase().as_str()))
 }
 

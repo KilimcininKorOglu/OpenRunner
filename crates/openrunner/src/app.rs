@@ -35,7 +35,7 @@ use crate::manage::Manager;
 use crate::metrics::{self, Metrics};
 use crate::operation::{END_LIMIT, GitHub, Operations, Worker, operations};
 use crate::password::{self, PasswordError};
-use crate::registration::RegistrationError;
+use crate::registration::{self, RegistrationError};
 use crate::registrations::{Registrations, StoreError};
 use crate::reload::{FileState, InUse, ReloadError, Reloader};
 use crate::remove::{Remove, RemoveError};
@@ -78,10 +78,12 @@ const READ_PREFIXES: [&str; 2] = ["ACTIONS_RUNNER_INPUT_", "OPENRUNNER_"];
 /// The proxy variables `OpenRunner` reads, in either case.
 const PROXY_VARIABLES: [&str; 3] = ["https_proxy", "http_proxy", "no_proxy"];
 
-/// The request setting and hook variables `OpenRunner` reads, by their exact names.
-const HTTP_VARIABLES: [&str; 5] = [
+/// The request setting, server and hook variables `OpenRunner` reads, by their exact names.
+const HTTP_VARIABLES: [&str; 7] = [
     http::RETRY_VARIABLE,
     http::TIMEOUT_VARIABLE,
+    registration::FORCE_GHES,
+    registration::FORCE_HOSTED,
     "ACTIONS_RUNNER_HOOK_JOB_STARTED",
     "ACTIONS_RUNNER_HOOK_JOB_COMPLETED",
     "ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION",

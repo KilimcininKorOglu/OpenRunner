@@ -204,7 +204,7 @@ fn the_first_set_url_tells_whether_a_registration_is_hosted() {
             server_url_v2: Some(broker.to_owned()),
             ..RunnerSettings::default()
         }
-        .is_hosted()
+        .is_hosted(&|_| false)
     };
     let (github, pipelines, broker) = (
         "https://github.com/octo-org",
@@ -244,7 +244,35 @@ fn the_first_set_url_tells_whether_a_registration_is_hosted() {
     assert!(!hosted(None, "", "", other));
     // Without any URL the registration is hosted.
     assert!(hosted(None, "", "", ""));
-    assert!(RunnerSettings::default().is_hosted());
+    assert!(RunnerSettings::default().is_hosted(&|_| false));
+}
+
+#[test]
+fn the_environment_overrides_what_the_urls_of_a_registration_say() {
+    const GHES: &str = "GITHUB_ACTIONS_RUNNER_FORCE_GHES";
+    const HOSTED: &str = "GITHUB_ACTIONS_RUNNER_FORCE_EMPTY_GITHUB_URL_IS_HOSTED";
+    let hosted = |flag: Option<bool>, github: &str, broker: &str, on: &[&str]| {
+        RunnerSettings {
+            is_hosted_server: flag,
+            github_url: Some(github.to_owned()),
+            server_url_v2: Some(broker.to_owned()),
+            ..RunnerSettings::default()
+        }
+        .is_hosted(&|name| on.contains(&name))
+    };
+    let (github, other) = ("https://github.com/octo-org", "https://ghes.example.com/");
+    let broker = "https://broker.actions.githubusercontent.com/";
+    // With a GitHub URL only the first variable counts.
+    assert!(!hosted(None, github, broker, &[GHES]));
+    assert!(!hosted(None, github, broker, &[GHES, HOSTED]));
+    assert!(!hosted(None, other, broker, &[HOSTED]));
+    // Without one the second variable counts before the first.
+    assert!(!hosted(None, "", broker, &[GHES]));
+    assert!(hosted(None, "", other, &[HOSTED]));
+    assert!(hosted(None, "", other, &[GHES, HOSTED]));
+    // The flag of the settings wins over both.
+    assert!(hosted(Some(true), github, broker, &[GHES]));
+    assert!(!hosted(Some(false), "", broker, &[HOSTED]));
 }
 
 /// The settings error for `text`, which must fail as JSON of the wrong shape.
