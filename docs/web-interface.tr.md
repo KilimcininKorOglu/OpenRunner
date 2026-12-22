@@ -110,6 +110,7 @@ Arayüzün dili tarayıcınıza, teması sisteminize göre seçilir. İkisini de
 | **Sistem**   | Yeni sürümü yükler veya servisi yeniden başlatırsınız                                                                                                |
 
 - **Oturum**: Oturum, son kullanımdan 7 gün sonra kapanır. Servis yeniden başlayınca da kapanır.
+- **Başlıyor**: Servis açıldıktan sonra temizlik yaparken kayıtlar "başlıyor" durumunda görünür. Temizlik bitene kadar iş alınmaz. Ayrıntılar: [Açılışta Crash Cleanup](observability-and-maintenance.tr.md#aclsta-crash-cleanup).
 - **İşler**: Sayfa, web arayüzü veya MCP server açıkken bu servisin çalıştırdığı işleri gösterir. Ayrıntılar: [İş Geçmişi](observability-and-maintenance.tr.md#is-gecmisi).
 - **Kayıtlar**: Her işlemde bir registration token, removal token veya personal access token (PAT) girersiniz. Servis token'ı yalnızca o işlemde kullanır ve kaydetmez. Buradan silinen kaydın `config.toml` içindeki kendi ayarları da silinir. `openrunner remove` bu ayarları dosyada bırakır.
 - **Ayarlar**: Kaydedilen değişiklik dosyadaki yorumları korur. Servis bir değişiklikle başlayamayacaksa değişiklik reddedilir ve dosya olduğu gibi kalır.

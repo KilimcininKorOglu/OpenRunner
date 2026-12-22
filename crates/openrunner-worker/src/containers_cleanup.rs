@@ -8,7 +8,7 @@ use std::pin::pin;
 use super::args::{self, Ps};
 use super::{Run, ToolsOwner};
 use crate::containers::Cli;
-use crate::prepare;
+use crate::prepare::{self, PrepareError};
 use crate::process::{Cancel, Ended, Stream, Waits};
 
 const CLEANUP_WORKDIR: &str = "/__cleanup";
@@ -315,7 +315,7 @@ async fn clean_temp_dir<R: Run>(
     if fs::symlink_metadata(&temp).is_err() {
         return;
     }
-    if prepare::init_temp(&temp).is_ok() && matches!(prepare::is_dir_empty(&temp), Ok(true)) {
+    if off_thread(&temp, empty_temp).await == Ok(true) {
         report.temp_cleaned = true;
         return;
     }
@@ -324,16 +324,34 @@ async fn clean_temp_dir<R: Run>(
     {
         push_docker_warning(report, spec, warning);
     }
-    match prepare::init_temp(&temp) {
-        Ok(()) if matches!(prepare::is_dir_empty(&temp), Ok(true)) => {
-            report.temp_cleaned = true;
-        }
-        Ok(()) => report.warnings.push(format!(
+    match off_thread(&temp, empty_temp).await {
+        Ok(true) => report.temp_cleaned = true,
+        Ok(false) => report.warnings.push(format!(
             "Temporary directory '{}' still has entries.",
             temp.display()
         )),
-        Err(error) => report.warnings.push(error.to_string()),
+        Err(error) => report.warnings.push(error),
     }
+}
+
+/// Runs `work` on `path` off the runtime thread, since a large directory
+/// takes a while; the error is its text.
+async fn off_thread<R, E>(path: &Path, work: fn(&Path) -> Result<R, E>) -> Result<R, String>
+where
+    R: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    let path = path.to_path_buf();
+    match tokio::task::spawn_blocking(move || work(&path)).await {
+        Ok(done) => done.map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Clears `temp`; returns whether nothing is left in it.
+fn empty_temp(temp: &Path) -> Result<bool, PrepareError> {
+    prepare::init_temp(temp)?;
+    Ok(matches!(prepare::is_dir_empty(temp), Ok(true)))
 }
 
 async fn clean_workspaces<R: Run>(
@@ -376,7 +394,7 @@ async fn remove_workspace_entry<R: Run>(
     spec: &StaleCleanup<'_>,
     report: &mut CleanupReport,
 ) {
-    if remove_host_entry(path).is_ok() {
+    if off_thread(path, remove_host_entry).await.is_ok() {
         report.workspaces_removed += 1;
         return;
     }
@@ -385,7 +403,7 @@ async fn remove_workspace_entry<R: Run>(
     {
         push_docker_warning(report, spec, warning);
     }
-    match remove_host_entry(path) {
+    match off_thread(path, remove_host_entry).await {
         Ok(()) => report.workspaces_removed += 1,
         Err(error) => report.warnings.push(format!(
             "Cannot remove stale workspace '{}': {error}",

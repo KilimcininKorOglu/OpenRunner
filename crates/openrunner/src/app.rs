@@ -708,7 +708,9 @@ fn current_dir() -> io::Result<String> {
 
 /// Serves until every registration ends, or until a stop signal comes and
 /// every registration has closed its session. A replaced installed binary
-/// starts the drain, and changed settings and registrations are reloaded.
+/// starts the drain, and changed settings and registrations are reloaded. The
+/// servers answer from the start, also while the clean-up runs that every
+/// registration waits for.
 fn serve_until_stopped<T: Terminal + 'static>(
     served: Vec<Served>,
     client: &reqwest::Client,
@@ -718,10 +720,9 @@ fn serve_until_stopped<T: Terminal + 'static>(
     watched: Watched<'_>,
     terminal: &Rc<RefCell<T>>,
 ) -> Result<Exit, AppError> {
-    runtime()?.block_on(async {
+    let runtime = runtime()?;
+    let exit = runtime.block_on(async {
         let jobs = host.jobs.get();
-        let cleanup = crash_cleanup::run(&served, &jobs, terminal).await?;
-        jobs.metrics.add_crash_cleanups(cleanup.cleaned_items());
         let (stop, shutdown) = watch::channel(false);
         let (start_drain, drain) = watch::channel(false);
         let (requested, _) = watch::channel(false);
@@ -746,7 +747,12 @@ fn serve_until_stopped<T: Terminal + 'static>(
             pause: |wait| wait,
             retry: roster::RETRY,
         };
-        let serving = Box::pin(serve_all(service, served, watched.changes));
+        let clean_up = async |served: &[Served]| {
+            let cleanup = Box::pin(crash_cleanup::run(served, &jobs, terminal)).await?;
+            jobs.metrics.add_crash_cleanups(cleanup.cleaned_items());
+            Ok(())
+        };
+        let serving = Box::pin(serve_all(service, served, watched.changes, clean_up));
         // A process without a reloader does not own the data directory: the
         // jobs of another process may run in the history.
         let history = watched.reloader.as_ref().map(|_| &jobs.history);
@@ -771,7 +777,10 @@ fn serve_until_stopped<T: Terminal + 'static>(
         let exit = exit??;
         operated?;
         Ok(exit)
-    })
+    });
+    // A stop does not wait for the files a cut clean-up still looks at.
+    runtime.shutdown_background();
+    exit
 }
 
 /// Carries out the operations of the admin until no more can come. The one

@@ -26,6 +26,8 @@ struct Process {
     changes: mpsc::UnboundedSender<Change>,
     shutdown: watch::Sender<bool>,
     drain: watch::Sender<bool>,
+    /// Whether the clean-up at the start is over.
+    cleaned: watch::Sender<bool>,
     screen: Screen,
     live: Rc<Live>,
 }
@@ -93,11 +95,31 @@ async fn follow_with(
     registrations: Vec<(&str, Registration)>,
     work: impl AsyncFnOnce(&Process),
 ) -> (Exit, Process) {
+    follow_after(tls, retry, registrations, true, work).await
+}
+
+/// [`follow`] whose clean-up at the start lasts until `work` ends it.
+async fn follow_cleaning(
+    tls: &TlsMock,
+    registrations: Vec<(&str, Registration)>,
+    work: impl AsyncFnOnce(&Process),
+) -> (Exit, Process) {
+    follow_after(tls, RETRY, registrations, false, work).await
+}
+
+async fn follow_after(
+    tls: &TlsMock,
+    retry: Duration,
+    registrations: Vec<(&str, Registration)>,
+    cleaned: bool,
+    work: impl AsyncFnOnce(&Process),
+) -> (Exit, Process) {
     let root = tempfile::tempdir().unwrap();
     let store = Registrations::new(root.path());
     let (changes, received) = mpsc::unbounded_channel();
     let (shutdown, stopped) = watch::channel(false);
     let (drain, drained) = watch::channel(false);
+    let (cleaned, mut cleaning) = watch::channel(cleaned);
     let host = host();
     host.jobs.replace(JobSettings {
         work: root.path().join(WORK),
@@ -110,6 +132,7 @@ async fn follow_with(
         changes,
         shutdown,
         drain,
+        cleaned,
         screen: Screen::default(),
     };
     let mut served = Vec::new();
@@ -127,7 +150,12 @@ async fn follow_with(
         retry,
     };
     let both = async {
-        let serving = serve_all(service, served, Some(Changes { store, received }));
+        let clean_up = async |_: &[Served]| {
+            turned(&mut cleaning).await;
+            Ok(())
+        };
+        let changes = Some(Changes { store, received });
+        let serving = serve_all(service, served, changes, clean_up);
         tokio::pin!(serving);
         tokio::select! {
             exit = &mut serving => exit,
@@ -193,6 +221,75 @@ async fn an_added_registration_is_served_beside_the_running_ones() {
         let deletes = requests(&tls, "DELETE", &format!("/{name}/session")).await;
         assert_eq!(deletes.len(), 1, "{name}");
     }
+}
+
+/// The registration `name` as the live table has it during the clean-up.
+fn starting(name: &str) -> (String, Link, bool) {
+    (name.to_owned(), Link::Starting, false)
+}
+
+// A job uses what the clean-up removes, so none may come before its end.
+#[tokio::test(flavor = "current_thread")]
+async fn the_registrations_show_as_starting_and_wait_for_the_clean_up() {
+    let tls = TlsMock::start().await;
+    for name in ["a", "b", "c"] {
+        broker_of(&tls, name, held_poll()).await;
+    }
+    let registrations = vec![started(&tls, "a"), started(&tls, "b")];
+    let (exit, _) = follow_cleaning(&tls, registrations, async |process| {
+        while process.seen() != [starting("a"), starting("b")] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The admin can remove one and add another one meanwhile.
+        process.remove("b");
+        process.add(&tls, "c");
+        while process.seen() != [starting("a"), starting("c")] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(arrivals(&tls).await, Vec::<String>::new());
+        process.cleaned.send_replace(true);
+        until_polled(&tls, &["a", "c"], 1).await;
+        let served = |name: &str| (name.to_owned(), Link::Connected, false);
+        assert_eq!(process.seen(), [served("a"), served("c")]);
+        process.shutdown.send_replace(true);
+    })
+    .await;
+    assert_eq!(exit, SUCCEEDED);
+    assert_eq!(requests(&tls, "POST", "/b/session").await.len(), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_shutdown_does_not_wait_for_the_clean_up() {
+    let tls = TlsMock::start().await;
+    let registrations = vec![started(&tls, "a")];
+    let (exit, process) = follow_cleaning(&tls, registrations, async |process| {
+        process.shutdown.send_replace(true);
+    })
+    .await;
+    assert_eq!(exit, SUCCEEDED);
+    assert!(!*process.cleaned.borrow());
+    assert_eq!(arrivals(&tls).await, Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_drain_during_the_clean_up_leaves_the_registrations_to_the_new_version() {
+    let tls = TlsMock::start().await;
+    let registrations = vec![started(&tls, "a")];
+    let (exit, _) = follow_cleaning(&tls, registrations, async |process| {
+        process.drain.send_replace(true);
+        process.add(&tls, "b");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        process.cleaned.send_replace(true);
+    })
+    .await;
+    assert_eq!(
+        exit,
+        Exit {
+            drained: true,
+            ..SUCCEEDED
+        }
+    );
+    assert_eq!(arrivals(&tls).await, Vec::<String>::new());
 }
 
 #[tokio::test(flavor = "current_thread")]

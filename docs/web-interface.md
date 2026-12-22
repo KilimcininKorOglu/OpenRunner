@@ -110,6 +110,7 @@ The language follows your browser and the theme follows your system. You can cha
 | **System**        | Install a new version or restart the service                                                                                       |
 
 - **Sessions**: A session ends 7 days after its last use. A restart of the service also ends it.
+- **Starting**: After a start, a registration shows as starting while the service cleans up. It takes no job until then. See [Startup Crash Cleanup](observability-and-maintenance.md#startup-crash-cleanup).
 - **Jobs**: The page shows the jobs that this service ran while the web interface or the MCP server was on. See [Job History](observability-and-maintenance.md#job-history).
 - **Registrations**: You type a registration token, a removal token, or a personal access token (PAT) each time. The service uses it for that one step and does not save it. Removing a registration here also deletes its own values from `config.toml`. `openrunner remove` leaves them in the file.
 - **Settings**: A saved change keeps the comments of the file. If the service could not start with a change, it refuses the change and leaves the file as it is.

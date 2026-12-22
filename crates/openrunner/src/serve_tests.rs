@@ -1509,7 +1509,7 @@ async fn serve_many_signalled(
         retry: Duration::ZERO,
     };
     let both = async {
-        let serving = serve_all(service, served, None);
+        let serving = serve_all(service, served, None, async |_| Ok(()));
         tokio::pin!(serving);
         tokio::select! {
             exit = &mut serving => exit,

@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -118,10 +119,14 @@ where
 /// read and tried again after a while, so failures alone do not end the
 /// process. A one-time registration that ran its job counts only when no
 /// other one runs or is tried again then.
+///
+/// `clean_up` runs before the first registration is served. A shutdown cuts
+/// it, a drain waits for its end, and neither lets a registration start.
 pub async fn serve_all<T, P>(
     service: Service<T, P>,
     served: Vec<Served>,
     changes: Option<Changes>,
+    clean_up: impl AsyncFnOnce(&[Served]) -> io::Result<()>,
 ) -> Exit
 where
     T: Terminal + 'static,
@@ -139,15 +144,20 @@ where
         waiting: BTreeSet::new(),
         over: BTreeMap::new(),
     };
+    let Ok(held) = roster.hold(&served, clean_up(&served)).await else {
+        return Exit::with(TERMINATED_ERROR);
+    };
     LocalSet::new()
         .run_until(async move {
-            for served in served {
-                roster.start(served, false);
-            }
+            roster.release(served, held);
             roster.run().await
         })
         .await
 }
+
+/// The registrations that wait for the clean-up at the start, by name, and
+/// whether each one was added or replaced meanwhile.
+type Held = BTreeMap<String, bool>;
 
 /// A registration whose task runs.
 struct Running {
@@ -181,6 +191,56 @@ where
     T: Terminal + 'static,
     P: FnMut(Duration) -> Duration + Copy + 'static,
 {
+    /// Waits for the end of `cleaning` and follows the changes of the
+    /// registrations meanwhile; returns the ones to serve then. A shutdown
+    /// ends the wait at once.
+    async fn hold(
+        &mut self,
+        served: &[Served],
+        cleaning: impl Future<Output = io::Result<()>>,
+    ) -> io::Result<Held> {
+        let live = self.live();
+        let mut held = Held::new();
+        let keep = |held: &mut Held, name: String, added| {
+            live.set(&name, Link::Starting);
+            held.insert(name, added);
+        };
+        for one in served {
+            keep(&mut held, one.name.clone(), false);
+        }
+        let mut shutdown = self.service.signals.shutdown.clone();
+        let mut cleaning = pin!(cleaning);
+        loop {
+            tokio::select! {
+                biased;
+                () = turned(&mut shutdown) => return Ok(Held::new()),
+                cleaned = &mut cleaning => return cleaned.map(|()| held),
+                change = next_change(&mut self.received) => match change {
+                    Some(Change::Serve(name)) => keep(&mut held, name, true),
+                    Some(Change::Retire(name)) => {
+                        held.remove(&name);
+                        live.leave(&name);
+                    }
+                    None => self.received = None,
+                },
+            }
+        }
+    }
+
+    /// Starts the registrations in `held`: those of `served` as they were
+    /// read at the start, and the ones that came later from their
+    /// directories. In a drain they end at once, without a session.
+    fn release(&mut self, served: Vec<Served>, held: Held) {
+        for one in served {
+            if held.get(&one.name) == Some(&false) {
+                self.start(one, false);
+            }
+        }
+        for (name, _) in held.into_iter().filter(|(_, added)| *added) {
+            self.serve(name, true);
+        }
+    }
+
     /// Runs until the roster is over. A terminal that cannot be written ends
     /// the process with a failure.
     async fn run(self) -> Exit {

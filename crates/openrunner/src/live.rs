@@ -10,6 +10,8 @@ use tokio::sync::watch;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Link {
+    /// Not served yet: the clean-up at the start of the process runs.
+    Starting,
     /// Not connected yet, or the session is closed.
     #[default]
     Disconnected,

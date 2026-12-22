@@ -25,6 +25,10 @@ const NO_SERVER: &str = "https://127.0.0.1:1/";
 /// Stands for the new version: it writes its process id and arguments.
 const NEXT: &str = "#!/bin/sh\nprintf '%s %s\\n' \"$$\" \"$*\" > \"$NEXT_LOG.tmp\"\nmv \"$NEXT_LOG.tmp\" \"$NEXT_LOG\"\n";
 
+/// Stands for a slow `docker`: it writes its process id and runs until the
+/// file `released` is beside it, but never longer than a minute or so.
+const SLOW_DOCKER: &str = "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\necho $$ > pid.tmp\nmv pid.tmp pid\nn=0\nwhile [ ! -e released ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done\n";
+
 /// A data directory with one registration, and a link to the binary.
 struct Service {
     root: tempfile::TempDir,
@@ -69,6 +73,23 @@ impl Service {
 
     /// Starts `run` from `program`.
     fn start(&self, program: &Path) -> io::Result<Running> {
+        self.start_with(program, &[])
+    }
+
+    /// Starts `run` through the link; its clean-up lasts as long as
+    /// [`SLOW_DOCKER`] does.
+    fn start_cleaning(&self) -> Result<Running, Box<dyn Error>> {
+        let docker = self.path("bin/docker");
+        fs::create_dir(self.path("bin"))?;
+        fs::write(&docker, SLOW_DOCKER)?;
+        fs::set_permissions(&docker, fs::Permissions::from_mode(0o755))?;
+        let path = format!("{}:/usr/bin:/bin", self.path("bin").display());
+        let settings = [("PATH", &*path), ("OPENRUNNER_EXECUTION_MODE", "container")];
+        Ok(self.start_with(&self.path("link"), &settings)?)
+    }
+
+    /// Starts `run` from `program` with `settings` over the usual ones.
+    fn start_with(&self, program: &Path, settings: &[(&str, &str)]) -> io::Result<Running> {
         let output = fs::File::create(self.path("out.log"))?;
         Command::new(program)
             .arg("run")
@@ -76,10 +97,11 @@ impl Service {
             .env("OPENRUNNER_DATA_DIR", self.root.path())
             .env("OPENRUNNER_BIN_LINK", self.path("link"))
             .env("OPENRUNNER_EXECUTION_MODE", "host")
-            // The start repairs the owner of this directory before it writes
-            // a line; the one of the machine can take longer than the limit.
+            // The start repairs the owner of this directory before it serves;
+            // the one of the machine can take longer than the limit.
             .env("RUNNER_TOOL_CACHE", self.path("tools"))
             .env("NEXT_LOG", self.path("next.log"))
+            .envs(settings.iter().copied())
             .stderr(output.try_clone()?)
             .stdout(output)
             .spawn()
@@ -496,6 +518,73 @@ fn a_web_interface_without_a_password_stops_the_start() {
     assert_eq!(running.0.wait().unwrap().code(), Some(1));
     let log = fs::read_to_string(service.path("out.log")).unwrap();
     assert!(!log.contains("[example]"), "{log}");
+}
+
+/// Sends SIGTERM to `running` and returns its exit code, or none when it
+/// still runs after `limit`.
+fn terminate(running: &mut Running, limit: Duration) -> Result<Option<i32>, Box<dyn Error>> {
+    let id = running.0.id().to_string();
+    let sent = Command::new("kill").args(["-TERM", &id]).status()?;
+    assert!(sent.success());
+    let started = Instant::now();
+    while started.elapsed() < limit {
+        if let Some(ended) = running.0.try_wait()? {
+            return Ok(ended.code());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(None)
+}
+
+/// Whether the process `id` is gone within a few seconds.
+fn is_gone(id: &str) -> io::Result<bool> {
+    for _ in 0..100 {
+        let asked = Command::new("kill")
+            .args(["-0", id])
+            .stderr(Stdio::null())
+            .status()?;
+        if !asked.success() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(false)
+}
+
+/// The admin must see that the service is alive while it cleans up, and a
+/// stop must not wait for the clean-up.
+#[test]
+fn the_web_interface_answers_and_a_stop_works_while_the_start_cleans_up() {
+    let password = "correct horse battery staple";
+    for released in [true, false] {
+        let service = Service::new().unwrap();
+        let hash = service.password_line(password).unwrap();
+        service.write_web_settings(&hash).unwrap();
+        let mut running = service.start_cleaning().unwrap();
+        service
+            .wait_until_shown("No job is taken until this is done.", 1)
+            .unwrap();
+        let address = service.web_address().unwrap();
+        let cookie = login(&address, password).unwrap().unwrap();
+        let head = format!("GET /api/status HTTP/1.1\r\nCookie: {cookie}");
+        let shown = ask(&address, &head, "").unwrap();
+        assert!(shown.contains("\"link\":\"starting\""), "{shown}");
+        let started = Instant::now();
+        while !service.path("bin/pid").exists() && started.elapsed() < LIMIT {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let docker = fs::read_to_string(service.path("bin/pid")).unwrap();
+        let log = fs::read_to_string(service.path("out.log")).unwrap();
+        assert!(!log.contains("[example]"), "{log}");
+        if released {
+            fs::write(service.path("bin/released"), "").unwrap();
+            service.wait_until_serving().unwrap();
+        } else {
+            let ended = terminate(&mut running, Duration::from_secs(5)).unwrap();
+            assert_eq!(ended, Some(0));
+            assert!(is_gone(docker.trim()).unwrap());
+        }
+    }
 }
 
 #[test]

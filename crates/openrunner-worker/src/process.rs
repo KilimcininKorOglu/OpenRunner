@@ -214,7 +214,9 @@ fn spawn(command: &Command<'_>) -> Result<Child, ProcessError> {
         .env("GITHUB_ACTIONS", "true")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        // A run that is given up leaves no process behind.
+        .kill_on_drop(true);
     if !command.env.iter().any(|(name, _)| name == "CI") {
         process.env("CI", "true");
     }

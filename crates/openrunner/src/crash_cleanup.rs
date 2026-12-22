@@ -1,4 +1,5 @@
-//! Startup cleanup run before registration polling begins.
+//! Startup cleanup run before registration polling begins, while the web
+//! interface already answers.
 
 use std::cell::RefCell;
 use std::fs;
@@ -19,6 +20,10 @@ use crate::config::{ExecutionPolicy, LogLevel};
 use crate::registrations;
 use crate::serve::Served;
 use crate::setup::JobSettings;
+
+/// Written before the part of the clean-up that can take minutes.
+const CLEANING: &str = "Cleaning up what earlier jobs left and checking the owner of the tool cache. \
+                        No job is taken until this is done.\n";
 
 /// Aggregate counters and warnings emitted by startup crash cleanup.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -122,10 +127,13 @@ async fn run_with_mode<T: Terminal>(
     forced: Option<(bool, bool)>,
     tools: Option<ToolsOwner<'_>>,
 ) -> io::Result<StartupCleanupReport> {
-    let mut report = StartupCleanupReport::default();
-    clean_pages(&jobs.pages, &mut report);
+    let pages = jobs.pages.clone();
+    let mut report = tokio::task::spawn_blocking(move || clean_pages(&pages))
+        .await
+        .map_err(io::Error::other)?;
     let targets = registration_targets(served, &jobs.work, &mut report);
     if !targets.is_empty() {
+        terminal.borrow_mut().write(CLEANING)?;
         let selinux = selinux_enforcing(jobs);
         clean_targets(&targets, jobs, forced, selinux, &mut report).await;
         let repair = ToolsRepair {
@@ -241,16 +249,18 @@ fn registration_targets(
     targets
 }
 
-fn clean_pages(pages: &Path, report: &mut StartupCleanupReport) {
+/// Removes what is in `pages`; the report holds nothing else.
+fn clean_pages(pages: &Path) -> StartupCleanupReport {
+    let mut report = StartupCleanupReport::default();
     let entries = match fs::read_dir(pages) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return report,
         Err(error) => {
             report.warnings.push(format!(
                 "Cannot list pages directory '{}': {error}",
                 pages.display()
             ));
-            return;
+            return report;
         }
     };
     for entry in entries {
@@ -265,6 +275,7 @@ fn clean_pages(pages: &Path, report: &mut StartupCleanupReport) {
             )),
         }
     }
+    report
 }
 
 /// Removes a file, a link or a directory with its content; the target of a
