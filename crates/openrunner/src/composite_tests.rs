@@ -33,6 +33,8 @@ pub(super) struct CaptureSink {
     warnings: Vec<String>,
     debugs: Vec<String>,
     commands: Vec<String>,
+    /// The id of each summary.
+    pub(super) summaries: Vec<String>,
 }
 
 impl ScriptSink for CaptureSink {
@@ -66,7 +68,9 @@ impl ScriptSink for CaptureSink {
         Ok(false)
     }
 
-    fn queue_summary(&mut self, _step_id: &str, _path: PathBuf) {}
+    fn queue_summary(&mut self, step_id: &str, _path: PathBuf) {
+        self.summaries.push(step_id.to_owned());
+    }
 }
 
 fn composite_fake_docker(root: &Path, fake_dir: &Path, log_script: &str) -> PathBuf {

@@ -259,19 +259,19 @@ async fn run_composite_child(
             return;
         }
     }
-    let child_guid = format!("{}__{idx}", family.state_id);
-    let mut outcome = match &cstep.kind {
-        CompositeStepKind::Run { run, shell } => {
-            run_composite_script(host, job, contexts, cstep, run, shell, cancel, log).await
+    let mut outcome = match (actions.child_id(family.state_id, idx), &cstep.kind) {
+        (Err(err), _) => Outcome::Error(err.to_string()),
+        (Ok(id), CompositeStepKind::Run { run, shell }) => {
+            run_composite_script(host, job, contexts, cstep, &id, (run, shell), cancel, log).await
         }
-        CompositeStepKind::Uses { uses, with } => {
+        (Ok(id), CompositeStepKind::Uses { uses, with }) => {
             run_composite_uses(
                 host,
                 job,
                 actions,
                 contexts,
                 cstep,
-                (&child_guid, uses, with.as_ref()),
+                (&id, uses, with.as_ref()),
                 family,
                 container_libc,
                 cancel,
@@ -330,13 +330,13 @@ async fn run_composite_script(
     job: &mut ScriptJob<'_>,
     contexts: &mut JobContexts,
     cstep: &CompositeStep,
-    run_token: &Token,
-    shell_token: &Token,
+    id: &str,
+    tokens: (&Token, &Token),
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
 ) -> Outcome {
     set_action_reference(contexts, &StepReference::Script);
-    let step = match build_script_step(host, job, contexts, cstep, run_token, shell_token) {
+    let step = match build_script_step(host, job, contexts, cstep, id, tokens) {
         Ok(step) => step,
         Err(msg) => return Outcome::Error(msg),
     };
@@ -359,8 +359,8 @@ fn build_script_step(
     job: &ScriptJob<'_>,
     contexts: &JobContexts,
     cstep: &CompositeStep,
-    run_token: &Token,
-    shell_token: &Token,
+    id: &str,
+    (run_token, shell_token): (&Token, &Token),
 ) -> Result<Step, String> {
     let use_container =
         crate::contexts::variable(job.body, crate::contexts::USE_CONTAINER_PATH_FOR_TEMPLATE)
@@ -404,7 +404,7 @@ fn build_script_step(
     }
 
     Ok(Step {
-        id: cstep.id.clone(),
+        id: id.to_owned(),
         name: (!cstep.id.is_empty()).then(|| cstep.id.clone()),
         context_name: (!cstep.id.is_empty()).then(|| cstep.id.clone()),
         display_name: None,
@@ -644,3 +644,7 @@ mod scope_tests;
 #[cfg(test)]
 #[path = "composite_error_tests.rs"]
 mod error_tests;
+
+#[cfg(test)]
+#[path = "composite_stage_tests.rs"]
+mod stage_tests;

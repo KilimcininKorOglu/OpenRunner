@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use openrunner_protocol::github::Secret;
-use openrunner_protocol::guid::new_guid;
+use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::job_message::{JobBody, Step, StepReference};
 use openrunner_protocol::launch::{
     ActionDownloadInfo, ActionReference, DownloadAuth, LaunchService,
@@ -62,6 +62,7 @@ pub struct ActionStore {
     pub docker_images: HashMap<String, String>,
     pub built_docker_images: Vec<String>,
     manifests: HashMap<PathBuf, ActionManifest>,
+    child_ids: HashMap<(String, usize), String>,
 }
 
 impl ActionStore {
@@ -75,7 +76,24 @@ impl ActionStore {
             docker_images: HashMap::new(),
             built_docker_images: Vec::new(),
             manifests: HashMap::new(),
+            child_ids: HashMap::new(),
         }
+    }
+
+    /// The id of the child `index` of the composite action `parent`, the same
+    /// one in every stage of the job.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the random generator fails.
+    pub(crate) fn child_id(&mut self, parent: &str, index: usize) -> Result<String, RandomError> {
+        let key = (parent.to_owned(), index);
+        if let Some(id) = self.child_ids.get(&key) {
+            return Ok(id.clone());
+        }
+        let id = new_guid()?;
+        self.child_ids.insert(key, id.clone());
+        Ok(id)
     }
 }
 
