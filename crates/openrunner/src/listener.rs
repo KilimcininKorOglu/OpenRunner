@@ -5,7 +5,9 @@
 //! retried poll. A call the broker refuses with 401 gets a new token and is
 //! sent once more; a second 401 is final.
 
+use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -160,6 +162,16 @@ impl Ended {
     pub fn deletes_local_config(&self) -> bool {
         matches!(self, Self::RunnerNotFound | Self::RunOnceDone)
     }
+}
+
+/// The device and the inode of a directory.
+type DirectoryId = (u64, u64);
+
+/// The registration directory of `store`; none in memory or when it is not
+/// there.
+fn directory_id(store: &ConfigStore) -> Option<DirectoryId> {
+    let directory = fs::metadata(store.dir()?).ok()?;
+    Some((directory.dev(), directory.ino()))
 }
 
 /// An error that tells whether the server refused the token (401).
@@ -339,6 +351,8 @@ pub struct Listener<O, P> {
     /// The pool of `.runner`, which the telemetry reports to.
     pool_id: i32,
     store: ConfigStore,
+    /// The registration directory at the start.
+    directory: Option<DirectoryId>,
     identity: Identity,
     run_once: bool,
     session: Option<String>,
@@ -407,6 +421,7 @@ where
             tokens,
             migration,
             pool_id: settings.pool_id,
+            directory: directory_id(&store),
             store,
             identity,
             run_once: settings.options.ephemeral,
@@ -975,6 +990,14 @@ where
     /// The files of the registration.
     pub fn store(&mut self) -> &mut ConfigStore {
         &mut self.store
+    }
+
+    /// Whether the registration directory is still the one of this
+    /// registration. Another one at the same path belongs to a registration
+    /// that replaced it, and nothing is written or deleted there.
+    #[must_use]
+    pub fn owns_directory(&self) -> bool {
+        self.directory == directory_id(&self.store)
     }
 
     /// The auth migration state of the registration.

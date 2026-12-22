@@ -270,7 +270,8 @@ where
     if ended.as_ref().is_none_or(Ended::deletes_session) && !close(listener).await {
         code = TERMINATED_ERROR;
     }
-    let deletes = ended.as_ref().is_some_and(Ended::deletes_local_config);
+    let deletes =
+        ended.as_ref().is_some_and(Ended::deletes_local_config) && listener.owns_directory();
     let dir = listener.store().dir().map(Path::to_path_buf);
     if let Some(dir) = dir.filter(|_| deletes)
         && !clean_up(listener.output(), &dir)

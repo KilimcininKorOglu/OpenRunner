@@ -491,7 +491,15 @@ where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    let Err(error) = listener.store().save_migrated(config_type, text) else {
+    let saved = if listener.owns_directory() {
+        listener
+            .store()
+            .save_migrated(config_type, text)
+            .map_err(|error| error.to_string())
+    } else {
+        Err("the registration directory was replaced or removed".to_owned())
+    };
+    let Err(error) = saved else {
         return Ok(Ok(()));
     };
     listener

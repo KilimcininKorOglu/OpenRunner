@@ -1341,6 +1341,28 @@ async fn a_removed_runner_deletes_its_local_configuration() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_removed_registration_keeps_the_files_of_the_one_that_replaced_it() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let gone = json_answer(404, &fixture_body(RUNNER_NOT_FOUND));
+    let late = gone.set_delay(Duration::from_millis(300));
+    mount(&tls, "GET", "/message", late, 100).await;
+    let (_data, dir) = registration_dir(&tls);
+    let (_next_data, next) = registration_dir(&tls);
+    let (code, _) = serve_from(&tls, false, Some(&dir), async |sender| {
+        until_received(&tls, "GET", "/message", 1).await;
+        // As a configure with --replace does: the old directory is moved
+        // away and the new one takes its path.
+        std::fs::rename(&dir, dir.with_file_name(".runner.old")).unwrap();
+        std::fs::rename(&next, &dir).unwrap();
+        never_stop(sender).await;
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    assert_eq!(has_files(&dir), [true, true, true]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_one_time_runner_deletes_its_local_configuration_after_its_job() {
     let tls = TlsMock::start().await;
     one_job(&tls).await;

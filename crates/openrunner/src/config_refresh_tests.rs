@@ -105,6 +105,29 @@ async fn refresh_dir(tls: &TlsMock, dir: &Path, body: &Value) -> Run {
     run_refresh(tls, &served(tls), ConfigStore::Dir(dir.to_path_buf()), body).await
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_refreshed_file_is_not_written_next_to_the_files_of_another_registration() {
+    let (tls, dir) = setup().await;
+    let path = dir.path().join("registration");
+    fs::create_dir(&path).unwrap();
+    fs::copy(dir.path().join(".runner"), path.join(".runner")).unwrap();
+    let refreshed = new_file(&runner_file(&tls).to_string());
+    mount(&tls, "POST", REFRESH_RUNNER, refreshed, 1).await;
+    mount(&tls, "PUT", UPDATES, json_answer(200, &json!({})), 1).await;
+    let body = message(&tls, "runner", "pipelines").to_string();
+    let store = ConfigStore::Dir(path.clone());
+    with_listener_for(&tls, &served(&tls), store, async |listener| {
+        // Another registration takes the path.
+        fs::rename(&path, dir.path().join("old")).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::copy(dir.path().join(".runner"), path.join(".runner")).unwrap();
+        refresh(listener, &body, REFRESH_LIMIT).await.unwrap();
+    })
+    .await;
+    assert_eq!(names(&path), [".runner"]);
+    assert_eq!(traces(&tls).await.len(), 1);
+}
+
 /// The traces the registration reported, in order; each update carries the
 /// `RefreshConfig` state.
 async fn traces(tls: &TlsMock) -> Vec<String> {
