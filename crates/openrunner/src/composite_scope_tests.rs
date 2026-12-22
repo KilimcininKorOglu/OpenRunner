@@ -1,0 +1,331 @@
+//! What the children of a composite action see of its contexts. The actions
+//! run on the host, and each child writes a line of what it sees to the file
+//! `seen` of the workspace.
+
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::pin::pin;
+
+use openrunner_protocol::job_message::{
+    ContextData, JobBody, Step, StepReference, Token, TokenValue,
+};
+use openrunner_worker::node::{NodeArch, NodeMajor, detect_host_libc, host_bundle_spec};
+use openrunner_worker::process::Cancel;
+use serde_json::json;
+use tempfile::TempDir;
+
+use super::tests::{
+    CaptureSink, CompFixture, body_with_variables, make_host, new_script_job, setup_comp_fixture,
+};
+use crate::action_exec::{ActionRan, Stage, StepIds, run_action};
+use crate::actions::{ActionStore, load_action};
+use crate::contexts::JobContexts;
+use crate::script::Outcome;
+use crate::steps::prepare_step_context;
+
+/// A job on the host with the actions it uses on disk.
+struct Bench {
+    _root: TempDir,
+    fix: CompFixture,
+    store: ActionStore,
+    body: JobBody,
+    contexts: JobContexts,
+    env: Vec<(String, String)>,
+    states: HashMap<String, Vec<(String, String)>>,
+}
+
+impl Bench {
+    fn new(variables: &[(&str, &str)]) -> Self {
+        let root = TempDir::new().unwrap();
+        let (mut fix, store) = setup_comp_fixture(root.path(), "");
+        fix.settings.cwd = root.path().display().to_string();
+        fix.settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+        let mut vars = json!({});
+        for (name, value) in variables {
+            vars[*name] = json!({ "value": value });
+        }
+        let body = body_with_variables(&vars);
+        let mut contexts = JobContexts::from_message(&body).unwrap();
+        let workspace = fix.ws.display().to_string();
+        contexts.set_github("workspace", Some(ContextData::String(workspace)));
+        let bench = Self {
+            _root: root,
+            fix,
+            store,
+            body,
+            contexts,
+            env: Vec::new(),
+            states: HashMap::new(),
+        };
+        bench.install_node();
+        bench
+    }
+
+    /// A `node` that runs its script with `sh`.
+    fn install_node(&self) {
+        let libc = (!cfg!(target_os = "macos")).then(detect_host_libc);
+        let spec = host_bundle_spec(NodeMajor::Node24, NodeArch::host().unwrap(), libc).unwrap();
+        let dir = self.fix.dirs.externals.join(spec.dir_name);
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        let node = dir.join("bin/node");
+        fs::write(&node, "#!/bin/sh\nexec /bin/sh \"$1\"\n").unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(dir.join(".completed"), "").unwrap();
+    }
+
+    /// The directory of the action `name` at `git_ref`.
+    fn action_dir(&self, name: &str, git_ref: &str) -> PathBuf {
+        self.store.actions_dir.join(name).join(git_ref)
+    }
+
+    fn put_action(&self, name: &str, git_ref: &str, files: &[(&str, &str)]) {
+        let dir = self.action_dir(name, git_ref);
+        fs::create_dir_all(&dir).unwrap();
+        for (file, text) in files {
+            fs::write(dir.join(file), text).unwrap();
+        }
+    }
+
+    /// Runs `stage` of `step` as a step of the workflow.
+    async fn run(&mut self, step: &Step, stage: Stage) -> (ActionRan, CaptureSink) {
+        prepare_step_context(step, &self.body, &self.env, &mut self.contexts).unwrap();
+        let loaded = load_action(&mut self.store, &step.reference, &self.fix.ws).unwrap();
+        let client = reqwest::Client::new();
+        let mut host = make_host(&self.fix, &client);
+        host.container = None;
+        host.container_id = None;
+        let mut job = new_script_job(&self.body);
+        job.env = std::mem::take(&mut self.env);
+        job.step_states = std::mem::take(&mut self.states);
+        let never = pin!(std::future::pending::<()>());
+        let mut cancel = Cancel::new(never);
+        let mut sink = CaptureSink::default();
+        let ran = run_action(
+            &host,
+            &mut job,
+            &mut self.store,
+            &mut self.contexts,
+            step,
+            stage,
+            StepIds {
+                record_id: &step.id,
+                state_id: &step.id,
+                base_display_name: "outer",
+            },
+            &loaded,
+            &mut None,
+            &mut cancel,
+            &mut sink,
+        )
+        .await;
+        self.env = job.env;
+        self.states = job.step_states;
+        (ran, sink)
+    }
+
+    /// Runs the main stage of `step`, which must succeed.
+    async fn run_main(&mut self, step: &Step) -> ActionRan {
+        let (ran, sink) = self.run(step, Stage::Main).await;
+        assert_eq!(ran.ran.outcome, Outcome::Succeeded, "{:?}", sink.errors);
+        ran
+    }
+
+    /// The lines the children wrote.
+    fn seen(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.fix.ws.join("seen")).unwrap();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// `steps.outer.outputs.<name>`.
+    fn output(&self, name: &str) -> String {
+        let mut value = self.contexts.get("steps");
+        for key in ["outer", "outputs", name] {
+            let Some(ContextData::Dictionary(pairs)) = value else {
+                panic!("no {key} in {value:?}");
+            };
+            value = pairs
+                .iter()
+                .find(|(name, _)| name == key)
+                .and_then(|(_, value)| value.as_ref());
+        }
+        let Some(ContextData::String(text)) = value else {
+            panic!("{name} is {value:?}");
+        };
+        text.clone()
+    }
+}
+
+fn text(value: &str) -> Token {
+    Token::new(TokenValue::String(value.to_owned()))
+}
+
+fn expression(value: &str) -> Token {
+    Token::new(TokenValue::Expression(value.to_owned()))
+}
+
+fn mapping(pairs: Vec<(&str, Token)>) -> Token {
+    let pairs = pairs
+        .into_iter()
+        .map(|(name, value)| (text(name), value))
+        .collect();
+    Token::new(TokenValue::Mapping(pairs))
+}
+
+/// The workflow step `outer` that uses the action `name` at `git_ref`.
+fn outer(name: &str, git_ref: &str, inputs: Option<Token>, environment: Option<Token>) -> Step {
+    Step {
+        id: "outer-id".to_owned(),
+        name: Some("outer".to_owned()),
+        context_name: Some("outer".to_owned()),
+        display_name: None,
+        display_name_token: None,
+        condition: "success()".to_owned(),
+        continue_on_error: None,
+        timeout_in_minutes: None,
+        reference: StepReference::Repository {
+            name: Some(name.to_owned()),
+            git_ref: Some(git_ref.to_owned()),
+            repository_type: Some("GitHub".to_owned()),
+            path: None,
+        },
+        environment,
+        inputs,
+        background: false,
+    }
+}
+
+/// A Node.js action whose scripts write their name, their input, and the
+/// variables that name the action.
+const JS_ACTION: [(&str, &str); 2] = [
+    (
+        "action.yml",
+        "name: JS\ninputs:\n  value:\n    default: ''\nruns:\n  using: node24\n  main: main.js\n",
+    ),
+    (
+        "main.js",
+        "echo \"js|$INPUT_VALUE|$GITHUB_ACTION_REPOSITORY@$GITHUB_ACTION_REF|$GITHUB_ACTION|$GITHUB_ACTION_PATH\" >> \"$GITHUB_WORKSPACE/seen\"\n",
+    ),
+];
+
+/// A `run` child that writes `name`, what its `env` sees, what its script
+/// sees, and the variables that name the action.
+fn run_child(name: &str) -> String {
+    format!(
+        "    - shell: sh
+      env:
+        SEEN: ${{{{ github.action_repository }}}}@${{{{ github.action_ref }}}}
+      run: echo \"{name}|$SEEN|[${{{{ github.action_repository }}}}]|$GITHUB_ACTION_REPOSITORY@$GITHUB_ACTION_REF|$GITHUB_ACTION|$GITHUB_ACTION_PATH\" >> \"$GITHUB_WORKSPACE/seen\"
+"
+    )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_children_of_a_composite_see_which_action_they_belong_to() {
+    let mut bench = Bench::new(&[]);
+    let yaml = format!(
+        "name: Probe
+inputs:
+  own:
+    default: ''
+outputs:
+  own:
+    value: ${{{{ github.action_repository }}}}@${{{{ github.action_ref }}}}|${{{{ github.action_path }}}}|${{{{ github.action_status }}}}
+  input:
+    value: ${{{{ inputs.own }}}}
+runs:
+  using: composite
+  steps:
+{}    - uses: owner/js@js-sha
+      with:
+        value: ${{{{ github.action_repository }}}}
+{}",
+        run_child("first"),
+        run_child("last"),
+    );
+    bench.put_action("owner/probe", "probe-sha", &[("action.yml", &yaml)]);
+    bench.put_action("owner/js", "js-sha", &JS_ACTION);
+    // What the step before it left.
+    for name in ["action_repository", "action_ref"] {
+        let stale = ContextData::String("stale".to_owned());
+        bench.contexts.set_github(name, Some(stale));
+    }
+    let own = mapping(vec![("own", expression("github.action_repository"))]);
+    bench
+        .run_main(&outer("owner/probe", "probe-sha", Some(own), None))
+        .await;
+
+    let dir = bench.action_dir("owner/probe", "probe-sha");
+    let dir = dir.display();
+    assert_eq!(
+        bench.seen(),
+        [
+            format!("first|owner/probe@probe-sha|[]|@|outer|{dir}"),
+            format!("js|owner/js|owner/js@js-sha|outer|{dir}"),
+            format!("last|owner/probe@probe-sha|[]|@|outer|{dir}"),
+        ]
+    );
+    assert_eq!(bench.output("own"), "owner/probe@probe-sha||");
+    assert_eq!(bench.output("input"), "owner/probe");
+}
+
+/// Runs `owner/probe`, which uses the composite `owner/nested`.
+async fn run_nested(variables: &[(&str, &str)]) -> Bench {
+    let mut bench = Bench::new(variables);
+    let nested = format!(
+        "name: Nested
+inputs:
+  value:
+    default: ''
+outputs:
+  own:
+    value: ${{{{ inputs.value }}}}|${{{{ github.action_repository }}}}@${{{{ github.action_ref }}}}|${{{{ github.action_path }}}}
+runs:
+  using: composite
+  steps:
+{}",
+        run_child("inner"),
+    );
+    let probe = format!(
+        "name: Probe
+outputs:
+  nested:
+    value: ${{{{ steps.nested.outputs.own }}}}
+runs:
+  using: composite
+  steps:
+    - uses: owner/nested@nested-sha
+      id: nested
+      with:
+        value: ${{{{ github.action_repository }}}}
+{}",
+        run_child("after"),
+    );
+    bench.put_action("owner/nested", "nested-sha", &[("action.yml", &nested)]);
+    bench.put_action("owner/probe", "probe-sha", &[("action.yml", &probe)]);
+    bench
+        .run_main(&outer("owner/probe", "probe-sha", None, None))
+        .await;
+    bench
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_children_of_a_nested_composite_see_the_action_of_the_workflow_step() {
+    let bench = run_nested(&[]).await;
+    let probe = bench.action_dir("owner/probe", "probe-sha");
+    let nested = bench.action_dir("owner/nested", "nested-sha");
+    let (probe, nested) = (probe.display(), nested.display());
+    assert_eq!(
+        bench.seen(),
+        [
+            format!("inner|owner/probe@probe-sha|[]|@|outer|{nested}"),
+            format!("after|owner/probe@probe-sha|[]|@|outer|{probe}"),
+        ]
+    );
+    // The nested composite itself knows its own name.
+    assert_eq!(
+        bench.output("nested"),
+        format!("owner/nested|owner/nested@nested-sha|{probe}")
+    );
+}

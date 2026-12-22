@@ -6,26 +6,37 @@ use openrunner_template::{CompositeRuns, CompositeStep, CompositeStepKind, Funct
 use openrunner_worker::node::ContainerLibc;
 use openrunner_worker::process::Cancel;
 
-use crate::action_exec::{self, ActionHost, PostStepPlan, Stage, StepIds};
+use crate::action_exec::{
+    self, ActionHost, Nesting, PostStepPlan, Stage, StepIds, set_action_reference,
+};
 use crate::actions::{
     self, ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH, resolve_composite_uses,
 };
 use crate::contexts::{JobContexts, StepResult};
 use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink};
 
-const GITHUB_SNAPSHOT_KEYS: &[&str] = &[
-    "action_path",
-    "action_repository",
-    "action_ref",
-    "action_status",
-    "action",
-];
+/// The `github` values that each child gets from its composite action.
+const CHILD_GITHUB_KEYS: &[&str] = &["action_path", "action_status"];
 
+/// The contexts of the composite action itself, which its children replace.
 struct SavedScope {
     github: Vec<(String, Option<ContextData>)>,
     steps: Option<ContextData>,
     inputs: Option<ContextData>,
     parent_env: Vec<(String, String)>,
+}
+
+/// What the children of one composite action share.
+struct Family<'a> {
+    loaded: &'a LoadedAction,
+    /// The id of the composite action in the state of the job.
+    state_id: &'a str,
+    inputs: &'a [(String, String)],
+    parent_env: &'a [(String, String)],
+    workspace: &'a str,
+    /// The action whose repository each child starts with.
+    origin: &'a StepReference,
+    nesting: Nesting<'a>,
 }
 
 struct CompRunState {
@@ -50,9 +61,9 @@ pub(crate) async fn run_composite_main(
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
-    depth: usize,
+    nesting: Nesting<'_>,
 ) -> (Outcome, Vec<PostStepPlan>, bool) {
-    if depth >= MAX_COMPOSITE_DEPTH {
+    if nesting.depth >= MAX_COMPOSITE_DEPTH {
         return (
             Outcome::Error(format!(
                 "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
@@ -62,7 +73,7 @@ pub(crate) async fn run_composite_main(
         );
     }
 
-    let saved = enter_composite_scope(contexts, loaded, inputs);
+    let saved = enter_composite_scope(contexts, inputs);
     let mut state = CompRunState {
         status: JobStatus::Success,
         outcome: Outcome::Succeeded,
@@ -76,23 +87,27 @@ pub(crate) async fn run_composite_main(
     }
 
     let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
+    let family = Family {
+        loaded,
+        state_id: ids.state_id,
+        inputs,
+        parent_env: &saved.parent_env,
+        workspace: &workspace,
+        origin: nesting.root.unwrap_or(&step.reference),
+        nesting: nesting.inside(step),
+    };
     for (idx, cstep) in comp.steps.iter().enumerate() {
         run_composite_child(
             host,
             job,
             actions,
             contexts,
-            ids,
-            loaded,
+            &family,
             cstep,
             idx,
-            &workspace,
-            &saved.parent_env,
-            inputs,
             container_libc,
             cancel,
             log,
-            depth,
             &mut state,
         )
         .await;
@@ -101,6 +116,8 @@ pub(crate) async fn run_composite_main(
         }
     }
 
+    set_action_reference(contexts, &step.reference);
+    contexts.restore_github(saved.github.clone());
     let outputs = evaluate_outputs(job, contexts, loaded, inputs, log, &mut state);
     restore_composite_scope(contexts, saved);
     if let Some(parent_ctx) = step.context_name.as_deref() {
@@ -111,25 +128,12 @@ pub(crate) async fn run_composite_main(
     (state.outcome, state.child_posts, state.command_failed)
 }
 
-fn enter_composite_scope(
-    contexts: &mut JobContexts,
-    loaded: &LoadedAction,
-    inputs: &[(String, String)],
-) -> SavedScope {
-    let parent_env = script::env_context(contexts);
-    let github = contexts.snapshot_github(GITHUB_SNAPSHOT_KEYS);
-    let steps = contexts.push_empty_steps();
-    let saved_inputs = contexts.set_inputs(inputs);
-    set_composite_action_path(contexts, loaded);
-    contexts.set_github(
-        "action_status",
-        Some(ContextData::String("success".to_owned())),
-    );
+fn enter_composite_scope(contexts: &mut JobContexts, inputs: &[(String, String)]) -> SavedScope {
     SavedScope {
-        github,
-        steps,
-        inputs: saved_inputs,
-        parent_env,
+        github: contexts.snapshot_github(CHILD_GITHUB_KEYS),
+        steps: contexts.push_empty_steps(),
+        inputs: contexts.set_inputs(inputs),
+        parent_env: script::env_context(contexts),
     }
 }
 
@@ -139,11 +143,13 @@ fn restore_composite_scope(contexts: &mut JobContexts, saved: SavedScope) {
     contexts.restore_github(saved.github);
 }
 
-fn set_composite_action_path(contexts: &mut JobContexts, loaded: &LoadedAction) {
-    contexts.set_github(
-        "action_path",
-        Some(ContextData::String(loaded.action_dir.display().to_string())),
-    );
+/// The `github` values a child starts with.
+fn set_child_github(contexts: &mut JobContexts, family: &Family<'_>, status: JobStatus) {
+    set_action_reference(contexts, family.origin);
+    let path = family.loaded.action_dir.display().to_string();
+    contexts.set_github("action_path", Some(ContextData::String(path)));
+    let status = status_text(status).to_owned();
+    contexts.set_github("action_status", Some(ContextData::String(status)));
 }
 
 async fn prepare_local_jit_uses(
@@ -187,30 +193,17 @@ async fn run_composite_child(
     job: &mut ScriptJob<'_>,
     actions: &mut ActionStore,
     contexts: &mut JobContexts,
-    ids: &StepIds<'_>,
-    loaded: &LoadedAction,
+    family: &Family<'_>,
     cstep: &CompositeStep,
     idx: usize,
-    workspace: &str,
-    parent_env: &[(String, String)],
-    inputs: &[(String, String)],
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
-    depth: usize,
     state: &mut CompRunState,
 ) {
-    contexts.set_inputs(inputs);
-    set_composite_action_path(contexts, loaded);
-    contexts.set_github(
-        "action_status",
-        Some(ContextData::String(status_text(state.status).to_owned())),
-    );
-    contexts.set_github(
-        "action",
-        (!cstep.id.is_empty()).then(|| ContextData::String(cstep.id.clone())),
-    );
-    if let Err(err) = rebuild_child_env(job, contexts, parent_env, cstep.env.as_ref()) {
+    contexts.set_inputs(family.inputs);
+    set_child_github(contexts, family, state.status);
+    if let Err(err) = rebuild_child_env(job, contexts, family.parent_env, cstep.env.as_ref()) {
         record_child_error(contexts, &cstep.id, &err, log, state);
         return;
     }
@@ -225,7 +218,7 @@ async fn run_composite_child(
             return;
         }
     }
-    let child_guid = format!("{}__{idx}", ids.state_id);
+    let child_guid = format!("{}__{idx}", family.state_id);
     let ran_outcome = match &cstep.kind {
         CompositeStepKind::Run { run, shell } => {
             run_composite_script(host, job, contexts, cstep, run, shell, cancel, log, state).await
@@ -237,12 +230,11 @@ async fn run_composite_child(
                 actions,
                 contexts,
                 cstep,
-                (&child_guid, uses, with.as_ref(), workspace),
-                loaded,
+                (&child_guid, uses, with.as_ref()),
+                family,
                 container_libc,
                 cancel,
                 log,
-                depth,
                 state,
             )
             .await
@@ -313,6 +305,7 @@ async fn run_composite_script(
     log: &mut dyn ScriptSink,
     state: &mut CompRunState,
 ) -> Outcome {
+    set_action_reference(contexts, &StepReference::Script);
     let step = match build_script_step(host, job, contexts, cstep, run_token, shell_token) {
         Ok(step) => step,
         Err(msg) => return Outcome::Error(msg),
@@ -406,23 +399,22 @@ async fn run_composite_uses(
     actions: &mut ActionStore,
     contexts: &mut JobContexts,
     cstep: &CompositeStep,
-    (child_guid, uses, with, workspace): (&str, &str, Option<&Token>, &str),
-    parent_loaded: &LoadedAction,
+    (child_guid, uses, with): (&str, &str, Option<&Token>),
+    family: &Family<'_>,
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
-    depth: usize,
     state: &mut CompRunState,
 ) -> Outcome {
-    let step_ref = match resolve_composite_uses(uses, parent_loaded) {
+    let step_ref = match resolve_composite_uses(uses, family.loaded) {
         Ok(r) => r,
         Err(msg) => return Outcome::Error(msg),
     };
-    let child_loaded =
-        match actions::load_action(actions, &step_ref, std::path::Path::new(workspace)) {
-            Ok(l) => l,
-            Err(msg) => return Outcome::Error(msg),
-        };
+    let workspace = std::path::Path::new(family.workspace);
+    let child_loaded = match actions::load_action(actions, &step_ref, workspace) {
+        Ok(l) => l,
+        Err(msg) => return Outcome::Error(msg),
+    };
     let child_step = Step {
         id: child_guid.to_owned(),
         name: (!cstep.id.is_empty()).then(|| cstep.id.clone()),
@@ -437,7 +429,7 @@ async fn run_composite_uses(
         inputs: with.cloned(),
         background: false,
     };
-    let ran = Box::pin(action_exec::run_action_at_depth(
+    let ran = Box::pin(action_exec::run_nested_action(
         host,
         job,
         actions,
@@ -453,7 +445,7 @@ async fn run_composite_uses(
         container_libc,
         cancel,
         log,
-        depth + 1,
+        family.nesting,
     ))
     .await;
     if ran.ran.command_failed {
@@ -530,6 +522,7 @@ fn evaluate_outputs(
 }
 
 /// Runs deferred `Post` hooks registered by steps inside a composite action in LIFO order.
+/// `nesting` is the place of these steps.
 #[expect(clippy::too_many_arguments, reason = "composite post cleanup context")]
 pub(crate) async fn run_composite_post(
     host: &ActionHost<'_>,
@@ -540,7 +533,7 @@ pub(crate) async fn run_composite_post(
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
-    depth: usize,
+    nesting: Nesting<'_>,
 ) -> (Outcome, bool) {
     let Some(mut children) = actions.composite_posts.remove(parent_state_id) else {
         return (Outcome::Succeeded, false);
@@ -563,7 +556,7 @@ pub(crate) async fn run_composite_post(
             final_outcome = Outcome::Failed(1);
             continue;
         };
-        let ran = Box::pin(action_exec::run_action_at_depth(
+        let ran = Box::pin(action_exec::run_nested_action(
             host,
             job,
             actions,
@@ -579,7 +572,7 @@ pub(crate) async fn run_composite_post(
             container_libc,
             cancel,
             log,
-            depth + 1,
+            nesting,
         ))
         .await;
         if ran.ran.command_failed {
@@ -630,3 +623,7 @@ fn status_text(status: JobStatus) -> &'static str {
 #[cfg(test)]
 #[path = "composite_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "composite_scope_tests.rs"]
+mod scope_tests;

@@ -1053,7 +1053,9 @@ async fn dispatch_step<S: Sender>(
     }
 }
 
-fn prepare_step_context(
+/// Opens the contexts of `step`: the environment of the job, its name, and
+/// its own `env`.
+pub(crate) fn prepare_step_context(
     step: &Step,
     body: &JobBody,
     job_env: &[(String, String)],

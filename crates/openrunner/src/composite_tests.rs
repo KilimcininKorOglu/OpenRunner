@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
-use crate::action_exec::{ActionHost, Stage, StepIds, run_action_at_depth};
+use crate::action_exec::{ActionHost, Nesting, Stage, StepIds, run_nested_action};
 use crate::actions::{ACTIONS_DIR, ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH};
 use crate::contexts::{JobContexts, StepResult};
 use crate::script::{Job as ScriptJob, Outcome, Sink as ScriptSink};
@@ -27,9 +27,9 @@ use crate::setup::JobSettings;
 use crate::setup::tests::with_docker;
 
 #[derive(Default)]
-struct CaptureSink {
-    outputs: Vec<String>,
-    errors: Vec<String>,
+pub(super) struct CaptureSink {
+    pub(super) outputs: Vec<String>,
+    pub(super) errors: Vec<String>,
     warnings: Vec<String>,
     debugs: Vec<String>,
     commands: Vec<String>,
@@ -103,6 +103,11 @@ fn composite_body(launch_url: Option<&str>) -> JobBody {
     if let Some(url) = launch_url {
         vars["system.github.launch_endpoint"] = json!({ "value": url });
     }
+    body_with_variables(&vars)
+}
+
+/// The message of a job with these `variables`.
+pub(super) fn body_with_variables(vars: &serde_json::Value) -> JobBody {
     let raw = serde_json::to_string(&json!({
         "plan": {
             "scopeIdentifier": "11111111-1111-1111-1111-111111111111",
@@ -148,16 +153,16 @@ fn composite_body(launch_url: Option<&str>) -> JobBody {
     }
 }
 
-struct CompFixture {
-    settings: JobSettings,
-    dirs: Directories,
+pub(super) struct CompFixture {
+    pub(super) settings: JobSettings,
+    pub(super) dirs: Directories,
     container: JobContainer,
-    ws: PathBuf,
+    pub(super) ws: PathBuf,
     docker_bin: PathBuf,
     fake_dir: PathBuf,
 }
 
-fn setup_comp_fixture(root: &Path, log_script: &str) -> (CompFixture, ActionStore) {
+pub(super) fn setup_comp_fixture(root: &Path, log_script: &str) -> (CompFixture, ActionStore) {
     let fake_dir = root.join("fake");
     let mut settings = with_docker(root);
     let docker_bin = composite_fake_docker(root, &fake_dir, log_script);
@@ -225,7 +230,7 @@ fn make_local_comp_step(id: &str, name: &str, rel_path: &str) -> Step {
     }
 }
 
-fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -> ActionHost<'a> {
+pub(super) fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -> ActionHost<'a> {
     ActionHost {
         docker: fix.docker_bin.to_str().unwrap_or("docker"),
         label: &fix.container.label,
@@ -247,7 +252,7 @@ fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -> ActionHos
     }
 }
 
-fn new_script_job(body: &JobBody) -> ScriptJob<'_> {
+pub(super) fn new_script_job(body: &JobBody) -> ScriptJob<'_> {
     ScriptJob {
         body,
         defaults: None,
@@ -311,7 +316,7 @@ printf '%s|%s|%s\\n' \"$n\" \"${GITHUB_ACTION_PATH:-}\" \"${GREET:-}\" >> \"$dir
     let pend = pin!(std::future::pending::<()>());
     let mut cancel = Cancel::new(pend);
     let mut sink = CaptureSink::default();
-    let ran = run_action_at_depth(
+    let ran = run_nested_action(
         &host,
         &mut script_job,
         &mut store,
@@ -327,7 +332,7 @@ printf '%s|%s|%s\\n' \"$n\" \"${GITHUB_ACTION_PATH:-}\" \"${GREET:-}\" >> \"$dir
         &mut libc,
         &mut cancel,
         &mut sink,
-        0,
+        Nesting::WORKFLOW,
     )
     .await;
     assert_eq!(ran.ran.outcome, Outcome::Succeeded, "{:?}", sink.errors);
@@ -453,7 +458,7 @@ async fn composite_action_local_jit_collects_lifo_posts_and_refuses_deep_recursi
     let mut cancel = Cancel::new(pend);
     let mut sink = CaptureSink::default();
 
-    let too_deep = run_action_at_depth(
+    let too_deep = run_nested_action(
         &host,
         &mut script_job,
         &mut store,
@@ -469,12 +474,15 @@ async fn composite_action_local_jit_collects_lifo_posts_and_refuses_deep_recursi
         &mut libc,
         &mut cancel,
         &mut sink,
-        MAX_COMPOSITE_DEPTH + 1,
+        Nesting {
+            depth: MAX_COMPOSITE_DEPTH + 1,
+            root: None,
+        },
     )
     .await;
     assert!(matches!(too_deep.ran.outcome, Outcome::Error(_)));
 
-    let ran = run_action_at_depth(
+    let ran = run_nested_action(
         &host,
         &mut script_job,
         &mut store,
@@ -490,7 +498,7 @@ async fn composite_action_local_jit_collects_lifo_posts_and_refuses_deep_recursi
         &mut libc,
         &mut cancel,
         &mut sink,
-        0,
+        Nesting::WORKFLOW,
     )
     .await;
     assert_eq!(ran.ran.outcome, Outcome::Succeeded, "{:?}", sink.errors);
@@ -525,7 +533,7 @@ async fn run_and_verify_composite_post(
     let Some(post) = register_post else {
         panic!("expected single top-level Post hook for composite");
     };
-    let post_ran = run_action_at_depth(
+    let post_ran = run_nested_action(
         host,
         script_job,
         store,
@@ -541,7 +549,7 @@ async fn run_and_verify_composite_post(
         libc,
         cancel,
         sink,
-        0,
+        Nesting::WORKFLOW,
     )
     .await;
     assert_eq!(post_ran.ran.outcome, Outcome::Succeeded);
@@ -596,7 +604,7 @@ async fn host_mode_runs_composite_script_and_refuses_docker_action() {
         is_local: true,
     };
     let comp_step = make_local_comp_step("host-comp-id", "host_comp", "./host-comp");
-    let ran_comp = run_action_at_depth(
+    let ran_comp = run_nested_action(
         &host,
         &mut script_job,
         &mut store,
@@ -612,7 +620,7 @@ async fn host_mode_runs_composite_script_and_refuses_docker_action() {
         &mut libc,
         &mut cancel,
         &mut sink,
-        0,
+        Nesting::WORKFLOW,
     )
     .await;
     assert_eq!(
@@ -670,7 +678,7 @@ async fn assert_docker_refusal(
     let pend = pin!(std::future::pending::<()>());
     let mut cancel = Cancel::new(pend);
     let mut sink = CaptureSink::default();
-    let ran = run_action_at_depth(
+    let ran = run_nested_action(
         host,
         script_job,
         store,
@@ -686,7 +694,7 @@ async fn assert_docker_refusal(
         &mut libc,
         &mut cancel,
         &mut sink,
-        0,
+        Nesting::WORKFLOW,
     )
     .await;
     assert_eq!(ran.ran.outcome, Outcome::Error(expected.to_owned()));
@@ -748,7 +756,7 @@ async fn host_auto_runs_docker_and_dockerfile_actions_and_errors_without_docker(
         is_local: true,
     };
     let df_step = make_local_comp_step("df-id", "df_act", "./df-act");
-    let ran = run_action_at_depth(
+    let ran = run_nested_action(
         &host,
         &mut script_job,
         &mut store,
@@ -764,7 +772,7 @@ async fn host_auto_runs_docker_and_dockerfile_actions_and_errors_without_docker(
         &mut libc,
         &mut cancel,
         &mut sink,
-        0,
+        Nesting::WORKFLOW,
     )
     .await;
     assert_eq!(ran.ran.outcome, Outcome::Succeeded, "{:?}", sink.errors);
@@ -781,7 +789,7 @@ async fn host_auto_runs_docker_and_dockerfile_actions_and_errors_without_docker(
     host.docker = "";
     host.container = None;
     host.container_id = None;
-    let ran_missing = run_action_at_depth(
+    let ran_missing = run_nested_action(
         &host,
         &mut script_job,
         &mut store,
@@ -797,7 +805,7 @@ async fn host_auto_runs_docker_and_dockerfile_actions_and_errors_without_docker(
         &mut libc,
         &mut cancel,
         &mut sink,
-        0,
+        Nesting::WORKFLOW,
     )
     .await;
     assert!(matches!(

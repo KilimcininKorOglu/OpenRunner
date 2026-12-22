@@ -99,6 +99,31 @@ pub struct StepIds<'a> {
     pub base_display_name: &'a str,
 }
 
+/// The composite actions around an action.
+#[derive(Clone, Copy)]
+pub(crate) struct Nesting<'a> {
+    pub depth: usize,
+    /// The action of the workflow step the composite actions run in; `None`
+    /// for that action itself.
+    pub root: Option<&'a StepReference>,
+}
+
+impl<'a> Nesting<'a> {
+    /// The place of an action that a step of the workflow runs.
+    pub(crate) const WORKFLOW: Self = Self {
+        depth: 0,
+        root: None,
+    };
+
+    /// The place of the children of the composite action that `step` runs here.
+    pub(crate) fn inside(self, step: &'a Step) -> Self {
+        Self {
+            depth: self.depth + 1,
+            root: Some(self.root.unwrap_or(&step.reference)),
+        }
+    }
+}
+
 /// Executes a single action stage (`Pre`, `Main`, or `Post`).
 #[expect(clippy::too_many_arguments, reason = "action stage execution context")]
 pub async fn run_action(
@@ -114,7 +139,7 @@ pub async fn run_action(
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
 ) -> ActionRan {
-    run_action_at_depth(
+    run_nested_action(
         host,
         job,
         actions,
@@ -126,14 +151,14 @@ pub async fn run_action(
         container_libc,
         cancel,
         log,
-        0,
+        Nesting::WORKFLOW,
     )
     .await
 }
 
-/// Executes a single action stage at nested composite recursion `depth`.
+/// Executes a single action stage inside the composite actions of `nesting`.
 #[expect(clippy::too_many_arguments, reason = "recursive action stage context")]
-pub(crate) async fn run_action_at_depth(
+pub(crate) async fn run_nested_action(
     host: &ActionHost<'_>,
     job: &mut ScriptJob<'_>,
     actions: &mut ActionStore,
@@ -145,7 +170,7 @@ pub(crate) async fn run_action_at_depth(
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
-    depth: usize,
+    nesting: Nesting<'_>,
 ) -> ActionRan {
     if loaded.is_local && matches!(stage, Stage::Main) && has_pre(loaded) {
         let rel = local_path_label(step);
@@ -175,7 +200,7 @@ pub(crate) async fn run_action_at_depth(
         container_libc,
         cancel,
         log,
-        depth,
+        nesting,
         &mut telemetry_type,
         &mut register_post,
     ))
@@ -211,11 +236,11 @@ async fn execute_stage(
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
-    depth: usize,
+    nesting: Nesting<'_>,
     telemetry_type: &mut Option<String>,
     register_post: &mut Option<PostStepPlan>,
 ) -> Result<(ScriptRan, Option<String>), ScriptRan> {
-    if depth > MAX_COMPOSITE_DEPTH {
+    if nesting.depth > MAX_COMPOSITE_DEPTH {
         return Err(ScriptRan {
             outcome: Outcome::Error(format!(
                 "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
@@ -239,7 +264,7 @@ async fn execute_stage(
             container_libc,
             cancel,
             log,
-            depth,
+            nesting,
             telemetry_type,
             register_post,
         )
@@ -291,7 +316,7 @@ async fn execute_non_composite_stage(
     if let Err(outcome) = write_event(host.directories, contexts) {
         return Err(err_ran(outcome, false, false));
     }
-    set_github_action_context(contexts, step);
+    set_action_reference(contexts, &step.reference);
     job.command_state.set_echo(contexts.step_debug());
     if let Err(io_err) = initialize_files(host.directories, contexts) {
         return Err(err_ran(error(&io_err), false, false));
@@ -396,7 +421,7 @@ async fn execute_composite_stage(
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
-    depth: usize,
+    nesting: Nesting<'_>,
     telemetry_type: &mut Option<String>,
     register_post: &mut Option<PostStepPlan>,
 ) -> Result<(ScriptRan, Option<String>), ScriptRan> {
@@ -427,7 +452,7 @@ async fn execute_composite_stage(
                 container_libc,
                 cancel,
                 log,
-                depth,
+                nesting.inside(step),
             )
             .await;
             Ok((
@@ -453,7 +478,7 @@ async fn execute_composite_stage(
                 container_libc,
                 cancel,
                 log,
-                depth,
+                nesting,
                 register_post,
                 &err_ran,
             )
@@ -475,10 +500,11 @@ async fn execute_composite_main(
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
-    depth: usize,
+    nesting: Nesting<'_>,
     register_post: &mut Option<PostStepPlan>,
     err_ran: &dyn Fn(Outcome) -> ScriptRan,
 ) -> Result<(ScriptRan, Option<String>), ScriptRan> {
+    set_action_reference(contexts, &step.reference);
     log.debug("Loading inputs");
     let inputs = resolve_inputs(host, job.body, contexts, step, loaded, log).map_err(err_ran)?;
     let context_env = env_context(contexts);
@@ -496,7 +522,7 @@ async fn execute_composite_main(
         container_libc,
         cancel,
         log,
-        depth,
+        nesting,
     )
     .await;
     if !child_posts.is_empty() {
@@ -820,14 +846,15 @@ fn disable_maglev(host_env: &[(String, String)], step_env: &[(String, String)]) 
     lookup(host_env) || lookup(step_env)
 }
 
-fn set_github_action_context(contexts: &mut JobContexts, step: &Step) {
-    contexts.set_github("action_path", None);
+/// Sets `github.action_repository` and `github.action_ref` to the repository
+/// of `reference`; a local action, an image and a script have none.
+pub(crate) fn set_action_reference(contexts: &mut JobContexts, reference: &StepReference) {
     if let StepReference::Repository {
         name,
         git_ref,
         repository_type,
         ..
-    } = &step.reference
+    } = reference
         && !repository_type
             .as_deref()
             .is_some_and(|t| t.eq_ignore_ascii_case("self"))
