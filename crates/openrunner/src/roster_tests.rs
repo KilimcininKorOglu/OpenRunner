@@ -14,6 +14,10 @@ use crate::serve::tests::{
     Screen, arrivals, broker_of, fixture_body_of, held_poll, long_renew, no_wait, polls_of,
     prefixed, run_service_with, session_of, statuses, until_polled, until_received,
 };
+use crate::setup::JobSettings;
+
+/// The directory of the work of every registration.
+const WORK: &str = "work";
 
 /// A process that follows its registrations directory, as the test sees it.
 struct Process {
@@ -95,6 +99,10 @@ async fn follow_with(
     let (shutdown, stopped) = watch::channel(false);
     let (drain, drained) = watch::channel(false);
     let host = host();
+    host.jobs.replace(JobSettings {
+        work: root.path().join(WORK),
+        ..JobSettings::clone(&host.jobs.get())
+    });
     let process = Process {
         live: Rc::clone(&host.jobs.get().live),
         root,
@@ -344,6 +352,26 @@ fn broken<'a>(tls: &TlsMock, name: &'a str) -> (&'a str, Registration) {
     let (name, mut registration) = started(tls, name);
     registration.settings.server_url_v2 = None;
     (name, registration)
+}
+
+// The clean-up asks for containers and networks each time, and only an added
+// registration can have something of an earlier one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_registration_is_not_cleaned_up_before_each_new_try() {
+    let tls = TlsMock::start().await;
+    let retry = Duration::from_millis(20);
+    let registrations = vec![broken(&tls, "b")];
+    let (_, process) = follow_with(&tls, retry, registrations, async |process| {
+        let temp = process.root.path().join(WORK).join("b/_temp");
+        fs::create_dir_all(&temp).unwrap();
+        fs::write(temp.join("file"), "x").unwrap();
+        while process.shown("error: [b] ServerUrlV2 is not set") < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        process.shutdown.send_replace(true);
+    })
+    .await;
+    assert!(process.root.path().join("work/b/_temp/file").exists());
 }
 
 // The service must not end because of a failed registration.

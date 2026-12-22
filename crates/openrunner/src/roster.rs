@@ -243,7 +243,8 @@ where
             .map(|(name, _)| name.clone())
             .collect();
         for name in due {
-            self.serve(name);
+            // What an earlier one of the same name left went before it failed.
+            self.serve(name, false);
         }
     }
 
@@ -272,7 +273,7 @@ where
 
     fn follow(&mut self, change: Change) {
         match change {
-            Change::Serve(name) => self.serve(name),
+            Change::Serve(name) => self.serve(name, true),
             Change::Retire(name) => {
                 self.over.remove(&name);
                 self.waiting.remove(&name);
@@ -284,14 +285,15 @@ where
     }
 
     /// Starts the registration `name` from its directory, after the running
-    /// one of the same name has ended.
-    fn serve(&mut self, name: String) {
+    /// one of the same name has ended. One that was `added` is cleaned up
+    /// first.
+    fn serve(&mut self, name: String, added: bool) {
         self.over.remove(&name);
         if self.retire(&name) || self.is_ending() {
             self.waiting.insert(name);
         } else if let Some(store) = &self.store {
             let served = Served::load(store, name);
-            self.start(served, true);
+            self.start(served, added);
         }
     }
 
@@ -328,7 +330,7 @@ where
             self.count(&name, exit)?;
         }
         if self.waiting.remove(&name) {
-            self.serve(name);
+            self.serve(name, true);
         }
         Ok(())
     }
