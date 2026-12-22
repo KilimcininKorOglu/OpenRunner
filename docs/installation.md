@@ -72,7 +72,9 @@ sudo -u openrunner openrunner configure --unattended --url https://github.com/<o
 sudo systemctl enable --now openrunner
 ```
 
-The unit runs `ExecStart=/usr/local/bin/openrunner run` as `openrunner:openrunner` with `ProtectSystem=strict`, `ProtectHome=true`, `ReadWritePaths=/var/lib/openrunner`, `NoNewPrivileges=true`, and `PrivateTmp=true`. If you change `--data-dir` or `--bin-link` to custom paths, adjust the installed `openrunner.service` accordingly.
+The unit runs `ExecStart=/usr/local/bin/openrunner run` as `openrunner:openrunner` with `ProtectSystem=strict`, `ProtectHome=true`, `ReadWritePaths=/var/lib/openrunner -/etc/openrunner`, `NoNewPrivileges=true`, and `PrivateTmp=true`. If you change `--config-dir`, `--data-dir`, or `--bin-link` to custom paths, adjust the installed `openrunner.service` accordingly.
+
+A running service gets a changed unit only after `systemctl restart openrunner`; the restart after an update is not enough. The script tells you when a later run changed the unit. `systemctl restart` stops the running jobs, so run it when no job runs.
 
 ### Host Jobs with `sudo`
 

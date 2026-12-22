@@ -287,6 +287,28 @@ fn without_systemd_the_option_writes_only_the_rule() {
     assert_eq!(target.calls(), "visudo -cf -\n");
 }
 
+/// A running service keeps the sandbox it was started with, so the script
+/// tells when it changed the unit, and only then.
+#[test]
+fn a_changed_unit_asks_for_a_restart_of_the_service() {
+    const NOTE: &str = "systemctl restart openrunner";
+    let target = Target::new();
+    let first = target.run(&["--apply"], 0);
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert!(!stdout(&first).contains(NOTE), "{}", stdout(&first));
+    let same = target.run(&["--apply"], 0);
+    assert!(same.status.success(), "{}", stderr(&same));
+    assert!(!stdout(&same).contains(NOTE), "{}", stdout(&same));
+
+    let unit = target.path("unit/openrunner.service");
+    let shipped = read(&unit);
+    assert!(fs::write(&unit, "[Service]\nReadWritePaths=/var/lib/openrunner\n").is_ok());
+    let changed = target.run(&["--apply"], 0);
+    assert!(changed.status.success(), "{}", stderr(&changed));
+    assert!(stdout(&changed).contains(NOTE), "{}", stdout(&changed));
+    assert_eq!(read(&unit), shipped);
+}
+
 #[test]
 fn an_install_without_the_option_writes_neither_file() {
     let target = Target::new();

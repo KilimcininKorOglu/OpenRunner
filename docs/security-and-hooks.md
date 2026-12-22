@@ -48,13 +48,15 @@ The unit file `deploy/openrunner.service` runs under the unprivileged `openrunne
 
 - `ProtectSystem=strict`
 - `ProtectHome=true`
-- `ReadWritePaths=/var/lib/openrunner`
+- `ReadWritePaths=/var/lib/openrunner -/etc/openrunner`
 - `NoNewPrivileges=true`
 - `PrivateTmp=true`
 - `ProtectKernelTunables=true`
 - `ProtectControlGroups=true`
 - `LockPersonality=true`
 - `RestrictRealtime=true`
+
+Host jobs run as the same user inside the same sandbox. A job of a host-mode registration can therefore change `config.toml`, the registrations, and the installed binaries. Container jobs get the Docker socket, through which they can reach the same files. Register OpenRunner only for repositories whose workflows you trust.
 
 `deploy/install.sh --host-sudo` turns off `NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `ProtectKernelTunables`, `LockPersonality`, and `RestrictRealtime` with a drop-in, and gives the `openrunner` user passwordless `sudo` for all commands. Every job of a host-mode registration can then run commands as `root`. Use it only for registrations that run trusted workflows. Membership in the `docker` group already gives the `openrunner` user access equal to `root`. See [Host Jobs with `sudo`](installation.md#host-jobs-with-sudo).
 

@@ -72,7 +72,9 @@ sudo -u openrunner openrunner configure --unattended --url https://github.com/<o
 sudo systemctl enable --now openrunner
 ```
 
-Unit dosyası `ExecStart=/usr/local/bin/openrunner run` komutunu `openrunner:openrunner` kullanıcısıyla ve `ProtectSystem=strict`, `ProtectHome=true`, `ReadWritePaths=/var/lib/openrunner`, `NoNewPrivileges=true`, `PrivateTmp=true` sertleştirmeleriyle çalıştırır. Özel bir `--data-dir` veya `--bin-link` seçerseniz kurulu `openrunner.service` dosyasını buna göre güncelleyin.
+Unit dosyası `ExecStart=/usr/local/bin/openrunner run` komutunu `openrunner:openrunner` kullanıcısıyla ve `ProtectSystem=strict`, `ProtectHome=true`, `ReadWritePaths=/var/lib/openrunner -/etc/openrunner`, `NoNewPrivileges=true`, `PrivateTmp=true` sertleştirmeleriyle çalıştırır. Özel bir `--config-dir`, `--data-dir` veya `--bin-link` seçerseniz kurulu `openrunner.service` dosyasını buna göre güncelleyin.
+
+Çalışan servis, değişen unit dosyasını yalnızca `systemctl restart openrunner` komutundan sonra alır. Güncellemeden sonraki otomatik yeniden başlatma bunun için yeterli değildir. Sonraki bir çalıştırma unit dosyasını değiştirdiyse script bunu bildirir. `systemctl restart` çalışan job'ları durdurur, bu yüzden komutu job çalışmıyorken verin.
 
 ### Host Job'larında `sudo`
 

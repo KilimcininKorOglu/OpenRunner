@@ -48,13 +48,15 @@ Maskelenen değerler log blokları yüklenmeden veya canlı log akışına gönd
 
 - `ProtectSystem=strict`
 - `ProtectHome=true`
-- `ReadWritePaths=/var/lib/openrunner`
+- `ReadWritePaths=/var/lib/openrunner -/etc/openrunner`
 - `NoNewPrivileges=true`
 - `PrivateTmp=true`
 - `ProtectKernelTunables=true`
 - `ProtectControlGroups=true`
 - `LockPersonality=true`
 - `RestrictRealtime=true`
+
+Host job'ları aynı kullanıcıyla ve aynı sandbox içinde çalışır. Bu yüzden host modundaki bir kaydın job'ı `config.toml` dosyasını, kayıtları ve kurulu binary'leri değiştirebilir. Container job'larına Docker socket'i bağlanır ve job bu socket üzerinden aynı dosyalara ulaşabilir. OpenRunner'ı yalnızca workflow'larına güvendiğiniz repository'ler için kaydedin.
 
 `deploy/install.sh --host-sudo`, bir drop-in dosyasıyla `NoNewPrivileges`, `ProtectSystem`, `ProtectHome`, `ProtectKernelTunables`, `LockPersonality` ve `RestrictRealtime` ayarlarını kapatır. `openrunner` kullanıcısına da tüm komutlar için parolasız `sudo` verir. Bundan sonra host modundaki bir kaydın her job'ı komutları `root` olarak çalıştırabilir. Seçeneği yalnızca güvenilir workflow'lar çalıştıran kayıtlar için kullanın. `docker` grubu üyeliği `openrunner` kullanıcısına zaten `root` ile eşit erişim verir. Ayrıntı için [Host Job'larında `sudo`](installation.tr.md#host-joblarnda-sudo) bölümüne bakın.
 

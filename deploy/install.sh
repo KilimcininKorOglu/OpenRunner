@@ -230,13 +230,21 @@ install_unit() {
     if [[ "$NO_SYSTEMD" -eq 1 ]]; then
         return 0
     fi
+    local unit="$UNIT_DIR/openrunner.service"
+    local unit_changed=0
+    if [[ -f "$unit" && "$(<"$unit")" != "$(<"$unit_src")" ]]; then
+        unit_changed=1
+    fi
     run_or_plan install -d -m 0755 "$UNIT_DIR"
-    install_atomic_file "$unit_src" "$UNIT_DIR/openrunner.service" "0644" "0"
+    install_atomic_file "$unit_src" "$unit" "0644" "0"
     if [[ "$HOST_SUDO" -eq 1 ]]; then
         run_or_plan install -d -m 0755 "$UNIT_DIR/openrunner.service.d"
         write_text_atomic "$HOST_SUDO_DROPIN" "$UNIT_DIR/openrunner.service.d/host-sudo.conf" 0644
     fi
     run_or_plan systemctl daemon-reload
+    if [[ "$unit_changed" -eq 1 ]]; then
+        printf 'The service unit changes. A running service uses it after: systemctl restart openrunner\n'
+    fi
 }
 
 install_default_config() {

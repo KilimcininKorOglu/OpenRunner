@@ -19,7 +19,9 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/openrunner
+# The web interface writes config.toml. With "-" the service also starts when
+# the directory is missing.
+ReadWritePaths=/var/lib/openrunner -/etc/openrunner
 ProtectKernelTunables=true
 ProtectControlGroups=true
 LockPersonality=true
