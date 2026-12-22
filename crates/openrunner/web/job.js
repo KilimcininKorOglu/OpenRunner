@@ -19,6 +19,24 @@ export function runAddress(record) {
     : null;
 }
 
+/**
+ * Returns a reader of the summary at `path`. Each call reads what the
+ * summary gained since the last one and gives the whole text.
+ */
+export function summaryReader(path, signal) {
+  let text = "";
+  let next = 0;
+  return async () => {
+    let more = true;
+    while (more) {
+      const part = await get(`${path}?offset=${next}`, signal);
+      text += part.text;
+      ({ next, more } = part);
+    }
+    return text;
+  };
+}
+
 function stepState(step, running) {
   if (step.conclusion) {
     return step.conclusion;
@@ -41,6 +59,8 @@ class StepRow {
   /** Whether the reader opened or closed it. */
   #chosen = false;
   #hasSummary = false;
+  /** Whether the job runs, so that the summary can still grow. */
+  #jobRuns = false;
   #button;
   #icon = el("span", { class: "state" });
   #name = el("span", { class: "step-name" });
@@ -67,6 +87,7 @@ class StepRow {
 
   update(step, running, hasSummary) {
     const state = stepState(step, running);
+    this.#jobRuns = running;
     this.#name.textContent = step.name;
     this.#time.textContent = took(step, running) ?? "";
     if (state !== this.#state) {
@@ -119,10 +140,17 @@ class StepRow {
     const text = el("div", { class: "markdown" });
     this.#body.append(el("section", { class: "summary" }, el("h3", {}, t("log.summary")), text));
     const signal = this.#signal();
+    const read = summaryReader(this.#address("summaries"), signal);
+    let shown = "";
     repeat(signal, WAIT, async () => {
-      const summary = await get(this.#address("summaries"), signal);
-      text.replaceChildren(...markdown(summary.text).map(build));
-      return false;
+      // Asked before the read, so that the last summary is not missed.
+      const again = this.#jobRuns;
+      const summary = await read();
+      if (summary !== shown) {
+        shown = summary;
+        text.replaceChildren(...markdown(summary).map(build));
+      }
+      return again;
     });
   }
 }

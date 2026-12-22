@@ -956,7 +956,14 @@ async fn the_admin_reads_a_job_with_its_log_and_its_summary() {
         let request = server.request(Method::GET, &path);
         let (_, headers, body) = send(request.header(header::COOKIE, &pair)).await;
         assert_eq!(headers[header::CONTENT_TYPE], "application/json");
-        assert_eq!(body, json!({ "text": "<b>two</b>" }));
+        assert_eq!(
+            body,
+            json!({ "text": "<b>two</b>", "next": 10, "more": false })
+        );
+        let (_, rest) = server.get(&format!("{path}?offset=6"), &pair).await;
+        assert_eq!(rest, json!({ "text": "</b>", "next": 10, "more": false }));
+        let (status, _) = server.get(&format!("{path}?offset=-1"), &pair).await;
+        assert_eq!(status, 400);
     })
     .await;
 }

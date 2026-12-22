@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { summaryReader } from "../job.js";
 import { LineReader, styled } from "../log_lines.js";
 import { markdown } from "../markdown.js";
 import { latest, told } from "../operation.js";
@@ -117,6 +118,25 @@ function parts(tree, found = { tags: new Set(), addresses: [] }) {
   }
   return found;
 }
+
+test("a summary is read in parts and goes on where it ended", async (context) => {
+  let stored = "one\n";
+  const asked = [];
+  // Gives three characters at a time.
+  context.mock.method(globalThis, "fetch", async (path) => {
+    asked.push(path);
+    const offset = Number(new URL(path, "http://localhost").searchParams.get("offset"));
+    const text = stored.slice(offset, offset + 3);
+    const body = { text, next: offset + text.length, more: text.length === 3 };
+    return { ok: true, json: async () => body };
+  });
+  const read = summaryReader("/summary", new AbortController().signal);
+  assert.equal(await read(), "one\n");
+  stored += "\ntwo\n";
+  asked.length = 0;
+  assert.equal(await read(), "one\n\ntwo\n");
+  assert.equal(asked[0], "/summary?offset=4");
+});
 
 test("a summary makes no element of its own and only web links", () => {
   const hostile = [

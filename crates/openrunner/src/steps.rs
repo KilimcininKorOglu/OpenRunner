@@ -1529,8 +1529,8 @@ impl<S: Sender> script::Sink for ScriptSink<'_, '_, S> {
         self.timeline.add_mask(value)
     }
 
-    fn queue_summary(&mut self, step_id: &str, path: PathBuf) {
-        self.timeline.queue_summary(step_id, path);
+    fn queue_summary(&mut self, summary_id: &str, path: PathBuf) {
+        self.timeline.queue_summary(self.step, summary_id, path);
     }
 }
 

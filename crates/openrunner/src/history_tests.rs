@@ -23,6 +23,7 @@ use crate::steps::tests::{
 const DAY: Duration = Duration::from_hours(24);
 const FIRST: &str = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f";
 const SECOND: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
+const THIRD: &str = "9e0f1a2b-3c4d-4e5f-9a6b-7c8d9e0f1a2b";
 
 /// `settings(root)` with the history on in `<root>/history`.
 fn recording(root: &Path) -> JobSettings {
@@ -420,25 +421,59 @@ async fn a_step_summary_stays_and_a_diagnostic_archive_does_not() {
         recorder: Some(Rc::clone(&recorder)),
     };
     for kind in [UploadKind::Summary, UploadKind::DiagLog] {
-        let path = root.path().join("file");
-        fs::write(&path, "# Result\n").unwrap();
-        let block = Block {
-            path,
-            first: true,
-            last: true,
-            total_lines: 0,
-        };
-        let upload = Upload {
-            record_id: FIRST.to_owned(),
-            kind,
-            block,
-        };
-        sender.upload(&upload).await.unwrap();
+        send(&sender, root.path(), kind, (FIRST, FIRST), "# Result\n").await;
     }
     let summary = format!("{FIRST}.summary");
     assert_eq!(names(recorder.dir()), [summary.as_str(), RECORD]);
     let kept = fs::read_to_string(recorder.dir().join(summary)).unwrap();
     assert_eq!(kept, "# Result\n");
+}
+
+/// The page and MCP show the steps of the job, so the summaries of the parts
+/// of a composite action belong to its step. All of them stay, and text of
+/// one does not run into the next.
+#[tokio::test(flavor = "current_thread")]
+async fn the_summaries_of_the_parts_of_a_step_stay_with_that_step() {
+    let root = TempDir::new().unwrap();
+    let history = History::new(root.path().join("history"), Limits::default(), true);
+    let recorder = started(&history, empty_record()).await;
+    let sender = Recorded {
+        inner: Taking,
+        recorder: Some(Rc::clone(&recorder)),
+    };
+    let summary = UploadKind::Summary;
+    for (part, text) in [(SECOND, "one\n"), (THIRD, "two\n")] {
+        send(&sender, root.path(), summary, (part, FIRST), text).await;
+    }
+    let name = format!("{FIRST}.summary");
+    assert_eq!(names(recorder.dir()), [name.as_str(), RECORD]);
+    let path = recorder.dir().join(name);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one\n\ntwo\n");
+    assert_eq!(mode(&path), 0o600);
+}
+
+/// Uploads `text` under the first id of `ids`, shown in the second one.
+async fn send(
+    sender: &Recorded<Taking>,
+    root: &Path,
+    kind: UploadKind,
+    ids: (&str, &str),
+    text: &str,
+) {
+    let path = root.join("file");
+    fs::write(&path, text).unwrap();
+    let upload = Upload {
+        record_id: ids.0.to_owned(),
+        shown_in: ids.1.to_owned(),
+        kind,
+        block: Block {
+            path,
+            first: true,
+            last: true,
+            total_lines: 0,
+        },
+    };
+    sender.upload(&upload).await.unwrap();
 }
 
 /// Makes `<history>/<name>` with a record of `bytes` bytes, last written

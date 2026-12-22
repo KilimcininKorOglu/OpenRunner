@@ -104,6 +104,9 @@ pub enum UploadKind {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Upload {
     pub record_id: String,
+    /// The record of the job that shows the file. A part of a step has a
+    /// `record_id` of its own, which is no record of the job.
+    pub shown_in: String,
     pub kind: UploadKind,
     pub block: Block,
 }

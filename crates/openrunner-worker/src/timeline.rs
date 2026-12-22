@@ -303,10 +303,12 @@ impl<'q, S: Sender> Timeline<'q, S> {
         std::mem::take(&mut self.diag_log)
     }
 
-    /// Queues a scrubbed step summary file for upload.
-    pub fn queue_summary(&self, step_id: &str, path: PathBuf) {
+    /// Queues a scrubbed summary file for upload under `summary_id`, which is
+    /// the id of `step` or of a part of it.
+    pub fn queue_summary(&self, step: &StepRun, summary_id: &str, path: PathBuf) {
         self.queues.queue_upload(Upload {
-            record_id: step_id.to_owned(),
+            record_id: summary_id.to_owned(),
+            shown_in: step.id().to_owned(),
             kind: UploadKind::Summary,
             block: Block {
                 path,
@@ -321,6 +323,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
     pub fn queue_diag(&self, path: PathBuf) {
         self.queues.queue_upload(Upload {
             record_id: self.job_id.clone(),
+            shown_in: self.job_id.clone(),
             kind: UploadKind::DiagLog,
             block: Block {
                 path,
@@ -570,6 +573,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
         if let Some(block) = block {
             self.queues.queue_upload(Upload {
                 record_id: record_id.to_owned(),
+                shown_in: record_id.to_owned(),
                 kind: UploadKind::Log,
                 block,
             });

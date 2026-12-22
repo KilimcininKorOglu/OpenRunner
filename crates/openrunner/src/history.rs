@@ -9,8 +9,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -413,6 +414,7 @@ impl Recorder {
         self.note(self.write().await);
     }
 
+    /// Puts a summary after the ones that `step_id` has already.
     async fn keep_summary(&self, step_id: &str, source: PathBuf) {
         let kept = self.dir.join(format!("{step_id}{SUMMARY}"));
         let copied = blocking(move || {
@@ -420,7 +422,10 @@ impl Recorder {
                 path: source,
                 source: error,
             })?;
-            Ok(files::write_private(&kept, &text)?)
+            append_block(&kept, &text).map_err(|error| HistoryError::Io {
+                path: kept,
+                source: error,
+            })
         });
         self.note(copied.await);
     }
@@ -442,6 +447,22 @@ impl Drop for Recorder {
     fn drop(&mut self) {
         locked(&self.running).remove(&self.name);
     }
+}
+
+/// Adds `text` to the end of `path`, after an empty line when the file has
+/// text already.
+fn append_block(path: &Path, text: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    let gap: &[u8] = if file.metadata()?.len() == 0 {
+        b""
+    } else {
+        b"\n"
+    };
+    file.write_all(&[gap, text].concat())
 }
 
 /// Runs file work off the runtime thread.
@@ -467,7 +488,7 @@ impl<S: Sender> Sender for Recorded<S> {
             && upload.kind == UploadKind::Summary
         {
             let source = upload.block.path.clone();
-            recorder.keep_summary(&upload.record_id, source).await;
+            recorder.keep_summary(&upload.shown_in, source).await;
         }
         self.inner.upload(upload).await
     }

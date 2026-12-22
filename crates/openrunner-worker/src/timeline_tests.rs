@@ -924,17 +924,17 @@ async fn timeline_rich_issue_add_mask_notice_diag_and_summary_uploads() {
             )
             .is_ok()
     );
+    let summary_path = dir.0.join("sum");
+    assert!(fs::write(&summary_path, b"summary").is_ok());
+    timeline.queue_summary(&step, SECOND, summary_path);
     assert!(timeline.complete(step, TaskResult::Succeeded).is_ok());
     let diag = timeline.take_diag_bytes();
     let diag_text = String::from_utf8_lossy(&diag);
     assert!(!diag_text.contains("top-secret-cmd"), "{diag_text}");
     assert!(diag_text.contains("trace ***"), "{diag_text}");
 
-    let summary_path = dir.0.join("sum");
     let diag_path = dir.0.join("diag.zip");
-    assert!(fs::write(&summary_path, b"summary").is_ok());
     assert!(fs::write(&diag_path, b"zip").is_ok());
-    timeline.queue_summary(SETUP, summary_path);
     timeline.queue_diag(diag_path);
 
     let Ok(completed) = queues.serve(async { timeline.end() }).await else {

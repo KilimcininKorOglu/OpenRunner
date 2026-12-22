@@ -25,7 +25,6 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use openrunner_worker::file_commands::SUMMARY_SIZE_LIMIT;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,8 +60,8 @@ const MAX_CONNECTIONS: usize = 64;
 const MAX_BODY: usize = 64 * 1024;
 /// The most a connection keeps of a request that is read, headers included.
 const MAX_BUFFER: usize = 16 * 1024;
-/// The most log bytes of one answer to the page.
-const LOG_PART: u64 = 256 * 1024;
+/// The most bytes of a log or a summary in one answer to the page.
+const TEXT_PART: u64 = 256 * 1024;
 /// How long a client may take to send the headers of its next request.
 const HEADER_LIMIT: Duration = Duration::from_secs(10);
 /// How long a request may take from its headers to its answer.
@@ -603,12 +602,10 @@ async fn carry_out(
             serialized(manager.jobs(page).await)
         }
         Guarded::Job(id) => serialized(manager.job(id).await),
-        Guarded::Log(id, step) => serialized(manager.log(id, step, cursor(query)?, LOG_PART).await),
-        Guarded::Summary(id, step) => {
-            // The page gets the whole summary: none that is larger is kept.
-            let summary = manager.summary(id, step, 0, SUMMARY_SIZE_LIMIT).await;
-            serialized(summary.map(|part| json!({ "text": part.text })))
+        Guarded::Log(id, step) => {
+            serialized(manager.log(id, step, cursor(query)?, TEXT_PART).await)
         }
+        Guarded::Summary(id, step) => summary(id, step, query, manager).await,
         Guarded::Cancel(id) => cancel(&id, manager),
         Guarded::Restart => {
             manager.restart()?;
@@ -619,6 +616,17 @@ async fn carry_out(
 
 fn operation(operation: Option<&Operation>) -> Result<Answer, Refusal> {
     serialized(Ok(json!({ "operation": operation })))
+}
+
+/// The part of a summary from the byte that `query` names on.
+async fn summary(
+    id: String,
+    step: String,
+    query: &str,
+    manager: &Manager,
+) -> Result<Answer, Refusal> {
+    let offset = number(query, "offset")?.unwrap_or(0);
+    serialized(manager.summary(id, step, offset, TEXT_PART).await)
 }
 
 /// The answer says that the job was asked to stop; its steps end after it.
