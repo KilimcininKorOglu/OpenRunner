@@ -329,3 +329,61 @@ async fn the_children_of_a_nested_composite_see_the_action_of_the_workflow_step(
         format!("owner/nested|owner/nested@nested-sha|{probe}")
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_child_sees_the_variables_that_the_children_before_it_set() {
+    let mut bench = Bench::new(&[]);
+    bench.env = vec![("GLOBAL".to_owned(), "old".to_owned())];
+    bench.put_action(
+        "owner/nested",
+        "nested-sha",
+        &[(
+            "action.yml",
+            r#"name: Nested
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      run: echo "nested|$GLOBAL|$OWN|$NESTED|$CHILD" >> "$GITHUB_WORKSPACE/seen"
+"#,
+        )],
+    );
+    bench.put_action(
+        "owner/probe",
+        "probe-sha",
+        &[(
+            "action.yml",
+            r#"name: Probe
+outputs:
+  global:
+    value: ${{ env.GLOBAL }}
+  own:
+    value: ${{ env.OWN }}
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      env:
+        CHILD: child
+      run: |
+        echo "GLOBAL=new" >> "$GITHUB_ENV"
+        echo "OWN=other" >> "$GITHUB_ENV"
+    - shell: sh
+      run: echo "run|$GLOBAL|${{ env.GLOBAL }}|$OWN|$CHILD" >> "$GITHUB_WORKSPACE/seen"
+    - uses: owner/nested@nested-sha
+      env:
+        NESTED: nested
+"#,
+        )],
+    );
+    let own = mapping(vec![("OWN", text("own"))]);
+    bench
+        .run_main(&outer("owner/probe", "probe-sha", None, Some(own)))
+        .await;
+
+    // The `env` of the workflow step wins over what a child writes.
+    assert_eq!(bench.seen(), ["run|new|new|own|", "nested|new|own|nested|"]);
+    // The composite itself keeps the environment it started with.
+    assert_eq!(bench.output("global"), "old");
+    assert_eq!(bench.output("own"), "own");
+}

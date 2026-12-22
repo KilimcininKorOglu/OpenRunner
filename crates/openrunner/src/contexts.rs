@@ -106,6 +106,14 @@ impl StepResult {
 #[derive(Clone)]
 pub struct JobContexts {
     values: Pairs,
+    /// The names of the `env` values that come from the step itself.
+    step_env: Vec<String>,
+}
+
+/// The `env` of one step.
+pub struct EnvScope {
+    values: Option<ContextData>,
+    step_env: Vec<String>,
 }
 
 impl JobContexts {
@@ -134,7 +142,10 @@ impl JobContexts {
         set_pair(&mut values, "job", Some(dictionary(job)), false);
         set_pair(&mut values, "github", Some(dictionary(github)), false);
         set_pair(&mut values, "env", Some(empty_env()), false);
-        let mut contexts = Self { values };
+        let mut contexts = Self {
+            values,
+            step_env: Vec::new(),
+        };
         if debug {
             contexts.set_runner("debug", "1");
         }
@@ -246,9 +257,39 @@ impl JobContexts {
         self.set_in("env", name, Some(ContextData::String(value.to_owned())));
     }
 
+    /// Sets `env.<name>` to a value that comes from the step itself.
+    pub fn set_step_env(&mut self, name: &str, value: &str) {
+        self.set_env(name, value);
+        if !self.is_step_env(name) {
+            self.step_env.push(name.to_owned());
+        }
+    }
+
+    /// Whether `env.<name>` comes from the step itself.
+    #[must_use]
+    pub fn is_step_env(&self, name: &str) -> bool {
+        self.step_env.iter().any(|held| held == name)
+    }
+
     /// Replaces `env` with an empty one, as each step starts.
     pub fn clear_env(&mut self) {
         set_pair(&mut self.values, "env", Some(empty_env()), false);
+        self.step_env.clear();
+    }
+
+    /// Captures `env`.
+    #[must_use]
+    pub fn env_scope(&self) -> EnvScope {
+        EnvScope {
+            values: self.get("env").cloned(),
+            step_env: self.step_env.clone(),
+        }
+    }
+
+    /// Restores a captured `env`.
+    pub fn restore_env(&mut self, saved: EnvScope) {
+        self.swap_context("env", saved.values);
+        self.step_env = saved.step_env;
     }
 
     /// Adds an empty `steps` context if there is none yet, as the first

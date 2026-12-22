@@ -12,7 +12,7 @@ use crate::action_exec::{
 use crate::actions::{
     self, ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH, resolve_composite_uses,
 };
-use crate::contexts::{JobContexts, StepResult};
+use crate::contexts::{EnvScope, JobContexts, StepResult};
 use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink};
 
 /// The `github` values that each child gets from its composite action.
@@ -21,9 +21,9 @@ const CHILD_GITHUB_KEYS: &[&str] = &["action_path", "action_status"];
 /// The contexts of the composite action itself, which its children replace.
 struct SavedScope {
     github: Vec<(String, Option<ContextData>)>,
+    env: EnvScope,
     steps: Option<ContextData>,
     inputs: Option<ContextData>,
-    parent_env: Vec<(String, String)>,
 }
 
 /// What the children of one composite action share.
@@ -32,7 +32,9 @@ struct Family<'a> {
     /// The id of the composite action in the state of the job.
     state_id: &'a str,
     inputs: &'a [(String, String)],
-    parent_env: &'a [(String, String)],
+    /// The `env` values that come from the composite action and the ones
+    /// around it.
+    step_env: Vec<(String, String)>,
     workspace: &'a str,
     /// The action whose repository each child starts with.
     origin: &'a StepReference,
@@ -82,7 +84,7 @@ pub(crate) async fn run_composite_main(
     };
 
     if let Err(err) = prepare_local_jit_uses(host, job, actions, loaded, comp, log).await {
-        restore_composite_scope(contexts, saved);
+        leave_composite_scope(contexts, saved.steps, saved.inputs);
         return (Outcome::Error(err), state.child_posts, false);
     }
 
@@ -91,7 +93,7 @@ pub(crate) async fn run_composite_main(
         loaded,
         state_id: ids.state_id,
         inputs,
-        parent_env: &saved.parent_env,
+        step_env: step_env(contexts),
         workspace: &workspace,
         origin: nesting.root.unwrap_or(&step.reference),
         nesting: nesting.inside(step),
@@ -117,9 +119,10 @@ pub(crate) async fn run_composite_main(
     }
 
     set_action_reference(contexts, &step.reference);
-    contexts.restore_github(saved.github.clone());
+    contexts.restore_github(saved.github);
+    contexts.restore_env(saved.env);
     let outputs = evaluate_outputs(job, contexts, loaded, inputs, log, &mut state);
-    restore_composite_scope(contexts, saved);
+    leave_composite_scope(contexts, saved.steps, saved.inputs);
     if let Some(parent_ctx) = step.context_name.as_deref() {
         for (key, value) in outputs {
             contexts.set_step_output(parent_ctx, &key, &value);
@@ -131,16 +134,26 @@ pub(crate) async fn run_composite_main(
 fn enter_composite_scope(contexts: &mut JobContexts, inputs: &[(String, String)]) -> SavedScope {
     SavedScope {
         github: contexts.snapshot_github(CHILD_GITHUB_KEYS),
+        env: contexts.env_scope(),
         steps: contexts.push_empty_steps(),
         inputs: contexts.set_inputs(inputs),
-        parent_env: script::env_context(contexts),
     }
 }
 
-fn restore_composite_scope(contexts: &mut JobContexts, saved: SavedScope) {
-    contexts.swap_context("steps", saved.steps);
-    contexts.swap_context("inputs", saved.inputs);
-    contexts.restore_github(saved.github);
+fn leave_composite_scope(
+    contexts: &mut JobContexts,
+    steps: Option<ContextData>,
+    inputs: Option<ContextData>,
+) {
+    contexts.swap_context("steps", steps);
+    contexts.swap_context("inputs", inputs);
+}
+
+/// The `env` values that come from the step itself.
+fn step_env(contexts: &JobContexts) -> Vec<(String, String)> {
+    let mut env = script::env_context(contexts);
+    env.retain(|(name, _)| contexts.is_step_env(name));
+    env
 }
 
 /// The `github` values a child starts with.
@@ -203,7 +216,7 @@ async fn run_composite_child(
 ) {
     contexts.set_inputs(family.inputs);
     set_child_github(contexts, family, state.status);
-    if let Err(err) = rebuild_child_env(job, contexts, family.parent_env, cstep.env.as_ref()) {
+    if let Err(err) = rebuild_child_env(job, contexts, &family.step_env, cstep.env.as_ref()) {
         record_child_error(contexts, &cstep.id, &err, log, state);
         return;
     }
@@ -254,7 +267,7 @@ fn rebuild_child_env(
         contexts.set_env(k, v);
     }
     for (k, v) in parent_env {
-        contexts.set_env(k, v);
+        contexts.set_step_env(k, v);
     }
     let values = contexts.contexts();
     let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
@@ -262,7 +275,7 @@ fn rebuild_child_env(
         .step_env(step_env)
         .map_err(|err| err.to_string())?;
     for (k, v) in pairs {
-        contexts.set_env(&k, &v);
+        contexts.set_step_env(&k, &v);
     }
     Ok(())
 }

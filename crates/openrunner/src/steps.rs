@@ -1073,7 +1073,7 @@ pub(crate) fn prepare_step_context(
         .step_env(step.environment.as_ref())
         .map_err(|error| error.to_string())?;
     for (key, value) in pairs {
-        contexts.set_env(&key, &value);
+        contexts.set_step_env(&key, &value);
     }
     Ok(())
 }
