@@ -30,8 +30,8 @@ use crate::setup::tests::with_docker;
 pub(super) struct CaptureSink {
     pub(super) outputs: Vec<String>,
     pub(super) errors: Vec<String>,
-    warnings: Vec<String>,
-    debugs: Vec<String>,
+    pub(super) warnings: Vec<String>,
+    pub(super) debugs: Vec<String>,
     commands: Vec<String>,
     /// The id of each summary.
     pub(super) summaries: Vec<String>,
@@ -380,8 +380,9 @@ async fn mount_inner_js_mock(tls: &TlsMock, root: &Path) {
         &[
             (
                 "action.yml",
-                "name: Inner JS\nruns:\n  using: node20\n  main: main.js\n  post: post.js\n",
+                "name: Inner JS\nruns:\n  using: node20\n  pre: pre.js\n  main: main.js\n  post: post.js\n",
             ),
+            ("pre.js", "console.log('pre');\n"),
             ("main.js", "console.log('main');\n"),
             ("post.js", "console.log('post');\n"),
         ],
@@ -562,6 +563,9 @@ async fn run_and_verify_composite_post(
     assert_eq!(lines.len(), 4, "{lines:?}");
     assert!(lines[0].contains("main.js") && lines[1].contains("main.js"));
     assert!(lines[2].contains("post.js") && lines[3].contains("post.js"));
+    // The children have a `pre` that cannot run; both stages say so.
+    let warning = "`pre` execution is not supported for local action from './outer-comp'";
+    assert_eq!(sink.warnings, [warning, warning]);
 }
 
 #[tokio::test(flavor = "current_thread")]

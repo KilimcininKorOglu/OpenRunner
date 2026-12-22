@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use openrunner_protocol::guid::new_guid;
+use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference};
 use openrunner_template::{ActionRuns, Functions, NodeRuns, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
@@ -14,7 +14,7 @@ use openrunner_worker::node::{
 };
 use openrunner_worker::process::Cancel;
 
-use crate::actions::{ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH};
+use crate::actions::{ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH, too_deep};
 use crate::composite;
 use crate::contexts::{self, JobContexts};
 use crate::script::{
@@ -172,21 +172,25 @@ pub(crate) async fn run_nested_action(
     log: &mut dyn ScriptSink,
     nesting: Nesting<'_>,
 ) -> ActionRan {
-    if loaded.is_local && matches!(stage, Stage::Main) && has_pre(loaded) {
-        let rel = local_path_label(step);
-        log.warning(&format!(
-            "`pre` execution is not supported for local action from '{rel}'"
-        ));
-    }
-
-    let mut register_post = if matches!(stage, Stage::Pre | Stage::Main) {
-        build_post_plan(step, loaded, ids.base_display_name)
-    } else {
-        None
-    };
-
     let mut telemetry_type = None;
     let telemetry_action = action_telemetry_name(step);
+    let register_post =
+        match before_stage(host, job, actions, step, stage, &ids, loaded, log, nesting).await {
+            Ok(register_post) => register_post,
+            Err(message) => {
+                return ActionRan {
+                    ran: ScriptRan {
+                        outcome: Outcome::Error(message),
+                        shell: None,
+                        entered_handler: false,
+                        command_failed: false,
+                    },
+                    register_post: None,
+                    telemetry_type,
+                    telemetry_action,
+                };
+            }
+        };
 
     let outcome = match Box::pin(execute_stage(
         host,
@@ -202,7 +206,6 @@ pub(crate) async fn run_nested_action(
         log,
         nesting,
         &mut telemetry_type,
-        &mut register_post,
     ))
     .await
     {
@@ -223,6 +226,67 @@ pub(crate) async fn run_nested_action(
     }
 }
 
+/// Gets the children of a composite action ready and gives the post step
+/// that the action needs. It keeps that step however its stage ends.
+#[expect(clippy::too_many_arguments, reason = "action stage preparation")]
+async fn before_stage(
+    host: &ActionHost<'_>,
+    job: &ScriptJob<'_>,
+    actions: &mut ActionStore,
+    step: &Step,
+    stage: Stage,
+    ids: &StepIds<'_>,
+    loaded: &LoadedAction,
+    log: &mut dyn ScriptSink,
+    nesting: Nesting<'_>,
+) -> Result<Option<PostStepPlan>, String> {
+    if let ActionRuns::Composite(comp) = &loaded.manifest.runs {
+        if nesting.depth >= MAX_COMPOSITE_DEPTH {
+            return Err(too_deep());
+        }
+        if stage == Stage::Main {
+            composite::prepare_local_jit_uses(host, job, actions, loaded, comp, log).await?;
+        }
+    }
+    let hooks = actions.hooks(loaded)?;
+    if loaded.is_local && hooks.pre.is_some() {
+        let rel = local_path_label(step);
+        log.warning(&format!(
+            "`pre` execution is not supported for local action from '{rel}'"
+        ));
+    }
+    match hooks.post {
+        Some(condition) if stage != Stage::Post => {
+            log.debug(&format!(
+                "Register post job cleanup for action: {}",
+                reference_text(&step.reference)
+            ));
+            build_post_plan(step, condition, ids.base_display_name)
+                .map(Some)
+                .map_err(|err| err.to_string())
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `owner/repo/path@ref`, without the parts that `reference` does not have.
+fn reference_text(reference: &StepReference) -> String {
+    let StepReference::Repository {
+        name,
+        git_ref,
+        path,
+        ..
+    } = reference
+    else {
+        return String::new();
+    };
+    let part = |prefix: &str, value: &Option<String>| match value.as_deref() {
+        None | Some("") => String::new(),
+        Some(value) => format!("{prefix}{value}"),
+    };
+    part("", name) + &part("/", path) + &part("@", git_ref)
+}
+
 #[expect(clippy::too_many_arguments, reason = "stage dispatcher")]
 async fn execute_stage(
     host: &ActionHost<'_>,
@@ -238,18 +302,7 @@ async fn execute_stage(
     log: &mut dyn ScriptSink,
     nesting: Nesting<'_>,
     telemetry_type: &mut Option<String>,
-    register_post: &mut Option<PostStepPlan>,
 ) -> Result<(ScriptRan, Option<String>), ScriptRan> {
-    if nesting.depth > MAX_COMPOSITE_DEPTH {
-        return Err(ScriptRan {
-            outcome: Outcome::Error(format!(
-                "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
-            )),
-            shell: None,
-            entered_handler: false,
-            command_failed: false,
-        });
-    }
     if let ActionRuns::Composite(comp) = &loaded.manifest.runs {
         return execute_composite_stage(
             host,
@@ -266,7 +319,6 @@ async fn execute_stage(
             log,
             nesting,
             telemetry_type,
-            register_post,
         )
         .await;
     }
@@ -423,7 +475,6 @@ async fn execute_composite_stage(
     log: &mut dyn ScriptSink,
     nesting: Nesting<'_>,
     telemetry_type: &mut Option<String>,
-    register_post: &mut Option<PostStepPlan>,
 ) -> Result<(ScriptRan, Option<String>), ScriptRan> {
     let err_ran = |outcome: Outcome| ScriptRan {
         outcome,
@@ -466,18 +517,6 @@ async fn execute_composite_stage(
         nesting,
     )
     .await;
-    if stage == Stage::Main
-        && !actions.composite(ids.state_id).posts.is_empty()
-        && let Ok(record_id) = new_guid()
-    {
-        *register_post = Some(PostStepPlan {
-            record_id,
-            parent_step_id: step.id.clone(),
-            step: without_outputs(step),
-            display_name: format!("Post {}", ids.base_display_name),
-            condition: "always()".to_owned(),
-        });
-    }
     Ok((
         ScriptRan {
             outcome,
@@ -1035,24 +1074,6 @@ fn conn_data<'a>(
         .filter(|v| !v.is_empty())
 }
 
-fn has_pre(loaded: &LoadedAction) -> bool {
-    match &loaded.manifest.runs {
-        ActionRuns::Node(node) => node.pre.is_some(),
-        ActionRuns::Docker(docker) => docker.pre_entrypoint.is_some(),
-        _ => false,
-    }
-}
-
-fn post_condition_for(loaded: &LoadedAction) -> Option<String> {
-    match &loaded.manifest.runs {
-        ActionRuns::Node(node) if node.post.is_some() => Some(node.post_if.clone()),
-        ActionRuns::Docker(docker) if docker.post_entrypoint.is_some() => {
-            Some(docker.post_if.clone())
-        }
-        _ => None,
-    }
-}
-
 /// `step` for its stage before or after the main one, whose outputs do not
 /// reach the `steps` context.
 pub(crate) fn without_outputs(step: &Step) -> Step {
@@ -1064,16 +1085,14 @@ pub(crate) fn without_outputs(step: &Step) -> Step {
 
 fn build_post_plan(
     step: &Step,
-    loaded: &LoadedAction,
+    condition: String,
     base_display_name: &str,
-) -> Option<PostStepPlan> {
-    let condition = post_condition_for(loaded)?;
+) -> Result<PostStepPlan, RandomError> {
     let trimmed = base_display_name
         .strip_prefix("Pre ")
         .unwrap_or(base_display_name);
-    let record_id = new_guid().ok()?;
-    Some(PostStepPlan {
-        record_id,
+    Ok(PostStepPlan {
+        record_id: new_guid()?,
         parent_step_id: step.id.clone(),
         step: without_outputs(step),
         display_name: format!("Post {trimmed}"),

@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use openrunner_protocol::job_message::Token;
 use openrunner_worker::log::is_guid;
 
 use super::scope_tests::{Bench, expression, mapping, outer, text};
@@ -175,6 +176,92 @@ runs:
     let (outcome, sink) = run_with_post(&mut bench, probe, None).await;
     assert_eq!(outcome, Outcome::Reported);
     assert_eq!(sink.errors.len(), 1, "{:?}", sink.errors);
+}
+
+/// Runs the main stage of `owner/probe`, which must fail, and then its post
+/// stage.
+async fn fail_with_post(bench: &mut Bench, probe: &str, own: Token) -> (Outcome, CaptureSink) {
+    put_post_action(
+        bench,
+        "js",
+        "always()",
+        "echo js >> \"$GITHUB_WORKSPACE/seen\"\n",
+    );
+    bench.put_action("owner/probe", "probe-sha", &[("action.yml", probe)]);
+    let step = outer(
+        "owner/probe",
+        "probe-sha",
+        Some(mapping(vec![("own", own)])),
+        None,
+    );
+    let (main, sink) = bench.run(&step, Stage::Main).await;
+    assert_ne!(main.ran.outcome, Outcome::Succeeded, "{:?}", sink.outputs);
+    let line = "Register post job cleanup for action: owner/probe@probe-sha";
+    assert_eq!(sink.debugs.first().map(String::as_str), Some(line));
+    let post = main.register_post.unwrap();
+    let (ran, sink) = bench.run(&post.step, Stage::Post).await;
+    (ran.ran.outcome, sink)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_composite_that_fails_early_keeps_its_post_stage() {
+    let probe = "name: Probe
+inputs:
+  own:
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      run: exit 1
+    - uses: owner/js@v1
+";
+    let mut bench = Bench::new(&[]);
+    let (outcome, sink) = fail_with_post(&mut bench, probe, text("own")).await;
+    assert_eq!(outcome, Outcome::Succeeded, "{:?}", sink.errors);
+    // The child did not run, so its post script does not run either.
+    assert_eq!(sink.outputs, ["Post job cleanup."]);
+
+    // The post stage reads the inputs again, so it fails on the same input.
+    let mut bench = Bench::new(&[]);
+    let bad = expression("fromJSON('{')");
+    let (outcome, _) = fail_with_post(&mut bench, probe, bad).await;
+    assert!(matches!(outcome, Outcome::Error(_)), "{outcome:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_local_child_gives_its_composite_a_post_stage() {
+    let mut bench = Bench::new(&[]);
+    let probe =
+        |child: &str| format!("name: Probe\nruns:\n  using: composite\n  steps:\n    - {child}\n");
+    bench.put_action(
+        "owner/local",
+        "v1",
+        &[("action.yml", &probe("uses: ./local"))],
+    );
+    bench.put_action(
+        "owner/script",
+        "v1",
+        &[("action.yml", &probe("run: exit 0\n      shell: sh"))],
+    );
+    bench.put_local_action(
+        "local",
+        &[
+            (
+                "action.yml",
+                "name: Local\nruns:\n  using: node24\n  main: main.js\n",
+            ),
+            ("main.js", "exit 0\n"),
+        ],
+    );
+    let ran = bench
+        .run_main(&outer("owner/local", "v1", None, None))
+        .await;
+    assert!(ran.register_post.is_some());
+    let ran = bench
+        .run_main(&outer("owner/script", "v1", None, None))
+        .await;
+    assert!(ran.register_post.is_none());
 }
 
 #[tokio::test(flavor = "current_thread")]

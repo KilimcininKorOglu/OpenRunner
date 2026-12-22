@@ -7,9 +7,7 @@ use openrunner_worker::node::ContainerLibc;
 use openrunner_worker::process::Cancel;
 
 use crate::action_exec::{self, ActionHost, Nesting, Stage, StepIds, set_action_reference};
-use crate::actions::{
-    self, ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH, resolve_composite_uses,
-};
+use crate::actions::{self, ActionStore, LoadedAction, resolve_composite_uses};
 use crate::contexts::{EnvScope, JobContexts, StepResult};
 use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink};
 use crate::steps::CONTINUE_ON_ERROR_MSG;
@@ -100,22 +98,8 @@ pub(crate) async fn run_composite_stage(
     log: &mut dyn ScriptSink,
     nesting: Nesting<'_>,
 ) -> Outcome {
-    if nesting.depth >= MAX_COMPOSITE_DEPTH {
-        return Outcome::Error(format!(
-            "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
-        ));
-    }
-
     let saved = enter_composite_scope(contexts, inputs);
     let mut progress = CompRunState::new();
-
-    if stage == Stage::Main
-        && let Err(err) = prepare_local_jit_uses(host, job, actions, loaded, comp, log).await
-    {
-        leave_composite_scope(contexts, saved.steps, saved.inputs);
-        return Outcome::Error(err);
-    }
-
     let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
     let family = Family {
         loaded,
@@ -229,7 +213,8 @@ fn set_child_github(contexts: &mut JobContexts, family: &Family<'_>, status: Job
     contexts.set_github("action_status", Some(ContextData::String(status)));
 }
 
-async fn prepare_local_jit_uses(
+/// Downloads the actions that a local composite action uses.
+pub(crate) async fn prepare_local_jit_uses(
     host: &ActionHost<'_>,
     job: &ScriptJob<'_>,
     actions: &mut ActionStore,

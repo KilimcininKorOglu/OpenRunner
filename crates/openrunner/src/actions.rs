@@ -12,7 +12,7 @@ use openrunner_protocol::launch::{
 };
 use openrunner_protocol::run_service::AcquiredJob;
 use openrunner_template::{
-    ActionManifest, ActionRuns, CompositeStepKind, DockerRuns, parse_action_manifest,
+    ActionManifest, ActionRuns, CompositeRuns, CompositeStepKind, DockerRuns, parse_action_manifest,
 };
 use openrunner_worker::archive::{DEFAULT_MAX_EXTRACT_BYTES, extract_tar_gz};
 use openrunner_worker::cache::{ActionCacheKey, CacheLease, materialize_action};
@@ -54,6 +54,14 @@ pub struct PreStepSpec {
     pub condition: String,
 }
 
+/// The conditions of the stages around the main one of an action; none for a
+/// stage it does not have.
+#[derive(Clone, Default)]
+pub(crate) struct Hooks {
+    pub pre: Option<String>,
+    pub post: Option<String>,
+}
+
 /// What the stages of one composite action leave for its post stage.
 #[derive(Default)]
 pub(crate) struct CompositeRecord {
@@ -72,6 +80,9 @@ pub struct ActionStore {
     pub built_docker_images: Vec<String>,
     manifests: HashMap<PathBuf, ActionManifest>,
     child_ids: HashMap<(String, usize), String>,
+    /// The hooks of the actions that composite actions use, by their
+    /// directory; none while they are looked up.
+    hooks: HashMap<PathBuf, Option<Hooks>>,
 }
 
 impl ActionStore {
@@ -86,6 +97,7 @@ impl ActionStore {
             built_docker_images: Vec::new(),
             manifests: HashMap::new(),
             child_ids: HashMap::new(),
+            hooks: HashMap::new(),
         }
     }
 
@@ -109,6 +121,95 @@ impl ActionStore {
     pub(crate) fn composite(&mut self, id: &str) -> &mut CompositeRecord {
         self.composites.entry(id.to_owned()).or_default()
     }
+
+    /// The hooks of `loaded`; a composite action has those of its children,
+    /// which must be on the disk.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a child cannot be read or a composite action uses itself.
+    pub(crate) fn hooks(&mut self, loaded: &LoadedAction) -> Result<Hooks, String> {
+        let always = |found: bool| found.then(|| "always()".to_owned());
+        Ok(match &loaded.manifest.runs {
+            ActionRuns::Node(node) => Hooks {
+                pre: node.pre.is_some().then(|| node.pre_if.clone()),
+                post: node.post.is_some().then(|| node.post_if.clone()),
+            },
+            ActionRuns::Docker(docker) => Hooks {
+                pre: docker
+                    .pre_entrypoint
+                    .is_some()
+                    .then(|| docker.pre_if.clone()),
+                post: docker
+                    .post_entrypoint
+                    .is_some()
+                    .then(|| docker.post_if.clone()),
+            },
+            ActionRuns::Composite(comp) => {
+                let children = self.child_hooks(loaded, comp)?;
+                Hooks {
+                    pre: always(children.iter().any(|child| child.pre.is_some())),
+                    post: always(children.iter().any(|child| child.post.is_some())),
+                }
+            }
+            ActionRuns::Plugin(_) => Hooks::default(),
+        })
+    }
+
+    /// The hooks of each child of the composite action `loaded`.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::hooks`].
+    pub(crate) fn child_hooks(
+        &mut self,
+        loaded: &LoadedAction,
+        comp: &CompositeRuns,
+    ) -> Result<Vec<Hooks>, String> {
+        comp.steps
+            .iter()
+            .map(|step| match &step.kind {
+                CompositeStepKind::Run { .. } => Ok(Hooks::default()),
+                CompositeStepKind::Uses { uses, .. } => {
+                    self.hooks_of_use(&resolve_composite_uses(uses, loaded)?)
+                }
+            })
+            .collect()
+    }
+
+    fn hooks_of_use(&mut self, reference: &StepReference) -> Result<Hooks, String> {
+        let StepReference::Repository {
+            repository_type, ..
+        } = reference
+        else {
+            return Ok(Hooks::default());
+        };
+        if repository_type.as_deref() == Some("self") {
+            // The files of a local action can change until it runs.
+            return Ok(Hooks {
+                pre: None,
+                post: Some("always()".to_owned()),
+            });
+        }
+        let loaded = load_action(self, reference, Path::new(""))?;
+        match self.hooks.get(&loaded.action_dir) {
+            Some(Some(hooks)) => return Ok(hooks.clone()),
+            Some(None) => return Err(too_deep()),
+            None => {}
+        }
+        self.hooks.insert(loaded.action_dir.clone(), None);
+        let found = self.hooks(&loaded);
+        match &found {
+            Ok(hooks) => self.hooks.insert(loaded.action_dir, Some(hooks.clone())),
+            Err(_) => self.hooks.remove(&loaded.action_dir),
+        };
+        found
+    }
+}
+
+/// The error of composite actions that are nested too deep.
+pub(crate) fn too_deep() -> String {
+    format!("Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded")
 }
 
 /// Output of `PrepareActions`: synthesized `Pre` steps and the active store.
@@ -489,9 +590,7 @@ fn inspect_nested_actions(
         return Ok(());
     };
     if depth >= MAX_COMPOSITE_DEPTH {
-        return Err(format!(
-            "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
-        ));
+        return Err(too_deep());
     }
     collect_composite_uses(&comp.steps, next_level)
 }

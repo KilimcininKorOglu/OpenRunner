@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 
 use openrunner_protocol::job_message::{
@@ -81,11 +81,12 @@ impl Bench {
     }
 
     pub(super) fn put_action(&self, name: &str, git_ref: &str, files: &[(&str, &str)]) {
-        let dir = self.action_dir(name, git_ref);
-        fs::create_dir_all(&dir).unwrap();
-        for (file, text) in files {
-            fs::write(dir.join(file), text).unwrap();
-        }
+        put_files(&self.action_dir(name, git_ref), files);
+    }
+
+    /// Puts an action into the directory `path` of the workspace.
+    pub(super) fn put_local_action(&self, path: &str, files: &[(&str, &str)]) {
+        put_files(&self.fix.ws.join(path), files);
     }
 
     /// Runs `stage` of `step` as a step of the workflow.
@@ -154,6 +155,13 @@ impl Bench {
             panic!("{name} is {value:?}");
         };
         text.clone()
+    }
+}
+
+fn put_files(dir: &Path, files: &[(&str, &str)]) {
+    fs::create_dir_all(dir).unwrap();
+    for (file, text) in files {
+        fs::write(dir.join(file), text).unwrap();
     }
 }
 
