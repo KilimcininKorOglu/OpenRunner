@@ -2,7 +2,7 @@
   "measured": false,
   "source": {
     "client": "official",
-    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "commit": "2c08e0f25a4a47d58d3b7a04f70bb13cd84861e6",
     "refs": [
       "src/Runner.Listener/MessageListener.cs:264-269",
       "src/Sdk/DTWebApi/WebApi/BrokerMigrationMessage.cs:16-32"

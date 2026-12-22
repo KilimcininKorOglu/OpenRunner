@@ -2,17 +2,17 @@
   "measured": false,
   "source": {
     "client": "official",
-    "commit": "d1eb12d4b115c301201de27d667284e1a80f2ab5",
+    "commit": "2c08e0f25a4a47d58d3b7a04f70bb13cd84861e6",
     "refs": [
-      "src/Runner.Common/RunnerDotcomServer.cs:69-104",
-      "src/Runner.Common/RunnerDotcomServer.cs:121",
+      "src/Runner.Common/RunnerDotcomServer.cs:66-101",
+      "src/Runner.Common/RunnerDotcomServer.cs:118",
       "src/Sdk/DTWebApi/WebApi/Runner.cs:6-67",
       "src/Sdk/DTWebApi/WebApi/AgentLabel.cs:33-52",
       "src/Runner.Sdk/Util/StringUtil.cs:12-18",
       "src/Runner.Listener/Configuration/ConfigurationManager.cs:345-363"
     ]
   },
-  "notes": "Runner-admin registration. The runner uses it only when the runner-registration response sets use_v2_flow to true. With --replace the body also carries runner_id and replace=true. The body is built like the runner-registration body (ConfigurationManager.cs:856), whose recorded Content-Type is application/json; charset=utf-8. The response status is not stated in the source; the runner accepts any success status.",
+  "notes": "Runner-admin registration. The runner uses it only when the runner-registration response sets use_v2_flow to true. With --replace the body also carries runner_id and replace=true. The body is built like the runner-registration body (ConfigurationManager.cs:866), whose recorded Content-Type is application/json; charset=utf-8. The response status is not stated in the source; the runner accepts any success status.",
   "request": {
     "method": "POST",
     "url": "https://api.github.com/actions/runners/register",
