@@ -256,9 +256,8 @@ async fn the_process_waits_after_github_removed_its_last_registration() {
     broker_of(&tls, "a", unknown()).await;
     broker_of(&tls, "b", held_poll()).await;
     let (exit, process) = follow(&tls, vec![started(&tls, "a")], async |process| {
-        while process.store.dir("a").exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        process.until_idle().await;
+        assert!(!process.store.dir("a").exists());
         process.add(&tls, "b");
         until_polled(&tls, &["b"], 1).await;
         process.shutdown.send_replace(true);
