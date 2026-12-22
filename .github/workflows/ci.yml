@@ -147,6 +147,8 @@ jobs:
           persist-credentials: false
       - run: pip install "lizard==${LIZARD_VERSION}"
       - run: make complexity
+      - name: Test the scripts of the web interface
+        run: make web-test
 
   capture:
     name: Capture tools

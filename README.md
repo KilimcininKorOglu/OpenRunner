@@ -83,7 +83,7 @@ See the [Quick Start](docs/getting-started.md), [Installation](docs/installation
 
 The Rust toolchain is pinned in `rust-toolchain.toml`.
 
-- `make check`: formatting, clippy, tests, cyclomatic complexity limit (`lizard -C 10`), and capture tool checks (`uv`, `pyright`).
+- `make check`: formatting, clippy, tests (the web interface scripts need Node.js), cyclomatic complexity limit (`lizard -C 10`), and capture tool checks (`uv`, `pyright`).
 - `make musl`: static release binaries for x64 and arm64 Linux using `cargo-zigbuild` and the pinned Zig version (`zig_pin` in `tools/icu/build.sh`, `ZIG_PYTHON`).
 - Apple Silicon macOS release binary: run `tools/icu/build.sh aarch64-apple-darwin` then `cargo build --release --target aarch64-apple-darwin` on macOS.
 

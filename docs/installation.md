@@ -154,7 +154,7 @@ make build
 make check
 ```
 
-`make check` runs formatting (`cargo fmt --all --check`), Clippy (`-D warnings`), all workspace tests, cyclomatic complexity checks (`lizard -C 10`), and capture tool checks (`ruff`, Python `unittest`, `pyright`).
+`make check` runs formatting (`cargo fmt --all --check`), Clippy (`-D warnings`), all workspace tests, the web interface script tests (`node --test`, Node.js 22.7 or later), cyclomatic complexity checks (`lizard -C 10`), and capture tool checks (`ruff`, Python `unittest`, `pyright`).
 
 ### Static Linux Release Binaries (`x64` and `arm64`)
 

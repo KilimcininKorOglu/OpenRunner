@@ -154,7 +154,7 @@ make build
 make check
 ```
 
-`make check` komutu biçim kontrolü (`cargo fmt --all --check`), Clippy (`-D warnings`), tüm workspace testleri, cyclomatic complexity denetimi (`lizard -C 10`) ve capture aracı kontrollerini (`ruff`, Python `unittest`, `pyright`) çalıştırır.
+`make check` komutu biçim kontrolü (`cargo fmt --all --check`), Clippy (`-D warnings`), tüm workspace testleri, web arayüzü script'lerinin testleri (`node --test`, Node.js 22.7 veya üstü), cyclomatic complexity denetimi (`lizard -C 10`) ve capture aracı kontrollerini (`ruff`, Python `unittest`, `pyright`) çalıştırır.
 
 ### Statik Linux Release Binary'leri (`x64` ve `arm64`)
 

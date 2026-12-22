@@ -10,7 +10,7 @@ LIZARD_EXCLUDE := --exclude 'tools/capture/.venv/*'
 # build and cargo-zigbuild, which tries `python -m ziglang` before `zig`, use it.
 ZIG_PYTHON ?= $(shell uv tool dir)/ziglang/bin/python
 
-.PHONY: icu build test fmt-check clippy lint complexity capture-check musl check
+.PHONY: icu build test web-test fmt-check clippy lint complexity capture-check musl check
 
 # openrunner-icu links static ICU archives; the script skips a current build.
 icu:
@@ -21,6 +21,10 @@ build: icu
 
 test: icu
 	$(CARGO) test --workspace --all-targets
+
+# The scripts of the web interface; needs Node.js 22.7 or later and no package.
+web-test:
+	node --test crates/openrunner/web/tests/page.test.js
 
 fmt-check:
 	cargo fmt --all --check
@@ -40,4 +44,4 @@ capture-check:
 musl:
 	for target in $(MUSL_TARGETS); do ZIG="$(ZIG_PYTHON) -m ziglang" tools/icu/build.sh $$target && CARGO_ZIGBUILD_PYTHON_PATH="$(ZIG_PYTHON)" $(CARGO) zigbuild --release --target $$target || exit 1; done
 
-check: lint test complexity capture-check
+check: lint test web-test complexity capture-check

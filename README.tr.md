@@ -83,7 +83,7 @@ Tüm seçenekler ve ayrıntılar için [Hızlı Başlangıç](docs/getting-start
 
 Rust toolchain'i `rust-toolchain.toml` dosyasında sabitlenmiştir.
 
-- `make check`: biçim kontrolü, clippy, testler, cyclomatic complexity sınırı (`lizard -C 10`) ve capture araçlarının kontrolleri (`uv`, `pyright`).
+- `make check`: biçim kontrolü, clippy, testler (web arayüzünün script'leri için Node.js gerekir), cyclomatic complexity sınırı (`lizard -C 10`) ve capture araçlarının kontrolleri (`uv`, `pyright`).
 - `make musl`: `cargo-zigbuild` ve `tools/icu/build.sh` içindeki sabitlenen Zig sürümü (`zig_pin`, `ZIG_PYTHON`) ile x64 ve arm64 Linux için statik release binary'leri.
 - Apple Silicon macOS release binary'si: macOS üzerinde `tools/icu/build.sh aarch64-apple-darwin` ve ardından `cargo build --release --target aarch64-apple-darwin` çalıştırın.
 
