@@ -290,6 +290,7 @@ async fn a_server_error_is_tried_three_times() {
             ..
         })
     ));
+    assert_eq!(tls.retry_marks().await, "-11");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -457,6 +458,7 @@ async fn a_tenant_answer_without_an_https_url_or_a_token_is_refused() {
             matches!(error, RequestError::Invalid { .. }),
             "{body}: {error:?}"
         );
+        assert_eq!(tls.retry_marks().await, "-11", "{body}");
     }
 }
 

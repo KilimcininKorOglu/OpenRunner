@@ -190,6 +190,8 @@ async fn each_resolve_attempt_asks_a_busy_service_four_times() {
         .resolve_actions(&tls.trusting_client(), "p1", "j1", &[], None)
         .await;
     assert!(result.is_err(), "{result:?}");
+    // Each of the three attempts starts with a request that repeats nothing.
+    assert_eq!(tls.retry_marks().await, "-111-111-111");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -509,6 +511,39 @@ async fn download_tarball_does_not_retry_404_403_or_oversized_and_retries_429() 
         panic!("received_requests");
     };
     assert_eq!(requests.len(), 5);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_repeated_download_says_so_on_every_hop() {
+    let tls = TlsMock::start().await;
+    Mock::given(method("GET"))
+        .and(path("/start"))
+        .respond_with(SequenceResponder::new(vec![
+            ResponseTemplate::new(429).insert_header("Retry-After", "1"),
+            ResponseTemplate::new(302).insert_header("Location", "/final"),
+        ]))
+        .mount(tls.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/final"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"done".to_vec()))
+        .mount(tls.server())
+        .await;
+    let dir = tempdir().unwrap();
+    let written = download_tarball(
+        &tls.trusting(crate::http::client_builder()).build().unwrap(),
+        &tls.url("/start"),
+        DownloadAuth {
+            token: None,
+            use_bearer_for_codeload: false,
+        },
+        &dir.path().join("a.tar.gz"),
+        1024,
+        no_pause,
+    )
+    .await;
+    assert_eq!(written.ok(), Some(4));
+    assert_eq!(tls.retry_marks().await, "-11");
 }
 
 #[tokio::test(flavor = "current_thread")]

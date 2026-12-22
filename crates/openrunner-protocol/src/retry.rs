@@ -7,6 +7,8 @@ use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
 use std::time::Duration;
 
+use reqwest::RequestBuilder;
+
 /// The wait between attempts in milliseconds,
 /// a random wait from 1 s up to but not including 5 s.
 const WAIT_MS: Range<u64> = 1_000..5_000;
@@ -21,27 +23,36 @@ pub trait Retryable {
     fn is_not_found(&self) -> bool;
 }
 
+/// The header that marks a request as a repeated one.
+const IS_RETRY: &str = "x-is-retry";
+
+/// `request` with `X-Is-Retry: 1` when `attempt`, counted from 1, is not the
+/// first.
+pub fn marked(request: RequestBuilder, attempt: u32) -> RequestBuilder {
+    if attempt > 1 {
+        request.header(IS_RETRY, "1")
+    } else {
+        request
+    }
+}
+
 /// Runs `attempt` up to `attempts` times and returns the first success, or the
-/// last error. A 404 ends the loop at once. `wait` gives the pause before each
-/// new attempt; production passes [`random_wait`].
+/// last error. `attempt` gets its number, from 1 on, for [`marked`]. A 404
+/// ends the loop at once. `wait` gives the pause before each new attempt;
+/// production passes [`random_wait`].
 ///
 /// # Errors
 ///
 /// Returns the error of the last attempt.
-pub async fn with_retries<T, E, W, F, Fut>(
-    attempts: u32,
-    mut wait: W,
-    mut attempt: F,
-) -> Result<T, E>
+pub async fn with_retries<T, E, W, F>(attempts: u32, mut wait: W, mut attempt: F) -> Result<T, E>
 where
     E: Retryable,
     W: FnMut() -> Duration,
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T, E>>,
+    F: AsyncFnMut(u32) -> Result<T, E>,
 {
     let mut tried = 1;
     loop {
-        match attempt().await {
+        match attempt(tried).await {
             Ok(value) => return Ok(value),
             Err(error) if error.is_not_found() || tried >= attempts => return Err(error),
             Err(_) => {
@@ -123,7 +134,7 @@ mod tests {
 
     async fn run(attempts: u32, answers: &[Result<u8, Failure>]) -> (Result<u8, Failure>, usize) {
         let calls = Cell::new(0);
-        let result = with_retries(attempts, random_wait, || {
+        let result = with_retries(attempts, random_wait, |_| {
             let index = calls.get();
             calls.set(index + 1);
             let answer = match &answers[index] {

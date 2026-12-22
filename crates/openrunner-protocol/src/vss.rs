@@ -14,7 +14,7 @@ use reqwest::header::{HeaderValue, RETRY_AFTER};
 use reqwest::{RequestBuilder, Response, StatusCode};
 
 use crate::http::HttpError;
-use crate::retry::random_millis;
+use crate::retry::{marked, random_millis};
 
 /// Which answers a VSS retry handler sends again, and how often.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,9 +205,10 @@ fn next_wait(
     }))
 }
 
-/// Sends the request `build` makes, again after each outcome `policy`
-/// retries. The last answer is returned whatever its status; `pause` turns
-/// each wait into the time actually slept (tests sleep zero).
+/// Sends the request `build` makes, again and [`marked`] as repeated after
+/// each outcome `policy` retries. The last answer is returned whatever its
+/// status; `pause` turns each wait into the time actually slept (tests sleep
+/// zero).
 ///
 /// # Errors
 ///
@@ -224,7 +225,7 @@ where
 {
     let mut attempt = 1;
     loop {
-        let outcome = build().send().await;
+        let outcome = marked(build(), attempt).send().await;
         match next_wait(policy, attempt, &outcome) {
             Some(wait) => {
                 tokio::time::sleep(pause(wait)).await;

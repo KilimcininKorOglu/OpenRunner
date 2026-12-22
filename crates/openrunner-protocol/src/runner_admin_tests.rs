@@ -124,15 +124,19 @@ async fn an_answer_without_a_group_list_is_refused_at_once() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_group_call_is_tried_three_times_but_not_after_404() {
-    // The retry: three attempts on any error but 404, parsing included.
-    for (body, calls) in [
-        (ResponseTemplate::new(500), 3),
-        (ResponseTemplate::new(200).set_body_string("not json"), 3),
-        (ResponseTemplate::new(404), 1),
+    // The retry: three attempts on any error but 404, parsing included. Each
+    // attempt but the first is marked as a repeated one.
+    for (body, marks) in [
+        (ResponseTemplate::new(500), "-11"),
+        (
+            ResponseTemplate::new(200).set_body_string("not json"),
+            "-11",
+        ),
+        (ResponseTemplate::new(404), "-"),
     ] {
         let tls = TlsMock::start().await;
         groups_answered(&tls, body).await.unwrap_err();
-        assert_eq!(requests(&tls).await.len(), calls);
+        assert_eq!(tls.retry_marks().await, marks);
     }
 }
 
@@ -179,15 +183,19 @@ async fn a_success_with_a_json_body_also_ends_the_delete() {
 #[tokio::test(flavor = "current_thread")]
 async fn the_delete_is_tried_three_times_but_not_after_404() {
     // The retry: reading a body that is not JSON fails, and the
-    // call is tried again like any error but 404.
-    for (body, calls) in [
-        (ResponseTemplate::new(500), 3),
-        (ResponseTemplate::new(200).set_body_string("not json"), 3),
-        (ResponseTemplate::new(404), 1),
+    // call is tried again like any error but 404. Each attempt but the first
+    // is marked as a repeated one.
+    for (body, marks) in [
+        (ResponseTemplate::new(500), "-11"),
+        (
+            ResponseTemplate::new(200).set_body_string("not json"),
+            "-11",
+        ),
+        (ResponseTemplate::new(404), "-"),
     ] {
         let tls = TlsMock::start().await;
         delete_answered(&tls, body).await.unwrap_err();
-        assert_eq!(requests(&tls).await.len(), calls);
+        assert_eq!(tls.retry_marks().await, marks);
     }
 }
 
@@ -452,7 +460,7 @@ async fn an_unreadable_answer_sends_the_registration_again() {
         matches!(error, AgentError::Request(RequestError::Json { .. })),
         "{error}"
     );
-    assert_eq!(requests(&tls).await.len(), 3);
+    assert_eq!(tls.retry_marks().await, "-11");
 }
 
 // Hostile answers: the registration exists, so the error names it and the

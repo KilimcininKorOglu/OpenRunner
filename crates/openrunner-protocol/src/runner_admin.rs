@@ -188,9 +188,8 @@ impl Api {
     ) -> Result<(), RequestError> {
         let endpoint = self.endpoint(&format!("{}/actions/runners/{runner_id}", url.api_path()))?;
         let authorization = github::remote_auth(&endpoint, token)?;
-        retry::with_retries(ATTEMPTS, self.wait, || async {
-            let response = client
-                .delete(endpoint.clone())
+        retry::with_retries(ATTEMPTS, self.wait, async |attempt| {
+            let response = retry::marked(client.delete(endpoint.clone()), attempt)
                 .header(AUTHORIZATION, authorization.clone())
                 .timeout(http::REQUEST_TIMEOUT)
                 .send()
@@ -237,9 +236,8 @@ impl Api {
             source,
         })?;
         let authorization = github::remote_auth(&endpoint, token)?;
-        let answer: RunnerAnswer = retry::with_retries(ATTEMPTS, self.wait, || async {
-            let response = client
-                .post(endpoint.clone())
+        let answer: RunnerAnswer = retry::with_retries(ATTEMPTS, self.wait, async |attempt| {
+            let response = retry::marked(client.post(endpoint.clone()), attempt)
                 .header(AUTHORIZATION, authorization.clone())
                 .header(CONTENT_TYPE, JSON_UTF8)
                 .body(body.clone())
@@ -260,9 +258,8 @@ impl Api {
         token: &Secret,
     ) -> Result<T, RequestError> {
         let authorization = github::remote_auth(endpoint, token)?;
-        retry::with_retries(ATTEMPTS, self.wait, || async {
-            let response = client
-                .get(endpoint.clone())
+        retry::with_retries(ATTEMPTS, self.wait, async |attempt| {
+            let response = retry::marked(client.get(endpoint.clone()), attempt)
                 .header(AUTHORIZATION, authorization.clone())
                 .timeout(http::REQUEST_TIMEOUT)
                 .send()

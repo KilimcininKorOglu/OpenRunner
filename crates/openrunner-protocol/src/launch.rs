@@ -13,13 +13,13 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use reqwest::header::{
     ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, LOCATION, RETRY_AFTER,
 };
-use reqwest::{Client, Response, StatusCode, Url};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::github::Secret;
 use crate::http::{self, HttpError};
-use crate::retry::random_millis;
+use crate::retry::{marked, random_millis};
 use crate::vss;
 
 /// Largest JSON body accepted from the launch resolve endpoint (16 MiB).
@@ -477,7 +477,8 @@ pub async fn download_tarball(
         parse_https(url).ok_or_else(|| LaunchError::DownloadNotHttps(url.to_owned()))?;
     let initial_auth = codeload_auth_header(&start_url, auth)?;
     for attempt in 1..=DOWNLOAD_ATTEMPTS {
-        match download_attempt(client, &start_url, initial_auth.as_ref(), dest, max_bytes).await {
+        let request = |url: &Url| marked(client.get(url.clone()), attempt);
+        match download_attempt(request, &start_url, initial_auth.as_ref(), dest, max_bytes).await {
             Ok(written) => return Ok(written),
             Err(StepFailure::Fatal(error)) => return Err(error),
             Err(StepFailure::Retryable {
@@ -540,8 +541,9 @@ fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
+/// One attempt of a download; `get` makes the request of each hop.
 async fn download_attempt(
-    client: &Client,
+    get: impl Fn(&Url) -> RequestBuilder,
     start_url: &Url,
     initial_auth: Option<&HeaderValue>,
     dest: &Path,
@@ -550,7 +552,7 @@ async fn download_attempt(
     let mut current_url = start_url.clone();
     let mut current_auth = initial_auth.cloned();
     for _hop in 0..=MAX_REDIRECTS {
-        let mut request = client.get(current_url.clone()).timeout(DOWNLOAD_TIMEOUT);
+        let mut request = get(&current_url).timeout(DOWNLOAD_TIMEOUT);
         if let Some(header) = &current_auth {
             request = request.header(AUTHORIZATION, header.clone());
         }

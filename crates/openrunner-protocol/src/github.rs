@@ -302,9 +302,8 @@ impl Api {
             url.api_path(),
             kind.path()
         ))?;
-        retry::with_retries(ATTEMPTS, self.wait, || async {
-            let response = client
-                .post(endpoint.clone())
+        retry::with_retries(ATTEMPTS, self.wait, async |attempt| {
+            let response = retry::marked(client.post(endpoint.clone()), attempt)
                 .basic_auth("github", Some(pat.expose()))
                 .header(ACCEPT, "application/vnd.github.v3+json")
                 .timeout(http::REQUEST_TIMEOUT)
@@ -333,9 +332,8 @@ impl Api {
         let endpoint = self.endpoint("actions/runner-registration")?;
         let body = serde_json::json!({ "url": url.as_str(), "runner_event": event.name() });
         let authorization = remote_auth(&endpoint, token)?;
-        retry::with_retries(ATTEMPTS, self.wait, || async {
-            let response = client
-                .post(endpoint.clone())
+        retry::with_retries(ATTEMPTS, self.wait, async |attempt| {
+            let response = retry::marked(client.post(endpoint.clone()), attempt)
                 .header(AUTHORIZATION, authorization.clone())
                 .header(CONTENT_TYPE, JSON_UTF8)
                 .body(body.to_string())

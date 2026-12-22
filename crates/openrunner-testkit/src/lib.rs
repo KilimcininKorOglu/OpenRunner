@@ -63,6 +63,20 @@ impl TlsMock {
         &self.server
     }
 
+    /// The `X-Is-Retry` value of each received request in order, `-` for a
+    /// request without one: `-11` for a request that was repeated twice.
+    pub async fn retry_marks(&self) -> String {
+        let requests = self.server.received_requests().await;
+        requests
+            .expect("wiremock records the requests")
+            .iter()
+            .map(|request| match request.headers.get("x-is-retry") {
+                Some(value) => value.to_str().expect("a readable X-Is-Retry"),
+                None => "-",
+            })
+            .collect()
+    }
+
     /// `https://localhost:<port>` followed by `path`.
     #[must_use]
     pub fn url(&self, path: &str) -> String {

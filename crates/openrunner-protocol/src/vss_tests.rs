@@ -132,6 +132,7 @@ async fn four_attempts_end_with_the_last_answer() {
     answering(&tls, &[503, 503, 503, 502]).await;
     let waits = RefCell::new(Vec::new());
     assert_eq!(post(&tls, &waits).await.unwrap().status(), 502);
+    assert_eq!(tls.retry_marks().await, "-111");
     let waits = waits.borrow();
     assert_eq!(waits.len(), 3);
     // Attempt n waits 10 s + (2^n - 1) * 0.8..1.2 s.
