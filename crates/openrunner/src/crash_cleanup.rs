@@ -21,6 +21,9 @@ use crate::registrations;
 use crate::serve::Served;
 use crate::setup::JobSettings;
 
+/// The directories of downloaded runtimes that no action uses any more.
+const OLD_RUNTIMES: [&str; 3] = ["node20", "node20_alpine", "node20_darwin"];
+
 /// Written before the part of the clean-up that can take minutes.
 const CLEANING: &str = "Cleaning up what earlier jobs left and checking the owner of the tool cache. \
                         No job is taken until this is done.\n";
@@ -48,8 +51,8 @@ impl StartupCleanupReport {
     }
 }
 
-/// Cleans leftover `pages/` blocks and per-registration stale containers,
-/// networks, `_temp` folders and workspaces before serving begins, then
+/// Cleans leftover `pages/` blocks, old runtimes and per-registration stale
+/// containers, networks, `_temp` folders and workspaces before serving begins, then
 /// gives the tool cache entries another user owns back to the service.
 ///
 /// # Errors
@@ -127,10 +130,14 @@ async fn run_with_mode<T: Terminal>(
     forced: Option<(bool, bool)>,
     tools: Option<ToolsOwner<'_>>,
 ) -> io::Result<StartupCleanupReport> {
-    let pages = jobs.pages.clone();
-    let mut report = tokio::task::spawn_blocking(move || clean_pages(&pages))
-        .await
-        .map_err(io::Error::other)?;
+    let (pages, externals) = (jobs.pages.clone(), jobs.externals.clone());
+    let mut report = tokio::task::spawn_blocking(move || {
+        let mut report = clean_pages(&pages);
+        report.warnings.extend(remove_old_runtimes(&externals));
+        report
+    })
+    .await
+    .map_err(io::Error::other)?;
     let targets = registration_targets(served, &jobs.work, &mut report);
     if !targets.is_empty() {
         terminal.borrow_mut().write(CLEANING)?;
@@ -278,6 +285,22 @@ fn clean_pages(pages: &Path) -> StartupCleanupReport {
     report
 }
 
+/// Removes the old runtimes in `externals`; returns a warning for each one
+/// that stays.
+fn remove_old_runtimes(externals: &Path) -> Vec<String> {
+    OLD_RUNTIMES
+        .iter()
+        .map(|name| externals.join(name))
+        .filter_map(|path| match remove_entry(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Some(format!(
+                "Cannot remove the old runtime '{}': {error}",
+                path.display()
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Removes a file, a link or a directory with its content; the target of a
 /// link stays.
 pub(crate) fn remove_entry(path: &Path) -> io::Result<()> {
@@ -417,6 +440,36 @@ mod tests {
         };
         assert!(calls.contains("rm --force ctr-stale"), "{calls}");
         assert!(calls.contains("network rm net-stale"), "{calls}");
+    }
+
+    /// They go without a registration too. The runtime in use and what only
+    /// has a similar name stay, and so does the target of a link.
+    #[tokio::test(flavor = "current_thread")]
+    async fn startup_cleanup_removes_the_runtimes_that_are_not_used_any_more() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = crate::setup::tests::settings(root.path());
+        let kept = ["node24", "node24_alpine", "node20_mine", ".tmp"];
+        for name in ["node20", "node20_alpine"].iter().chain(&kept) {
+            let bin = settings.externals.join(name).join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            fs::write(bin.join("node"), "node").unwrap();
+        }
+        let target = root.path().join("elsewhere");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("file"), "text").unwrap();
+        std::os::unix::fs::symlink(&target, settings.externals.join("node20_darwin")).unwrap();
+
+        let terminal = Rc::new(RefCell::new(Recorder::default()));
+        let report = run(&[], &settings, &terminal).await.unwrap();
+        assert_eq!(report.warnings, [] as [String; 0]);
+        let mut left: Vec<String> = fs::read_dir(&settings.externals)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, [".tmp", "node20_mine", "node24", "node24_alpine"]);
+        assert!(settings.externals.join("node24/bin/node").is_file());
+        assert!(target.join("file").is_file());
     }
 
     #[tokio::test(flavor = "current_thread")]

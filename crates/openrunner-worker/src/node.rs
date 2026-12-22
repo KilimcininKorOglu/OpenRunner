@@ -22,8 +22,8 @@ use crate::process::{self, Cancel, Command, Ended, Stream, Waits};
 const MAX_NODE_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_EXTRA_LIB_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_APK_MEMBER_BYTES: u64 = 4 * 1024 * 1024;
-const FORCE_NODE24_VAR: &str = "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24";
-const ALLOW_UNSECURE_NODE_VAR: &str = "ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION";
+/// The file of an installed runtime that names the archives it came from.
+const MARKER: &str = ".completed";
 
 /// Supported CPU architectures for downloaded Node.js runtimes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,35 +70,6 @@ impl fmt::Display for ContainerLibc {
     }
 }
 
-/// Major Node.js runtime versions shipped for JavaScript actions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NodeMajor {
-    Node20,
-    Node24,
-}
-
-impl NodeMajor {
-    /// Canonical runtime identifier (`node20` or `node24`).
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Node20 => "node20",
-            Self::Node24 => "node24",
-        }
-    }
-
-    /// Directory name under `externals` for this Node version and container libc.
-    #[must_use]
-    pub const fn dir_name(self, libc: ContainerLibc) -> &'static str {
-        match (self, libc) {
-            (Self::Node20, ContainerLibc::Glibc) => "node20",
-            (Self::Node24, ContainerLibc::Glibc) => "node24",
-            (Self::Node20, ContainerLibc::Musl) => "node20_alpine",
-            (Self::Node24, ContainerLibc::Musl) => "node24_alpine",
-        }
-    }
-}
-
 /// Pinned extra shared library archive extracted alongside the Node.js runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExtraSharedLib {
@@ -118,7 +89,6 @@ const ALPINE_ARM64_LIBGCC: ExtraSharedLib = ExtraSharedLib {
 /// Pinned Node.js archive coordinates and SHA-256 verification metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeBundleSpec {
-    pub major: NodeMajor,
     pub arch: NodeArch,
     pub libc: ContainerLibc,
     pub dir_name: &'static str,
@@ -128,147 +98,96 @@ pub struct NodeBundleSpec {
     pub extra_lib: Option<ExtraSharedLib>,
 }
 
-const BUNDLES: [NodeBundleSpec; 8] = [
+impl NodeBundleSpec {
+    /// The text of the marker file of this runtime. It names every archive,
+    /// so a runtime of another version does not pass for this one.
+    #[must_use]
+    pub fn marker(&self) -> String {
+        let extra = self.extra_lib.map_or("", |lib| lib.sha256);
+        format!("{}\n{extra}\n", self.sha256)
+    }
+
+    /// Whether `target` holds this runtime with all its files.
+    fn is_installed(&self, target: &Path) -> bool {
+        let extra_ready = self
+            .extra_lib
+            .is_none_or(|lib| target.join(lib.target_rel).is_file());
+        extra_ready
+            && target.join("bin/node").is_file()
+            && fs::read_to_string(target.join(MARKER)).is_ok_and(|text| text == self.marker())
+    }
+}
+
+const BUNDLES: [NodeBundleSpec; 4] = [
     NodeBundleSpec {
-        major: NodeMajor::Node20,
-        arch: NodeArch::X64,
-        libc: ContainerLibc::Glibc,
-        dir_name: "node20",
-        url: "https://nodejs.org/dist/v20.20.2/node-v20.20.2-linux-x64.tar.gz",
-        sha256: "19e56f0825510207dd904f087fe52faa0a4eb6b2aab5f0ea7a33830d04888b8b",
-        strip_top_dir: true,
-        extra_lib: None,
-    },
-    NodeBundleSpec {
-        major: NodeMajor::Node20,
-        arch: NodeArch::Arm64,
-        libc: ContainerLibc::Glibc,
-        dir_name: "node20",
-        url: "https://nodejs.org/dist/v20.20.2/node-v20.20.2-linux-arm64.tar.gz",
-        sha256: "47ef73d543ecf6eb19435f6c03a0ac4809b3bf0dd6b26c7c571efc2a6572a74d",
-        strip_top_dir: true,
-        extra_lib: None,
-    },
-    NodeBundleSpec {
-        major: NodeMajor::Node24,
         arch: NodeArch::X64,
         libc: ContainerLibc::Glibc,
         dir_name: "node24",
-        url: "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.gz",
-        sha256: "eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c",
+        url: "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz",
+        sha256: "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
         strip_top_dir: true,
         extra_lib: None,
     },
     NodeBundleSpec {
-        major: NodeMajor::Node24,
         arch: NodeArch::Arm64,
         libc: ContainerLibc::Glibc,
         dir_name: "node24",
-        url: "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-arm64.tar.gz",
-        sha256: "33c37be234ba8bee041961047b19160f4d7d0f164e8e246f78bdd10feff148b3",
+        url: "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.gz",
+        sha256: "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
         strip_top_dir: true,
         extra_lib: None,
     },
     NodeBundleSpec {
-        major: NodeMajor::Node20,
         arch: NodeArch::X64,
         libc: ContainerLibc::Musl,
-        dir_name: "node20_alpine",
-        url: "https://github.com/actions/alpine_nodejs/releases/download/v20.20.2/node-v20.20.2-alpine-x64.tar.gz",
-        sha256: "f21a2253025a5d1a14332a0b1ed48871689c5ca9aa37a6141428944b75de7d91",
+        dir_name: "node24_alpine",
+        url: "https://github.com/actions/alpine_nodejs/releases/download/v24.24.0/node-v24.24.0-alpine-x64.tar.gz",
+        sha256: "c3fa4cccc09e63e59d5280fcc26bfccfc2eeea390e9878bcbed71a2a948a6172",
         strip_top_dir: false,
         extra_lib: None,
     },
     NodeBundleSpec {
-        major: NodeMajor::Node24,
-        arch: NodeArch::X64,
-        libc: ContainerLibc::Musl,
-        dir_name: "node24_alpine",
-        url: "https://github.com/actions/alpine_nodejs/releases/download/v24.22.1/node-v24.22.1-alpine-x64.tar.gz",
-        sha256: "8fcd43dd6fd73cd450fc6a077d0d62d816cadcf28d85cca51ff85c65587ca707",
-        strip_top_dir: false,
-        extra_lib: None,
-    },
-    NodeBundleSpec {
-        major: NodeMajor::Node20,
-        arch: NodeArch::Arm64,
-        libc: ContainerLibc::Musl,
-        dir_name: "node20_alpine",
-        url: "https://unofficial-builds.nodejs.org/download/release/v20.20.2/node-v20.20.2-linux-arm64-musl.tar.gz",
-        sha256: "7549872a8d1be4670d5219f39dc0aed6e6432c976f3cd25543bc249aa850f041",
-        strip_top_dir: true,
-        extra_lib: Some(ALPINE_ARM64_LIBGCC),
-    },
-    NodeBundleSpec {
-        major: NodeMajor::Node24,
         arch: NodeArch::Arm64,
         libc: ContainerLibc::Musl,
         dir_name: "node24_alpine",
-        url: "https://unofficial-builds.nodejs.org/download/release/v24.22.1/node-v24.22.1-linux-arm64-musl.tar.gz",
-        sha256: "8254125825a3e5e834bd8a260dab4c8303f720464a741506ec27989b9ba1769b",
+        url: "https://unofficial-builds.nodejs.org/download/release/v24.24.0/node-v24.24.0-linux-arm64-musl.tar.gz",
+        sha256: "95cdad33dd2b3747250d46ff0e043c08be465099690a7d5ce82d077662931049",
         strip_top_dir: true,
         extra_lib: Some(ALPINE_ARM64_LIBGCC),
     },
 ];
 
-/// Returns the pinned archive specification for `major`, `arch`, and `libc`.
+/// Returns the pinned archive specification for `arch` and `libc`.
 #[must_use]
-pub const fn bundle_spec(
-    major: NodeMajor,
-    arch: NodeArch,
-    libc: ContainerLibc,
-) -> &'static NodeBundleSpec {
-    let idx = match (major, arch, libc) {
-        (NodeMajor::Node20, NodeArch::X64, ContainerLibc::Glibc) => 0,
-        (NodeMajor::Node20, NodeArch::Arm64, ContainerLibc::Glibc) => 1,
-        (NodeMajor::Node24, NodeArch::X64, ContainerLibc::Glibc) => 2,
-        (NodeMajor::Node24, NodeArch::Arm64, ContainerLibc::Glibc) => 3,
-        (NodeMajor::Node20, NodeArch::X64, ContainerLibc::Musl) => 4,
-        (NodeMajor::Node24, NodeArch::X64, ContainerLibc::Musl) => 5,
-        (NodeMajor::Node20, NodeArch::Arm64, ContainerLibc::Musl) => 6,
-        (NodeMajor::Node24, NodeArch::Arm64, ContainerLibc::Musl) => 7,
+pub const fn bundle_spec(arch: NodeArch, libc: ContainerLibc) -> &'static NodeBundleSpec {
+    let idx = match (arch, libc) {
+        (NodeArch::X64, ContainerLibc::Glibc) => 0,
+        (NodeArch::Arm64, ContainerLibc::Glibc) => 1,
+        (NodeArch::X64, ContainerLibc::Musl) => 2,
+        (NodeArch::Arm64, ContainerLibc::Musl) => 3,
     };
     &BUNDLES[idx]
 }
 
-const DARWIN_BUNDLES: [NodeBundleSpec; 2] = [
-    NodeBundleSpec {
-        major: NodeMajor::Node20,
-        arch: NodeArch::Arm64,
-        libc: ContainerLibc::Glibc,
-        dir_name: "node20_darwin",
-        url: "https://nodejs.org/dist/v20.20.2/node-v20.20.2-darwin-arm64.tar.gz",
-        sha256: "466e05f3477c20dfb723054dfebffe55bc74660ee77f612166fca121dacb65b6",
-        strip_top_dir: true,
-        extra_lib: None,
-    },
-    NodeBundleSpec {
-        major: NodeMajor::Node24,
-        arch: NodeArch::Arm64,
-        libc: ContainerLibc::Glibc,
-        dir_name: "node24_darwin",
-        url: "https://nodejs.org/dist/v24.22.1/node-v24.22.1-darwin-arm64.tar.gz",
-        sha256: "89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7",
-        strip_top_dir: true,
-        extra_lib: None,
-    },
-];
+const DARWIN_BUNDLE: NodeBundleSpec = NodeBundleSpec {
+    arch: NodeArch::Arm64,
+    libc: ContainerLibc::Glibc,
+    dir_name: "node24_darwin",
+    url: "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz",
+    sha256: "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+    strip_top_dir: true,
+    extra_lib: None,
+};
 
-/// Returns the pinned macOS Apple Silicon archive specification for `major`.
+/// Returns the pinned macOS Apple Silicon archive specification.
 ///
 /// # Errors
 ///
 /// Fails with [`NodeError::UnsupportedArch`] when `arch` is not `Arm64`.
-pub const fn darwin_bundle_spec(
-    major: NodeMajor,
-    arch: NodeArch,
-) -> Result<&'static NodeBundleSpec, NodeError> {
+pub const fn darwin_bundle_spec(arch: NodeArch) -> Result<&'static NodeBundleSpec, NodeError> {
     match arch {
         NodeArch::X64 => Err(NodeError::UnsupportedArch("x86_64")),
-        NodeArch::Arm64 => match major {
-            NodeMajor::Node20 => Ok(&DARWIN_BUNDLES[0]),
-            NodeMajor::Node24 => Ok(&DARWIN_BUNDLES[1]),
-        },
+        NodeArch::Arm64 => Ok(&DARWIN_BUNDLE),
     }
 }
 
@@ -278,13 +197,12 @@ pub const fn darwin_bundle_spec(
 ///
 /// Fails when targeting macOS on an unsupported architecture.
 pub const fn host_bundle_spec(
-    major: NodeMajor,
     arch: NodeArch,
     libc: Option<ContainerLibc>,
 ) -> Result<&'static NodeBundleSpec, NodeError> {
     match libc {
-        Some(libc) => Ok(bundle_spec(major, arch, libc)),
-        None => darwin_bundle_spec(major, arch),
+        Some(libc) => Ok(bundle_spec(arch, libc)),
+        None => darwin_bundle_spec(arch),
     }
 }
 
@@ -304,18 +222,9 @@ impl NodeLocks {
     }
 }
 
-/// Resolved Node.js major version plus any migration warning message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NodeResolution {
-    pub major: NodeMajor,
-    pub warning: Option<String>,
-}
-
-/// Failures while resolving, downloading, or verifying a Node.js runtime.
+/// Failures while downloading or verifying a Node.js runtime.
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
-    #[error("unsupported Node.js runtime: {0}")]
-    UnsupportedRuntime(String),
     #[error("unsupported host architecture for Node.js downloads: {0}")]
     UnsupportedArch(&'static str),
     #[error("failed to download Node.js runtime from {url}: {source}")]
@@ -345,124 +254,8 @@ pub enum NodeError {
     Io(#[from] io::Error),
 }
 
-struct FlagState {
-    is_true: bool,
-    from_workflow: bool,
-    from_system: bool,
-}
-
-fn flag_state(
-    name: &str,
-    workflow_env: &[(String, String)],
-    system_env: &[(String, String)],
-) -> FlagState {
-    let wf = workflow_env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v.as_str());
-    let sys = system_env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v.as_str());
-    let from_workflow = wf.is_some();
-    let from_system = sys.is_some_and(|v| !v.is_empty());
-    let effective = wf.or(sys);
-    let is_true = effective.is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
-    FlagState {
-        is_true,
-        from_workflow,
-        from_system,
-    }
-}
-
-fn conflict_warning(default_major: NodeMajor, source: &str) -> String {
-    format!(
-        "Both {FORCE_NODE24_VAR} and {ALLOW_UNSECURE_NODE_VAR} environment variables are set to true in the {source} environment. This is likely a configuration error. Using the default Node version: {}.",
-        default_major.as_str()
-    )
-}
-
-/// Resolves which Node.js major version runs for `requested` under workflow/system env overrides.
-///
-/// # Errors
-///
-/// Fails when `requested` is not a supported Node.js action runtime.
-pub fn resolve_node_major(
-    requested: &str,
-    workflow_env: &[(String, String)],
-    system_env: &[(String, String)],
-    use_node24_by_default: bool,
-    require_node24: bool,
-) -> Result<NodeResolution, NodeError> {
-    if requested.eq_ignore_ascii_case("node24") {
-        return Ok(NodeResolution {
-            major: NodeMajor::Node24,
-            warning: None,
-        });
-    }
-    let is_legacy = requested.eq_ignore_ascii_case("node12")
-        || requested.eq_ignore_ascii_case("node16")
-        || requested.eq_ignore_ascii_case("node20");
-    if !is_legacy {
-        return Err(NodeError::UnsupportedRuntime(requested.to_owned()));
-    }
-    if require_node24 {
-        return Ok(NodeResolution {
-            major: NodeMajor::Node24,
-            warning: None,
-        });
-    }
-    Ok(resolve_node20_migration(
-        workflow_env,
-        system_env,
-        use_node24_by_default,
-    ))
-}
-
-fn conflict_source(force: &FlagState, allow: &FlagState) -> Option<&'static str> {
-    if !force.is_true || !allow.is_true {
-        return None;
-    }
-    if force.from_workflow && allow.from_workflow {
-        return Some("workflow");
-    }
-    if force.from_system && allow.from_system {
-        return Some("system");
-    }
-    None
-}
-
-fn resolve_node20_migration(
-    workflow_env: &[(String, String)],
-    system_env: &[(String, String)],
-    use_node24_by_default: bool,
-) -> NodeResolution {
-    let force = flag_state(FORCE_NODE24_VAR, workflow_env, system_env);
-    let allow = flag_state(ALLOW_UNSECURE_NODE_VAR, workflow_env, system_env);
-    let default_major = if use_node24_by_default {
-        NodeMajor::Node24
-    } else {
-        NodeMajor::Node20
-    };
-    if let Some(source) = conflict_source(&force, &allow) {
-        return NodeResolution {
-            major: default_major,
-            warning: Some(conflict_warning(default_major, source)),
-        };
-    }
-    let major = match (use_node24_by_default, allow.is_true, force.is_true) {
-        (true, true, _) | (false, _, false) => NodeMajor::Node20,
-        (true, false, _) | (false, _, true) => NodeMajor::Node24,
-    };
-    NodeResolution {
-        major,
-        warning: None,
-    }
-}
-
-/// Ensures `{externals_dir}/{spec.dir_name}/bin/node` exists and returns its host path.
+/// Ensures `{externals_dir}/{spec.dir_name}` holds the runtime of `spec` and
+/// returns the host path of its `bin/node`. Another version there is replaced.
 ///
 /// # Errors
 ///
@@ -478,10 +271,7 @@ pub async fn ensure_node(
     let _locked = guard.lock().await;
     let target = externals_dir.join(spec.dir_name);
     let bin = target.join("bin").join("node");
-    let extra_ready = spec
-        .extra_lib
-        .is_none_or(|lib| target.join(lib.target_rel).is_file());
-    if bin.is_file() && target.join(".completed").is_file() && extra_ready {
+    if spec.is_installed(&target) {
         return Ok(bin);
     }
 
@@ -556,7 +346,7 @@ async fn install_from_archive(
     if let Some(extra) = spec.extra_lib {
         install_extra_shared_lib(spec.dir_name, &extra, client, pause, apk_path, staging).await?;
     }
-    fs::write(staging.join(".completed"), b"")?;
+    fs::write(staging.join(MARKER), spec.marker())?;
     replace_dir(staging, target)?;
     Ok(())
 }

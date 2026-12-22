@@ -68,7 +68,6 @@ const ALLOW_UNSECURE_COMMANDS: &str = "ACTIONS_ALLOW_UNSECURE_COMMANDS";
 const ALLOW_UNSECURE_STOP_TOKENS: &str = "ACTIONS_ALLOW_UNSECURE_STOPCOMMAND_TOKENS";
 const ENHANCED_ANNOTATIONS: &str = "DistributedTask.EnhancedAnnotations";
 const DEPRECATE_STEP_OUTPUT: &str = "DistributedTask.DeprecateStepOutputCommands";
-const FORCED_INTERNAL_NODE_VERSION: &str = "ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION";
 
 /// Which stage a host job hook runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,10 +225,7 @@ fn resolve_hook_shell(
 }
 
 fn resolve_js_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookShell, Outcome> {
-    let version = lookup_env(host.env, FORCED_INTERNAL_NODE_VERSION)
-        .filter(|v| matches!(v.as_str(), "node20" | "node24"))
-        .unwrap_or_else(|| "node24".to_owned());
-    let candidate = resolve_js_candidate(&host.directories.externals, &version);
+    let candidate = resolve_js_candidate(&host.directories.externals);
     let program = find_host_cmd(host, path_ref, &candidate.to_string_lossy())?;
     Ok(HookShell {
         program,
@@ -238,11 +234,11 @@ fn resolve_js_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookSh
     })
 }
 
-fn resolve_js_candidate(externals: &Path, version: &str) -> PathBuf {
+fn resolve_js_candidate(externals: &Path) -> PathBuf {
     let preferred = if cfg!(target_os = "macos") {
-        Some(format!("{version}_darwin"))
+        Some("node24_darwin")
     } else if node::detect_host_libc() == node::ContainerLibc::Musl {
-        Some(format!("{version}_alpine"))
+        Some("node24_alpine")
     } else {
         None
     };
@@ -252,7 +248,7 @@ fn resolve_js_candidate(externals: &Path, version: &str) -> PathBuf {
             return candidate;
         }
     }
-    externals.join(version).join("bin").join("node")
+    externals.join("node24").join("bin").join("node")
 }
 
 fn resolve_sh_hook(host: &HookHost<'_>, path_ref: Option<&str>) -> Result<HookShell, Outcome> {

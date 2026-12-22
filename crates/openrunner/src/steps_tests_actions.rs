@@ -1,3 +1,5 @@
+use openrunner_worker::node::{NodeArch, bundle_spec};
+
 use super::*;
 
 fn js_action_tarball(dir: &Path, tag: &str) -> Vec<u8> {
@@ -78,10 +80,11 @@ async fn mount_js_action_mocks(tls: &TlsMock, root: &Path, plan_id: &str, job_id
 }
 
 fn prepare_js_fake_env(root: &Path, fake_dir: &Path) {
-    let node_bin = root.join("externals/node20/bin/node");
+    let node_bin = root.join("externals/node24/bin/node");
     assert!(fs::create_dir_all(node_bin.parent().unwrap_or(root)).is_ok());
     assert!(fs::write(&node_bin, "#!/bin/sh\nexit 0\n").is_ok());
-    assert!(fs::write(root.join("externals/node20/.completed"), "").is_ok());
+    let marker = bundle_spec(NodeArch::host().unwrap(), ContainerLibc::Glibc).marker();
+    fs::write(root.join("externals/node24/.completed"), marker).unwrap();
     for idx in 1..=6 {
         let capture =
             "printf '%s|%s|%s|%s|%s|%s\\n' \"$k\" \"${INPUT_GREETING:-}\" \"${INPUT_DEF:-}\" \"${STATE_mykey:-}\" \"${ACTIONS_RUNTIME_URL:-}\" \"${ACTIONS_RESULTS_URL:-}\" >> \"$dir/action_env\"\n"
@@ -234,7 +237,7 @@ fn assert_js_action_exec_calls_and_env(tls: &TlsMock, fake_dir: &Path) {
         "/_actions/org/a/v1/post.js",
     ];
     for (call, suffix) in exec_calls.iter().zip(expected_scripts) {
-        assert!(call.contains("/__e/node20/bin/node"), "{call}");
+        assert!(call.contains("/__e/node24/bin/node"), "{call}");
         assert!(call.contains(suffix), "expected {suffix} in {call}");
     }
     let seen_env = logged(fake_dir, "action_env");
@@ -488,7 +491,7 @@ async fn node_runner_sets_fallback_ld_library_path_when_extra_lib_exists() {
     });
     let (settings, fake_dir) = on_workflow_fake(&root, &execs);
     prepare_js_fake_env(root.path(), &fake_dir);
-    let extra_lib = root.path().join("externals/node20/lib/libgcc_s.so.1");
+    let extra_lib = root.path().join("externals/node24/lib/libgcc_s.so.1");
     assert!(fs::create_dir_all(extra_lib.parent().unwrap_or(root.path())).is_ok());
     assert!(fs::write(&extra_lib, b"fake-so").is_ok());
     for idx in 1..=6 {
@@ -501,12 +504,12 @@ async fn node_runner_sets_fallback_ld_library_path_when_extra_lib_exists() {
     assert_eq!(
         seen,
         vec![
-            "/usr/lib:/lib:/__e/node20/lib",
-            "/custom/lib:/usr/lib:/lib:/__e/node20/lib",
-            "/usr/lib:/lib:/__e/node20/lib",
-            "/custom/lib:/usr/lib:/lib:/__e/node20/lib",
-            "/custom/lib:/usr/lib:/lib:/__e/node20/lib",
-            "/usr/lib:/lib:/__e/node20/lib",
+            "/usr/lib:/lib:/__e/node24/lib",
+            "/custom/lib:/usr/lib:/lib:/__e/node24/lib",
+            "/usr/lib:/lib:/__e/node24/lib",
+            "/custom/lib:/usr/lib:/lib:/__e/node24/lib",
+            "/custom/lib:/usr/lib:/lib:/__e/node24/lib",
+            "/usr/lib:/lib:/__e/node24/lib",
         ]
     );
 }

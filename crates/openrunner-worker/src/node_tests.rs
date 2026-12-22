@@ -48,38 +48,6 @@ fn make_node_tarball(dir: &Path, top_dir: Option<&str>, content: &[u8]) -> (Vec<
     (bytes, digest)
 }
 
-fn assert_resolved(
-    requested: &str,
-    workflow: &[(String, String)],
-    system: &[(String, String)],
-    use_node24_by_default: bool,
-    require_node24: bool,
-    expected_major: NodeMajor,
-    expected_warning: Option<&str>,
-) {
-    let Ok(actual) = resolve_node_major(
-        requested,
-        workflow,
-        system,
-        use_node24_by_default,
-        require_node24,
-    ) else {
-        panic!("expected resolution for {requested}");
-    };
-    assert_eq!(actual.major, expected_major);
-    match expected_warning {
-        Some(needle) => assert!(
-            actual
-                .warning
-                .as_deref()
-                .is_some_and(|w| w.contains(needle)),
-            "unexpected warning: {:?}",
-            actual.warning
-        ),
-        None => assert_eq!(actual.warning, None),
-    }
-}
-
 fn build_tls_client(tls: &TlsMock) -> Client {
     let Ok(client) = tls.trusting(http::client_builder()).build() else {
         panic!("build client");
@@ -88,68 +56,15 @@ fn build_tls_client(tls: &TlsMock) -> Client {
 }
 
 #[test]
-fn pinned_bundle_table_has_all_eight_valid_entries() {
+fn pinned_bundle_table_has_an_entry_for_each_linux_runtime() {
     let combinations = [
-        (
-            NodeMajor::Node20,
-            NodeArch::X64,
-            ContainerLibc::Glibc,
-            "node20",
-            true,
-        ),
-        (
-            NodeMajor::Node20,
-            NodeArch::Arm64,
-            ContainerLibc::Glibc,
-            "node20",
-            true,
-        ),
-        (
-            NodeMajor::Node24,
-            NodeArch::X64,
-            ContainerLibc::Glibc,
-            "node24",
-            true,
-        ),
-        (
-            NodeMajor::Node24,
-            NodeArch::Arm64,
-            ContainerLibc::Glibc,
-            "node24",
-            true,
-        ),
-        (
-            NodeMajor::Node20,
-            NodeArch::X64,
-            ContainerLibc::Musl,
-            "node20_alpine",
-            false,
-        ),
-        (
-            NodeMajor::Node24,
-            NodeArch::X64,
-            ContainerLibc::Musl,
-            "node24_alpine",
-            false,
-        ),
-        (
-            NodeMajor::Node20,
-            NodeArch::Arm64,
-            ContainerLibc::Musl,
-            "node20_alpine",
-            true,
-        ),
-        (
-            NodeMajor::Node24,
-            NodeArch::Arm64,
-            ContainerLibc::Musl,
-            "node24_alpine",
-            true,
-        ),
+        (NodeArch::X64, ContainerLibc::Glibc, "node24", true),
+        (NodeArch::Arm64, ContainerLibc::Glibc, "node24", true),
+        (NodeArch::X64, ContainerLibc::Musl, "node24_alpine", false),
+        (NodeArch::Arm64, ContainerLibc::Musl, "node24_alpine", true),
     ];
-    for (major, arch, libc, dir_name, strip_top_dir) in combinations {
-        let spec = bundle_spec(major, arch, libc);
-        assert_eq!(spec.major, major);
+    for (arch, libc, dir_name, strip_top_dir) in combinations {
+        let spec = bundle_spec(arch, libc);
         assert_eq!(spec.arch, arch);
         assert_eq!(spec.libc, libc);
         assert_eq!(spec.dir_name, dir_name);
@@ -165,79 +80,13 @@ fn pinned_bundle_table_has_all_eight_valid_entries() {
     }
 }
 
-#[test]
-fn resolve_node_major_follows_migration_rules_and_rejects_unknown() {
-    let empty: Vec<(String, String)> = Vec::new();
-    let force = vec![(
-        "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24".to_owned(),
-        "true".to_owned(),
-    )];
-    let allow = vec![(
-        "ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION".to_owned(),
-        "true".to_owned(),
-    )];
-    let both = [force.clone(), allow.clone()].concat();
-
-    assert_resolved(
-        "node12",
-        &empty,
-        &empty,
-        false,
-        false,
-        NodeMajor::Node20,
-        None,
-    );
-    assert_resolved(
-        "node16",
-        &empty,
-        &force,
-        false,
-        false,
-        NodeMajor::Node24,
-        None,
-    );
-    assert_resolved(
-        "node20",
-        &empty,
-        &both,
-        false,
-        false,
-        NodeMajor::Node20,
-        Some("Both"),
-    );
-    assert_resolved(
-        "node20",
-        &allow,
-        &force,
-        true,
-        false,
-        NodeMajor::Node20,
-        None,
-    );
-    assert_resolved("node20", &both, &empty, true, true, NodeMajor::Node24, None);
-    assert_resolved(
-        "node24",
-        &allow,
-        &empty,
-        false,
-        false,
-        NodeMajor::Node24,
-        None,
-    );
-
-    assert!(matches!(
-        resolve_node_major("python3", &empty, &empty, false, false),
-        Err(NodeError::UnsupportedRuntime(ref s)) if s == "python3"
-    ));
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn ensure_node_downloads_verifies_extracts_and_reuses_cache() {
     let Ok(work) = tempdir() else {
         panic!("tempdir");
     };
     let (bytes, sha256) =
-        make_node_tarball(work.path(), Some("node-v20-linux"), b"#!/bin/sh\necho ok\n");
+        make_node_tarball(work.path(), Some("node-linux"), b"#!/bin/sh\necho ok\n");
     let sha_static: &'static str = Box::leak(sha256.into_boxed_str());
 
     let tls = TlsMock::start().await;
@@ -251,10 +100,9 @@ async fn ensure_node_downloads_verifies_extracts_and_reuses_cache() {
     let client = build_tls_client(&tls);
     let externals = work.path().join("externals");
     let spec = NodeBundleSpec {
-        major: NodeMajor::Node20,
         arch: NodeArch::Arm64,
         libc: ContainerLibc::Glibc,
-        dir_name: "node20",
+        dir_name: "node24",
         url: url_static,
         sha256: sha_static,
         strip_top_dir: true,
@@ -265,8 +113,7 @@ async fn ensure_node_downloads_verifies_extracts_and_reuses_cache() {
     let Ok(bin) = ensure_node(&externals, &spec, &client, &locks, |_| Duration::ZERO).await else {
         panic!("first ensure_node");
     };
-    assert_eq!(bin, externals.join("node20/bin/node"));
-    assert!(externals.join("node20/.completed").is_file());
+    assert_eq!(bin, externals.join("node24/bin/node"));
     let Ok(meta) = fs::metadata(&bin) else {
         panic!("bin metadata");
     };
@@ -281,6 +128,40 @@ async fn ensure_node_downloads_verifies_extracts_and_reuses_cache() {
         panic!("received requests");
     };
     assert_eq!(reqs.len(), 1);
+}
+
+/// An update of the program can pin another version for the same directory.
+/// The marker was empty before it named the archives.
+#[tokio::test(flavor = "current_thread")]
+async fn ensure_node_replaces_a_runtime_of_another_version() {
+    let work = tempdir().unwrap();
+    let (bytes, sha256) = make_node_tarball(work.path(), Some("node"), b"new");
+    let tls = TlsMock::start().await;
+    Mock::given(method("GET"))
+        .and(path("/node.tar.gz"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+        .mount(tls.server())
+        .await;
+    let spec = NodeBundleSpec {
+        url: Box::leak(tls.url("/node.tar.gz").into_boxed_str()),
+        sha256: Box::leak(sha256.into_boxed_str()),
+        ..*bundle_spec(NodeArch::X64, ContainerLibc::Glibc)
+    };
+    let client = build_tls_client(&tls);
+    let locks = NodeLocks::default();
+    for marker in ["", &"0".repeat(64)] {
+        let externals = tempdir().unwrap();
+        let dir = externals.path().join("node24");
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::write(dir.join("bin/node"), "old").unwrap();
+        fs::write(dir.join("left"), "").unwrap();
+        fs::write(dir.join(".completed"), marker).unwrap();
+        let bin = ensure_node(externals.path(), &spec, &client, &locks, |_| Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(bin).unwrap(), "new", "{marker:?}");
+        assert!(!dir.join("left").exists());
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -304,7 +185,6 @@ async fn ensure_node_extracts_musl_without_stripping_and_refuses_bad_checksum() 
     let locks = NodeLocks::default();
 
     let bad_spec = NodeBundleSpec {
-        major: NodeMajor::Node24,
         arch: NodeArch::X64,
         libc: ContainerLibc::Musl,
         dir_name: "node24_alpine",
@@ -405,7 +285,6 @@ async fn ensure_node_extracts_extra_lib_from_multi_stream_apk_and_revalidates() 
     let externals = work.path().join("externals");
     let locks = NodeLocks::default();
     let spec = NodeBundleSpec {
-        major: NodeMajor::Node24,
         arch: NodeArch::Arm64,
         libc: ContainerLibc::Musl,
         dir_name: "node24_alpine",
@@ -472,7 +351,6 @@ async fn ensure_node_refuses_bad_extra_lib_checksum_or_missing_member() {
     let locks = NodeLocks::default();
 
     let bad_hash = NodeBundleSpec {
-        major: NodeMajor::Node24,
         arch: NodeArch::Arm64,
         libc: ContainerLibc::Musl,
         dir_name: "node24_alpine",
@@ -511,48 +389,22 @@ async fn ensure_node_refuses_bad_extra_lib_checksum_or_missing_member() {
 
 #[test]
 fn darwin_and_host_bundle_spec_cover_arm64_and_refuse_x64() {
-    let Ok(n20) = darwin_bundle_spec(NodeMajor::Node20, NodeArch::Arm64) else {
-        panic!("expected darwin node20 arm64 spec");
-    };
-    assert_eq!(n20.dir_name, "node20_darwin");
-    assert_eq!(n20.arch, NodeArch::Arm64);
-    assert!(n20.url.contains("darwin-arm64.tar.gz"));
-    assert_eq!(
-        n20.sha256,
-        "466e05f3477c20dfb723054dfebffe55bc74660ee77f612166fca121dacb65b6"
-    );
+    let darwin = host_bundle_spec(NodeArch::Arm64, None).unwrap();
+    assert_eq!(darwin.dir_name, "node24_darwin");
+    assert_eq!(darwin.arch, NodeArch::Arm64);
+    assert!(darwin.url.contains("darwin-arm64.tar.gz"));
 
-    let Ok(n24) = host_bundle_spec(NodeMajor::Node24, NodeArch::Arm64, None) else {
-        panic!("expected darwin node24 arm64 spec");
-    };
-    assert_eq!(n24.dir_name, "node24_darwin");
-    assert!(n24.url.contains("darwin-arm64.tar.gz"));
-    assert_eq!(
-        n24.sha256,
-        "89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7"
-    );
-
-    let Ok(linux) = host_bundle_spec(NodeMajor::Node20, NodeArch::X64, Some(ContainerLibc::Glibc))
-    else {
-        panic!("expected linux node20 x64 spec");
-    };
+    let glibc = Some(ContainerLibc::Glibc);
+    let linux = host_bundle_spec(NodeArch::X64, glibc).unwrap();
     assert!(linux.url.contains("linux-x64.tar.gz"));
-    assert_ne!(n20.dir_name, linux.dir_name);
-    let Ok(linux24) = host_bundle_spec(
-        NodeMajor::Node24,
-        NodeArch::Arm64,
-        Some(ContainerLibc::Glibc),
-    ) else {
-        panic!("expected linux node24 arm64 spec");
-    };
-    assert_ne!(n24.dir_name, linux24.dir_name);
+    assert_ne!(darwin.dir_name, linux.dir_name);
 
     assert!(matches!(
-        darwin_bundle_spec(NodeMajor::Node24, NodeArch::X64),
+        darwin_bundle_spec(NodeArch::X64),
         Err(NodeError::UnsupportedArch("x86_64"))
     ));
     assert!(matches!(
-        host_bundle_spec(NodeMajor::Node20, NodeArch::X64, None),
+        host_bundle_spec(NodeArch::X64, None),
         Err(NodeError::UnsupportedArch("x86_64"))
     ));
 }

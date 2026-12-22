@@ -11,6 +11,7 @@ use openrunner_testkit::TlsMock;
 use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
 use openrunner_worker::mask;
 use openrunner_worker::matcher::MatcherSet;
+use openrunner_worker::node::{ContainerLibc, NodeArch, bundle_spec};
 use openrunner_worker::process::Cancel;
 use openrunner_worker::timeline::Issue;
 use openrunner_worker::workflow_commands::CommandState;
@@ -413,10 +414,11 @@ async fn mount_inner_js_mock(tls: &TlsMock, root: &Path) {
 async fn prepare_jit_node_env(root: &Path) -> TlsMock {
     let tls = TlsMock::start().await;
     mount_inner_js_mock(&tls, root).await;
-    let node_bin = root.join("externals/node20/bin/node");
+    let node_bin = root.join("externals/node24/bin/node");
     assert!(fs::create_dir_all(node_bin.parent().unwrap_or(root)).is_ok());
     assert!(fs::write(&node_bin, "#!/bin/sh\nexit 0\n").is_ok());
-    assert!(fs::write(root.join("externals/node20/.completed"), "").is_ok());
+    let marker = bundle_spec(NodeArch::host().unwrap(), ContainerLibc::Glibc).marker();
+    fs::write(root.join("externals/node24/.completed"), marker).unwrap();
     tls
 }
 

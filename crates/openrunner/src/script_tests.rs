@@ -1776,8 +1776,9 @@ async fn run_hook_rejects_missing_files_and_unsupported_extensions() {
     );
 }
 
+/// The variable that once chose another version changes nothing.
 #[tokio::test]
-async fn run_hook_js_picks_node24_or_forced_node20_and_failing_hook_processes_files() {
+async fn run_hook_js_always_runs_on_node24() {
     let fixture = fixture();
     let body = body(|_| {});
     let mut contexts = fixture.contexts(&body);
@@ -1799,16 +1800,22 @@ async fn run_hook_js_picks_node24_or_forced_node20_and_failing_hook_processes_fi
     assert!(fs::write(&js_hook, "console.log('ignored');\n").is_ok());
     let js_str = js_hook.to_string_lossy().into_owned();
 
-    let mut env = vec![("PATH".to_owned(), bin_path)];
-    let host_default = HookHost {
+    let env = vec![
+        ("PATH".to_owned(), bin_path),
+        (
+            "ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION".to_owned(),
+            "node20".to_owned(),
+        ),
+    ];
+    let host = HookHost {
         directories: &fixture.directories,
         cwd: &root.to_string_lossy(),
         env: &env,
         waits: WAITS,
     };
     let mut sink = DebugLines::default();
-    let ran_24 = exec_hook(
-        &host_default,
+    let ran = exec_hook(
+        &host,
         &mut job_state,
         HookSpec {
             stage: HookStage::Pre,
@@ -1819,43 +1826,11 @@ async fn run_hook_js_picks_node24_or_forced_node20_and_failing_hook_processes_fi
         &mut sink,
     )
     .await;
-    assert_eq!(ran_24.outcome, Outcome::Succeeded, "{:?}", sink.lines);
+    assert_eq!(ran.outcome, Outcome::Succeeded, "{:?}", sink.lines);
     assert!(
         sink.lines
             .iter()
             .any(|l| l.contains("/node24/bin/node {0}")),
-        "{:?}",
-        sink.lines
-    );
-
-    env.push((
-        "ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION".to_owned(),
-        "node20".to_owned(),
-    ));
-    let host_20 = HookHost {
-        directories: &fixture.directories,
-        cwd: &root.to_string_lossy(),
-        env: &env,
-        waits: WAITS,
-    };
-    sink.lines.clear();
-    let ran_20 = exec_hook(
-        &host_20,
-        &mut job_state,
-        HookSpec {
-            stage: HookStage::Post,
-            path: &js_str,
-            step_id: "55555555-5555-5555-5555-555555555555",
-        },
-        &mut contexts,
-        &mut sink,
-    )
-    .await;
-    assert_eq!(ran_20.outcome, Outcome::Succeeded);
-    assert!(
-        sink.lines
-            .iter()
-            .any(|l| l.contains("/node20/bin/node {0}")),
         "{:?}",
         sink.lines
     );

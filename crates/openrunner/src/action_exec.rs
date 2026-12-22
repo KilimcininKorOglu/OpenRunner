@@ -9,8 +9,8 @@ use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference
 use openrunner_template::{ActionRuns, Functions, NodeRuns, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
 use openrunner_worker::node::{
-    ContainerLibc, NodeArch, NodeLocks, NodeMajor, detect_container_libc, detect_host_libc,
-    ensure_node, host_bundle_spec, resolve_node_major,
+    ContainerLibc, NodeArch, NodeLocks, detect_container_libc, detect_host_libc, ensure_node,
+    host_bundle_spec,
 };
 use openrunner_worker::process::Cancel;
 
@@ -25,8 +25,6 @@ use crate::script::{
 use crate::setup::JobSettings;
 
 const NODE_DISABLE_MAGLEV: &str = "ACTIONS_RUNNER_DISABLE_NODE_MAGLEV";
-const NODE24_DEFAULT_FLAG: &str = "actions.runner.usenode24bydefault";
-const NODE24_REQUIRE_FLAG: &str = "actions.runner.requirenode24";
 const PIPELINES_URL: &str = "PipelinesServiceUrl";
 const CACHE_URL: &str = "CacheServerUrl";
 const RESULTS_URL: &str = "ResultsServiceUrl";
@@ -541,13 +539,6 @@ async fn execute_node_stage(
         Ok(path) => path,
         Err(msg) => return Outcome::Error(msg),
     };
-    let resolution = match resolve_node_version(node, action_env, host.host_env, job.body) {
-        Ok(res) => res,
-        Err(msg) => return Outcome::Error(msg),
-    };
-    if let Some(warning) = resolution.warning {
-        log.warning(&warning);
-    }
     let libc = if host.container.is_some() {
         Some(ensure_container_libc(host, container_libc, cancel).await)
     } else if cfg!(target_os = "macos") {
@@ -555,19 +546,12 @@ async fn execute_node_stage(
     } else {
         Some(detect_host_libc())
     };
-    let runtime_dir = match libc {
-        Some(libc) => resolution.major.dir_name(libc),
-        None => resolution.major.as_str(),
-    };
-    *telemetry_type = Some(runtime_dir.to_owned());
-    let arch = match NodeArch::host() {
-        Ok(arch) => arch,
-        Err(err) => return Outcome::Error(err.to_string()),
-    };
-    let spec = match host_bundle_spec(resolution.major, arch, libc) {
+    let spec = match NodeArch::host().and_then(|arch| host_bundle_spec(arch, libc)) {
         Ok(spec) => spec,
         Err(err) => return Outcome::Error(err.to_string()),
     };
+    let runtime = libc.map_or("node24", |_| spec.dir_name);
+    *telemetry_type = Some(runtime.to_owned());
     let node_bin = match ensure_node(
         &host.directories.externals,
         spec,
@@ -587,7 +571,6 @@ async fn execute_node_stage(
         contexts,
         step,
         ids,
-        resolution.major,
         (&node_bin, &host_script),
         action_env,
         cancel,
@@ -607,7 +590,6 @@ async fn run_node_process(
     contexts: &mut JobContexts,
     step: &Step,
     ids: &StepIds<'_>,
-    major: NodeMajor,
     (node_bin, host_script): (&Path, &Path),
     action_env: &mut Vec<(String, String)>,
     cancel: &mut Cancel<'_>,
@@ -623,7 +605,7 @@ async fn run_node_process(
     let target_node = resolve(&node_bin.to_string_lossy());
     let target_script = resolve(&host_script.to_string_lossy());
     let mut arguments = format!("\"{}\"", target_script.replace('"', "\\\""));
-    if major == NodeMajor::Node24 && disable_maglev(host.host_env, action_env) {
+    if disable_maglev(host.host_env, action_env) {
         arguments = format!("--no-maglev {arguments}");
     }
     let workdir_host = github_text(contexts, "workspace")
@@ -778,25 +760,6 @@ fn target_node_script(node: &NodeRuns, stage: Stage) -> Option<&str> {
         Stage::Main => Some(node.main.as_str()),
         Stage::Post => node.post.as_deref(),
     }
-}
-
-fn resolve_node_version(
-    node: &NodeRuns,
-    workflow_env: &[(String, String)],
-    system_env: &[(String, String)],
-    body: &JobBody,
-) -> Result<openrunner_worker::node::NodeResolution, String> {
-    let use_default = contexts::variable(body, NODE24_DEFAULT_FLAG).is_some_and(contexts::is_true);
-    let require_node24 =
-        contexts::variable(body, NODE24_REQUIRE_FLAG).is_some_and(contexts::is_true);
-    resolve_node_major(
-        &node.using,
-        workflow_env,
-        system_env,
-        use_default,
-        require_node24,
-    )
-    .map_err(|e| e.to_string())
 }
 
 fn disable_maglev(host_env: &[(String, String)], step_env: &[(String, String)]) -> bool {

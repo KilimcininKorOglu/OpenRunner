@@ -11,7 +11,7 @@ use std::pin::pin;
 use openrunner_protocol::job_message::{
     ContextData, JobBody, Step, StepReference, Token, TokenValue,
 };
-use openrunner_worker::node::{NodeArch, NodeMajor, detect_host_libc, host_bundle_spec};
+use openrunner_worker::node::{NodeArch, detect_host_libc, host_bundle_spec};
 use openrunner_worker::process::Cancel;
 use serde_json::json;
 use tempfile::TempDir;
@@ -69,13 +69,13 @@ impl Bench {
     /// A `node` that runs its script with `sh`.
     fn install_node(&self) {
         let libc = (!cfg!(target_os = "macos")).then(detect_host_libc);
-        let spec = host_bundle_spec(NodeMajor::Node24, NodeArch::host().unwrap(), libc).unwrap();
+        let spec = host_bundle_spec(NodeArch::host().unwrap(), libc).unwrap();
         let dir = self.fix.dirs.externals.join(spec.dir_name);
         fs::create_dir_all(dir.join("bin")).unwrap();
         let node = dir.join("bin/node");
         fs::write(&node, "#!/bin/sh\nexec /bin/sh \"$1\"\n").unwrap();
         fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(dir.join(".completed"), "").unwrap();
+        fs::write(dir.join(".completed"), spec.marker()).unwrap();
     }
 
     /// The directory of the action `name` at `git_ref`.
@@ -289,6 +289,32 @@ runs:
     );
     assert_eq!(bench.output("own"), "owner/probe@probe-sha||");
     assert_eq!(bench.output("input"), "owner/probe");
+}
+
+/// An action that names an old version still runs, and no variable of the
+/// workflow brings that version back.
+#[tokio::test(flavor = "current_thread")]
+async fn every_javascript_action_runs_on_node24() {
+    let mut bench = Bench::new(&[]);
+    bench.env = [
+        "ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION",
+        "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24",
+    ]
+    .map(|name| (name.to_owned(), "true".to_owned()))
+    .to_vec();
+    let [(manifest, yaml), script] = JS_ACTION;
+    let versions = ["node12", "node16", "node20", "node24"];
+    for version in versions {
+        let yaml = yaml.replace("node24", version);
+        bench.put_action("owner/js", version, &[(manifest, &yaml), script]);
+        let step = outer("owner/js", version, None, None);
+        let (ran, sink) = bench.run(&step, Stage::Main).await;
+        assert_eq!(ran.ran.outcome, Outcome::Succeeded, "{version}");
+        assert_eq!(sink.warnings, [] as [String; 0], "{version}");
+        let runtime = ran.telemetry_type.unwrap();
+        assert!(runtime.starts_with("node24"), "{version}: {runtime}");
+    }
+    assert_eq!(bench.seen().len(), versions.len());
 }
 
 /// Runs `owner/probe`, which uses the composite `owner/nested`.
