@@ -8,9 +8,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::DirBuilder;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
@@ -46,6 +44,8 @@ use crate::actions::{self, ActionStore, PreStepSpec, PrepareActionError, Prepare
 use crate::config::{ExecutionPolicy, ResourceLimits};
 use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
+use crate::files::create_private_dir;
+use crate::history::{History, Recorded, Recorder};
 use crate::job::{JobInputs, Stop, printable};
 use crate::listener::Output;
 use crate::metrics::Metrics;
@@ -147,6 +147,9 @@ pub struct JobSettings {
     pub registration_execution_modes: BTreeMap<String, ExecutionPolicy>,
     /// Single-thread process metrics registry.
     pub metrics: Rc<Metrics>,
+    /// Where the logs and records of the jobs stay; a job of a history that
+    /// is on writes its log blocks there and not to `pages`.
+    pub history: History,
 }
 
 impl JobSettings {
@@ -194,6 +197,8 @@ pub struct Ran {
     pub stop: Option<Stop>,
     pub step_results: Option<Vec<StepResult>>,
     pub job_annotations: Vec<Annotation>,
+    /// The messages of the errors in the job log that are in no step log.
+    pub job_errors: Vec<String>,
     pub job_outputs: BTreeMap<String, OutputValue>,
     pub telemetry: Vec<Telemetry>,
 }
@@ -219,7 +224,8 @@ enum SetupError {
 /// Runs the steps of `job` and sends them, when the job message names a
 /// results endpoint and gives an access token; returns how far the job
 /// came. The steps read the job's stop from `stop`. Each failure is written
-/// as an error line; the caller completes the job either way.
+/// as an error line; the caller completes the job either way. The steps and
+/// their logs also go to `recorder`.
 ///
 /// # Errors
 ///
@@ -229,12 +235,14 @@ pub async fn run_steps<O: Output>(
     job: &AcquiredJob,
     body: &JobBody,
     stop: &watch::Receiver<Stop>,
+    recorder: Option<&Rc<Recorder>>,
 ) -> io::Result<Ran> {
     let ran = RefCell::new(Ran {
         reached: Reached::NoResults,
         stop: None,
         step_results: None,
         job_annotations: Vec::new(),
+        job_errors: Vec::new(),
         job_outputs: BTreeMap::new(),
         telemetry: Vec::new(),
     });
@@ -243,7 +251,16 @@ pub async fn run_steps<O: Output>(
     };
     ran.borrow_mut().reached = Reached::NotSetUp;
     let failures = Rc::new(RefCell::new(Vec::new()));
-    let sent = Box::pin(send(inputs, job, body, endpoint, &failures, (stop, &ran))).await;
+    let sent = Box::pin(send(
+        inputs,
+        job,
+        body,
+        endpoint,
+        &failures,
+        (stop, &ran),
+        recorder,
+    ))
+    .await;
     let output = &mut inputs.output;
     for failure in failures.take() {
         output.error(&printable(&failure))?;
@@ -289,7 +306,8 @@ impl StepIds {
 /// The queues serve the steps while they run, then drain; the job's
 /// directory is removed when no block is left in it. `ran` follows how far
 /// the steps came. A shutdown that came before the job log ends writes its
-/// line there.
+/// line there. The directory of `recorder` always holds the job record, so
+/// it stays.
 async fn send<O>(
     inputs: &JobInputs<O>,
     job: &AcquiredJob,
@@ -297,12 +315,21 @@ async fn send<O>(
     endpoint: &str,
     failures: &Rc<RefCell<Vec<String>>>,
     (stop, ran): (&watch::Receiver<Stop>, &RefCell<Ran>),
+    recorder: Option<&Rc<Recorder>>,
 ) -> Result<(), SetupError> {
     let settings = &inputs.settings;
-    let sender = sender(inputs, job, body, endpoint, failures)?;
+    let mut results = sender(inputs, job, body, endpoint, failures)?;
+    results.keep_step_logs = recorder.is_some();
+    let sender = Recorded {
+        inner: results,
+        recorder: recorder.cloned(),
+    };
     let masker = masker(body, &settings.host_secrets).await?;
     let ids = StepIds::new()?;
-    let dir = job_dir(&settings.pages, &new_guid()?)?;
+    let dir = match recorder {
+        Some(recorder) => recorder.dir().to_path_buf(),
+        None => job_dir(&settings.pages, &new_guid()?)?,
+    };
     let temp_dir = temp_directory(settings, &inputs.work_name);
     let queues = Queues::new(sender);
     let written = queues
@@ -366,6 +393,11 @@ async fn run_timeline<O, S: Sender>(
     let completed = timeline.end()?;
     let mut guard = ran.borrow_mut();
     guard.step_results = Some(completed.step_results);
+    guard.job_errors = completed
+        .job_annotations
+        .iter()
+        .map(|annotation| annotation.message.clone())
+        .collect();
     if send_job_annotations {
         guard.job_annotations = completed.job_annotations;
     }
@@ -683,7 +715,7 @@ fn write_proxy_lines<S: Sender>(
     Ok(())
 }
 
-fn github_field<'a>(body: &'a JobBody, field: &str) -> Option<&'a str> {
+pub(crate) fn github_field<'a>(body: &'a JobBody, field: &str) -> Option<&'a str> {
     let github = body
         .context_data
         .iter()
@@ -1140,6 +1172,7 @@ fn sender<O>(
         pause: settings.pause,
         clock: settings.clock,
         feed,
+        keep_step_logs: false,
         report: Box::new(move |error| {
             let line = format!("A job log queue call failed: {error}");
             report.borrow_mut().push(line);
@@ -1152,11 +1185,7 @@ fn sender<O>(
 /// the block files of its first attempt may still be there.
 fn job_dir(pages: &Path, attempt: &str) -> Result<PathBuf, SetupError> {
     let dir = pages.join(attempt);
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .map_err(SetupError::CreateDir)?;
+    create_private_dir(&dir).map_err(SetupError::CreateDir)?;
     Ok(dir)
 }
 

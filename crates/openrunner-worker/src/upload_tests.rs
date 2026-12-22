@@ -132,6 +132,7 @@ fn sender(tls: &TlsMock, reports: &Rc<RefCell<u32>>) -> ResultsSender {
         pause: no_pause,
         clock,
         feed: None,
+        keep_step_logs: false,
         report: Box::new(move |_| *reports.borrow_mut() += 1),
     }
 }
@@ -289,6 +290,27 @@ async fn a_failed_metadata_call_keeps_the_block_file() {
     let reports = Rc::new(RefCell::new(0));
     assert!(sender(&tls, &reports).upload(&upload).await.is_err());
     assert_eq!(fs::read(&upload.block.path).unwrap(), CONTENT);
+    dir.remove();
+}
+
+/// The history keeps the step logs. The job log repeats their lines, so its
+/// block goes.
+#[tokio::test(flavor = "current_thread")]
+async fn a_kept_step_log_stays_after_its_upload_and_the_job_log_goes() {
+    let tls = serving(201, 200).await;
+    let dir = Dir::new("history");
+    let step = dir.block(STEP, true, true);
+    let job = dir.block(JOB, true, true);
+    let reports = Rc::new(RefCell::new(0));
+    let keeping = ResultsSender {
+        keep_step_logs: true,
+        ..sender(&tls, &reports)
+    };
+    keeping.upload(&step).await.unwrap();
+    keeping.upload(&job).await.unwrap();
+    assert_eq!(fs::read(&step.block.path).unwrap(), CONTENT);
+    assert!(!job.block.path.exists());
+    assert_eq!(*reports.borrow(), 0);
     dir.remove();
 }
 

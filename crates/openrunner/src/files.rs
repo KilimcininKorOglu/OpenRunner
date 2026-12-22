@@ -1,8 +1,8 @@
 //! Bounded reads and atomic, private writes for settings and credential files.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -134,6 +134,15 @@ fn regular(path: &Path, meta: &fs::Metadata) -> Result<(), FileError> {
             path: path.to_path_buf(),
         })
     }
+}
+
+/// Creates `dir` with mode 0700, and its missing parents like it.
+///
+/// # Errors
+///
+/// Fails when a directory cannot be created.
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
 /// Writes `contents` to `path` with mode 0600, atomically.

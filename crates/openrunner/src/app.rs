@@ -27,6 +27,7 @@ use crate::config::{Config, ConfigError};
 use crate::configure::{Configure, ConfigureError};
 use crate::crash_cleanup;
 use crate::followed::Followed;
+use crate::history::{History, Limits};
 use crate::host::{self, HostError};
 use crate::listener::{Host, Identity};
 use crate::metrics::{self, Metrics};
@@ -43,6 +44,8 @@ use crate::{jit, job, reload, update};
 /// The directory under the data directory where each job writes its log
 /// blocks until they are uploaded.
 const PAGES: &str = "pages";
+/// `<data_dir>/history`: the logs and records of the jobs.
+const HISTORY: &str = "history";
 /// `<data_dir>/work`: the work directory of each registration is under it.
 const WORK: &str = "work";
 /// `<data_dir>/externals`, the `externals` directory.
@@ -480,6 +483,7 @@ fn runner_host(
         execution_mode: config.execution_mode,
         registration_execution_modes: config.registration_execution_modes.clone(),
         metrics: Rc::new(Metrics::new()),
+        history: History::new(config.data_dir.join(HISTORY), Limits::default(), false),
     };
     Ok(Host {
         identity,

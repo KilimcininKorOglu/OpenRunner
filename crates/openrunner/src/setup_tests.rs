@@ -14,6 +14,7 @@ use super::*;
 use tokio::sync::watch;
 
 use crate::dispatch::Dispatcher;
+use crate::history::Limits;
 use crate::job::tests::{
     RESULTS_ENDPOINT as ENDPOINT_VARIABLE, handle_and_run, job_message, job_request, renew_gone,
     renewed,
@@ -102,6 +103,7 @@ pub(crate) fn settings(root: &Path) -> JobSettings {
         execution_mode: crate::config::ExecutionPolicy::Container,
         registration_execution_modes: std::collections::BTreeMap::new(),
         metrics: std::rc::Rc::new(crate::metrics::Metrics::new()),
+        history: History::new(root.join("history"), Limits::default(), false),
     }
 }
 
@@ -204,7 +206,7 @@ async fn calls(tls: &TlsMock) -> Vec<String> {
 }
 
 /// The lines of an uploaded block without their time.
-fn block_lines(body: &[u8]) -> Vec<String> {
+pub(crate) fn block_lines(body: &[u8]) -> Vec<String> {
     let text = std::str::from_utf8(body).unwrap();
     let text = text.strip_prefix('\u{feff}').unwrap();
     text.lines()
@@ -219,12 +221,12 @@ pub(crate) async fn uploaded(tls: &TlsMock, at: &str) -> Vec<String> {
 }
 
 /// The entries of `dir`, or `None` when it does not exist.
-fn entries(dir: &Path) -> Option<Vec<std::path::PathBuf>> {
+pub(crate) fn entries(dir: &Path) -> Option<Vec<std::path::PathBuf>> {
     let read = fs::read_dir(dir).ok()?;
     Some(read.map(|entry| entry.unwrap().path()).collect())
 }
 
-fn mode(path: &Path) -> u32 {
+pub(crate) fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
@@ -526,25 +528,21 @@ impl Output for NoErrors {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn the_job_completes_even_when_a_failure_line_cannot_be_written() {
-    let tls = TlsMock::start().await;
-    let mut body = job_body(&tls);
-    body["variables"][ENDPOINT_VARIABLE] = json!({ "value": "http://results.example.com/" });
-    serving(&tls, &body).await;
-    let root = TempDir::new().unwrap();
-    let registration = registration(&tls, false);
+/// Handles the job request and runs its job, which has an error line that
+/// cannot be written.
+pub(crate) async fn run_without_error_lines(tls: &TlsMock, host: Host) {
+    let registration = registration(tls, false);
     let mut listener = Listener::new(
         tls.trusting_client(),
         vss::CONNECTION,
         &registration,
         no_files(),
-        hosting(settings(root.path())),
+        host,
         NoErrors,
         |_| Duration::ZERO,
     )
     .unwrap();
-    let message: Message = job_request(&tls);
+    let message: Message = job_request(tls);
     let handled = tokio::time::timeout(TEST_LIMIT, async {
         listener.open().await.unwrap();
         handle_and_run(&mut listener, &message, &mut AcquireThrottle::default()).await
@@ -552,6 +550,16 @@ async fn the_job_completes_even_when_a_failure_line_cannot_be_written() {
     .await
     .unwrap();
     assert!(matches!(handled, Err(Ended::Job(_))), "{handled:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_job_completes_even_when_a_failure_line_cannot_be_written() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["variables"][ENDPOINT_VARIABLE] = json!({ "value": "http://results.example.com/" });
+    serving(&tls, &body).await;
+    let root = TempDir::new().unwrap();
+    run_without_error_lines(&tls, hosting(settings(root.path()))).await;
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
 }
 
@@ -612,7 +620,12 @@ async fn a_lock_lost_after_a_cancel_leaves_the_job_canceled() {
 
 /// Handles the job request and runs its job, cancelled once `route` got
 /// `count` requests; the lines it wrote.
-async fn run_cancelled_after(tls: &TlsMock, host: Host, route: &str, count: usize) -> Lines {
+pub(crate) async fn run_cancelled_after(
+    tls: &TlsMock,
+    host: Host,
+    route: &str,
+    count: usize,
+) -> Lines {
     let message = job_request(tls);
     let registration = registration(tls, false);
     let (ran, run) = with_host(

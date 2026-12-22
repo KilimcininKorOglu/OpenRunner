@@ -394,7 +394,10 @@ fn file_size(path: &Path) -> u64 {
     fs::symlink_metadata(path).map_or(0, |meta| meta.len())
 }
 
-fn dir_size(dir: &Path) -> u64 {
+/// The bytes of the files under `dir`. No link is followed, and what cannot
+/// be read counts as empty.
+#[must_use]
+pub fn dir_size(dir: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return 0;
     };

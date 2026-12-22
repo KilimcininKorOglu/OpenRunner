@@ -20,6 +20,7 @@ pub mod display_name;
 pub mod docker_action;
 pub mod files;
 pub mod followed;
+pub mod history;
 pub mod host;
 pub mod jit;
 pub mod job;

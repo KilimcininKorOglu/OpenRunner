@@ -34,7 +34,7 @@ const COMMANDS: &str = include_str!("../../../tests/fixtures/docker/commands.jso
 pub(crate) const START: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 /// How many commands of `START` come before the pull; the last of them is
 /// `network create`.
-const NETWORK_MADE: usize = 5;
+pub(crate) const NETWORK_MADE: usize = 5;
 /// Where the create is in `START`.
 const CREATE: usize = 6;
 /// The recorded commands of "Stop containers": `rm --force`, then
@@ -199,7 +199,7 @@ fn skipped_job_body(tls: &TlsMock) -> Value {
 }
 
 /// A results service and run service for one job on `tls`.
-async fn serve(tls: &TlsMock) {
+pub(crate) async fn serve(tls: &TlsMock) {
     serving(tls, &skipped_job_body(tls)).await;
     blobs(tls, 201).await;
 }
@@ -219,7 +219,7 @@ async fn job_log(tls: &TlsMock) -> Vec<String> {
 
 /// Handles the job request and runs its job; `stop` is told once `ready`
 /// says so. The lines the listener wrote.
-async fn run_stopped(
+pub(crate) async fn run_stopped(
     tls: &TlsMock,
     host: Host,
     stop: Stop,
@@ -294,7 +294,7 @@ async fn steps_after(tls: &TlsMock, host: Host, stop: Stop) -> Ran {
             let job = dispatcher.take_acquired().unwrap();
             let (_sender, receiver) = watch::channel(stop);
             let body = job.body.as_ref().unwrap();
-            run_steps(&mut listener.job_inputs(), &job, body, &receiver).await
+            run_steps(&mut listener.job_inputs(), &job, body, &receiver, None).await
         },
     )
     .await;

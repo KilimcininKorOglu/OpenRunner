@@ -257,7 +257,7 @@ fn clean_pages(pages: &Path, report: &mut StartupCleanupReport) {
         let Ok(entry) = entry else {
             continue;
         };
-        match remove_page_entry(&entry.path()) {
+        match remove_entry(&entry.path()) {
             Ok(()) => report.pages_removed += 1,
             Err(error) => report.warnings.push(format!(
                 "Cannot remove stale page '{}': {error}",
@@ -267,7 +267,9 @@ fn clean_pages(pages: &Path, report: &mut StartupCleanupReport) {
     }
 }
 
-fn remove_page_entry(path: &Path) -> io::Result<()> {
+/// Removes a file, a link or a directory with its content; the target of a
+/// link stays.
+pub(crate) fn remove_entry(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return fs::remove_file(path);

@@ -31,6 +31,8 @@ pub struct ResultsSender {
     pub clock: fn() -> SystemTime,
     /// The live feed, when the job message gives a `FeedStreamUrl`.
     pub feed: Option<Feed<Wss>>,
+    /// Whether the block files of the step logs stay after their upload.
+    pub keep_step_logs: bool,
     /// Where a failure goes.
     pub report: Box<dyn Fn(&QueueError)>,
 }
@@ -73,6 +75,7 @@ impl ResultsSender {
         }
         Ok(())
     }
+
     async fn upload_log(&self, upload: &Upload) -> Result<(), QueueError> {
         let target = self.log_url(upload).await?;
         let content = read(upload.block.path.clone()).await?;
@@ -94,7 +97,9 @@ impl ResultsSender {
         if upload.block.last {
             self.complete(upload).await?;
         }
-        self.remove_block(upload).await;
+        if self.is_job_log(upload) || !self.keep_step_logs {
+            self.remove_block(upload).await;
+        }
         Ok(())
     }
 
@@ -172,7 +177,8 @@ impl ResultsSender {
 
 impl Sender for ResultsSender {
     /// Uploads a log block, step summary, or diagnostic log archive through the
-    /// results service and removes its temporary file on success.
+    /// results service and removes its file on success, a kept step log
+    /// excepted.
     async fn upload(&self, upload: &Upload) -> Result<(), QueueError> {
         match upload.kind {
             UploadKind::Log => self.upload_log(upload).await,

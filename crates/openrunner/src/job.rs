@@ -27,6 +27,7 @@ use tokio::sync::watch;
 
 use crate::config_refresh;
 use crate::dispatch::Dispatcher;
+use crate::history::{JobRecord, Recorder, Verdict};
 use crate::listener::{CallError, Ended, Listener, Output};
 use crate::metrics::{JobResult, Metrics};
 use crate::retries::AcquireThrottle;
@@ -487,11 +488,7 @@ where
     Ok(None)
 }
 
-/// Renews the job lock, sends the steps of a readable job while the lock is
-/// renewed, then completes the job: as canceled when `cancel` told it to
-/// stop with [`Stop::Cancel`] or the lock was lost before, else as failed.
-/// Without a first renew the job is abandoned and not completed; a stop
-/// during it ends the job at once.
+/// Counts a running job in the metrics until it is dropped.
 struct RunningJobGuard {
     metrics: Rc<Metrics>,
     started: Instant,
@@ -531,6 +528,72 @@ fn metric_result(outcome: Outcome) -> JobResult {
     }
 }
 
+fn history_verdict(outcome: Outcome) -> Verdict {
+    match outcome {
+        Outcome::Completed(Conclusion::Succeeded | Conclusion::SucceededWithIssues) => {
+            Verdict::Success
+        }
+        Outcome::Completed(Conclusion::Failed) => Verdict::Failure,
+        Outcome::Completed(Conclusion::Canceled) | Outcome::Cancelled => Verdict::Cancelled,
+        Outcome::Completed(Conclusion::Skipped) => Verdict::Skipped,
+        Outcome::Completed(Conclusion::Abandoned) | Outcome::LockLost | Outcome::Abandoned => {
+            Verdict::Abandoned
+        }
+    }
+}
+
+/// Puts the job in the history when it is on. A history that cannot be
+/// written is an error line, and the job runs without it; the result of that
+/// line comes back apart, because the job runs even when it is lost.
+async fn start_history<O: Output>(
+    inputs: &mut JobInputs<O>,
+    job: &AcquiredJob,
+) -> (Option<Rc<Recorder>>, io::Result<()>) {
+    let settings = &inputs.settings;
+    if !settings.history.is_on() {
+        return (None, Ok(()));
+    }
+    let record = JobRecord::new(&inputs.work_name, job, (settings.clock)());
+    match settings.history.start(record).await {
+        Ok(recorder) => (Some(recorder), Ok(())),
+        Err(error) => (None, history_error(&mut inputs.output, &error.to_string())),
+    }
+}
+
+/// Writes the end of the job to the history, then removes the ended jobs
+/// that are over its limits.
+async fn finish_history<O: Output>(
+    inputs: &mut JobInputs<O>,
+    recorder: Option<Rc<Recorder>>,
+    outcome: Outcome,
+) -> io::Result<()> {
+    let Some(recorder) = recorder else {
+        return Ok(());
+    };
+    let now = (inputs.settings.clock)();
+    let failure = recorder.finish(history_verdict(outcome), now).await;
+    // The job has ended for the limits only without its recorder.
+    drop(recorder);
+    let failures = inputs.settings.history.prune(now).await;
+    for reason in failure
+        .map(|error| error.to_string())
+        .into_iter()
+        .chain(failures)
+    {
+        history_error(&mut inputs.output, &reason)?;
+    }
+    Ok(())
+}
+
+fn history_error<O: Output>(output: &mut O, reason: &str) -> io::Result<()> {
+    output.error(&format!("The job history failed: {}", printable(reason)))
+}
+
+/// Renews the job lock, sends the steps of a readable job while the lock is
+/// renewed, then completes the job: as canceled when `cancel` told it to
+/// stop with [`Stop::Cancel`] or the lock was lost before, else as failed.
+/// Without a first renew the job is abandoned and not completed; a stop
+/// during it ends the job at once. Neither is in the history.
 async fn close<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
@@ -549,13 +612,14 @@ async fn close<O: Output>(
         () = signalled(cancel) => return Ok(Outcome::Cancelled),
     };
     let guard = RunningJobGuard::start(Rc::clone(&inputs.settings.metrics));
+    let (recorder, reported) = start_history(inputs, job).await;
     // The setup step is sent to its end, so its queues drain and its log
     // directory is removed. The work reads the job's stop from `stop`, which
     // holds the first of `cancel` and a lost lock. The work is boxed, so the
     // job's future holds a pointer to it and not the work itself.
     let (stop, told) = watch::channel(Stop::Run);
     let lost = Cell::new(false);
-    let work = Box::pin(complete(inputs, job, &told));
+    let work = Box::pin(complete(inputs, job, &told, recorder.as_ref()));
     let conclusion = while_renewing(&renewal, locked, cancel, &stop, &lost, work).await?;
     let outcome = if lost.get() {
         Outcome::LockLost
@@ -563,6 +627,8 @@ async fn close<O: Output>(
         Outcome::Completed(conclusion)
     };
     guard.finish(metric_result(outcome));
+    reported?;
+    finish_history(inputs, recorder, outcome).await?;
     Ok(outcome)
 }
 
@@ -575,15 +641,17 @@ pub(crate) async fn signalled(signal: &mut watch::Receiver<Stop>) {
 
 /// Sends the steps and completes the job as `stop` tells it; returns the
 /// conclusion it was completed with. The stop the container steps acted on
-/// counts; without them, the stop when the steps were sent.
+/// counts; without them, the stop when the steps were sent. `recorder` gets
+/// the errors of the job itself.
 async fn complete<O: Output>(
     inputs: &mut JobInputs<O>,
     job: &AcquiredJob,
     stop: &watch::Receiver<Stop>,
+    recorder: Option<&Rc<Recorder>>,
 ) -> io::Result<Conclusion> {
     // The job is completed even when a line of a step cannot be written.
     let (sent, ran) = match &job.body {
-        Ok(body) => match setup::run_steps(inputs, job, body, stop).await {
+        Ok(body) => match setup::run_steps(inputs, job, body, stop, recorder).await {
             Ok(ran) => (Ok(()), Some(ran)),
             Err(error) => (Err(error), None),
         },
@@ -592,6 +660,9 @@ async fn complete<O: Output>(
     let ran_ref = ran.as_ref();
     let acted = ran_ref.and_then(|ran| ran.stop).unwrap_or(*stop.borrow());
     let (conclusion, fallback_message) = complete_verdict(acted, &job.body, ran_ref);
+    if let Some(recorder) = recorder {
+        recorder.set_errors(job_errors(ran_ref, fallback_message.as_ref()));
+    }
     let empty_outputs = BTreeMap::new();
     let fallback_annotation =
         fallback_message.map(|msg| Annotation::plain(AnnotationLevel::Failure, msg));
@@ -631,6 +702,12 @@ async fn complete<O: Output>(
     }
     sent?;
     Ok(conclusion)
+}
+
+/// The errors in the job log of a job that ran, and why another did not.
+fn job_errors(ran: Option<&setup::Ran>, fallback: Option<&String>) -> Vec<String> {
+    let logged = ran.map_or(&[][..], |ran| ran.job_errors.as_slice());
+    logged.iter().chain(fallback).cloned().collect()
 }
 
 fn complete_verdict<E: fmt::Display>(
