@@ -45,14 +45,14 @@ OpenRunner daemon'u job çalışırken beklenmedik biçimde durursa, kayıt sorg
 1. `<data_dir>/pages` altında kalmış log yükleme bloklarını temizler.
 2. `<data_dir>/registrations/` altındaki her kaydı tarar:
    - Kaydın etkin `execution_mode` ayarı `auto` veya `container` ise eski container'ları ve Docker ağlarını kaldırır.
-   - `<data_dir>/_work/<kayıt>` altındaki artık `_temp` klasörlerini ve çalışma dizinlerini temizler.
+   - `<data_dir>/work/<kayıt>` altındaki artık `_temp` klasörlerini ve çalışma dizinlerini temizler.
    - `execution_mode = "host"` olan kayıtlarda Docker sorgularını tamamen atlar; `auto` modunda ise Docker yokluğu uyarılarını bastırır.
 3. Linux üzerinde servis `root` olarak çalışmıyorsa tool cache dizinini bir kez tarar. Başka bir kullanıcıya ait bir girdi bulursa `default_image` ile bir `docker run --rm --user 0` container'ı çalıştırır. Bu container tool cache dizinini `/__t` olarak mount eder ve bu girdileri servis kullanıcısına geri verir. Şu durumların her biri açılışta bir uyarı yazar: Docker yoktur, `default_image` boştur, container sıfırdan farklı bir exit code ile biter veya container'dan sonra bir girdi hâlâ başka bir kullanıcıya aittir. Bu onarım `openrunner_crash_cleanups_total` sayacına girmez.
 4. Temizlenen toplam öğe sayısını `openrunner_crash_cleanups_total` metriğine ekler.
 
 ## Ortak Action ve Tool Cache
 
-Aynı `data_dir` dizinini paylaşan tüm kayıtlar indirilen action'ları (`<data_dir>/_actions`) ve tool cache'leri ortak kullanır; böylece aynı host'taki çoklu kayıtlarda aynı dosyalar tekrar indirilmez.
+Aynı `data_dir` dizinini paylaşan tüm kayıtlar indirilen action'ları (`<data_dir>/cache/actions`) ve tool cache'leri (`<data_dir>/cache/tools`) ortak kullanır; böylece aynı host'taki çoklu kayıtlarda aynı dosyalar tekrar indirilmez.
 
 - `cache_max_size` (`OPENRUNNER_CACHE_MAX_SIZE`, varsayılan `10 GiB`) ile sınırlandırılır.
 - Tam sayı byte veya boyut metni (`KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`) destekler.

@@ -4,10 +4,10 @@ OpenRunner dört alt komut sunar: `configure`, `remove`, `run` ve `update`. Seç
 
 ## Genel Seçenekler
 
-| Flag | Açıklama |
-| --- | --- |
+| Flag           | Açıklama                                   |
+|----------------|--------------------------------------------|
 | `--help`, `/?` | Komut kullanım bilgisini yazdırır ve çıkar |
-| `--version` | OpenRunner binary sürümünü yazdırır |
+| `--version`    | OpenRunner binary sürümünü yazdırır        |
 
 ## `openrunner configure`
 
@@ -19,21 +19,21 @@ openrunner configure --unattended --url https://github.com/<org>/<repo> --token 
 
 ### `configure` Seçenekleri
 
-| Seçenek | Tür | Açıklama |
-| --- | --- | --- |
-| `--unattended` | Flag | Etkileşimli soruları kapatır; verilmeyen alanlar için varsayılanları kullanır |
-| `--url <url>` | String | Hedef repository, organization veya enterprise URL'si (`--unattended` ile zorunlu) |
-| `--token <token>` | String | GitHub registration token (`--pat` verilmediyse `--unattended` ile zorunlu) |
-| `--pat <token>` | String | Registration token almak için `--token` yerine kullanılan personal access token |
-| `--name <ad>` | String | GitHub arayüzünde görünen runner adı (varsayılan: hostname) |
-| `--runnergroup <grup>` | String | Runner grubu adı (varsayılan: Default) |
-| `--labels <L1,L2,...>` | String | Virgülle ayrılmış özel label listesi (`--no-default-labels` kullanılırsa zorunlu) |
-| `--no-default-labels` | Flag | Varsayılan label'ları (`self-hosted`, `<os>`, `<arch>` ve `openrunner`) eklemez |
-| `--work <dizin>` | String | Göreceli çalışma dizini adı (varsayılan `_work`) |
-| `--replace` | Flag | Aynı ada sahip mevcut runner kaydını değiştirir |
-| `--disableupdate` | Flag | Kayıtta otomatik runner güncellemesini devre dışı olarak işaretler |
-| `--ephemeral` | Flag | Runner'ı tek job çalıştırıp ardından kendini kaldıracak biçimde yapılandırır |
-| `--registration <ad>` | String | `<data_dir>/registrations/` altındaki kayıt dizini adı (varsayılan: runner adı) |
+| Seçenek                | Tür    | Açıklama                                                                                                                  |
+|------------------------|--------|---------------------------------------------------------------------------------------------------------------------------|
+| `--unattended`         | Flag   | Etkileşimli soruları kapatır; verilmeyen alanlar için varsayılanları kullanır                                             |
+| `--url <url>`          | String | Hedef repository, organization veya enterprise URL'si (`--unattended` ile zorunlu)                                        |
+| `--token <token>`      | String | GitHub registration token (`--pat` verilmediyse `--unattended` ile zorunlu)                                               |
+| `--pat <token>`        | String | Registration token almak için `--token` yerine kullanılan personal access token                                           |
+| `--name <ad>`          | String | GitHub arayüzünde görünen runner adı (varsayılan: hostname)                                                               |
+| `--runnergroup <grup>` | String | Runner grubu adı (varsayılan: Default)                                                                                    |
+| `--labels <L1,L2,...>` | String | Virgülle ayrılmış özel label listesi (`--no-default-labels` kullanılırsa zorunlu)                                         |
+| `--no-default-labels`  | Flag   | Varsayılan label'ları (`self-hosted`, `<os>`, `<arch>` ve `openrunner`) eklemez                                           |
+| `--work <dizin>`       | String | Kayda yazılan çalışma dizini adı (varsayılan `_work`); job'ların çalıştığı dizini (`<data_dir>/work/<kayıt>`) değiştirmez |
+| `--replace`            | Flag   | Aynı ada sahip mevcut runner kaydını değiştirir                                                                           |
+| `--disableupdate`      | Flag   | Kayıtta otomatik runner güncellemesini devre dışı olarak işaretler                                                        |
+| `--ephemeral`          | Flag   | Runner'ı tek job çalıştırıp ardından kendini kaldıracak biçimde yapılandırır                                              |
+| `--registration <ad>`  | String | `<data_dir>/registrations/` altındaki kayıt dizini adı (varsayılan: runner adı)                                           |
 
 ### Script Uyumluluğu Seçenekleri
 
@@ -57,12 +57,12 @@ openrunner remove --token <token> --registration <ad>
 
 ### `remove` Seçenekleri
 
-| Seçenek | Tür | Açıklama |
-| --- | --- | --- |
-| `--token <token>` | String | GitHub removal token |
-| `--pat <token>` | String | Removal token almak için personal access token |
-| `--local` | Flag | GitHub API çağrısı yapmadan yalnız yerel kayıt dosyalarını siler |
-| `--registration <ad>` | String | Kayıt dizini adı (yalnız tek kayıt varsa isteğe bağlıdır) |
+| Seçenek               | Tür    | Açıklama                                                         |
+|-----------------------|--------|------------------------------------------------------------------|
+| `--token <token>`     | String | GitHub removal token                                             |
+| `--pat <token>`       | String | Removal token almak için personal access token                   |
+| `--local`             | Flag   | GitHub API çağrısı yapmadan yalnız yerel kayıt dosyalarını siler |
+| `--registration <ad>` | String | Kayıt dizini adı (yalnız tek kayıt varsa isteğe bağlıdır)        |
 
 ## `openrunner run`
 
@@ -74,10 +74,10 @@ openrunner run
 
 ### `run` Seçenekleri
 
-| Seçenek | Tür | Açıklama |
-| --- | --- | --- |
-| `--jitconfig <base64>` | String | Kodlanmış Just-In-Time (JIT) yapılandırma payload'ı ile tek bir geçici job çalıştırır |
-| `--startuptype <değer>` | String | Resmi servis script'leriyle uyumluluk için kabul edilir |
+| Seçenek                 | Tür    | Açıklama                                                                              |
+|-------------------------|--------|---------------------------------------------------------------------------------------|
+| `--jitconfig <base64>`  | String | Kodlanmış Just-In-Time (JIT) yapılandırma payload'ı ile tek bir geçici job çalıştırır |
+| `--startuptype <değer>` | String | Resmi servis script'leriyle uyumluluk için kabul edilir                               |
 
 !!! note "`--once` flag'i bilinçli olarak reddedilir"
     OpenRunner `--once` seçeneğini desteklemez. Tek job çalıştırıp çıkan runner'lar için `configure --ephemeral` veya `run --jitconfig` kullanın.
@@ -94,30 +94,30 @@ openrunner update --version <sürüm>
 
 ### `update` Seçenekleri
 
-| Seçenek | Tür | Açıklama |
-| --- | --- | --- |
-| `--check` | Flag | Dosyaları değiştirmeden release metadata'sını sorgular ve daha yeni sürüm olup olmadığını bildirir |
-| `--version <sürüm>` | String | Belirli bir sürümü indirip kurar |
-| `--bin-link <yol>` | Path | Bu güncelleme komutu için config dosyasındaki `bin_link` yolunu ezer |
-| `--force` | Flag | Hedef sürüm mevcut sürümle aynı veya daha eski olsa bile kurulumu zorlar |
+| Seçenek             | Tür    | Açıklama                                                                                           |
+|---------------------|--------|----------------------------------------------------------------------------------------------------|
+| `--check`           | Flag   | Dosyaları değiştirmeden release metadata'sını sorgular ve daha yeni sürüm olup olmadığını bildirir |
+| `--version <sürüm>` | String | Belirli bir sürümü indirip kurar                                                                   |
+| `--bin-link <yol>`  | Path   | Bu güncelleme komutu için config dosyasındaki `bin_link` yolunu ezer                               |
+| `--force`           | Flag   | Hedef sürüm mevcut sürümle aynı veya daha eski olsa bile kurulumu zorlar                           |
 
 ## Environment Girişleri (`ACTIONS_RUNNER_INPUT_*`)
 
 OpenRunner, `configure` ve `run` komutlarında `ACTIONS_RUNNER_INPUT_<AD>` environment variable'larını okur:
 
-| Değişken | Karşılık Gelen CLI Seçeneği |
-| --- | --- |
-| `ACTIONS_RUNNER_INPUT_URL` | `--url` |
-| `ACTIONS_RUNNER_INPUT_TOKEN` | `--token` |
-| `ACTIONS_RUNNER_INPUT_PAT` | `--pat` |
-| `ACTIONS_RUNNER_INPUT_NAME` | `--name` |
-| `ACTIONS_RUNNER_INPUT_RUNNERGROUP` | `--runnergroup` |
-| `ACTIONS_RUNNER_INPUT_LABELS` | `--labels` |
-| `ACTIONS_RUNNER_INPUT_WORK` | `--work` |
-| `ACTIONS_RUNNER_INPUT_REPLACE` | `--replace` |
-| `ACTIONS_RUNNER_INPUT_EPHEMERAL` | `--ephemeral` |
-| `ACTIONS_RUNNER_INPUT_JITCONFIG` | `--jitconfig` |
-| `ACTIONS_RUNNER_INPUT_REGISTRATION` | `--registration` |
+| Değişken                            | Karşılık Gelen CLI Seçeneği |
+|-------------------------------------|-----------------------------|
+| `ACTIONS_RUNNER_INPUT_URL`          | `--url`                     |
+| `ACTIONS_RUNNER_INPUT_TOKEN`        | `--token`                   |
+| `ACTIONS_RUNNER_INPUT_PAT`          | `--pat`                     |
+| `ACTIONS_RUNNER_INPUT_NAME`         | `--name`                    |
+| `ACTIONS_RUNNER_INPUT_RUNNERGROUP`  | `--runnergroup`             |
+| `ACTIONS_RUNNER_INPUT_LABELS`       | `--labels`                  |
+| `ACTIONS_RUNNER_INPUT_WORK`         | `--work`                    |
+| `ACTIONS_RUNNER_INPUT_REPLACE`      | `--replace`                 |
+| `ACTIONS_RUNNER_INPUT_EPHEMERAL`    | `--ephemeral`               |
+| `ACTIONS_RUNNER_INPUT_JITCONFIG`    | `--jitconfig`               |
+| `ACTIONS_RUNNER_INPUT_REGISTRATION` | `--registration`            |
 
 ## Çoklu Kayıt Kullanımı
 
@@ -129,4 +129,4 @@ sudo -u openrunner openrunner configure --unattended --url https://github.com/<o
 sudo systemctl restart openrunner
 ```
 
-macOS `LaunchAgent` kurulumlarında komutların başına `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` ekleyin ve `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"` ile yeniden başlatın. Her kayıt kendi kimlik bilgilerini `<data_dir>/registrations/<ad>` dizininde saklar ve iş alanlarını `<data_dir>/_work/<ad>` altında izole eder.
+macOS `LaunchAgent` kurulumlarında komutların başına `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` ekleyin ve `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"` ile yeniden başlatın. Her kayıt kendi kimlik bilgilerini `<data_dir>/registrations/<ad>` dizininde saklar ve iş alanlarını `<data_dir>/work/<ad>` altında izole eder.

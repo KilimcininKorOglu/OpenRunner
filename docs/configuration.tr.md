@@ -14,19 +14,19 @@ Her TOML key'i `OPENRUNNER_<KEY>` biçimindeki büyük harfli environment variab
 
 ## Genel Ayarlar
 
-| TOML Key | Environment Variable | Varsayılan | Geçerli Değerler ve Kısıtlamalar |
-| --- | --- | --- | --- |
-| `data_dir` | `OPENRUNNER_DATA_DIR` | `/var/lib/openrunner` | `versions/`, `registrations/`, `_work/`, `_actions/` ve `externals/` dizinlerini tutan mutlak yol (`deploy/install-macos.sh` `$HOME/.local/share/openrunner` ayarlar) |
-| `execution_mode` | `OPENRUNNER_EXECUTION_MODE` | `auto` | `auto`, `host` veya `container` |
-| `default_image` | `OPENRUNNER_DEFAULT_IMAGE` | `ubuntu:24.04` | `container:` içermeyen `container`-modu veya yalnız servis tanımlı job'ların image'ı; boş, boşluklu, tırnaklı veya `-` ile başlayan değer reddedilir |
-| `label` | `OPENRUNNER_LABEL` | `openrunner` | Kayıtlara eklenen sistem label'ı; en fazla 256 UTF-16 birimi, virgül ve kenar boşluğu içeremez |
-| `log_level` | `OPENRUNNER_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` veya `trace` |
-| `cache_max_size` | `OPENRUNNER_CACHE_MAX_SIZE` | `10 GiB` | Negatif olmayan byte tam sayısı veya boyut metni (`B`, `KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`) |
-| `fork_pull_requests_disabled` | `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED` | `[]` | TOML içinde kayıt adı dizisi veya env içinde virgülle ayrılmış liste (boş env listeyi temizler) |
-| `metrics_listen` | `OPENRUNNER_METRICS_LISTEN` | Kapalı | `ip:port` soket adresi (örneğin `127.0.0.1:9090` veya `[::1]:9100`); boş değer `/metrics`'i kapatır |
-| `reported_version` | `OPENRUNNER_REPORTED_VERSION` | `"3.0.0"` | Protokol kayıt isteklerinde bildirilen `MAJOR.MINOR.PATCH` sürüm değeri |
-| `update_url` | `OPENRUNNER_UPDATE_URL` | `https://api.github.com/repos/KilimcininKorOglu/OpenRunner/releases` | Query veya fragment içermeyen temel `https://` URL'si |
-| `bin_link` | `OPENRUNNER_BIN_LINK` | `/usr/local/bin/openrunner` | `openrunner update` komutunun değiştirdiği kök olmayan mutlak symlink yolu (`deploy/install-macos.sh` `$HOME/.local/bin/openrunner` ayarlar) |
+| TOML Key                      | Environment Variable                     | Varsayılan                                                           | Geçerli Değerler ve Kısıtlamalar                                                                                                                                                                     |
+|-------------------------------|------------------------------------------|----------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `data_dir`                    | `OPENRUNNER_DATA_DIR`                    | `/var/lib/openrunner`                                                | `versions/`, `registrations/`, `work/`, `cache/` (`actions/` ve `tools/`), `externals/` ve `pages/` dizinlerini tutan mutlak yol (`deploy/install-macos.sh` `$HOME/.local/share/openrunner` ayarlar) |
+| `execution_mode`              | `OPENRUNNER_EXECUTION_MODE`              | `auto`                                                               | `auto`, `host` veya `container`                                                                                                                                                                      |
+| `default_image`               | `OPENRUNNER_DEFAULT_IMAGE`               | `ubuntu:24.04`                                                       | `container:` içermeyen `container`-modu veya yalnız servis tanımlı job'ların image'ı; boş, boşluklu, tırnaklı veya `-` ile başlayan değer reddedilir                                                 |
+| `label`                       | `OPENRUNNER_LABEL`                       | `openrunner`                                                         | Kayıtlara eklenen sistem label'ı; en fazla 256 UTF-16 birimi, virgül ve kenar boşluğu içeremez                                                                                                       |
+| `log_level`                   | `OPENRUNNER_LOG_LEVEL`                   | `info`                                                               | `error`, `warn`, `info`, `debug` veya `trace`                                                                                                                                                        |
+| `cache_max_size`              | `OPENRUNNER_CACHE_MAX_SIZE`              | `10 GiB`                                                             | Negatif olmayan byte tam sayısı veya boyut metni (`B`, `KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`)                                                                                               |
+| `fork_pull_requests_disabled` | `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED` | `[]`                                                                 | TOML içinde kayıt adı dizisi veya env içinde virgülle ayrılmış liste (boş env listeyi temizler)                                                                                                      |
+| `metrics_listen`              | `OPENRUNNER_METRICS_LISTEN`              | Kapalı                                                               | `ip:port` soket adresi (örneğin `127.0.0.1:9090` veya `[::1]:9100`); boş değer `/metrics`'i kapatır                                                                                                  |
+| `reported_version`            | `OPENRUNNER_REPORTED_VERSION`            | `"3.0.0"`                                                            | Protokol kayıt isteklerinde bildirilen `MAJOR.MINOR.PATCH` sürüm değeri                                                                                                                              |
+| `update_url`                  | `OPENRUNNER_UPDATE_URL`                  | `https://api.github.com/repos/KilimcininKorOglu/OpenRunner/releases` | Query veya fragment içermeyen temel `https://` URL'si                                                                                                                                                |
+| `bin_link`                    | `OPENRUNNER_BIN_LINK`                    | `/usr/local/bin/openrunner`                                          | `openrunner update` komutunun değiştirdiği kök olmayan mutlak symlink yolu (`deploy/install-macos.sh` `$HOME/.local/bin/openrunner` ayarlar)                                                         |
 
 ## Kayıt Bazlı Geçersiz Kılmalar
 
@@ -91,7 +91,7 @@ OpenRunner tanımlı olduğunda standart proxy environment variable'larını oku
 
 OpenRunner runner, broker ve results isteklerinde resmi HTTP ayar değişkenlerini destekler:
 
-| Environment Variable | Aralık | Varsayılan | Amaç |
-| --- | --- | --- | --- |
-| `GITHUB_ACTIONS_RUNNER_HTTP_RETRY` | `3` - `10` | `3` | Geçici HTTP hatalarında yeniden deneme sayısı |
-| `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` | `100` - `1200` | `100` | Saniye cinsinden istek timeout süresi |
+| Environment Variable                 | Aralık         | Varsayılan | Amaç                                          |
+|--------------------------------------|----------------|------------|-----------------------------------------------|
+| `GITHUB_ACTIONS_RUNNER_HTTP_RETRY`   | `3` - `10`     | `3`        | Geçici HTTP hatalarında yeniden deneme sayısı |
+| `GITHUB_ACTIONS_RUNNER_HTTP_TIMEOUT` | `100` - `1200` | `100`      | Saniye cinsinden istek timeout süresi         |

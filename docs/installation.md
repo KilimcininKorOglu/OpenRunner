@@ -43,7 +43,7 @@ sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <version> --app
 | `--binary PATH`     | Required                    | Path to the compiled executable `openrunner` binary                                                                                |
 | `--version VERSION` | Script default              | Subdirectory name under `<data_dir>/versions/` (`A-Za-z0-9._-`)                                                                    |
 | `--config-dir DIR`  | `/etc/openrunner`           | Directory holding `config.toml` (`0750`, config written with `0600`)                                                               |
-| `--data-dir DIR`    | `/var/lib/openrunner`       | Directory for `versions/`, `registrations/`, `_work/`, `_actions/`, and `externals/`                                               |
+| `--data-dir DIR`    | `/var/lib/openrunner`       | Directory for `versions/`, `registrations/`, `work/`, `cache/`, `externals/`, and `pages/`                                         |
 | `--bin-link PATH`   | `/usr/local/bin/openrunner` | Symlink updated atomically to `<data_dir>/versions/<version>/openrunner`                                                           |
 | `--unit-dir DIR`    | `/etc/systemd/system`       | Target directory for `openrunner.service`                                                                                          |
 | `--no-user`         | Off                         | Skip creating the `openrunner` user or running `chown`                                                                             |
