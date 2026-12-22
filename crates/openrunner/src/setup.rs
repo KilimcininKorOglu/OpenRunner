@@ -377,6 +377,7 @@ async fn run_timeline<O, S: Sender>(
     let send_job_annotations = to_boolean(variable(body, SEND_JOB_LEVEL_ANNOTATIONS));
     let mut timeline = Timeline::new(queues, masker, dir, &job.job_id, settings.clock)?;
     timeline.set_debug(is_step_debug(body));
+    timeline.set_live(settings.history.is_on());
     timeline.job_debug(&format!("Starting: {}", job.display_name))?;
     prepare_temp_directory(&mut timeline, temp_dir)?;
     let set_up = Box::pin(set_up(&mut timeline, ids, &runner, inputs, job, body)).await?;

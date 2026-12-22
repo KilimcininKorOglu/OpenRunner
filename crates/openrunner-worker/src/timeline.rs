@@ -107,6 +107,8 @@ pub struct Timeline<'q, S> {
     posts: i32,
     /// Whether `##[debug]` lines are written.
     write_debug: bool,
+    /// Whether the lines of a new step are in its log file at once.
+    live: bool,
     step_results: Vec<StepResult>,
     job_annotations: Vec<Annotation>,
     job_error_count: usize,
@@ -171,6 +173,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
             expanded: false,
             posts: 0,
             write_debug: false,
+            live: false,
             step_results: Vec::new(),
             job_annotations: Vec::new(),
             job_error_count: 0,
@@ -183,6 +186,16 @@ impl<'q, S: Sender> Timeline<'q, S> {
         self.write_debug = enabled;
     }
 
+    /// Lets a reader follow the log files of the steps made from now on:
+    /// each line is in its file at once.
+    pub fn set_live(&mut self, live: bool) {
+        self.live = live;
+    }
+
+    fn step_log(&self, id: &str) -> Result<PagingLog, LogError> {
+        Ok(PagingLog::new(&self.dir, id)?.live(self.live))
+    }
+
     /// A new child: a `Pending` record `id` under the job, ordered after the
     /// steps before it.
     ///
@@ -190,7 +203,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
     ///
     /// `RecordId` when `id` is not a lower-case GUID.
     pub fn step(&mut self, id: &str, name: &str) -> Result<StepRun, LogError> {
-        let log = PagingLog::new(&self.dir, id)?;
+        let log = self.step_log(id)?;
         self.order = self.order.saturating_add(1);
         Ok(self.child(id, name, self.order, log))
     }
@@ -204,7 +217,7 @@ impl<'q, S: Sender> Timeline<'q, S> {
     ///
     /// `RecordId` when `id` is not a lower-case GUID.
     pub fn post_step(&mut self, id: &str, name: &str) -> Result<StepRun, LogError> {
-        let log = PagingLog::new(&self.dir, id)?;
+        let log = self.step_log(id)?;
         if !self.expanded {
             self.expanded = true;
             self.order = self.order.saturating_mul(2);

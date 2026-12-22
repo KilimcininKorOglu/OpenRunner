@@ -774,6 +774,24 @@ async fn debug_lines_are_written_per_line_with_masking_only_when_enabled() {
     assert_eq!(uploads(&on)[0], (SETUP, block(&expected).as_str()));
 }
 
+/// The web interface shows the log of a step while the step runs, also when
+/// the step is silent after a line.
+#[tokio::test]
+async fn a_live_step_log_can_be_read_after_each_line() {
+    let dir = Dir::new("live");
+    let queues = Queues::new(Fake::default());
+    let mut timeline = Timeline::new(&queues, masker(), &dir.0, JOB, clock).expect("job");
+    timeline.set_live(true);
+    let mut step = timeline.step(SETUP, "Set up job").expect("step");
+    let mut post = timeline.post_step(SECOND, "Post").expect("post step");
+    for (run, id) in [(&mut step, SETUP), (&mut post, SECOND)] {
+        timeline.output(run, "waiting").expect("write a line");
+        let read = fs::read_to_string(dir.0.join(format!("{id}.1"))).expect("read the log");
+        assert_eq!(read, block(&["waiting"]));
+    }
+    dir.remove();
+}
+
 fn record_limit_timeline(
     queues: &Queues<Fake>,
     masker: SecretMasker,

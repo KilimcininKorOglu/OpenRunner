@@ -56,6 +56,8 @@ pub struct PagingLog {
     block_bytes: usize,
     blocks: u32,
     total_lines: u64,
+    /// Whether each line is in its file when the write returns.
+    live: bool,
 }
 
 impl PagingLog {
@@ -81,7 +83,15 @@ impl PagingLog {
             block_bytes: 0,
             blocks: 0,
             total_lines: 0,
+            live: false,
         })
+    }
+
+    /// Puts each line in its file at once, for a reader that follows the
+    /// log; otherwise lines wait for more of them.
+    #[must_use]
+    pub fn live(self, live: bool) -> Self {
+        Self { live, ..self }
     }
 
     #[must_use]
@@ -104,6 +114,9 @@ impl PagingLog {
         let (_, writer) = self.current.insert(open);
         writer.write_all(line.as_bytes())?;
         writer.write_all(b"\n")?;
+        if self.live {
+            writer.flush()?;
+        }
         let breaks = line.bytes().filter(|byte| *byte == b'\n').count();
         self.total_lines += 1 + breaks as u64;
         self.block_bytes = self.block_bytes.saturating_add(line.len());
