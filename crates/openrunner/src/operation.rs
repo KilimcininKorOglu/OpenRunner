@@ -1,0 +1,580 @@
+//! The registrations that the admin of a serving process adds and removes.
+//! Both talk to GitHub for longer than a request may take, so the work runs
+//! beside the serving, one operation at a time, and its state can be read
+//! meanwhile and afterwards.
+
+use std::cell::RefCell;
+use std::fmt::Display;
+use std::io;
+use std::rc::Rc;
+use std::time::Duration;
+
+use openrunner_protocol::github::{Api, RequestError, Secret};
+use openrunner_protocol::http::HttpError;
+use openrunner_protocol::pipelines::AgentError;
+use openrunner_protocol::vss;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+
+use crate::command::{CommandSettings, PromptError, Terminal, are_labels};
+use crate::configure::{Configure, ConfigureError, Host};
+use crate::registrations::{Registrations, StoreError};
+use crate::remove::{Remove, RemoveError};
+use crate::serve::one_line;
+use crate::settings::SettingsStore;
+
+/// How long a process that ends waits for the running operation, counted
+/// from the stop. The service manager kills the process after 90 seconds.
+pub const END_LIMIT: Duration = Duration::from_secs(75);
+
+/// Why an operation did not start.
+#[derive(Debug, thiserror::Error)]
+pub enum OperationError {
+    #[error("another operation runs")]
+    Busy,
+    #[error("the process takes no operation before its restart")]
+    Restarting,
+    #[error("there is no such registration")]
+    Unknown,
+    #[error("one token is needed: a registration token or a personal access token")]
+    Token,
+    #[error("a label is too long")]
+    Label,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("the operations have ended")]
+    Ended,
+}
+
+/// A registration to add. A text that is empty counts as left out.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "independent options")]
+pub struct Addition {
+    url: String,
+    token: Option<String>,
+    pat: Option<String>,
+    /// The name on GitHub; the name of the machine without one.
+    name: Option<String>,
+    /// The name of the directory; the name on GitHub without one.
+    registration: Option<String>,
+    runner_group: Option<String>,
+    /// Labels with a comma between them.
+    labels: Option<String>,
+    work: Option<String>,
+    #[serde(default)]
+    no_default_labels: bool,
+    #[serde(default)]
+    replace: bool,
+    #[serde(default)]
+    disable_update: bool,
+    #[serde(default)]
+    ephemeral: bool,
+}
+
+/// How a registration is removed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    registration: String,
+    token: Option<String>,
+    pat: Option<String>,
+    /// Deletes only the files; GitHub is not asked and needs no token.
+    #[serde(default)]
+    local: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Add,
+    Remove,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Running,
+    Done,
+    Failed,
+}
+
+/// A registration that GitHub has and this machine does not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OnGitHub {
+    pub name: String,
+    pub id: u64,
+}
+
+/// The running operation or the last one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Operation {
+    /// Tells it from the others of this process.
+    pub id: u64,
+    pub kind: Kind,
+    pub registration: String,
+    pub state: State,
+    /// Why it failed, or what a done one could not do.
+    pub code: Option<&'static str>,
+    pub on_github: Option<OnGitHub>,
+}
+
+/// The state that the one who asks and the one who works share.
+#[derive(Clone, Default)]
+pub struct Current(Rc<RefCell<Option<Operation>>>);
+
+impl Current {
+    #[must_use]
+    pub fn get(&self) -> Option<Operation> {
+        self.0.borrow().clone()
+    }
+
+    /// The line for the log when the process ends before the operation; none
+    /// when no operation runs.
+    #[must_use]
+    pub fn given_up(&self) -> Option<String> {
+        let operation = self.get().filter(|last| last.state == State::Running)?;
+        let work = match operation.kind {
+            Kind::Add => "Adding",
+            Kind::Remove => "Removing",
+        };
+        Some(format!(
+            "{work} the registration {} was given up, because the service ends: check whether \
+             GitHub lists it. A directory of it that starts with '.' and ends with '.new' must be \
+             deleted before it is added again.",
+            one_line(&operation.registration)
+        ))
+    }
+}
+
+/// The work of one operation, as the arguments and flags of a command.
+struct Task {
+    kind: Kind,
+    registration: String,
+    /// The kind of the token and the token.
+    secret: Option<(&'static str, Secret)>,
+    args: Vec<(&'static str, String)>,
+    flags: Vec<&'static str>,
+}
+
+impl Task {
+    fn command(&self) -> CommandSettings<Silent> {
+        let secret = self.secret.iter();
+        let secret = secret.map(|(name, secret)| (*name, secret.expose().to_owned()));
+        let args = self.args.iter().cloned().chain(secret);
+        CommandSettings::new(
+            args.map(|(name, value)| (name.to_owned(), value)),
+            self.flags.iter().map(|flag| (*flag).to_owned()),
+            Vec::new(),
+            Silent,
+        )
+    }
+
+    /// `text` without the token, which the answer of a server may repeat.
+    fn without_secret(&self, text: &str) -> String {
+        match &self.secret {
+            Some((_, secret)) => text.replace(secret.expose(), "***"),
+            None => text.to_owned(),
+        }
+    }
+}
+
+/// Nobody reads what a command tells its user, and nobody answers.
+struct Silent;
+
+impl Terminal for Silent {
+    fn write(&mut self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn write_error(&mut self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn read_secret(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+/// How GitHub is reached.
+pub struct GitHub {
+    pub api: Api,
+    pub client: Client,
+    pub policy: vss::Policy,
+    /// Turns each retry wait into the time slept.
+    pub pause: fn(Duration) -> Duration,
+}
+
+/// Starts operations and tells how they go.
+pub struct Operations {
+    store: Registrations,
+    /// The name of a registration that is given none.
+    default_name: String,
+    current: Current,
+    tasks: mpsc::UnboundedSender<Task>,
+}
+
+/// Carries the operations out.
+pub struct Worker {
+    github: GitHub,
+    store: Registrations,
+    /// What a new registration tells about this machine now.
+    host: Rc<RefCell<Host>>,
+    settings: Rc<SettingsStore>,
+    current: Current,
+    tasks: mpsc::UnboundedReceiver<Task>,
+}
+
+/// The operations on the registrations of `store`, for a machine that
+/// `host` tells about. `settings` holds the values of a registration and
+/// makes the process take a change.
+#[must_use]
+pub fn operations(
+    github: GitHub,
+    store: Registrations,
+    host: Rc<RefCell<Host>>,
+    settings: Rc<SettingsStore>,
+) -> (Operations, Worker) {
+    let (tasks, received) = mpsc::unbounded_channel();
+    let current = Current::default();
+    let operations = Operations {
+        store: store.clone(),
+        default_name: host.borrow().default_name.clone(),
+        current: current.clone(),
+        tasks,
+    };
+    let worker = Worker {
+        github,
+        store,
+        host,
+        settings,
+        current,
+        tasks: received,
+    };
+    (operations, worker)
+}
+
+impl Operations {
+    /// The running operation or the last one.
+    #[must_use]
+    pub fn current(&self) -> Option<Operation> {
+        self.current.get()
+    }
+
+    /// Starts to add a registration.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another operation runs or an argument is wrong that the
+    /// command would leave out.
+    pub fn add(&self, addition: Addition) -> Result<Operation, OperationError> {
+        let secret = one_secret(addition.token, addition.pat)?;
+        let labels = given(addition.labels);
+        if !labels.as_deref().is_none_or(are_labels) {
+            return Err(OperationError::Label);
+        }
+        let name = given(addition.name);
+        let registration = given(addition.registration)
+            .or_else(|| name.clone())
+            .unwrap_or_else(|| self.default_name.clone());
+        let args = [
+            ("url", given(Some(addition.url))),
+            ("name", name),
+            ("runnergroup", given(addition.runner_group)),
+            ("labels", labels),
+            ("work", given(addition.work)),
+        ];
+        let flags = [
+            ("unattended", true),
+            ("no-default-labels", addition.no_default_labels),
+            ("replace", addition.replace),
+            ("disableupdate", addition.disable_update),
+            ("ephemeral", addition.ephemeral),
+        ];
+        self.start(Task {
+            kind: Kind::Add,
+            registration,
+            secret: Some(secret),
+            args: args
+                .into_iter()
+                .filter_map(|(name, value)| Some((name, value?)))
+                .collect(),
+            flags: set(&flags),
+        })
+    }
+
+    /// Starts to remove a registration.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another operation runs, there is no such registration or
+    /// the token is missing.
+    pub fn remove(&self, removal: Removal) -> Result<Operation, OperationError> {
+        let name = removal.registration;
+        if !self.store.names()?.contains(&name) {
+            return Err(OperationError::Unknown);
+        }
+        let secret = if removal.local {
+            None
+        } else {
+            Some(one_secret(removal.token, removal.pat)?)
+        };
+        self.start(Task {
+            kind: Kind::Remove,
+            registration: name.clone(),
+            secret,
+            args: vec![("registration", name)],
+            flags: set(&[("unattended", true), ("local", removal.local)]),
+        })
+    }
+
+    fn start(&self, task: Task) -> Result<Operation, OperationError> {
+        let last = self.current.get();
+        if last
+            .as_ref()
+            .is_some_and(|last| last.state == State::Running)
+        {
+            return Err(OperationError::Busy);
+        }
+        let operation = Operation {
+            id: last.map_or(0, |last| last.id) + 1,
+            kind: task.kind,
+            registration: task.registration.clone(),
+            state: State::Running,
+            code: None,
+            on_github: None,
+        };
+        self.tasks.send(task).map_err(|_| OperationError::Ended)?;
+        self.current.0.replace(Some(operation.clone()));
+        Ok(operation)
+    }
+}
+
+/// The names of the flags that are on.
+fn set(flags: &[(&'static str, bool)]) -> Vec<&'static str> {
+    flags
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+/// `text` without the space around it, unless nothing is left.
+fn given(text: Option<String>) -> Option<String> {
+    text.map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+/// The one token that is given, with its kind.
+fn one_secret(
+    token: Option<String>,
+    pat: Option<String>,
+) -> Result<(&'static str, Secret), OperationError> {
+    match (given(token), given(pat)) {
+        (Some(token), None) => Ok(("token", Secret::new(token))),
+        (None, Some(pat)) => Ok(("pat", Secret::new(pat))),
+        _ => Err(OperationError::Token),
+    }
+}
+
+/// How an operation ended.
+struct Ended {
+    state: State,
+    code: Option<&'static str>,
+    on_github: Option<OnGitHub>,
+    /// What failed, for the log.
+    failure: Option<String>,
+}
+
+impl Ended {
+    const DONE: Self = Self {
+        state: State::Done,
+        code: None,
+        on_github: None,
+        failure: None,
+    };
+
+    fn failed(code: &'static str, error: &impl Display) -> Self {
+        Self {
+            state: State::Failed,
+            code: Some(code),
+            on_github: None,
+            failure: Some(error.to_string()),
+        }
+    }
+}
+
+impl Worker {
+    /// The state of the operations, which outlives the worker.
+    #[must_use]
+    pub fn current(&self) -> Current {
+        self.current.clone()
+    }
+
+    /// Carries out one operation after the other until nobody can start one
+    /// any more.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a line cannot be written to `terminal`.
+    pub async fn run<T: Terminal>(mut self, terminal: &Rc<RefCell<T>>) -> io::Result<()> {
+        while let Some(task) = self.tasks.recv().await {
+            let ended = match task.kind {
+                Kind::Add => Box::pin(self.add(&task)).await,
+                Kind::Remove => Box::pin(self.remove(&task)).await,
+            };
+            if let Some(operation) = self.current.0.borrow_mut().as_mut() {
+                operation.state = ended.state;
+                operation.code = ended.code;
+                operation.on_github = ended.on_github;
+            }
+            if let Some(failure) = ended.failure {
+                let failure = one_line(&task.without_secret(&failure));
+                let name = one_line(&task.registration);
+                terminal.borrow_mut().write_error(&match task.kind {
+                    Kind::Add => format!("The registration {name} was not added: {failure}"),
+                    Kind::Remove => format!("Removing the registration {name} failed: {failure}"),
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn add(&self, task: &Task) -> Ended {
+        let configure = Configure {
+            command: task.command(),
+            api: self.github.api.clone(),
+            client: self.github.client.clone(),
+            store: self.store.clone(),
+            host: self.host.borrow().clone(),
+            registration: Some(task.registration.clone()),
+            policy: self.github.policy,
+            pause: self.github.pause,
+        };
+        match configure.run().await {
+            Ok(_) => {
+                self.settings.reload().await;
+                Ended::DONE
+            }
+            Err(error) => not_added(&error),
+        }
+    }
+
+    async fn remove(&self, task: &Task) -> Ended {
+        let remove = Remove {
+            command: task.command(),
+            api: self.github.api.clone(),
+            client: self.github.client.clone(),
+            store: self.store.clone(),
+            policy: self.github.policy,
+            pause: self.github.pause,
+        };
+        if let Err(error) = remove.run().await {
+            return Ended::failed(removal_code(&error), &error);
+        }
+        // It takes no new job before it loses its settings, since one of
+        // them may refuse jobs.
+        self.settings.reload().await;
+        match self.settings.forget(&task.registration) {
+            Ok(false) => Ended::DONE,
+            Ok(true) => {
+                self.settings.reload().await;
+                Ended::DONE
+            }
+            Err(error) => Ended {
+                code: Some("settings_kept"),
+                failure: Some(format!(
+                    "it is removed, but its settings stay in the config file: {error}"
+                )),
+                ..Ended::DONE
+            },
+        }
+    }
+}
+
+fn not_added(error: &ConfigureError) -> Ended {
+    let code = addition_code(error);
+    match error {
+        // The error repeats the address, which may hold a password.
+        ConfigureError::Url(_) => Ended::failed(
+            code,
+            &"its address is not a repository, an organization or an enterprise on \
+              https://github.com",
+        ),
+        ConfigureError::NotSaved { name, agent_id, .. } => Ended {
+            on_github: Some(OnGitHub {
+                name: name.clone(),
+                id: *agent_id,
+            }),
+            ..Ended::failed(code, error)
+        },
+        _ => Ended::failed(code, error),
+    }
+}
+
+fn addition_code(error: &ConfigureError) -> &'static str {
+    match error {
+        ConfigureError::Prompt(PromptError::Unattended("url")) | ConfigureError::Url(_) => {
+            "wrong_url"
+        }
+        ConfigureError::Request(error) | ConfigureError::Agent(AgentError::Request(error)) => {
+            request_code(error)
+        }
+        ConfigureError::Agent(AgentError::Unusable(_)) => "github_failed",
+        ConfigureError::Pool(_) => "no_group",
+        ConfigureError::Labels(_) => "no_labels",
+        ConfigureError::Store(error) => store_code(error),
+        ConfigureError::RunnerExists(_) => "taken_on_github",
+        ConfigureError::Cleanup { error, .. } => addition_code(error),
+        ConfigureError::NotSaved { .. } => "not_saved",
+        ConfigureError::Prompt(_) | ConfigureError::Key(_) | ConfigureError::KeyTask(_) => {
+            "internal"
+        }
+    }
+}
+
+fn removal_code(error: &RemoveError) -> &'static str {
+    match error {
+        RemoveError::Request(error) => request_code(error),
+        RemoveError::Url(_) | RemoveError::NoGitHubUrl(_) | RemoveError::Registration(_) => {
+            "broken_registration"
+        }
+        RemoveError::Io { .. } => "files_left",
+        RemoveError::Store(error) => store_code(error),
+        RemoveError::Prompt(_) | RemoveError::NoRegistration(_) | RemoveError::Several(_) => {
+            "internal"
+        }
+    }
+}
+
+fn store_code(error: &StoreError) -> &'static str {
+    match error {
+        StoreError::BadName(_) => "wrong_name",
+        StoreError::Exists { .. } => "name_taken",
+        StoreError::Leftover { .. } => "leftover",
+        StoreError::Io { .. } | StoreError::Registration(_) => "internal",
+    }
+}
+
+/// GitHub answers a wrong token and a token of another address in the same
+/// way as an address that does not exist.
+fn request_code(error: &RequestError) -> &'static str {
+    match error {
+        RequestError::Http(HttpError::Status { status, .. })
+            if matches!(status.as_u16(), 401 | 403 | 404) =>
+        {
+            "token_refused"
+        }
+        RequestError::Http(HttpError::Transport { .. }) => "github_unreachable",
+        _ => "github_failed",
+    }
+}
+
+#[cfg(test)]
+#[path = "operation_tests.rs"]
+pub(crate) mod tests;

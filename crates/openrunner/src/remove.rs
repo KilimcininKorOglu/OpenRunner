@@ -293,4 +293,4 @@ fn remove_file(path: &Path) -> Result<(), RemoveError> {
 
 #[cfg(test)]
 #[path = "remove_tests.rs"]
-mod tests;
+pub(crate) mod tests;

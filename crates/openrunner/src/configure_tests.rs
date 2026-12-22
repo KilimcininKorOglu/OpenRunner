@@ -21,19 +21,19 @@ const CONNECTION: &str =
 const POOLS: &str = include_str!(
     "../../../tests/fixtures/protocol/official/get-apis-distributedtask-pools-200.json"
 );
-const NO_AGENT: &str = include_str!(
+pub(crate) const NO_AGENT: &str = include_str!(
     "../../../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200.json"
 );
-const EXISTING: &str = include_str!(
+pub(crate) const EXISTING: &str = include_str!(
     "../../../tests/fixtures/protocol/official/get-apis-distributedtask-pools-agents-200-existing.json"
 );
-const ADD: &str = include_str!(
+pub(crate) const ADD: &str = include_str!(
     "../../../tests/fixtures/protocol/official/post-apis-distributedtask-pools-agents-200.json"
 );
-const REPLACE: &str = include_str!(
+pub(crate) const REPLACE: &str = include_str!(
     "../../../tests/fixtures/protocol/official/put-apis-distributedtask-pools-agents-200.json"
 );
-const PAT_TOKEN: &str = include_str!(
+pub(crate) const PAT_TOKEN: &str = include_str!(
     "../../../tests/fixtures/protocol/source/post-repos-actions-runners-registration-token.json"
 );
 const GROUPS: &str =
@@ -43,24 +43,24 @@ const BY_NAME: &str =
 const REGISTER: &str =
     include_str!("../../../tests/fixtures/protocol/source/post-actions-runners-register.json");
 
-const URL: &str = "https://github.com/example-owner/example-repo";
-const REPO_ACTIONS: &str = "/repos/example-owner/example-repo/actions";
-const REGISTRATION_TOKEN: &str = "registration-value-for-tests";
+pub(crate) const URL: &str = "https://github.com/example-owner/example-repo";
+pub(crate) const REPO_ACTIONS: &str = "/repos/example-owner/example-repo/actions";
+pub(crate) const REGISTRATION_TOKEN: &str = "registration-value-for-tests";
 const TYPED_TOKEN: &str = "typed-value-for-tests";
 const TENANT_TOKEN: &str = "tenant-value-for-tests";
 const TENANT_APIS: &str = "/example-tenant/_apis";
-const NAME: &str = "example-runner";
+pub(crate) const NAME: &str = "example-runner";
 /// The agents of the pool the recorded pool list marks internal and self-hosted.
-const POOL_AGENTS: &str = "/example-tenant/_apis/distributedtask/pools/4/agents";
-const SEARCH: &str = "/example-tenant/_apis/distributedtask/pools/0/agents";
+pub(crate) const POOL_AGENTS: &str = "/example-tenant/_apis/distributedtask/pools/4/agents";
+pub(crate) const SEARCH: &str = "/example-tenant/_apis/distributedtask/pools/0/agents";
 const ADD_CALL: &str = "POST /example-tenant/_apis/distributedtask/pools/4/agents";
 
-fn body(text: &str) -> Value {
+pub(crate) fn body(text: &str) -> Value {
     let exchange: Value = serde_json::from_str(text).unwrap();
     exchange["response"]["body"].clone()
 }
 
-fn answer(value: Value) -> ResponseTemplate {
+pub(crate) fn answer(value: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(value)
 }
 
@@ -122,7 +122,7 @@ impl Terminal for Console {
     }
 }
 
-fn host() -> Host {
+pub(crate) fn host() -> Host {
     Host {
         default_name: "example-host".to_owned(),
         version: "3.0.0".to_owned(),
@@ -133,11 +133,11 @@ fn host() -> Host {
     }
 }
 
-fn no_wait() -> Duration {
+pub(crate) fn no_wait() -> Duration {
     Duration::ZERO
 }
 
-fn no_pause(_: Duration) -> Duration {
+pub(crate) fn no_pause(_: Duration) -> Duration {
     Duration::ZERO
 }
 
@@ -188,7 +188,7 @@ fn args_with<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     ARGS.iter().chain(extra).copied().collect()
 }
 
-async fn mount(tls: &TlsMock, verb: &str, at: &str, response: ResponseTemplate) {
+pub(crate) async fn mount(tls: &TlsMock, verb: &str, at: &str, response: ResponseTemplate) {
     Mock::given(method(verb))
         .and(path(at))
         .respond_with(response)
@@ -219,7 +219,7 @@ async fn tenant(tls: &TlsMock, runner_admin: bool) {
 }
 
 /// The pipelines path up to the name search.
-async fn pipelines(tls: &TlsMock) {
+pub(crate) async fn pipelines(tls: &TlsMock) {
     pipelines_with_pools(tls, body(POOLS)).await;
 }
 
@@ -234,18 +234,18 @@ async fn pipelines_with_pools(tls: &TlsMock, pools: Value) {
 
 /// The pipelines path where the name search finds no registration and the add
 /// answers `added`.
-async fn pipelines_adding(tls: &TlsMock, added: Value) {
+pub(crate) async fn pipelines_adding(tls: &TlsMock, added: Value) {
     pipelines(tls).await;
     mount(tls, "GET", SEARCH, answer(body(NO_AGENT))).await;
     mount(tls, "POST", POOL_AGENTS, answer(added)).await;
 }
 
-async fn requests(tls: &TlsMock) -> Vec<wiremock::Request> {
+pub(crate) async fn requests(tls: &TlsMock) -> Vec<wiremock::Request> {
     tls.server().received_requests().await.unwrap()
 }
 
 /// `METHOD /path` of each request, in order.
-async fn calls(tls: &TlsMock) -> Vec<String> {
+pub(crate) async fn calls(tls: &TlsMock) -> Vec<String> {
     requests(tls)
         .await
         .iter()
@@ -259,7 +259,7 @@ fn read_json(path: &Path) -> Value {
 }
 
 /// The entries of `data/registrations`; none when it does not exist.
-fn registrations(data: &Path) -> Vec<String> {
+pub(crate) fn registrations(data: &Path) -> Vec<String> {
     let mut names: Vec<String> = match fs::read_dir(data.join("registrations")) {
         Ok(entries) => entries
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())

@@ -479,7 +479,7 @@ fn is_bool_answer(value: &str) -> bool {
 }
 
 /// No label longer than 256 UTF-16 code units.
-fn are_labels(value: &str) -> bool {
+pub(crate) fn are_labels(value: &str) -> bool {
     value
         .split(',')
         .all(|label| label.encode_utf16().count() <= MAX_LABEL_LENGTH)

@@ -23,6 +23,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -34,6 +35,7 @@ use crate::access::{Access, SESSION_LIFE};
 use crate::command::Terminal;
 use crate::history_reader::{Cursor, ReadError};
 use crate::manage::Manager;
+use crate::operation::{Operation, OperationError};
 use crate::restart::RestartError;
 use crate::serve::turned;
 use crate::settings::SettingsError;
@@ -156,6 +158,19 @@ impl From<SettingsError> for Refusal {
     }
 }
 
+impl From<OperationError> for Refusal {
+    fn from(error: OperationError) -> Self {
+        match error {
+            OperationError::Busy => OPERATION_RUNS,
+            OperationError::Restarting => RESTARTING,
+            OperationError::Unknown => UNKNOWN_REGISTRATION,
+            OperationError::Token => ONE_TOKEN,
+            OperationError::Label => LONG_LABEL,
+            error @ (OperationError::Store(_) | OperationError::Ended) => Self::internal(&error),
+        }
+    }
+}
+
 const BAD_REQUEST: Refusal = Refusal::new(StatusCode::BAD_REQUEST, "bad_request");
 const WRONG_LOGIN: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "wrong_login");
 const SIGNED_OUT: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "signed_out");
@@ -171,6 +186,11 @@ const LOCKED: Refusal = Refusal::new(StatusCode::CONFLICT, "locked");
 const FILE_CHANGED: Refusal = Refusal::new(StatusCode::CONFLICT, "file_changed");
 const READ_ONLY: Refusal = Refusal::new(StatusCode::CONFLICT, "read_only");
 const INVALID_SETTING: Refusal = Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_setting");
+const OPERATION_RUNS: Refusal = Refusal::new(StatusCode::CONFLICT, "operation_runs");
+const RESTARTING: Refusal = Refusal::new(StatusCode::CONFLICT, "restarting");
+const UNKNOWN_REGISTRATION: Refusal = Refusal::new(StatusCode::NOT_FOUND, "unknown_registration");
+const ONE_TOKEN: Refusal = Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "one_token");
+const LONG_LABEL: Refusal = Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "long_label");
 const TIMEOUT: Refusal = Refusal::new(StatusCode::REQUEST_TIMEOUT, "timeout");
 const TOO_LARGE: Refusal = Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
 const NOT_JSON: Refusal = Refusal::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_json");
@@ -372,6 +392,9 @@ enum Guarded {
     Cancel(String),
     Restart,
     Settings,
+    Operation,
+    AddRegistration,
+    RemoveRegistration,
 }
 
 impl Target {
@@ -392,8 +415,22 @@ impl Target {
         match self {
             Self::Guarded(Guarded::Settings) => "GET, PUT",
             Self::Open(Open::Login | Open::Logout | Open::Preferences)
-            | Self::Guarded(Guarded::Cancel(_) | Guarded::Restart) => "POST",
-            Self::Open(Open::Page | Open::Asset(_)) | Self::Guarded(_) => "GET",
+            | Self::Guarded(
+                Guarded::Cancel(_)
+                | Guarded::Restart
+                | Guarded::AddRegistration
+                | Guarded::RemoveRegistration,
+            ) => "POST",
+            Self::Open(Open::Page | Open::Asset(_))
+            | Self::Guarded(
+                Guarded::Session
+                | Guarded::Status
+                | Guarded::Jobs
+                | Guarded::Job(_)
+                | Guarded::Log(..)
+                | Guarded::Summary(..)
+                | Guarded::Operation,
+            ) => "GET",
         }
     }
 }
@@ -406,6 +443,9 @@ impl Guarded {
             ["status"] => Some(Self::Status),
             ["restart"] => Some(Self::Restart),
             ["settings"] => Some(Self::Settings),
+            ["operation"] => Some(Self::Operation),
+            ["registrations", "add"] => Some(Self::AddRegistration),
+            ["registrations", "remove"] => Some(Self::RemoveRegistration),
             ["jobs"] => Some(Self::Jobs),
             ["jobs", id] => Some(Self::Job(id.to_owned())),
             ["jobs", id, "cancel"] => Some(Self::Cancel(id.to_owned())),
@@ -463,8 +503,7 @@ async fn settings(request: Request<Incoming>, manager: &Manager) -> Result<Answe
     if request.method() != Method::PUT {
         return serialized(Ok(manager.settings()?));
     }
-    let body = read_json(request).await?;
-    let change = serde_json::from_slice(&body).map_err(|_| BAD_REQUEST)?;
+    let change = read_as(request).await?;
     serialized(Ok(manager.change_settings(&change).await?))
 }
 
@@ -477,6 +516,14 @@ async fn carry_out(
     let query = request.uri().query().unwrap_or_default();
     match guarded {
         Guarded::Settings => settings(request, manager).await,
+        Guarded::Operation => operation(manager.operation().as_ref()),
+        // The answer comes before the operation ends.
+        Guarded::AddRegistration => {
+            operation(Some(&manager.add_registration(read_as(request).await?)?))
+        }
+        Guarded::RemoveRegistration => {
+            operation(Some(&manager.remove_registration(read_as(request).await?)?))
+        }
         Guarded::Session => Ok(json_answer(&json!({ "user": user }))),
         Guarded::Status => serialized(Ok(manager.status())),
         Guarded::Jobs => {
@@ -495,6 +542,10 @@ async fn carry_out(
             Ok(json_answer(&json!({})))
         }
     }
+}
+
+fn operation(operation: Option<&Operation>) -> Result<Answer, Refusal> {
+    serialized(Ok(json!({ "operation": operation })))
 }
 
 /// The answer says that the job was asked to stop; its steps end after it.
@@ -560,8 +611,7 @@ fn only_value<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> 
 }
 
 async fn login(request: Request<Incoming>, access: &Access) -> Result<Answer, Refusal> {
-    let body = read_json(request).await?;
-    let login: Login = serde_json::from_slice(&body).map_err(|_| BAD_REQUEST)?;
+    let login: Login = read_as(request).await?;
     let token = access
         .login(&login.user, login.password)
         .await
@@ -583,8 +633,7 @@ fn logout(headers: &HeaderMap, access: &Access) -> Result<Answer, Refusal> {
 
 /// Keeps the theme and the language in cookies, also before a login.
 async fn preferences(request: Request<Incoming>) -> Result<Answer, Refusal> {
-    let body = read_json(request).await?;
-    let chosen: Preferences = serde_json::from_slice(&body).map_err(|_| BAD_REQUEST)?;
+    let chosen: Preferences = read_as(request).await?;
     let mut answer = json_answer(&json!({}));
     for (name, value) in [
         (THEME_COOKIE, chosen.theme.map(Theme::name)),
@@ -617,6 +666,13 @@ pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> 
         .filter_map(|pair| pair.trim().split_once('='))
         .find(|(known, _)| *known == name)
         .map(|(_, value)| value)
+}
+
+/// The JSON body of `request`. What is wrong with it is not told, since the
+/// body may hold a secret.
+async fn read_as<T: DeserializeOwned>(request: Request<Incoming>) -> Result<T, Refusal> {
+    let body = read_json(request).await?;
+    serde_json::from_slice(&body).map_err(|_| BAD_REQUEST)
 }
 
 async fn read_json(request: Request<Incoming>) -> Result<Bytes, Refusal> {

@@ -5,6 +5,7 @@ use tokio::time::sleep;
 
 use super::*;
 use crate::config::ExecutionPolicy;
+use crate::configure::tests::host;
 use crate::history::{History, Limits};
 use crate::listener::tests::no_results;
 use crate::registrations::Registrations;
@@ -48,6 +49,7 @@ struct Service {
     dir: TempDir,
     jobs: CurrentSettings,
     log_level: Rc<Cell<LogLevel>>,
+    host: Rc<RefCell<Host>>,
     log: Rc<RefCell<Console>>,
     /// The changes the last started process sent.
     changes: RefCell<Option<Changes>>,
@@ -72,6 +74,7 @@ impl Service {
             dir,
             jobs,
             log_level: Rc::new(Cell::new(LogLevel::Info)),
+            host: Rc::new(RefCell::new(host())),
             log: Rc::default(),
             changes: RefCell::default(),
             asks: RefCell::default(),
@@ -106,6 +109,7 @@ impl Service {
             jobs: self.jobs.clone(),
             access: Rc::new(Access::new(&config)),
             log_level: Rc::clone(&self.log_level),
+            host: Rc::clone(&self.host),
         };
         let (asks, requests) = mpsc::channel(1);
         self.asks.replace(Some(asks));
@@ -173,6 +177,22 @@ async fn a_request_of_the_process_itself_reloads_at_once() {
         })
         .await;
     assert_eq!(service.logged("Settings reloaded: default_image."), 2);
+}
+
+/// The version is told to GitHub with each session, so it stays the one the
+/// process started with.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_changed_label_goes_to_the_registrations_added_later() {
+    let service = Service::new(Some(""), &[]);
+    let started = service.host.borrow().version.clone();
+    service
+        .while_running(async {
+            service.write("label = \"team\"\nreported_version = \"9.9.9\"");
+            sleep(NOTICED).await;
+        })
+        .await;
+    assert_eq!(service.host.borrow().label, "team");
+    assert_eq!(service.host.borrow().version, started);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

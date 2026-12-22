@@ -1,0 +1,613 @@
+//! The admin gives an address and a token, and the registration is added on
+//! GitHub and served, or removed there with everything that belongs to it
+//! here. The token stays out of every answer, log line and file.
+
+use std::cell::Cell;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use openrunner_testkit::TlsMock;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::sync::oneshot;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, ResponseTemplate};
+
+use super::*;
+use crate::config::Config;
+use crate::configure::tests as adding;
+use crate::configure::tests::{NAME, REGISTRATION_TOKEN, URL};
+use crate::password::tests::Console;
+use crate::remove::tests as removing;
+use crate::remove::tests::REMOVE_TOKEN;
+use crate::restart::StartCheck;
+
+const PAT: &str = "pat-value-for-tests";
+const TENANT_CALL: &str = "/actions/runner-registration";
+/// Nothing listens on this port.
+const NOWHERE: &str = "https://127.0.0.1:1/";
+
+type Reloads = mpsc::Receiver<oneshot::Sender<()>>;
+
+/// The operations of a process that has no GitHub to talk to.
+pub(crate) fn offline(data: &Path, settings: Rc<SettingsStore>) -> (Operations, Worker) {
+    let github = GitHub {
+        api: Api::with_base(NOWHERE.to_owned(), adding::no_wait),
+        client: Client::new(),
+        policy: vss::CONNECTION,
+        pause: adding::no_pause,
+    };
+    let host = Rc::new(RefCell::new(adding::host()));
+    operations(github, Registrations::new(data), host, settings)
+}
+
+/// A serving process with a mock as its GitHub.
+pub(crate) struct Machine {
+    root: TempDir,
+    host: Rc<RefCell<Host>>,
+    pub(crate) operations: Operations,
+    pub(crate) worker: Cell<Option<(Worker, Reloads)>>,
+    pub(crate) log: Rc<RefCell<Console>>,
+    /// The registrations and the config file that each reload found.
+    reloads: RefCell<Vec<(Vec<String>, String)>>,
+}
+
+impl Machine {
+    /// A process with `config` in its config file.
+    pub(crate) fn new(tls: &TlsMock, config: &str) -> Self {
+        Self::with_base(tls, tls.url("/"), config)
+    }
+
+    fn with_base(tls: &TlsMock, base: String, config: &str) -> Self {
+        let root = TempDir::new().unwrap();
+        fs::create_dir(root.path().join("etc")).unwrap();
+        let path = root.path().join("etc/config.toml");
+        fs::write(&path, config).unwrap();
+        let started = Config::parse(config, &path, &|_| None).unwrap();
+        let check = StartCheck::new(&path, true, &started, &[]);
+        let (reload, requests) = mpsc::channel(1);
+        let settings = SettingsStore::new(&path, true, &[], started, check, reload);
+        let github = GitHub {
+            api: Api::with_base(base, adding::no_wait),
+            client: tls
+                .trusting(openrunner_protocol::http::client_builder())
+                .build()
+                .unwrap(),
+            policy: vss::CONNECTION,
+            pause: adding::no_pause,
+        };
+        let host = Rc::new(RefCell::new(adding::host()));
+        let store = Registrations::new(&root.path().join("data"));
+        let (operations, worker) = operations(github, store, Rc::clone(&host), Rc::new(settings));
+        Self {
+            root,
+            host,
+            operations,
+            worker: Cell::new(Some((worker, requests))),
+            log: Rc::default(),
+            reloads: RefCell::default(),
+        }
+    }
+
+    fn data(&self) -> PathBuf {
+        self.root.path().join("data")
+    }
+
+    fn registration(&self, name: &str) -> PathBuf {
+        self.data().join("registrations").join(name)
+    }
+
+    fn registrations(&self) -> Vec<String> {
+        adding::registrations(&self.data())
+    }
+
+    fn config(&self) -> String {
+        fs::read_to_string(self.root.path().join("etc/config.toml")).unwrap()
+    }
+
+    fn logged(&self) -> Vec<String> {
+        self.log.borrow().errors.clone()
+    }
+
+    /// Carries the operations out and reloads on request while `work` runs.
+    async fn while_serving<T>(&self, work: impl Future<Output = T>) -> T {
+        let (worker, mut requests) = self.worker.take().unwrap();
+        let reloading = async {
+            while let Some(done) = requests.recv().await {
+                let found = (self.registrations(), self.config());
+                self.reloads.borrow_mut().push(found);
+                done.send(()).unwrap();
+            }
+        };
+        tokio::select! {
+            ended = worker.run(&self.log) => panic!("the worker ended: {ended:?}"),
+            () = reloading => panic!("the settings are gone"),
+            done = work => done,
+        }
+    }
+
+    /// The end of the running operation.
+    async fn end(&self) -> Operation {
+        let ended = async {
+            loop {
+                let last = self.operations.current().unwrap();
+                if last.state != State::Running {
+                    return last;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), ended)
+            .await
+            .expect("the operation did not end")
+    }
+
+    /// The end of the operation that `started`.
+    async fn carried_out(&self, started: Result<Operation, OperationError>) -> Operation {
+        let started = started.unwrap();
+        assert_eq!(started.state, State::Running);
+        let ended = self.while_serving(self.end()).await;
+        assert_eq!(ended.id, started.id);
+        ended
+    }
+}
+
+/// The registration [`NAME`] at [`URL`] with `more`, which replaces a field
+/// of the same name.
+pub(crate) fn addition(more: &Value) -> Addition {
+    let mut body = json!({ "url": URL, "token": REGISTRATION_TOKEN, "name": NAME });
+    for (key, value) in more.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    serde_json::from_value(body).unwrap()
+}
+
+fn removal(body: Value) -> Removal {
+    serde_json::from_value(body).unwrap()
+}
+
+fn done(id: u64, kind: Kind, registration: &str) -> Operation {
+    Operation {
+        id,
+        kind,
+        registration: registration.to_owned(),
+        state: State::Done,
+        code: None,
+        on_github: None,
+    }
+}
+
+/// What the add call sent.
+async fn sent_agent(tls: &TlsMock) -> Value {
+    let requests = adding::requests(tls).await;
+    let add = requests
+        .iter()
+        .find(|request| request.url.path() == adding::POOL_AGENTS)
+        .unwrap();
+    serde_json::from_slice(&add.body).unwrap()
+}
+
+fn label_names(agent: &Value) -> Vec<&str> {
+    let labels = agent["labels"].as_array().unwrap().iter();
+    labels
+        .map(|label| label["name"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_added_registration_is_served_when_the_operation_is_done() {
+    let tls = TlsMock::start().await;
+    adding::pipelines_adding(&tls, adding::body(adding::ADD)).await;
+    let machine = Machine::new(&tls, "");
+    // The label of the config file may change while the process serves.
+    machine.host.borrow_mut().label = "team".to_owned();
+    assert_eq!(machine.operations.current(), None);
+    let started = machine
+        .operations
+        .add(addition(&json!({ "registration": "repo-a" })));
+    let ended = machine.carried_out(started).await;
+    assert_eq!(ended, done(1, Kind::Add, "repo-a"));
+    assert_eq!(machine.registrations(), ["repo-a"]);
+    let found = [(vec!["repo-a".to_owned()], String::new())];
+    assert_eq!(*machine.reloads.borrow(), found);
+    assert_eq!(
+        label_names(&sent_agent(&tls).await),
+        ["self-hosted", "Linux", "ARM64", "team"]
+    );
+    assert_eq!(machine.logged(), Vec::<String>::new());
+}
+
+/// The page offers what the command takes.
+#[tokio::test(flavor = "current_thread")]
+async fn every_option_of_an_addition_is_used() {
+    let tls = TlsMock::start().await;
+    let mut added = adding::body(adding::ADD);
+    added["ephemeral"] = json!(true);
+    added["disableUpdate"] = json!(true);
+    adding::pipelines_adding(&tls, added).await;
+    let machine = Machine::new(&tls, "");
+    let started = machine.operations.add(addition(&json!({
+        "name": " ",
+        "labels": " gpu,large ",
+        "no_default_labels": true,
+        "work": "custom-work",
+        "ephemeral": true,
+        "disable_update": true,
+        "runner_group": "",
+    })));
+    let ended = machine.carried_out(started).await;
+    // Without a name it has the one of the machine.
+    assert_eq!(ended, done(1, Kind::Add, "example-host"));
+    let agent = sent_agent(&tls).await;
+    assert_eq!(agent["name"], "example-host");
+    assert_eq!(label_names(&agent), ["gpu", "large"]);
+    assert_eq!(
+        (&agent["ephemeral"], &agent["disableUpdate"]),
+        (&json!(true), &json!(true))
+    );
+    let file = machine.registration("example-host").join(".runner");
+    let text = fs::read_to_string(file).unwrap();
+    let written: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+    assert_eq!(written["workFolder"], "custom-work");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn replace_takes_the_place_of_the_one_on_github() {
+    let tls = TlsMock::start().await;
+    adding::pipelines(&tls).await;
+    let found = adding::answer(adding::body(adding::EXISTING));
+    adding::mount(&tls, "GET", adding::SEARCH, found).await;
+    let at = format!("{}/36", adding::POOL_AGENTS);
+    let replaced = adding::answer(adding::body(adding::REPLACE));
+    adding::mount(&tls, "PUT", &at, replaced).await;
+    let machine = Machine::new(&tls, "");
+    let started = machine
+        .operations
+        .add(addition(&json!({ "replace": true })));
+    let ended = machine.carried_out(started).await;
+    assert_eq!(ended, done(1, Kind::Add, NAME));
+    let calls = adding::calls(&tls).await;
+    assert_eq!(calls.last(), Some(&format!("PUT {at}")));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_personal_access_token_gets_the_registration_token() {
+    let tls = TlsMock::start().await;
+    adding::pipelines_adding(&tls, adding::body(adding::ADD)).await;
+    let at = format!("{}/runners/registration-token", adding::REPO_ACTIONS);
+    let token = adding::answer(adding::body(adding::PAT_TOKEN));
+    adding::mount(&tls, "POST", &at, token).await;
+    let machine = Machine::new(&tls, "");
+    let started = machine
+        .operations
+        .add(addition(&json!({ "token": null, "pat": PAT })));
+    let ended = machine.carried_out(started).await;
+    assert_eq!(ended, done(1, Kind::Add, NAME));
+    assert_eq!(adding::requests(&tls).await[0].url.path(), at);
+}
+
+/// How the mock answers an addition.
+enum Site {
+    /// No request may come.
+    Silent,
+    Unreachable,
+    /// It repeats the token it was given.
+    Refuses(u16),
+    Adds,
+    HasTheName,
+}
+
+struct Failure {
+    code: &'static str,
+    site: Site,
+    more: Value,
+    /// A directory that is there before.
+    there: Option<&'static str>,
+}
+
+fn failure(code: &'static str, site: Site, more: Value) -> Failure {
+    Failure {
+        code,
+        site,
+        more,
+        there: None,
+    }
+}
+
+impl Failure {
+    async fn mock(&self, tls: &TlsMock) {
+        match self.site {
+            Site::Silent | Site::Unreachable => {}
+            Site::Refuses(status) => {
+                let given = self.more["pat"].as_str().unwrap_or(REGISTRATION_TOKEN);
+                let text = format!("wrong: {given}");
+                let refused = ResponseTemplate::new(status).set_body_string(text);
+                let at = format!("{}/runners/registration-token", adding::REPO_ACTIONS);
+                adding::mount(tls, "POST", TENANT_CALL, refused.clone()).await;
+                adding::mount(tls, "POST", &at, refused).await;
+            }
+            Site::Adds => adding::pipelines_adding(tls, adding::body(adding::ADD)).await,
+            Site::HasTheName => {
+                adding::pipelines(tls).await;
+                let found = adding::answer(adding::body(adding::EXISTING));
+                adding::mount(tls, "GET", adding::SEARCH, found).await;
+            }
+        }
+    }
+
+    async fn check(self) {
+        let tls = TlsMock::start().await;
+        self.mock(&tls).await;
+        let base = match self.site {
+            Site::Unreachable => NOWHERE.to_owned(),
+            _ => tls.url("/"),
+        };
+        let machine = Machine::with_base(&tls, base, "");
+        if let Some(there) = self.there {
+            fs::create_dir_all(machine.registration(there)).unwrap();
+        }
+        let before = machine.registrations();
+        let started = machine.operations.add(addition(&self.more));
+        let ended = machine.carried_out(started).await;
+        let case = format!("{}: {}", self.code, self.more);
+        assert_eq!(ended.state, State::Failed, "{case}");
+        assert_eq!(ended.code, Some(self.code), "{case}");
+        assert_eq!(ended.on_github, None, "{case}");
+        assert_eq!(machine.registrations(), before, "{case}");
+        assert_eq!(*machine.reloads.borrow(), [], "{case}");
+        let log = machine.logged();
+        assert_eq!(log.len(), 1, "{case}: {log:?}");
+        assert!(log[0].contains("was not added"), "{case}: {log:?}");
+        let shown = format!("{log:?} {}", json!(ended));
+        for secret in [REGISTRATION_TOKEN, PAT, "typed-password"] {
+            assert!(!shown.contains(secret), "{case}: {shown}");
+        }
+        if matches!(self.site, Site::Silent) {
+            assert_eq!(adding::calls(&tls).await, Vec::<String>::new(), "{case}");
+        }
+    }
+}
+
+/// The admin learns what to change, and nothing is left behind.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_addition_tells_why_and_leaves_nothing() {
+    let with_password = "https://admin:typed-password@example.com/a/b";
+    let failures = [
+        failure("wrong_url", Site::Silent, json!({ "url": with_password })),
+        failure("wrong_url", Site::Silent, json!({ "url": "" })),
+        failure(
+            "wrong_name",
+            Site::Silent,
+            json!({ "registration": "../a" }),
+        ),
+        failure("wrong_name", Site::Silent, json!({ "registration": ".a" })),
+        failure("token_refused", Site::Refuses(401), json!({})),
+        failure("token_refused", Site::Refuses(403), json!({})),
+        failure("token_refused", Site::Refuses(404), json!({})),
+        failure(
+            "token_refused",
+            Site::Refuses(401),
+            json!({ "token": null, "pat": PAT }),
+        ),
+        failure("github_failed", Site::Refuses(500), json!({})),
+        failure("github_unreachable", Site::Unreachable, json!({})),
+        failure("no_group", Site::Adds, json!({ "runner_group": "missing" })),
+        failure(
+            "no_labels",
+            Site::Adds,
+            json!({ "no_default_labels": true }),
+        ),
+        failure("taken_on_github", Site::HasTheName, json!({})),
+        Failure {
+            there: Some(NAME),
+            ..failure("name_taken", Site::Silent, json!({}))
+        },
+        Failure {
+            there: Some(".example-runner.new"),
+            ..failure("leftover", Site::Silent, json!({}))
+        },
+    ];
+    for failure in failures {
+        failure.check().await;
+    }
+}
+
+/// GitHub has the registration then, and only the admin can remove it there.
+#[tokio::test(flavor = "current_thread")]
+async fn a_registration_that_only_github_has_is_named() {
+    let tls = TlsMock::start().await;
+    adding::pipelines(&tls).await;
+    let nothing = adding::answer(adding::body(adding::NO_AGENT));
+    adding::mount(&tls, "GET", adding::SEARCH, nothing).await;
+    let machine = Machine::new(&tls, "");
+    let other = machine.registration(NAME);
+    let appears = other.clone();
+    Mock::given(method("POST"))
+        .and(path(adding::POOL_AGENTS))
+        .respond_with(move |_: &wiremock::Request| {
+            fs::create_dir_all(&appears).unwrap();
+            fs::write(appears.join("keep"), "other").unwrap();
+            adding::answer(adding::body(adding::ADD))
+        })
+        .mount(tls.server())
+        .await;
+    let started = machine.operations.add(addition(&json!({})));
+    let ended = machine.carried_out(started).await;
+    assert_eq!(
+        json!(ended),
+        json!({
+            "id": 1,
+            "kind": "add",
+            "registration": NAME,
+            "state": "failed",
+            "code": "not_saved",
+            "on_github": { "name": NAME, "id": 1 },
+        })
+    );
+    assert_eq!(machine.registrations(), [NAME]);
+    assert_eq!(fs::read_to_string(other.join("keep")).unwrap(), "other");
+    assert_eq!(machine.logged().len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn one_operation_runs_at_a_time_and_the_next_has_its_own_id() {
+    let tls = TlsMock::start().await;
+    adding::pipelines_adding(&tls, adding::body(adding::ADD)).await;
+    let machine = Machine::new(&tls, "");
+    removing::registration(&machine.data(), "repo-a", &removing::settings(false));
+    let local = || removal(json!({ "registration": "repo-a", "local": true }));
+    let first = machine.operations.add(addition(&json!({}))).unwrap();
+    let second = machine
+        .operations
+        .add(addition(&json!({ "name": "other" })));
+    assert!(matches!(second, Err(OperationError::Busy)));
+    let third = machine.operations.remove(local());
+    assert!(matches!(third, Err(OperationError::Busy)));
+    assert_eq!(machine.operations.current(), Some(first));
+    machine
+        .while_serving(async {
+            assert_eq!(machine.end().await, done(1, Kind::Add, NAME));
+            assert_eq!(machine.registrations(), [NAME, "repo-a"]);
+            machine.operations.remove(local()).unwrap();
+            assert_eq!(machine.end().await, done(2, Kind::Remove, "repo-a"));
+        })
+        .await;
+    assert_eq!(machine.registrations(), [NAME]);
+}
+
+/// The command would leave these out without a word.
+#[tokio::test(flavor = "current_thread")]
+async fn an_argument_that_is_wrong_starts_nothing() {
+    let tls = TlsMock::start().await;
+    let machine = Machine::new(&tls, "");
+    removing::registration(&machine.data(), "repo-a", &removing::settings(false));
+    for hidden in [".x.new", "../a"] {
+        fs::create_dir_all(machine.registration(hidden)).unwrap();
+    }
+    let before = machine.registrations();
+    for tokens in [
+        json!({ "token": null }),
+        json!({ "token": " " }),
+        json!({ "pat": PAT }),
+    ] {
+        let refused = machine.operations.add(addition(&tokens));
+        assert!(matches!(refused, Err(OperationError::Token)), "{tokens}");
+    }
+    let labels = format!("a,{}", "x".repeat(257));
+    let refused = machine
+        .operations
+        .add(addition(&json!({ "labels": labels })));
+    assert!(matches!(refused, Err(OperationError::Label)));
+    for name in ["absent", ".x.new", "../a", "", "repo-a/", "registrations"] {
+        let body = json!({ "registration": name, "local": true });
+        let refused = machine.operations.remove(removal(body));
+        assert!(matches!(refused, Err(OperationError::Unknown)), "{name}");
+    }
+    let refused = machine
+        .operations
+        .remove(removal(json!({ "registration": "repo-a" })));
+    assert!(matches!(refused, Err(OperationError::Token)));
+
+    assert_eq!(machine.operations.current(), None);
+    machine
+        .while_serving(tokio::time::sleep(Duration::from_millis(20)))
+        .await;
+    assert_eq!(adding::calls(&tls).await, Vec::<String>::new());
+    assert_eq!(machine.registrations(), before);
+    assert!(machine.registration("../a").exists());
+}
+
+const WITH_VALUES: &str = "fork_pull_requests_disabled = [\"other\", \"repo-a\"]\n\n[registrations.repo-a]\ncpus = 2\n\n[registrations.other]\ncpus = 1\n";
+const WITHOUT_VALUES: &str =
+    "fork_pull_requests_disabled = [\"other\"]\n\n[registrations.other]\ncpus = 1\n";
+
+/// A GitHub that removes the registration, and a process that has it.
+async fn removable(config: &str) -> (TlsMock, Machine) {
+    let tls = TlsMock::start().await;
+    removing::tenant(&tls).await;
+    removing::search(&tls, adding::body(adding::EXISTING)).await;
+    removing::delete(&tls).await;
+    let machine = Machine::new(&tls, config);
+    removing::registration(&machine.data(), "repo-a", &removing::settings(false));
+    (tls, machine)
+}
+
+fn with_token() -> Removal {
+    removal(json!({ "registration": "repo-a", "token": REMOVE_TOKEN }))
+}
+
+/// Its values go only after it takes no job any more, since one of them may
+/// refuse jobs.
+#[tokio::test(flavor = "current_thread")]
+async fn a_removed_registration_goes_with_its_files_and_values() {
+    let (tls, machine) = removable(WITH_VALUES).await;
+    let started = machine.operations.remove(with_token());
+    let ended = machine.carried_out(started).await;
+    assert_eq!(ended, done(1, Kind::Remove, "repo-a"));
+    assert_eq!(
+        adding::calls(&tls).await.last().map(String::as_str),
+        Some("DELETE /example-tenant/_apis/distributedtask/pools/0/agents/7")
+    );
+    assert_eq!(machine.registrations(), Vec::<String>::new());
+    assert_eq!(machine.config(), WITHOUT_VALUES);
+    let found = [WITH_VALUES, WITHOUT_VALUES].map(|text| (Vec::new(), text.to_owned()));
+    assert_eq!(*machine.reloads.borrow(), found);
+    assert_eq!(machine.logged(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_local_removal_asks_github_nothing() {
+    let (tls, machine) = removable("label = \"team\" # kept\n").await;
+    let body = json!({ "registration": "repo-a", "local": true });
+    let started = machine.operations.remove(removal(body));
+    let ended = machine.carried_out(started).await;
+    assert_eq!(ended, done(1, Kind::Remove, "repo-a"));
+    assert_eq!(adding::calls(&tls).await, Vec::<String>::new());
+    assert_eq!(machine.registrations(), Vec::<String>::new());
+    assert_eq!(machine.config(), "label = \"team\" # kept\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_removal_keeps_the_registration_and_its_values() {
+    let tls = TlsMock::start().await;
+    let text = format!("wrong: {REMOVE_TOKEN}");
+    let refused = ResponseTemplate::new(404).set_body_string(text);
+    adding::mount(&tls, "POST", TENANT_CALL, refused).await;
+    for (code, runner) in [("token_refused", None), ("broken_registration", Some("{"))] {
+        let machine = Machine::new(&tls, WITH_VALUES);
+        let dir = removing::registration(&machine.data(), "repo-a", &removing::settings(false));
+        if let Some(runner) = runner {
+            fs::write(dir.join(".runner"), runner).unwrap();
+        }
+        let started = machine.operations.remove(with_token());
+        let ended = machine.carried_out(started).await;
+        assert_eq!((ended.state, ended.code), (State::Failed, Some(code)));
+        assert_eq!(removing::files(&dir), removing::ALL_FILES, "{code}");
+        assert_eq!(machine.config(), WITH_VALUES, "{code}");
+        assert_eq!(*machine.reloads.borrow(), [], "{code}");
+        let log = machine.logged();
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(!log[0].contains(REMOVE_TOKEN), "{log:?}");
+    }
+}
+
+/// The registration is gone, so the removal is no failure.
+#[tokio::test(flavor = "current_thread")]
+async fn values_that_cannot_be_removed_are_reported() {
+    let (_tls, machine) = removable(WITH_VALUES).await;
+    let etc = machine.root.path().join("etc");
+    fs::set_permissions(&etc, fs::Permissions::from_mode(0o500)).unwrap();
+    let started = machine.operations.remove(with_token());
+    let ended = machine.carried_out(started).await;
+    fs::set_permissions(&etc, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        (ended.state, ended.code),
+        (State::Done, Some("settings_kept"))
+    );
+    assert_eq!(machine.registrations(), Vec::<String>::new());
+    assert_eq!(machine.config(), WITH_VALUES);
+    let log = machine.logged();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].contains("repo-a"), "{log:?}");
+}

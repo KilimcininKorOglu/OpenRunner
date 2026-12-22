@@ -33,6 +33,7 @@ use crate::host::{self, HostError};
 use crate::listener::{Host, Identity};
 use crate::manage::Manager;
 use crate::metrics::{self, Metrics};
+use crate::operation::{END_LIMIT, GitHub, Operations, Worker, operations};
 use crate::password::{self, PasswordError};
 use crate::registration::RegistrationError;
 use crate::registrations::{Registrations, StoreError};
@@ -255,15 +256,18 @@ fn load_config(config_path: &Path, env: &[(String, String)]) -> Result<Config, C
     Config::load(config_path, false, &|name: &str| lookup(env, name))
 }
 
-/// The client with the proxy and the request settings
-/// of the environment, and the retry policy of its VSS connections. Each
-/// proxy variable that cannot be used is written by name.
+/// The proxies of the environment, the client that uses them with the request
+/// settings of the environment, and the retry policy of its VSS connections.
+/// Each proxy variable that cannot be used is written by name.
 fn client<T: Terminal>(
     env: &[(String, String)],
     terminal: &mut T,
-) -> Result<(reqwest::Client, vss::Policy), AppError> {
+) -> Result<(Proxies, reqwest::Client, vss::Policy), AppError> {
     let proxies = proxies(env, terminal)?;
-    Ok(client_with(env, &proxies)?)
+    let settings = http::Settings::from_env(&|name| lookup(env, name));
+    let client = http::client(&proxies, &settings)?;
+    let policy = vss::Policy::connection(settings.max_retries);
+    Ok((proxies, client, policy))
 }
 
 /// The proxies of the environment; each variable that cannot be used is
@@ -274,16 +278,6 @@ fn proxies<T: Terminal>(env: &[(String, String)], terminal: &mut T) -> io::Resul
         terminal.log(LogLevel::Warn, &variable.to_string())?;
     }
     Ok(proxies)
-}
-
-/// [`client`] through `proxies`.
-fn client_with(
-    env: &[(String, String)],
-    proxies: &Proxies,
-) -> Result<(reqwest::Client, vss::Policy), HttpError> {
-    let settings = http::Settings::from_env(&|name| lookup(env, name));
-    let client = http::client(proxies, &settings)?;
-    Ok((client, vss::Policy::connection(settings.max_retries)))
 }
 
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
@@ -299,7 +293,7 @@ fn remove<T: Terminal>(
     mut terminal: T,
 ) -> Result<u8, AppError> {
     let config = load_config(config_path, &env)?;
-    let (client, policy) = client(&env, &mut terminal)?;
+    let (_, client, policy) = client(&env, &mut terminal)?;
     let remove = Remove {
         command: CommandSettings::new(line.args, line.flags, env, terminal),
         api: Api::github(),
@@ -320,7 +314,7 @@ fn configure<T: Terminal>(
 ) -> Result<u8, AppError> {
     let config = load_config(config_path, &env)?;
     let host = host::detect(&config)?;
-    let (client, policy) = client(&env, &mut terminal)?;
+    let (_, client, policy) = client(&env, &mut terminal)?;
     let command = CommandSettings::new(line.args, line.flags, env, terminal);
     let configure = Configure {
         registration: command.get_registration(),
@@ -384,29 +378,39 @@ fn run_registrations<T: Terminal + 'static>(
             return Ok(TERMINATED_ERROR);
         }
     };
-    let proxies = proxies(env, &mut terminal)?;
-    let (client, policy) = client_with(env, &proxies)?;
+    let (proxies, client, policy) = client(env, &mut terminal)?;
     let host = runner_host(&config, env, &proxies, policy, &listen)?;
+    let machine = Rc::new(RefCell::new(host::detect(&config)?));
     let terminal = Rc::new(RefCell::new(terminal));
     let in_use = InUse {
         jobs: host.jobs.clone(),
         access: Rc::clone(&listen.access),
         log_level,
+        host: Rc::clone(&machine),
     };
     let check = StartCheck::new(config_path, config_file.is_some(), &config, env);
     let (reload, requests) = mpsc::channel(1);
-    let settings = SettingsStore::new(
+    let settings = Rc::new(SettingsStore::new(
         config_path,
         config_file.is_some(),
         env,
         config.clone(),
         check.clone(),
         reload,
-    );
+    ));
+    let github = GitHub {
+        api: Api::github(),
+        client: client.clone(),
+        policy,
+        pause: |wait| wait,
+    };
+    let (operations, worker) = operations(github, store, machine, Rc::clone(&settings));
     let watched = Watched {
         installed: installed.as_ref(),
         start_check: installed.as_ref().map(|_| check),
         settings,
+        operations,
+        worker,
         reloader: followed.map(|followed| {
             Reloader::new(config_path, config_file, config, in_use, followed, requests)
         }),
@@ -546,7 +550,9 @@ struct Watched<'a> {
     installed: Option<&'a Installed>,
     /// There when `installed` is, which a restart needs.
     start_check: Option<StartCheck>,
-    settings: SettingsStore,
+    settings: Rc<SettingsStore>,
+    operations: Operations,
+    worker: Worker,
     reloader: Option<Reloader>,
     changes: Option<Changes>,
 }
@@ -683,7 +689,13 @@ fn serve_until_stopped<T: Terminal + 'static>(
         let (start_drain, drain) = watch::channel(false);
         let (requested, _) = watch::channel(false);
         let restarter = Restarter::new(watched.start_check, requested.clone());
-        let manager = Manager::new(host, (jobs.clock)(), restarter, watched.settings);
+        let manager = Manager::new(
+            host,
+            (jobs.clock)(),
+            restarter,
+            watched.settings,
+            watched.operations,
+        );
         let servers = Servers::bind(listen, &jobs.metrics, manager).await?;
         servers.announce(terminal)?;
         let service = Service {
@@ -706,15 +718,42 @@ fn serve_until_stopped<T: Terminal + 'static>(
             )
             .map(|_| ())
         });
-        let exit = run_serving_and_servers(
+        let operating = operate(watched.worker, shutdown.clone(), END_LIMIT, terminal);
+        let served = run_serving_and_servers(
             serving_to_the_end(serving, watching),
             stop_signal(terminal),
             Box::pin(servers.serve(shutdown, terminal)),
             &stop,
-        )
-        .await??;
+        );
+        // A process that ends or replaces itself cuts what still runs.
+        let (exit, operated) = tokio::join!(served, Box::pin(operating));
+        let exit = exit??;
+        operated?;
         Ok(exit)
     })
+}
+
+/// Carries out the operations of the admin until no more can come. The one
+/// that runs when `shutdown` turns true may go on for `limit`; after it the
+/// registration is named, since GitHub may have it by then.
+async fn operate<T: Terminal>(
+    worker: Worker,
+    mut shutdown: watch::Receiver<bool>,
+    limit: Duration,
+    terminal: &Rc<RefCell<T>>,
+) -> io::Result<()> {
+    let current = worker.current();
+    let too_late = async {
+        turned(&mut shutdown).await;
+        tokio::time::sleep(limit).await;
+    };
+    tokio::select! {
+        ended = worker.run(terminal) => ended,
+        () = too_late => match current.given_up() {
+            Some(line) => terminal.borrow_mut().write_error(&line),
+            None => Ok(()),
+        },
+    }
 }
 
 /// Starts the drain once another binary is behind the link of this process

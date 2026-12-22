@@ -252,6 +252,90 @@ async fn a_value_the_service_cannot_use_is_refused() {
     }
 }
 
+/// A comment right above a table is about it; one that a blank line parts
+/// from it is not.
+#[tokio::test(start_paused = true)]
+async fn a_forgotten_registration_leaves_the_rest_of_the_file() {
+    let text = "# Forks.\nfork_pull_requests_disabled = [\"a\", \"build.1\", \"b\"] # two\n\n# The machines.\n\n# The build machine.\n[registrations.\"build.1\"]\ncpus = 2 # half\nmemory = \"1g\"\n\n[registrations.\"build.10\"]\ncpus = 1\n";
+    let mut file = File::new(Some(text), &[]);
+    assert!(file.store.forget("build.1").unwrap());
+    let expected = "# Forks.\nfork_pull_requests_disabled = [\"a\", \"b\"] # two\n\n# The machines.\n\n[registrations.\"build.10\"]\ncpus = 1\n";
+    assert_eq!(file.text(), expected);
+    let mode = fs::metadata(file.path()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // The caller reloads when it is ready.
+    assert!(file.requests.try_recv().is_err());
+    // Another one is still there, and the last table goes the same way.
+    assert!(file.store.forget("build.10").unwrap());
+    let expected =
+        "# Forks.\nfork_pull_requests_disabled = [\"a\", \"b\"] # two\n\n# The machines.\n";
+    assert_eq!(file.text(), expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_is_forgotten_in_every_form_the_file_may_have() {
+    for text in [
+        "registrations = { a = { cpus = 1 }, b = { cpus = 2 } }\n",
+        "registrations.a.cpus = 1\nregistrations.b.cpus = 2\n",
+        "[registrations]\na = { cpus = 1 }\nb = { cpus = 2 }\n",
+        "[registrations]\n# Small.\n[registrations.a]\ncpus = 1\n[registrations.b]\ncpus = 2\n",
+    ] {
+        let file = File::new(Some(text), &[]);
+        assert!(file.store.forget("a").unwrap(), "{text}");
+        let left = file.view().registrations;
+        let left: Vec<_> = left
+            .iter()
+            .map(|one| (one.name.as_str(), one.cpus.as_deref()))
+            .collect();
+        assert_eq!(left, [("b", Some("2"))], "{text}: {}", file.text());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_comment_among_the_listed_names_stays() {
+    let text = "fork_pull_requests_disabled = [\n    \"a\",\n    # Public.\n    \"b\",\n    \"c\",\n    # Last.\n    \"a\",\n]\n";
+    let file = File::new(Some(text), &[]);
+    let listed = || file.shown("fork_pull_requests_disabled").value;
+    assert!(file.store.forget("a").unwrap());
+    assert_eq!(listed(), json!(["b", "c"]));
+    assert!(file.store.forget("b").unwrap());
+    assert_eq!(listed(), json!(["c"]));
+    for comment in ["# Public.\n", "# Last.\n"] {
+        assert!(file.text().contains(comment), "{}", file.text());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_a_registration_without_values_writes_nothing() {
+    let file = File::new(Some(COMMENTED), &[]);
+    for name in ["other", "build", "", "registrations"] {
+        assert!(!file.store.forget(name).unwrap(), "{name}");
+        assert_eq!(file.text(), COMMENTED, "{name}");
+    }
+    let without_file = File::new(None, &[]);
+    assert!(!without_file.store.forget("a").unwrap());
+    assert!(!without_file.path().exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_is_not_forgotten_in_a_file_that_cannot_be_used() {
+    let file = File::new(Some(COMMENTED), &[]);
+    let set_mode = |mode| {
+        fs::set_permissions(file.dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o500);
+    let refused = file.store.forget("build.1");
+    set_mode(0o700);
+    assert!(matches!(refused, Err(SettingsError::ReadOnly)));
+    assert_eq!(file.text(), COMMENTED);
+
+    let broken = format!("log_level = \"loud\"\n{COMMENTED}");
+    fs::write(file.path(), &broken).unwrap();
+    let refused = file.store.forget("build.1");
+    assert!(matches!(refused, Err(SettingsError::Unusable(_))));
+    assert_eq!(file.text(), broken);
+}
+
 /// The next start would fail with these, and nothing would serve then.
 #[tokio::test(start_paused = true)]
 async fn a_change_the_service_could_not_start_with_is_refused() {

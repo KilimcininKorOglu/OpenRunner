@@ -15,7 +15,7 @@ use rustix::fs::{Access, access};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio::sync::{mpsc, oneshot};
-use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{Array, DocumentMut, Item, RawString, Table, TableLike, Value};
 
 use crate::app::lookup;
 use crate::config::{Config, ConfigError, ExecutionPolicy, LogLevel, env_name, read_file};
@@ -129,7 +129,7 @@ pub const SETTINGS: [Setting; 18] = [
         |old, new| old.execution_mode != new.execution_mode,
     ),
     shown(
-        "fork_pull_requests_disabled",
+        FORK_PULL_REQUESTS,
         Applies::NewJobs,
         Kind::Names,
         |config| json!(config.fork_pull_requests_disabled),
@@ -233,6 +233,10 @@ pub const SETTINGS: [Setting; 18] = [
 
 /// The table of the file with a table for each registration.
 const REGISTRATIONS: &str = "registrations";
+
+/// The setting with the names of the registrations that take no job of a
+/// pull request from a fork.
+const FORK_PULL_REQUESTS: &str = "fork_pull_requests_disabled";
 
 /// The values a registration can have in the file, each with the setting
 /// whose environment variable replaces it.
@@ -412,20 +416,48 @@ impl SettingsStore {
     /// with it or the file cannot be written; the file is unchanged then.
     pub async fn change(&self, change: &SettingsChange) -> Result<(), SettingsError> {
         self.write(change)?;
-        // A reload that takes longer goes on without this request, and the
-        // process takes the change without a request too.
-        tokio::time::timeout(RELOAD_LIMIT, self.reloaded())
-            .await
-            .ok();
+        self.reload().await;
         Ok(())
     }
 
-    /// Asks for a reload and waits for its end.
-    async fn reloaded(&self) {
-        let (done, reloaded) = oneshot::channel();
-        if self.reload.send(done).await.is_ok() {
-            reloaded.await.ok();
+    /// Puts what changed on disk in use, the registrations too. A reload
+    /// that takes longer goes on without this request, and the process takes
+    /// a change without a request too.
+    pub async fn reload(&self) {
+        let reloaded = async {
+            let (done, reloaded) = oneshot::channel();
+            if self.reload.send(done).await.is_ok() {
+                reloaded.await.ok();
+            }
+        };
+        tokio::time::timeout(RELOAD_LIMIT, reloaded).await.ok();
+    }
+
+    /// Removes the values of the registration `name` from the file and tells
+    /// whether it had any. The rest of the file stays, and so does what an
+    /// environment variable sets.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be used or written; it is unchanged then.
+    pub fn forget(&self, name: &str) -> Result<bool, SettingsError> {
+        let path = self.file();
+        let text = self.read(&path)?;
+        self.parse(&text).map_err(SettingsError::Unusable)?;
+        let mut document = document(&text)?;
+        let had_values = remove_registration(&mut document, name);
+        let was_listed = document
+            .get_mut(FORK_PULL_REQUESTS)
+            .and_then(Item::as_array_mut)
+            .is_some_and(|names| remove_name(names, name));
+        if !had_values && !was_listed {
+            return Ok(false);
         }
+        if !is_writable(&path) {
+            return Err(SettingsError::ReadOnly);
+        }
+        files::write_private(&path, document.to_string().as_bytes())?;
+        Ok(true)
     }
 
     /// Has no point where another change could come between the read and the
@@ -483,8 +515,7 @@ impl SettingsStore {
 
     /// `text` with `change`.
     fn edited(&self, text: &str, change: &SettingsChange) -> Result<String, SettingsError> {
-        // The text was read as settings before the admin saw its revision.
-        let mut document: DocumentMut = text.parse().map_err(|_| SettingsError::Changed)?;
+        let mut document = document(text)?;
         for (key, value) in &change.settings {
             let (key, value) = self.checked(key, value)?;
             put(document.as_table_mut(), key, value);
@@ -519,6 +550,11 @@ impl SettingsStore {
         }
         Ok(())
     }
+}
+
+/// `text`, which was read as settings before, for an edit.
+fn document(text: &str) -> Result<DocumentMut, SettingsError> {
+    text.parse().map_err(|_| SettingsError::Changed)
 }
 
 fn revision(text: &str) -> String {
@@ -593,6 +629,104 @@ fn has_registration(root: &dyn TableLike, name: &str) -> bool {
     root.get(REGISTRATIONS)
         .and_then(Item::as_table_like)
         .is_some_and(|all| all.contains_key(name))
+}
+
+/// Removes the table of the registration `name` with the comment right above
+/// it and tells whether it was there. A comment that a blank line parts from
+/// the table stays: it moves to the next table or to the end.
+fn remove_registration(document: &mut DocumentMut, name: &str) -> bool {
+    let removed = document
+        .get_mut(REGISTRATIONS)
+        .and_then(Item::as_table_like_mut)
+        .and_then(|all| all.remove(name));
+    let Some(removed) = removed else {
+        return false;
+    };
+    let Some(table) = removed.as_table() else {
+        return true;
+    };
+    let above = raw_text(table.decor().prefix());
+    let kept = parted_comment(above);
+    if kept.contains('#') {
+        let next = table
+            .position()
+            .and_then(|position| position_after(document.as_table(), position));
+        let next = next.and_then(|position| table_at(document.as_table_mut(), position));
+        if let Some(next) = next {
+            let joined = format!("{kept}{}", raw_text(next.decor().prefix()));
+            next.decor_mut().set_prefix(joined);
+        } else {
+            let joined = format!("{kept}{}", raw_text(Some(document.trailing())));
+            document.set_trailing(joined);
+        }
+    }
+    true
+}
+
+fn raw_text(text: Option<&RawString>) -> &str {
+    text.and_then(RawString::as_str).unwrap_or_default()
+}
+
+/// What stands before the last blank line of `above`.
+fn parted_comment(above: &str) -> &str {
+    let mut end = 0;
+    let mut start = 0;
+    for line in above.split_inclusive('\n') {
+        if line.trim().is_empty() {
+            end = start;
+        }
+        start += line.len();
+    }
+    &above[..end]
+}
+
+/// The place in the file of the first table under `table` that comes after
+/// `position`.
+fn position_after(table: &Table, position: isize) -> Option<isize> {
+    let below = table.iter().filter_map(|(_, item)| item.as_table());
+    below
+        .flat_map(|table| {
+            let own = table.position().filter(|own| *own > position);
+            own.into_iter().chain(position_after(table, position))
+        })
+        .min()
+}
+
+fn table_at(table: &mut Table, position: isize) -> Option<&mut Table> {
+    let mut below = table.iter_mut().filter_map(|(_, item)| item.as_table_mut());
+    below.find_map(|table| {
+        if table.position() == Some(position) {
+            Some(table)
+        } else {
+            table_at(table, position)
+        }
+    })
+}
+
+/// Removes `name` from `names` and tells whether it was there. A comment
+/// before it may be about its neighbor and stays.
+fn remove_name(names: &mut Array, name: &str) -> bool {
+    let mut found = false;
+    // From the end, so that a removal moves none of the names still to see.
+    for index in (0..names.len()).rev() {
+        if names.get(index).and_then(Value::as_str) != Some(name) {
+            continue;
+        }
+        found = true;
+        let removed = names.remove(index);
+        let before = raw_text(removed.decor().prefix());
+        if !before.contains('#') {
+            continue;
+        }
+        if let Some(next) = names.get_mut(index) {
+            let joined = format!("{before}{}", raw_text(next.decor().prefix()));
+            next.decor_mut().set_prefix(joined);
+        } else {
+            let joined = format!("{before}{}", raw_text(Some(names.trailing())));
+            names.set_trailing(joined);
+        }
+    }
+    found
 }
 
 /// The table `key` of `parent`, which becomes `missing` when it is not

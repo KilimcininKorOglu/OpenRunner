@@ -5,9 +5,15 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use openrunner_testkit::TlsMock;
+use serde_json::json;
+use wiremock::ResponseTemplate;
+
 use super::*;
 use crate::command::PromptError;
+use crate::configure::tests as adding;
 use crate::history::Limits;
+use crate::operation::tests::{Machine, addition};
 use crate::registrations::StoreError;
 
 /// Records what is written; the input is closed.
@@ -238,10 +244,10 @@ fn the_retry_variable_sets_the_policy_of_the_pipelines_calls() {
     // GITHUB_ACTIONS_RUNNER_HTTP_RETRY is read for every pipelines
     // connection; 10 retries are 11 attempts.
     let env = [(http::RETRY_VARIABLE.to_owned(), "10".to_owned())];
-    let (_, policy) = client(&env, &mut Recorder::default()).unwrap();
+    let (_, _, policy) = client(&env, &mut Recorder::default()).unwrap();
     assert_eq!(policy.max_attempts, 11);
     assert!(!policy.server_error);
-    let (_, policy) = client(&[], &mut Recorder::default()).unwrap();
+    let (_, _, policy) = client(&[], &mut Recorder::default()).unwrap();
     assert_eq!(policy, vss::CONNECTION);
     assert_eq!(policy.max_attempts, 4);
 }
@@ -404,6 +410,57 @@ fn only_a_service_with_a_web_interface_records_its_jobs() {
     assert_eq!(web_and_history(Some("jit"), &config), (false, false));
     let refused = Listen::of(None, &config);
     assert!(matches!(refused, Err(ConfigError::NoLogin)));
+}
+
+/// The log of a process that is stopped, with `limit`, while GitHub takes
+/// `answer` for its answer to an addition.
+async fn stopped_while_adding(answer: Duration, limit: Duration) -> Vec<String> {
+    let tls = TlsMock::start().await;
+    let slow = ResponseTemplate::new(404).set_delay(answer);
+    adding::mount(&tls, "POST", "/actions/runner-registration", slow).await;
+    let machine = Machine::new(&tls, "");
+    let (worker, _reloads) = machine.worker.take().unwrap();
+    machine.operations.add(addition(&json!({}))).unwrap();
+    // The web interface ends at the stop, and nobody can ask for more.
+    drop(machine.operations);
+    let (_stop, shutdown) = watch::channel(true);
+    let ended = operate(worker, shutdown, limit, &machine.log);
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+    ended.expect("the process did not end").unwrap();
+    let log = machine.log.borrow();
+    log.errors.clone()
+}
+
+/// An addition that is cut may be on GitHub and nowhere else.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stopped_process_waits_for_the_running_operation() {
+    let (soon, late) = (Duration::from_millis(200), Duration::from_secs(30));
+    let lines = stopped_while_adding(soon, late).await;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("example-runner was not added"),
+        "{lines:?}"
+    );
+
+    let lines = stopped_while_adding(late, soon).await;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("example-runner was given up"),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_process_without_an_operation_ends_without_a_word() {
+    let tls = TlsMock::start().await;
+    let machine = Machine::new(&tls, "");
+    let (worker, _reloads) = machine.worker.take().unwrap();
+    drop(machine.operations);
+    let (_stop, shutdown) = watch::channel(false);
+    let ended = operate(worker, shutdown, END_LIMIT, &machine.log);
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+    ended.expect("the process did not end").unwrap();
+    assert_eq!(machine.log.borrow().errors, Vec::<String>::new());
 }
 
 /// An address in use must not leave the service without the web interface it

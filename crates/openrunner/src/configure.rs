@@ -601,4 +601,4 @@ impl Server for AdminServer {
 
 #[cfg(test)]
 #[path = "configure_tests.rs"]
-mod tests;
+pub(crate) mod tests;

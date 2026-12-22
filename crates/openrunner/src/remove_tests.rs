@@ -33,7 +33,7 @@ const PAT_TOKEN: &str = include_str!(
 
 const URL: &str = "https://github.com/example-owner/example-repo";
 const REPO_ACTIONS: &str = "/repos/example-owner/example-repo/actions";
-const REMOVE_TOKEN: &str = "remove-value-for-tests";
+pub(crate) const REMOVE_TOKEN: &str = "remove-value-for-tests";
 const TENANT_TOKEN: &str = "tenant-value-for-tests";
 const TENANT_APIS: &str = "/example-tenant/_apis";
 const NAME: &str = "example-runner";
@@ -142,7 +142,7 @@ fn write_private(path: &Path, text: &str) {
 
 /// A registration as a configure leaves it: the three files, `.runner`
 /// with `settings`.
-fn registration(data: &Path, name: &str, settings: &Value) -> PathBuf {
+pub(crate) fn registration(data: &Path, name: &str, settings: &Value) -> PathBuf {
     let dir = data.join("registrations").join(name);
     fs::create_dir_all(&dir).unwrap();
     write_private(&dir.join(".runner"), &settings.to_string());
@@ -151,7 +151,7 @@ fn registration(data: &Path, name: &str, settings: &Value) -> PathBuf {
     dir
 }
 
-fn settings(runner_admin: bool) -> Value {
+pub(crate) fn settings(runner_admin: bool) -> Value {
     let mut settings = json!({
         "agentId": AGENT_ID,
         "agentName": NAME,
@@ -176,7 +176,7 @@ async fn mount(tls: &TlsMock, verb: &str, at: &str, response: ResponseTemplate) 
 }
 
 /// runner-registration for a removal, then the connection check.
-async fn tenant(tls: &TlsMock) {
+pub(crate) async fn tenant(tls: &TlsMock) {
     exchange(tls).await;
     let connection = format!("{TENANT_APIS}/connectionData");
     mount(tls, "GET", &connection, answer(body(CONNECTION))).await;
@@ -199,7 +199,7 @@ async fn exchange(tls: &TlsMock) {
         .await;
 }
 
-async fn search(tls: &TlsMock, found: Value) {
+pub(crate) async fn search(tls: &TlsMock, found: Value) {
     Mock::given(method("GET"))
         .and(path(format!(
             "{TENANT_APIS}/distributedtask/pools/0/agents"
@@ -210,7 +210,7 @@ async fn search(tls: &TlsMock, found: Value) {
         .await;
 }
 
-async fn delete(tls: &TlsMock) {
+pub(crate) async fn delete(tls: &TlsMock) {
     let at = format!("{TENANT_APIS}/distributedtask/pools/0/agents/{AGENT_ID}");
     mount(tls, "DELETE", &at, ResponseTemplate::new(204)).await;
 }
@@ -225,7 +225,7 @@ async fn calls(tls: &TlsMock) -> Vec<String> {
         .collect()
 }
 
-fn files(dir: &Path) -> Vec<String> {
+pub(crate) fn files(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = match fs::read_dir(dir) {
         Ok(entries) => entries
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -237,7 +237,7 @@ fn files(dir: &Path) -> Vec<String> {
     names
 }
 
-const ALL_FILES: [&str; 3] = [".credentials", ".credentials_rsaparams", ".runner"];
+pub(crate) const ALL_FILES: [&str; 3] = [".credentials", ".credentials_rsaparams", ".runner"];
 const TOKEN_ARGS: [(&str, &str); 1] = [("token", REMOVE_TOKEN)];
 
 #[tokio::test(flavor = "current_thread")]

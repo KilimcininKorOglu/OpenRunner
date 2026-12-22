@@ -15,6 +15,7 @@ use crate::history::{History, Limits, Recorder, Verdict};
 use crate::job::{Canceller, Stop};
 use crate::listener::tests::hosting;
 use crate::live::{Link, Live};
+use crate::operation::tests::offline;
 use crate::password::tests::Console;
 use crate::restart::{Restarter, StartCheck};
 use crate::settings::tests::store;
@@ -25,6 +26,10 @@ const URL: &str = "https://runner.example.com";
 const SESSION: &str = "/api/session";
 const RESTART: &str = "/api/restart";
 const SETTINGS: &str = "/api/settings";
+const OPERATION: &str = "/api/operation";
+const ADD: &str = "/api/registrations/add";
+const REMOVE: &str = "/api/registrations/remove";
+const TOKEN: &str = "registration-value-for-tests";
 const STEP: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
 /// The config file in the directory of the process.
 const CONFIG: &str = "config.toml";
@@ -71,8 +76,11 @@ impl Server {
             terminal: Rc::clone(&terminal),
             root,
         };
-        let store = store(&server.root.path().join(CONFIG), &config);
-        let manager = Manager::new(&hosting(jobs), SystemTime::UNIX_EPOCH, restarter, store);
+        let store = Rc::new(store(&server.root.path().join(CONFIG), &config));
+        // Nobody carries the operations out, so a started one goes on.
+        let (operations, _worker) = offline(server.root.path(), Rc::clone(&store));
+        let now = SystemTime::UNIX_EPOCH;
+        let manager = Manager::new(&hosting(jobs), now, restarter, store, operations);
         let access = Rc::new(Access::new(&config));
         let (_stop, shutdown) = watch::channel(false);
         let local = LocalSet::new();
@@ -158,6 +166,20 @@ impl Server {
             .header(header::ORIGIN, self.own_origin())
             .header(header::CONTENT_TYPE, "application/json")
             .body(body.to_string())
+    }
+
+    /// Posts `body` to `path` from the page.
+    fn ask(&self, path: &str, body: &Value) -> RequestBuilder {
+        self.post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+    }
+
+    /// The operation the admin sees.
+    async fn operation(&self, cookie: &str) -> Value {
+        let (status, mut body) = self.get(OPERATION, cookie).await;
+        assert_eq!(status, 200);
+        body["operation"].take()
     }
 
     fn prefer(&self, body: &str) -> RequestBuilder {
@@ -380,6 +402,9 @@ async fn another_method_or_path_is_refused() {
             (Method::GET, LOGOUT, "POST"),
             (Method::DELETE, SESSION, "GET"),
             (Method::POST, SETTINGS, "GET, PUT"),
+            (Method::POST, OPERATION, "GET"),
+            (Method::GET, ADD, "POST"),
+            (Method::DELETE, REMOVE, "POST"),
         ] {
             let request = server
                 .request(method, path)
@@ -440,6 +465,7 @@ async fn every_path_with_data_needs_an_open_session() {
             SESSION.to_owned(),
             "/api/status".to_owned(),
             SETTINGS.to_owned(),
+            OPERATION.to_owned(),
             "/api/jobs".to_owned(),
             format!("/api/jobs/{job}"),
             format!("/api/jobs/{job}/logs/{STEP}"),
@@ -471,6 +497,12 @@ async fn every_path_that_changes_something_needs_its_own_page() {
             (Method::POST, cancel.as_str(), json!({})),
             (Method::POST, RESTART, json!({})),
             (Method::PUT, SETTINGS, change),
+            (Method::POST, ADD, addition()),
+            (
+                Method::POST,
+                REMOVE,
+                json!({ "registration": "repo-a", "local": true }),
+            ),
         ] {
             for origin in [None, Some("https://attacker.example")] {
                 let mut request = server
@@ -491,6 +523,114 @@ async fn every_path_that_changes_something_needs_its_own_page() {
         assert_eq!(*told.borrow(), Stop::Run);
         assert!(!*server.requested.borrow());
         assert!(!server.root.path().join(CONFIG).exists());
+        assert_eq!(server.operation(&pair).await, Value::Null);
+    })
+    .await;
+}
+
+/// The body of a request for a new registration.
+fn addition() -> Value {
+    json!({ "url": "https://github.com/example-owner/example-repo", "token": TOKEN, "name": "repo-a" })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_admin_adds_and_removes_a_registration() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        let kept = server.root.path().join("registrations/kept");
+        fs::create_dir_all(&kept).unwrap();
+        let local = json!({ "registration": "kept", "local": true });
+        for (path, body) in [(ADD, addition()), (REMOVE, local.clone())] {
+            let refused = refusal(server.ask(path, &body)).await;
+            assert_eq!(refused, refused_with(401, "signed_out"), "{path}");
+            assert_eq!(server.get(path, &pair).await.0, 405, "{path}");
+        }
+        assert_eq!(server.operation(&pair).await, Value::Null);
+
+        // The answer does not wait for the end of the operation.
+        let ask = |path: &str, body: &Value| server.ask(path, body).header(header::COOKIE, &pair);
+        let (status, _, answer) = send(ask(ADD, &addition())).await;
+        let running = json!({
+            "id": 1,
+            "kind": "add",
+            "registration": "repo-a",
+            "state": "running",
+            "code": null,
+            "on_github": null,
+        });
+        assert_eq!((status, &answer["operation"]), (200, &running));
+        for (path, body) in [(ADD, addition()), (REMOVE, local)] {
+            let refused = refusal(ask(path, &body)).await;
+            assert_eq!(refused, refused_with(409, "operation_runs"), "{path}");
+        }
+        assert_eq!(server.operation(&pair).await, running);
+        assert!(kept.exists());
+    })
+    .await;
+}
+
+/// The body holds a token, so no answer may repeat it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_wrong_request_about_a_registration_is_refused_without_its_text() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        let with = |key: &str, value: Value| {
+            let mut body = addition();
+            body[key] = value;
+            body
+        };
+        for (path, body, status, code) in [
+            (ADD, json!({ "token": TOKEN }), 400, "bad_request"),
+            (ADD, with("url", json!(1)), 400, "bad_request"),
+            (ADD, with(TOKEN, json!(true)), 400, "bad_request"),
+            (ADD, with("replace", json!(TOKEN)), 400, "bad_request"),
+            (ADD, with("pat", json!(TOKEN)), 422, "one_token"),
+            (ADD, with("token", json!("")), 422, "one_token"),
+            (
+                ADD,
+                with("labels", json!("x".repeat(257))),
+                422,
+                "long_label",
+            ),
+            (REMOVE, json!({ "token": TOKEN }), 400, "bad_request"),
+            (
+                REMOVE,
+                json!({ "registration": "../a", "token": TOKEN }),
+                404,
+                "unknown_registration",
+            ),
+        ] {
+            let request = server.ask(path, &body).header(header::COOKIE, &pair);
+            let (got, _, answer) = send(request).await;
+            assert_eq!((got, answer), (status, json!({ "error": code })), "{body}");
+        }
+        let form = server
+            .post(ADD)
+            .header(header::COOKIE, &pair)
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(addition().to_string());
+        assert_eq!(refusal(form).await, refused_with(415, "not_json"));
+        assert_eq!(server.operation(&pair).await, Value::Null);
+    })
+    .await;
+}
+
+/// The process would end in the middle of it.
+#[tokio::test(flavor = "current_thread")]
+async fn no_operation_starts_before_a_restart() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        let kept = server.root.path().join("registrations/kept");
+        fs::create_dir_all(&kept).unwrap();
+        let restart = server.post(RESTART).header(header::COOKIE, &pair);
+        assert_eq!(send(restart).await.0, 200);
+        let local = json!({ "registration": "kept", "local": true });
+        for (path, body) in [(ADD, addition()), (REMOVE, local)] {
+            let request = server.ask(path, &body).header(header::COOKIE, &pair);
+            let refused = refusal(request).await;
+            assert_eq!(refused, refused_with(409, "restarting"), "{path}");
+        }
+        assert_eq!(server.operation(&pair).await, Value::Null);
     })
     .await;
 }

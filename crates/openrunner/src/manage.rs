@@ -11,6 +11,7 @@ use crate::history::History;
 use crate::history_reader::{Cursor, JobDetail, JobPage, LogPart, ReadError};
 use crate::listener::Host;
 use crate::live::{Link, Live};
+use crate::operation::{Addition, Operation, OperationError, Operations, Removal};
 use crate::restart::{RestartError, Restarter};
 use crate::settings::{SettingsChange, SettingsError, SettingsStore, SettingsView};
 
@@ -48,7 +49,8 @@ pub struct Manager {
     live: Rc<Live>,
     history: History,
     restarter: Restarter,
-    settings: SettingsStore,
+    settings: Rc<SettingsStore>,
+    operations: Operations,
 }
 
 impl Manager {
@@ -58,7 +60,8 @@ impl Manager {
         host: &Host,
         now: SystemTime,
         restarter: Restarter,
-        settings: SettingsStore,
+        settings: Rc<SettingsStore>,
+        operations: Operations,
     ) -> Self {
         let jobs = host.jobs.get();
         Self {
@@ -70,7 +73,43 @@ impl Manager {
             history: jobs.history.clone(),
             restarter,
             settings,
+            operations,
         }
+    }
+
+    /// The running operation on a registration, or the last one.
+    #[must_use]
+    pub fn operation(&self) -> Option<Operation> {
+        self.operations.current()
+    }
+
+    /// Starts to add a registration.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the process waits for its restart or the operation cannot
+    /// start.
+    pub fn add_registration(&self, addition: Addition) -> Result<Operation, OperationError> {
+        self.check_not_restarting()?;
+        self.operations.add(addition)
+    }
+
+    /// Starts to remove a registration.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the process waits for its restart or the operation cannot
+    /// start.
+    pub fn remove_registration(&self, removal: Removal) -> Result<Operation, OperationError> {
+        self.check_not_restarting()?;
+        self.operations.remove(removal)
+    }
+
+    fn check_not_restarting(&self) -> Result<(), OperationError> {
+        if self.restarter.is_restarting() {
+            return Err(OperationError::Restarting);
+        }
+        Ok(())
     }
 
     /// The settings of the config file and of each registration.

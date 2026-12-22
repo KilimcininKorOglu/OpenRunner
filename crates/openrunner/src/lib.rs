@@ -30,6 +30,7 @@ pub mod listener;
 pub mod live;
 pub mod manage;
 pub mod metrics;
+pub mod operation;
 pub mod password;
 pub mod registration;
 pub mod registrations;
