@@ -1,19 +1,35 @@
+use std::fs;
 use std::net::SocketAddr;
+use std::path::Path;
+use std::time::SystemTime;
 
 use reqwest::{Client, RequestBuilder};
+use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::LocalSet;
 
 use super::*;
 use crate::access::tests::{PASSWORD, USER, settings};
+use crate::history::tests::empty_record;
+use crate::history::{History, Limits, Verdict};
+use crate::listener::tests::hosting;
+use crate::live::{Link, Live};
 use crate::password::tests::Console;
+use crate::setup::JobSettings;
+use crate::setup::tests::settings as job_settings;
 
 const URL: &str = "https://runner.example.com";
+const SESSION: &str = "/api/session";
+const STEP: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
 
 /// A served web interface with [`URL`] as its address outside of the host.
 struct Server {
     address: SocketAddr,
     client: Client,
+    history: History,
+    live: Rc<Live>,
+    /// The directory of the process.
+    _root: TempDir,
 }
 
 impl Server {
@@ -21,17 +37,26 @@ impl Server {
     async fn run<T>(work: impl AsyncFnOnce(Self) -> T) -> T {
         let terminal = Rc::new(RefCell::new(Console::default()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = TempDir::new().unwrap();
+        let jobs = JobSettings {
+            history: History::new(root.path().join("history"), Limits::default(), true),
+            ..job_settings(root.path())
+        };
         let server = Self {
             address: listener.local_addr().unwrap(),
             client: Client::builder().no_proxy().build().unwrap(),
+            history: jobs.history.clone(),
+            live: Rc::clone(&jobs.live),
+            _root: root,
         };
+        let manager = Manager::new(&hosting(jobs), SystemTime::UNIX_EPOCH);
         let access = Rc::new(Access::new(&settings(Some(URL))));
         let (_stop, shutdown) = watch::channel(false);
         let local = LocalSet::new();
         let done = local
             .run_until(async {
                 tokio::select! {
-                    ended = serve(listener, access, shutdown, &terminal) => {
+                    ended = serve(listener, access, manager, shutdown, &terminal) => {
                         panic!("the server ended: {ended:?}")
                     }
                     done = work(server) => done,
@@ -72,9 +97,42 @@ impl Server {
     }
 
     async fn session(&self, cookie: &str) -> (u16, Value) {
-        let request = self.request(Method::GET, SESSION);
+        self.get(SESSION, cookie).await
+    }
+
+    async fn get(&self, path: &str, cookie: &str) -> (u16, Value) {
+        let request = self.request(Method::GET, path);
         let (status, _, body) = send(request.header(header::COOKIE, cookie)).await;
         (status, body)
+    }
+
+    /// Puts an ended job in the history whose step [`STEP`] has a log and a
+    /// summary, and returns its id.
+    async fn ended_job(&self) -> String {
+        let recorder = self.history.start(empty_record()).await.unwrap();
+        let ended = recorder.finish(Verdict::Success, SystemTime::now()).await;
+        assert!(ended.is_none(), "{ended:?}");
+        let dir = recorder.dir();
+        fs::write(dir.join(format!("{STEP}.1")), "one\n").unwrap();
+        fs::write(dir.join(format!("{STEP}.summary")), "<b>two</b>").unwrap();
+        dir.file_name().unwrap().to_str().unwrap().to_owned()
+    }
+
+    fn prefer(&self, body: &str) -> RequestBuilder {
+        self.post(PREFERENCES)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.to_owned())
+    }
+
+    /// The page for a browser with these headers.
+    async fn page(&self, headers: &[(HeaderName, &str)]) -> String {
+        let mut request = self.request(Method::GET, "/");
+        for (name, value) in headers {
+            request = request.header(name, *value);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        response.text().await.unwrap()
     }
 }
 
@@ -290,7 +348,9 @@ async fn another_method_or_path_is_refused() {
             );
         }
         for path in [
-            "/",
+            "/index.html",
+            "/../Cargo.toml",
+            "/api/jobs/x/logs",
             "/api",
             "/api/login/",
             "/api/../api/session2",
@@ -319,7 +379,248 @@ async fn every_answer_keeps_browsers_from_storing_or_framing_it() {
             let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
             assert!(policy.contains("default-src 'none'"), "{policy}");
             assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
+            // No script of a job runs, even when one gets into the page.
+            assert!(policy.contains("script-src 'self';"), "{policy}");
+            assert!(!policy.contains("unsafe"), "{policy}");
         }
+    })
+    .await;
+}
+
+/// Everything about the jobs and the process is only for the admin.
+#[tokio::test(flavor = "current_thread")]
+async fn every_path_with_data_needs_an_open_session() {
+    Server::run(async |server| {
+        let job = server.ended_job().await;
+        let pair = server.cookie().await;
+        for path in [
+            SESSION.to_owned(),
+            "/api/status".to_owned(),
+            "/api/jobs".to_owned(),
+            format!("/api/jobs/{job}"),
+            format!("/api/jobs/{job}/logs/{STEP}"),
+            format!("/api/jobs/{job}/summaries/{STEP}"),
+        ] {
+            let refused = refusal(server.request(Method::GET, &path)).await;
+            assert_eq!(refused, refused_with(401, "signed_out"), "{path}");
+            assert_eq!(server.get(&path, &pair).await.0, 200, "{path}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn every_path_that_changes_something_needs_its_own_page() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        for (path, body) in [
+            (LOGIN, json!({ "user": USER, "password": PASSWORD })),
+            (LOGOUT, json!({})),
+            (PREFERENCES, json!({ "theme": "dark" })),
+        ] {
+            for origin in [None, Some("https://attacker.example")] {
+                let mut request = server
+                    .request(Method::POST, path)
+                    .header(header::COOKIE, &pair)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(body.to_string());
+                if let Some(origin) = origin {
+                    request = request.header(header::ORIGIN, origin);
+                }
+                let (status, headers, body) = send(request).await;
+                let refused = (status, &body["error"]);
+                assert_eq!(refused, (403, &json!("wrong_origin")), "{path}");
+                assert!(!headers.contains_key(header::SET_COOKIE), "{path}");
+            }
+        }
+        assert_eq!(server.session(&pair).await.0, 200);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_admin_reads_a_job_with_its_log_and_its_summary() {
+    Server::run(async |server| {
+        let job = server.ended_job().await;
+        let pair = server.cookie().await;
+        let (_, jobs) = server.get("/api/jobs?page=1", &pair).await;
+        assert_eq!(
+            (&jobs["total"], &jobs["jobs"][0]["id"]),
+            (&json!(1), &json!(job))
+        );
+        assert_eq!(jobs["jobs"][0]["record"]["conclusion"], "success");
+        let (_, shown) = server.get(&format!("/api/jobs/{job}"), &pair).await;
+        assert_eq!(shown["summaries"], json!([STEP]));
+        let log = format!("/api/jobs/{job}/logs/{STEP}");
+        let (_, part) = server.get(&log, &pair).await;
+        let next = json!({ "block": 1, "offset": 4 });
+        assert_eq!(
+            part,
+            json!({ "text": "one\n", "next": next, "more": false })
+        );
+        let (_, rest) = server.get(&format!("{log}?block=1&offset=2"), &pair).await;
+        assert_eq!(rest["text"], "e\n");
+        // The summary is data for the page, never a document of its own.
+        let path = format!("/api/jobs/{job}/summaries/{STEP}");
+        let request = server.request(Method::GET, &path);
+        let (_, headers, body) = send(request.header(header::COOKIE, &pair)).await;
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        assert_eq!(body, json!({ "text": "<b>two</b>" }));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_wrong_number_or_an_unknown_job_is_refused() {
+    Server::run(async |server| {
+        let job = server.ended_job().await;
+        let pair = server.cookie().await;
+        for query in [
+            "page=0",
+            "page=-1",
+            "page=x",
+            "page=",
+            "page=99999999999999999999",
+        ] {
+            let (status, body) = server.get(&format!("/api/jobs?{query}"), &pair).await;
+            assert_eq!(
+                (status, &body["error"]),
+                (400, &json!("bad_request")),
+                "{query}"
+            );
+        }
+        for query in ["block=0", "block=4294967296", "offset=-1", "offset=x"] {
+            let path = format!("/api/jobs/{job}/logs/{STEP}?{query}");
+            assert_eq!(server.get(&path, &pair).await.0, 400, "{query}");
+        }
+        for path in [
+            format!("/api/jobs/{STEP}"),
+            "/api/jobs/..%2f..%2fetc".to_owned(),
+            format!("/api/jobs/{job}/logs/..%2fjob.json"),
+            format!("/api/jobs/{job}/summaries/{job}"),
+        ] {
+            let (status, body) = server.get(&path, &pair).await;
+            assert_eq!(
+                (status, &body["error"]),
+                (404, &json!("not_found")),
+                "{path}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_status_names_the_registrations_and_the_job_that_runs() {
+    Server::run(async |server| {
+        let (_busy, runs) = watch::channel(true);
+        server.live.follow("a", runs);
+        server.live.set("a", Link::Connected);
+        server.live.enter("b");
+        let mut record = empty_record();
+        record.registration = "a".to_owned();
+        let recorder = server.history.start(record).await.unwrap();
+        let job = recorder.dir().file_name().unwrap().to_str().unwrap();
+        let pair = server.cookie().await;
+        let (_, status) = server.get("/api/status", &pair).await;
+        assert_eq!(
+            status["registrations"],
+            json!([
+                { "name": "a", "link": "connected", "busy": true, "job": job },
+                { "name": "b", "link": "disconnected", "busy": false, "job": null },
+            ])
+        );
+        assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(status["started_at"], "1970-01-01T00:00:00.000Z");
+    })
+    .await;
+}
+
+/// The language of the browser counts until the reader chooses one, and the
+/// theme is the one of the system.
+#[tokio::test(flavor = "current_thread")]
+async fn the_page_comes_in_the_language_and_the_theme_of_the_reader() {
+    Server::run(async |server| {
+        let marks = |language: &str, theme: &str| {
+            format!("<html lang=\"{language}\" data-theme=\"{theme}\">")
+        };
+        let accept = header::ACCEPT_LANGUAGE;
+        for (accepted, language) in [
+            ("tr-TR,tr;q=0.9,en-US;q=0.8", "tr"),
+            ("en-US,en;q=0.9,tr;q=0.8", "en"),
+            ("de,en;q=0.3,TR;q=0.5", "tr"),
+            ("tr;q=0,de", "en"),
+            ("de", "en"),
+            (";;q=,", "en"),
+        ] {
+            let page = server.page(&[(accept.clone(), accepted)]).await;
+            assert!(page.contains(&marks(language, "system")), "{accepted}");
+        }
+        let chosen = "__Host-openrunner-theme=dark; __Host-openrunner-language=en";
+        let headers = [(accept.clone(), "tr"), (header::COOKIE, chosen)];
+        assert!(server.page(&headers).await.contains(&marks("en", "dark")));
+        // Another program of the host may set cookies.
+        let hostile = "__Host-openrunner-theme=\"><script>; __Host-openrunner-language=xx";
+        let page = server.page(&[(header::COOKIE, hostile)]).await;
+        assert!(page.contains(&marks("en", "system")), "{page}");
+        assert!(!page.contains("\"><script>"), "{page}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_choice_is_kept_in_a_cookie_only_when_it_is_a_known_one() {
+    Server::run(async |server| {
+        let (status, headers, _) = send(server.prefer("{\"theme\":\"dark\"}")).await;
+        assert_eq!(status, 200);
+        let cookies: Vec<_> = headers.get_all(header::SET_COOKIE).iter().collect();
+        // One year.
+        let kept = "__Host-openrunner-theme=dark; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict";
+        assert_eq!(cookies, [kept]);
+        let both = "{\"theme\":\"system\",\"language\":\"tr\"}";
+        let (_, headers, _) = send(server.prefer(both)).await;
+        assert_eq!(headers.get_all(header::SET_COOKIE).iter().count(), 2);
+        for body in [
+            "{\"theme\":\"blue\"}",
+            "{\"theme\":\"dark; Domain=example.com\"}",
+            "{\"language\":\"de\"}",
+            "{\"user\":\"admin\"}",
+            "[]",
+        ] {
+            let refused = refusal(server.prefer(body)).await;
+            assert_eq!(refused, refused_with(400, "bad_request"), "{body}");
+        }
+    })
+    .await;
+}
+
+/// The files of the page, which are all in the program.
+#[tokio::test(flavor = "current_thread")]
+async fn every_file_of_the_page_is_served_with_its_kind() {
+    Server::run(async |server| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+        let mut served = 0;
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.is_dir() || name == "index.html" {
+                continue;
+            }
+            let kind = match path.extension().unwrap().to_str().unwrap() {
+                "js" => "text/javascript; charset=utf-8",
+                "css" => "text/css; charset=utf-8",
+                "svg" => "image/svg+xml",
+                other => panic!("no kind for {other}"),
+            };
+            let request = server.request(Method::GET, &format!("/{name}"));
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200, "{name}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], kind, "{name}");
+            let text = response.text().await.unwrap();
+            assert_eq!(text, fs::read_to_string(&path).unwrap(), "{name}");
+            served += 1;
+        }
+        assert!(served > 0);
     })
     .await;
 }

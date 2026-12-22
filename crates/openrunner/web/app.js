@@ -1,0 +1,228 @@
+/** The frame of the page: the login, the menu and the choice of the view. */
+
+import { get, post } from "./api.js";
+import { el, icon, show } from "./dom.js";
+import { jobView } from "./job.js";
+import { jobsView, statusView } from "./jobs.js";
+import { errorText, language, t } from "./texts.js";
+
+const MENU = [
+  ["#/", "menu.status"],
+  ["#/jobs", "menu.jobs"],
+];
+
+const app = document.getElementById("app");
+const notice = el("p", { class: "notice", role: "alert", hidden: true });
+
+/** Ends the calls of the view that is shown. */
+let view = new AbortController();
+/** Draws the page again after the language has changed. */
+let draw = start;
+
+function say(text) {
+  notice.textContent = text ?? "";
+  notice.hidden = !text;
+}
+
+window.addEventListener("problem", ({ detail }) => {
+  if (detail === "signed_out") {
+    loginPage();
+  } else {
+    say(detail && errorText(detail));
+  }
+});
+
+/** Keeps a choice; the page has it at once, also when that fails. */
+async function prefer(choice) {
+  try {
+    await post("/api/preferences", choice);
+  } catch (error) {
+    say(errorText(error.code));
+  }
+}
+
+function choice(label, value, options, change) {
+  const select = el(
+    "select",
+    { "aria-label": label, on: { change: () => change(select.value) } },
+    ...options.map(([name, text]) => el("option", { value: name, selected: name === value }, text)),
+  );
+  return select;
+}
+
+function preferences() {
+  const page = document.documentElement;
+  const themes = ["system", "light", "dark"].map((name) => [name, t(`theme.${name}`)]);
+  const languages = [
+    ["en", "English"],
+    ["tr", "Türkçe"],
+  ];
+  return el(
+    "div",
+    { class: "preferences" },
+    choice(t("theme"), page.dataset.theme, themes, (theme) => {
+      page.dataset.theme = theme;
+      prefer({ theme });
+    }),
+    choice(t("language"), language(), languages, (name) => {
+      page.lang = name;
+      prefer({ language: name });
+      draw();
+    }),
+  );
+}
+
+/**
+ * Opens a session and asks for it, since a browser may not keep its cookie:
+ * the error says so then.
+ */
+async function signIn(user, password) {
+  await post("/api/login", { user, password });
+  try {
+    return await get("/api/session");
+  } catch (error) {
+    throw error.code === "signed_out" ? new Error(t("login.cookie")) : error;
+  }
+}
+
+function loginPage() {
+  view.abort();
+  window.onhashchange = null;
+  draw = loginPage;
+  say(null);
+  const user = el("input", { name: "user", autocomplete: "username", required: true });
+  const password = el("input", {
+    name: "password",
+    type: "password",
+    autocomplete: "current-password",
+    required: true,
+  });
+  const button = el("button", { class: "button primary" }, t("login.submit"));
+  const failure = el("p", { class: "failure", role: "alert", hidden: true });
+  const submit = async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    button.textContent = t("login.busy");
+    failure.hidden = true;
+    try {
+      frame((await signIn(user.value, password.value)).user);
+    } catch (error) {
+      failure.textContent = error.code ? errorText(error.code) : error.message;
+      failure.hidden = false;
+      password.value = "";
+      password.focus();
+    }
+    button.disabled = false;
+    button.textContent = t("login.submit");
+  };
+  const form = el(
+    "form",
+    { class: "login", on: { submit } },
+    el("h1", {}, t("login.title")),
+    el("label", {}, t("login.user"), user),
+    el("label", {}, t("login.password"), password),
+    failure,
+    button,
+  );
+  show(app, el("main", { class: "login-page" }, notice, form, preferences()));
+  user.focus();
+}
+
+async function signOut() {
+  try {
+    await post("/api/logout", {});
+    loginPage();
+  } catch (error) {
+    say(errorText(error.code));
+  }
+}
+
+/** Shows the view of the address in `main` and marks its menu entry. */
+function route(main, links) {
+  view.abort();
+  view = new AbortController();
+  say(null);
+  main.replaceChildren();
+  const [path, query] = location.hash.replace(/^#?\/?/, "").split("?");
+  const [section, id] = path.split("/");
+  const current = section === "jobs" ? "#/jobs" : "#/";
+  for (const link of links) {
+    if (link.getAttribute("href") === current) {
+      link.setAttribute("aria-current", "page");
+    } else {
+      link.removeAttribute("aria-current");
+    }
+  }
+  if (section === "") {
+    statusView(main, view.signal);
+  } else if (section === "jobs" && id) {
+    jobView(main, view.signal, encodeURIComponent(id));
+  } else if (section === "jobs") {
+    const page = Number(new URLSearchParams(query).get("page"));
+    jobsView(main, view.signal, Number.isInteger(page) && page > 0 ? page : 1);
+  } else {
+    show(main, el("p", { class: "empty" }, t("error.not_found")));
+  }
+}
+
+/** The menu and the view for the signed in `user`. */
+function frame(user) {
+  view.abort();
+  const main = el("main", { id: "main" });
+  const links = MENU.map(([href, key]) => el("a", { href }, t(key)));
+  const side = el(
+    "aside",
+    { class: "side", id: "side" },
+    el("p", { class: "brand" }, "OpenRunner"),
+    el("nav", { "aria-label": t("menu.label") }, ...links),
+    el(
+      "div",
+      { class: "side-end" },
+      preferences(),
+      el("p", { class: "muted" }, user),
+      el("button", { type: "button", class: "button", on: { click: signOut } }, t("logout")),
+    ),
+  );
+  const open = (shown) => {
+    side.classList.toggle("open", shown);
+    toggle.setAttribute("aria-expanded", String(shown));
+  };
+  const toggle = el(
+    "button",
+    {
+      type: "button",
+      class: "menu-button",
+      "aria-label": t("menu.open"),
+      "aria-controls": "side",
+      "aria-expanded": "false",
+      on: { click: () => open(!side.classList.contains("open")) },
+    },
+    icon("menu"),
+  );
+  const bar = el("div", { class: "bar" }, toggle, el("span", { class: "brand" }, "OpenRunner"));
+  show(app, bar, side, el("div", { class: "content" }, notice, main));
+  main.addEventListener("click", () => open(false));
+  window.onhashchange = () => {
+    open(false);
+    route(main, links);
+    window.scrollTo(0, 0);
+  };
+  draw = () => frame(user);
+  route(main, links);
+}
+
+async function start() {
+  try {
+    frame((await get("/api/session")).user);
+  } catch (error) {
+    if (error.code === "signed_out") {
+      loginPage();
+    } else {
+      show(app, notice);
+      say(errorText(error.code));
+      setTimeout(start, 3000);
+    }
+  }
+}
+
+start();

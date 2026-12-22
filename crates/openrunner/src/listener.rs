@@ -32,6 +32,7 @@ use crate::auth_migration::{
 };
 use crate::config_store::ConfigStore;
 use crate::job::JobInputs;
+use crate::live::Link;
 use crate::registration::{OAuthCredentials, Registration, RegistrationError, RunnerSettings};
 use crate::retries::{
     PollRetries, PollStep, SESSION_RETRY_WAIT, SessionFailure, SessionRetries, SessionStep,
@@ -322,13 +323,6 @@ enum Step {
     FallBack,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LinkState {
-    Disconnected,
-    Connected,
-    Reconnecting,
-}
-
 /// The listener of one registration. `pause` turns each wait into the time
 /// actually slept, so tests need not wait. Clones of one [`Client`] share
 /// its connections, so every listener of a process takes a clone.
@@ -356,7 +350,7 @@ pub struct Listener<O, P> {
     identity: Identity,
     run_once: bool,
     session: Option<String>,
-    link: LinkState,
+    link: Link,
     session_retries: SessionRetries,
     /// The failed attempts with `.runner_migrated`; `None` with `.runner`.
     migrated: Option<u32>,
@@ -366,6 +360,8 @@ pub struct Listener<O, P> {
     poll_retries: PollRetries,
     /// `AgentName` of `.runner`.
     agent_name: String,
+    /// The name of its directory; without one, `agent_name`.
+    name: String,
     jobs: CurrentSettings,
     /// True while a job of the registration runs: the poll and the
     /// acknowledge report `Busy`, and a change cancels the poll in flight.
@@ -411,6 +407,12 @@ where
         if registration.credentials.enable_auth_migration_by_default {
             migration.enable(Instant::now(), "EnableAuthMigrationByDefault");
         }
+        let name = store.dir().and_then(Path::file_name).map_or_else(
+            || settings.agent_name.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let (busy, runs) = watch::channel(false);
+        jobs.get().live.follow(&name, runs);
         Ok(Self {
             client,
             policy,
@@ -426,14 +428,15 @@ where
             identity,
             run_once: settings.options.ephemeral,
             session: None,
-            link: LinkState::Disconnected,
+            link: Link::Disconnected,
             session_retries: SessionRetries::default(),
             migrated: None,
             watching: false,
             poll_retries: PollRetries::default(),
             agent_name: settings.agent_name.clone(),
+            name,
             jobs,
-            busy: Rc::new(watch::channel(false).0),
+            busy: Rc::new(busy),
             output,
             pause,
         })
@@ -558,24 +561,29 @@ where
 
     fn mark_connected(&mut self, reconnected: bool) {
         let prev = self.link;
-        if prev != LinkState::Connected {
+        if prev != Link::Connected {
             self.jobs.get().metrics.inc_connected();
         }
-        if reconnected || prev == LinkState::Reconnecting {
+        if reconnected || prev == Link::Reconnecting {
             self.jobs.get().metrics.inc_reconnects();
         }
-        self.link = LinkState::Connected;
+        self.set_link(Link::Connected);
     }
 
     fn mark_disconnected(&mut self, reopening: bool) {
-        if self.link == LinkState::Connected {
+        if self.link == Link::Connected {
             self.jobs.get().metrics.dec_connected();
         }
-        self.link = if reopening {
-            LinkState::Reconnecting
+        self.set_link(if reopening {
+            Link::Reconnecting
         } else {
-            LinkState::Disconnected
-        };
+            Link::Disconnected
+        });
+    }
+
+    fn set_link(&mut self, link: Link) {
+        self.link = link;
+        self.jobs.get().live.set(&self.name, link);
     }
 
     fn opened(&mut self, session: String, failing: bool) -> Result<(), Ended> {
@@ -1060,10 +1068,6 @@ where
     /// What a job of this registration takes with it.
     #[must_use]
     pub fn job_inputs(&self) -> JobInputs<O> {
-        let work_name = self.store.dir().and_then(Path::file_name).map_or_else(
-            || self.agent_name.clone(),
-            |name| name.to_string_lossy().into_owned(),
-        );
         let label = self
             .store
             .original_text(ConfigType::Runner)
@@ -1077,7 +1081,7 @@ where
             agent_name: self.agent_name.clone(),
             os: self.identity.os.clone(),
             architecture: self.identity.architecture.clone(),
-            work_name,
+            work_name: self.name.clone(),
             label,
         }
     }
@@ -1096,7 +1100,7 @@ where
 
 impl<O, P> Drop for Listener<O, P> {
     fn drop(&mut self) {
-        if self.link == LinkState::Connected {
+        if self.link == Link::Connected {
             self.jobs.get().metrics.dec_connected();
         }
     }

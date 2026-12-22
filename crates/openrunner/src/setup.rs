@@ -48,6 +48,7 @@ use crate::files::create_private_dir;
 use crate::history::{History, Recorded, Recorder};
 use crate::job::{JobInputs, Stop, printable};
 use crate::listener::Output;
+use crate::live::Live;
 use crate::metrics::Metrics;
 use crate::registrations;
 use crate::set_up::{ExecutionMode, Prepared, Registered, prepare_for_os, promote_to_container};
@@ -147,6 +148,8 @@ pub struct JobSettings {
     pub registration_execution_modes: BTreeMap<String, ExecutionPolicy>,
     /// Single-thread process metrics registry.
     pub metrics: Rc<Metrics>,
+    /// What each registration does now.
+    pub live: Rc<Live>,
     /// Where the logs and records of the jobs stay; a job of a history that
     /// is on writes its log blocks there and not to `pages`.
     pub history: History,

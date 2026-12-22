@@ -1,0 +1,210 @@
+/** The readers of the page: they take text that a job wrote. */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { LineReader, styled } from "../log_lines.js";
+import { markdown } from "../markdown.js";
+import { TEXTS, clock } from "../texts.js";
+
+const TIME = "2026-01-02T03:04:05.1234567Z ";
+
+function texts(line) {
+  return line.pieces.map((piece) => piece.text).join("");
+}
+
+test("a line keeps its number over the parts of the log", () => {
+  const reader = new LineReader();
+  const first = reader.push(`${TIME}one\n${TIME}tw`);
+  assert.deepEqual(first.map(texts), ["one"]);
+  const second = reader.push("o\r\nno time\n");
+  assert.deepEqual(second.map(texts), ["two", "no time"]);
+  assert.deepEqual(
+    second.map(({ number, time }) => [number, time]),
+    [
+      [2, "2026-01-02T03:04:05Z"],
+      [3, null],
+    ],
+  );
+});
+
+test("a marker at the start gives a line its kind", () => {
+  const kinds = [
+    ["##[group]Run ls", "group", "Run ls"],
+    ["##[endgroup]", "endgroup", ""],
+    ["##[error]broken", "error", "broken"],
+    ["##[warning]careful", "warning", "careful"],
+    ["##[command]docker ps", "command", "docker ps"],
+    ["##[unknown]x", "text", "##[unknown]x"],
+    ["a ##[error]x", "text", "a ##[error]x"],
+  ];
+  for (const [message, kind, text] of kinds) {
+    const [line] = new LineReader().push(`${TIME}${message}\n`);
+    assert.equal(line.kind, kind, message);
+    assert.equal(texts(line), text, message);
+  }
+});
+
+test("style codes color the text after them until a reset", () => {
+  assert.deepEqual(styled("a\x1b[1;31mb\x1b[0mc"), [
+    { text: "a", style: {} },
+    { text: "b", style: { bold: true, fg: 1 } },
+    { text: "c", style: {} },
+  ]);
+  const color = (codes) => styled(`\x1b[${codes}mx`)[0].style;
+  assert.deepEqual(color("94"), { fg: 12 });
+  assert.deepEqual(color("38;5;9"), { fg: 9 });
+  // The color cube: 16 + 36 r + 6 g + b with the levels 0, 95, 135, ...
+  assert.deepEqual(color("38;5;196"), { fg: "rgb(255, 0, 0)" });
+  assert.deepEqual(color("48;5;232"), { bg: "rgb(8, 8, 8)" });
+  assert.deepEqual(color("38;2;1;2;3"), { fg: "rgb(1, 2, 3)" });
+  assert.deepEqual(color("38;2;1;2;3;1"), { fg: "rgb(1, 2, 3)", bold: true });
+});
+
+test("a wrong color is none and another escape sequence is not shown", () => {
+  for (const codes of ["38;5;256", "38;5", "38;2;1;2", "38;2;1;2;999", "38"]) {
+    const [piece] = styled(`\x1b[${codes}mx`);
+    assert.equal(piece.style.fg ?? null, null, codes);
+    assert.equal(piece.text, "x", codes);
+  }
+  const hidden = "\x1b[2K\x1b[1Ga\x1b]8;;https://example.com\x07b\x1b]0;title\x1b\\c";
+  assert.equal(styled(hidden).map((piece) => piece.text).join(""), "abc");
+});
+
+test("the marks of a summary become elements", () => {
+  assert.deepEqual(markdown("# A `b` #\n\nx **y** *z* ~~w~~"), [
+    ["h1", {}, "A ", ["code", {}, "b"]],
+    ["p", {}, "x ", ["strong", {}, "y"], " ", ["em", {}, "z"], " ", ["del", {}, "w"]],
+  ]);
+  assert.deepEqual(markdown("| a | b |\n|---|--:|\n| 1 | x \\| y |"), [
+    [
+      "div",
+      { class: "table" },
+      [
+        "table",
+        {},
+        ["thead", {}, ["tr", {}, ["th", {}, "a"], ["th", { class: "right" }, "b"]]],
+        ["tbody", {}, ["tr", {}, ["td", {}, "1"], ["td", { class: "right" }, "x | y"]]],
+      ],
+    ],
+  ]);
+  assert.deepEqual(markdown("- a\n  - b\n- [x] c\n\n1. d"), [
+    ["ul", {}, ["li", {}, "a", ["ul", {}, ["li", {}, "b"]]], ["li", {}, "☑ c"]],
+    ["ol", {}, ["li", {}, "d"]],
+  ]);
+  assert.deepEqual(markdown("```sh\n# no *mark*\n```\n> q"), [
+    ["pre", {}, ["code", {}, "# no *mark*"]],
+    ["blockquote", {}, ["p", {}, "q"]],
+  ]);
+  assert.deepEqual(markdown("snake_case_name and 2 * 3 * 4"), [
+    ["p", {}, "snake_case_name and 2 * 3 * 4"],
+  ]);
+});
+
+/** Every tag and every address in a tree. */
+function parts(tree, found = { tags: new Set(), addresses: [] }) {
+  if (typeof tree !== "string") {
+    const [tag, attributes, ...children] = tree;
+    found.tags.add(tag);
+    if (attributes.href) {
+      found.addresses.push(attributes.href);
+    }
+    children.forEach((child) => parts(child, found));
+  }
+  return found;
+}
+
+test("a summary makes no element of its own and only web links", () => {
+  const hostile = [
+    "<script>alert(1)</script>",
+    '<img src=x onerror="alert(1)">',
+    "[a](javascript:alert(1))",
+    "[a](JaVaScRiPt:alert(1))",
+    "[a](data:text/html,x)",
+    "[a](//example.com)",
+    "[a](/api/logout)",
+    "![a](https://example.com/pixel.png)",
+    "![a](javascript:alert(1))",
+    "`<b>`",
+  ];
+  const known = ["p", "code"];
+  for (const text of hostile) {
+    for (const node of markdown(text)) {
+      const { tags, addresses } = parts(node);
+      assert.deepEqual([...tags].filter((tag) => !known.includes(tag)), [], text);
+      assert.deepEqual(addresses, [], text);
+    }
+  }
+  const [linked] = markdown("[site](https://example.com/a) https://example.com/b");
+  assert.deepEqual(parts(linked).addresses, ["https://example.com/a", "https://example.com/b"]);
+  assert.deepEqual(linked[2][1], {
+    href: "https://example.com/a",
+    target: "_blank",
+    rel: "noopener noreferrer",
+  });
+});
+
+test("no text keeps the readers busy", () => {
+  const size = 1024 * 1024;
+  const units = [
+    "*", "_", "`", "[", "![", "[![", "**a", "__a ", "~~", "|", "|-", "> ", "- ", "  - a\n",
+    "#", "# ", "(", "\\", "https://", "[a](https://a ", "\n", " \n", "1. ", "a\n", "|a|\n|-|\n",
+    "```\n", "> - ", "- a\n\n", "*a ", "_a_b", " ", "\t", "<", "- - ", "--- ", "[ ] ",
+  ];
+  const isQuick = (name, read) => {
+    const started = performance.now();
+    read();
+    const took = performance.now() - started;
+    assert.ok(took < 10000, `${JSON.stringify(name)} took ${Math.round(took)} ms`);
+  };
+  for (const unit of units) {
+    isQuick(unit, () => markdown(unit.repeat(size / unit.length)));
+  }
+  for (const unit of ["\x1b", "\x1b[", "\x1b]", "\x1b[1;", "\x1b[31m", "##[", "1"]) {
+    isQuick(unit, () => new LineReader().push(`${unit.repeat(size / unit.length)}\n`));
+  }
+  // Long lines that are nearly a mark: a pattern that tries each way to
+  // split the repeated part takes the square of its length.
+  for (const start of ["", "# ", "|", "- ", "> ", "-", "[a](", "**"]) {
+    for (const unit of [" ", "#", "-", "- ", "|", "|-", "*", "_", "`", "[", "\\", ":"]) {
+      for (const end of ["x", "-x", "|x"]) {
+        const line = `${start}${unit.repeat(9900 / unit.length)}${end}\n`;
+        isQuick(`${start}, ${unit}, ${end}`, () => markdown(line.repeat(size / line.length)));
+      }
+    }
+  }
+});
+
+test("a small text makes no huge table", () => {
+  const columns = 400;
+  const text = `${"|a".repeat(columns)}|\n${"|-".repeat(columns)}|\n${"|b|\n".repeat(2000)}`;
+  const size = (tree) =>
+    typeof tree === "string" ? 1 : tree.slice(2).reduce((sum, child) => sum + size(child), 1);
+  const [table] = markdown(text);
+  assert.equal(table[1].class, "table");
+  assert.ok(size(table) < text.length, `${size(table)} nodes of ${text.length} characters`);
+});
+
+test("the time of a line is the one of the reader", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "Asia/Kolkata";
+  try {
+    // UTC and 5 hours 30 minutes.
+    assert.equal(clock("2026-01-02T03:04:05Z"), "08:34:05");
+    assert.equal(clock("2026-99-99T99:99:99Z"), "2026-99-99T99:99:99Z");
+  } finally {
+    if (zone === undefined) {
+      delete process.env.TZ;
+    } else {
+      process.env.TZ = zone;
+    }
+  }
+});
+
+test("each text is there in both languages with the same values", () => {
+  const values = (text) => (text.match(/\{\w+\}/g) ?? []).sort();
+  assert.deepEqual(Object.keys(TEXTS.tr).sort(), Object.keys(TEXTS.en).sort());
+  for (const [key, text] of Object.entries(TEXTS.en)) {
+    assert.deepEqual(values(TEXTS.tr[key]), values(text), key);
+  }
+});

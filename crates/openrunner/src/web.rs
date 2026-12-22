@@ -11,7 +11,9 @@ use std::convert::Infallible;
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::rc::Rc;
+use std::str::FromStr;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -21,7 +23,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -30,14 +32,22 @@ use tokio::time::Instant;
 
 use crate::access::{Access, SESSION_LIFE};
 use crate::command::Terminal;
+use crate::history_reader::{Cursor, ReadError};
+use crate::manage::Manager;
 use crate::serve::turned;
+use crate::web_page::{
+    self, Asset, LANGUAGE_COOKIE, Language, Preferences, THEME_COOKIE, Theme, asset,
+};
 
 const LOGIN: &str = "/api/login";
 const LOGOUT: &str = "/api/logout";
-const SESSION: &str = "/api/session";
+const PREFERENCES: &str = "/api/preferences";
 
 /// The prefix binds the cookie to this one host name and to HTTPS.
 const COOKIE: &str = "__Host-openrunner";
+
+/// How long the browser keeps the theme and the language.
+const PREFERENCE_LIFE: Duration = Duration::from_hours(365 * 24);
 
 const MAX_CONNECTIONS: usize = 64;
 const MAX_BODY: usize = 64 * 1024;
@@ -55,7 +65,8 @@ const ACCEPT_WAIT: Duration = Duration::from_secs(1);
 const HEADERS: [(HeaderName, &str); 5] = [
     (
         header::CONTENT_SECURITY_POLICY,
-        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+         img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     ),
     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     (header::X_FRAME_OPTIONS, "DENY"),
@@ -94,6 +105,15 @@ impl Refusal {
     }
 }
 
+impl From<ReadError> for Refusal {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::NotFound => NOT_FOUND,
+            error => Self::internal(&error),
+        }
+    }
+}
+
 const BAD_REQUEST: Refusal = Refusal::new(StatusCode::BAD_REQUEST, "bad_request");
 const WRONG_LOGIN: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "wrong_login");
 const SIGNED_OUT: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "signed_out");
@@ -113,6 +133,7 @@ struct Login {
 /// What each connection needs of the server.
 struct Site {
     access: Rc<Access>,
+    manager: Manager,
     /// The `host:port` names of the listener.
     names: [String; 2],
     failures: mpsc::UnboundedSender<String>,
@@ -161,12 +182,14 @@ fn local_names(address: SocketAddr) -> [String; 2] {
 pub async fn serve<T: Terminal>(
     listener: TcpListener,
     access: Rc<Access>,
+    manager: Manager,
     mut shutdown: watch::Receiver<bool>,
     terminal: &Rc<RefCell<T>>,
 ) -> io::Result<()> {
     let (failures, mut failed) = mpsc::unbounded_channel();
     let site = Rc::new(Site {
         access,
+        manager,
         names: local_names(listener.local_addr()?),
         failures,
     });
@@ -253,40 +276,166 @@ fn refused(refusal: &Refusal) -> Answer {
 }
 
 fn json_answer(value: &Value) -> Answer {
-    let mut answer = Response::new(Full::new(Bytes::from(value.to_string())));
-    answer.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
+    text_answer("application/json", value.to_string())
+}
+
+fn serialized(read: Result<impl Serialize, ReadError>) -> Result<Answer, Refusal> {
+    let text = serde_json::to_string(&read?).map_err(|error| Refusal::internal(&error))?;
+    Ok(text_answer("application/json", text))
+}
+
+fn text_answer(kind: &'static str, text: impl Into<Bytes>) -> Answer {
+    let mut answer = Response::new(Full::new(text.into()));
     answer
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    answer
+}
+
+/// What a path stands for.
+enum Target {
+    /// It is there for everyone.
+    Open(Open),
+    /// It needs an open session.
+    Guarded(Guarded),
+}
+
+enum Open {
+    Page,
+    Asset(&'static Asset),
+    Login,
+    Logout,
+    Preferences,
+}
+
+enum Guarded {
+    Session,
+    Status,
+    Jobs,
+    Job(String),
+    Log(String, String),
+    Summary(String, String),
+}
+
+impl Target {
+    fn of(path: &str) -> Option<Self> {
+        let open = match path {
+            "/" => Some(Open::Page),
+            LOGIN => Some(Open::Login),
+            LOGOUT => Some(Open::Logout),
+            PREFERENCES => Some(Open::Preferences),
+            _ => asset(path).map(Open::Asset),
+        };
+        open.map(Self::Open)
+            .or_else(|| Guarded::of(path).map(Self::Guarded))
+    }
+
+    fn method(&self) -> &'static str {
+        match self {
+            Self::Open(Open::Login | Open::Logout | Open::Preferences) => "POST",
+            Self::Open(Open::Page | Open::Asset(_)) | Self::Guarded(_) => "GET",
+        }
+    }
+}
+
+impl Guarded {
+    fn of(path: &str) -> Option<Self> {
+        let parts: Vec<&str> = path.strip_prefix("/api/")?.split('/').collect();
+        match parts[..] {
+            ["session"] => Some(Self::Session),
+            ["status"] => Some(Self::Status),
+            ["jobs"] => Some(Self::Jobs),
+            ["jobs", id] => Some(Self::Job(id.to_owned())),
+            ["jobs", id, "logs", step] => Some(Self::Log(id.to_owned(), step.to_owned())),
+            ["jobs", id, "summaries", step] => Some(Self::Summary(id.to_owned(), step.to_owned())),
+            _ => None,
+        }
+    }
 }
 
 async fn route(request: Request<Incoming>, site: &Site) -> Result<Answer, Refusal> {
     check_source(&request, site)?;
-    let access = &site.access;
-    match request.uri().path() {
-        LOGIN => {
-            check_method(&request, &Method::POST, "POST")?;
-            login(request, access).await
-        }
-        LOGOUT => {
-            check_method(&request, &Method::POST, "POST")?;
-            logout(request.headers(), access)
-        }
-        SESSION => {
-            check_method(&request, &Method::GET, "GET")?;
-            session(request.headers(), access)
-        }
-        _ => Err(NOT_FOUND),
+    let target = Target::of(request.uri().path()).ok_or(NOT_FOUND)?;
+    check_method(&request, target.method())?;
+    match target {
+        Target::Open(open) => answer_open(open, request, &site.access).await,
+        Target::Guarded(guarded) => answer_guarded(guarded, &request, site).await,
     }
 }
 
-fn check_method<B>(
-    request: &Request<B>,
-    method: &Method,
-    allow: &'static str,
-) -> Result<(), Refusal> {
-    if request.method() == method {
+async fn answer_open(
+    open: Open,
+    request: Request<Incoming>,
+    access: &Access,
+) -> Result<Answer, Refusal> {
+    match open {
+        Open::Page => Ok(text_answer(
+            "text/html; charset=utf-8",
+            web_page::page(request.headers()),
+        )),
+        Open::Asset(asset) => Ok(text_answer(asset.kind, asset.text)),
+        Open::Login => login(request, access).await,
+        Open::Logout => logout(request.headers(), access),
+        Open::Preferences => preferences(request).await,
+    }
+}
+
+/// Answers a request that has an open session, and only that. The cookie is
+/// set again, so that it lasts as long as the session does.
+async fn answer_guarded(
+    guarded: Guarded,
+    request: &Request<Incoming>,
+    site: &Site,
+) -> Result<Answer, Refusal> {
+    let token = cookie(request.headers(), COOKIE).ok_or(SIGNED_OUT)?;
+    let user = site.access.user(token).ok_or(SIGNED_OUT)?;
+    let query = request.uri().query().unwrap_or_default();
+    let mut answer = read(guarded, query, &user, &site.manager).await?;
+    set_cookie(&mut answer, COOKIE, token, SESSION_LIFE)?;
+    Ok(answer)
+}
+
+async fn read(
+    guarded: Guarded,
+    query: &str,
+    user: &str,
+    manager: &Manager,
+) -> Result<Answer, Refusal> {
+    match guarded {
+        Guarded::Session => Ok(json_answer(&json!({ "user": user }))),
+        Guarded::Status => serialized(Ok(manager.status())),
+        Guarded::Jobs => {
+            let page = number(query, "page")?.map_or(1, NonZeroUsize::get);
+            serialized(manager.jobs(page).await)
+        }
+        Guarded::Job(id) => serialized(manager.job(id).await),
+        Guarded::Log(id, step) => serialized(manager.log(id, step, cursor(query)?).await),
+        Guarded::Summary(id, step) => {
+            let summary = manager.summary(id, step).await;
+            serialized(summary.map(|text| json!({ "text": text })))
+        }
+    }
+}
+
+/// The place in a log that `query` names; the start of the log without one.
+fn cursor(query: &str) -> Result<Cursor, Refusal> {
+    let block: Option<NonZeroU32> = number(query, "block")?;
+    Ok(Cursor {
+        block: block.map_or(Cursor::START.block, NonZeroU32::get),
+        offset: number(query, "offset")?.unwrap_or(Cursor::START.offset),
+    })
+}
+
+/// The number `name` of `query`; none when it is left out.
+fn number<T: FromStr>(query: &str, name: &str) -> Result<Option<T>, Refusal> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.parse().map_err(|_| BAD_REQUEST))
+        .transpose()
+}
+
+fn check_method<B>(request: &Request<B>, allow: &'static str) -> Result<(), Refusal> {
+    if request.method().as_str() == allow {
         return Ok(());
     }
     Err(Refusal {
@@ -328,52 +477,56 @@ async fn login(request: Request<Incoming>, access: &Access) -> Result<Answer, Re
         .await
         .map_err(|error| Refusal::internal(&error))?
         .ok_or(WRONG_LOGIN)?;
-    signed_in(&login.user, &token)
+    let mut answer = json_answer(&json!({ "user": login.user }));
+    set_cookie(&mut answer, COOKIE, &token, SESSION_LIFE)?;
+    Ok(answer)
 }
 
 fn logout(headers: &HeaderMap, access: &Access) -> Result<Answer, Refusal> {
-    if let Some(token) = token(headers) {
+    if let Some(token) = cookie(headers, COOKIE) {
         access.logout(token);
     }
     let mut answer = json_answer(&json!({}));
-    set_cookie(&mut answer, "", Duration::ZERO)?;
+    set_cookie(&mut answer, COOKIE, "", Duration::ZERO)?;
     Ok(answer)
 }
 
-/// The user of the open session. The cookie is set again, so that it lasts
-/// as long as the session does.
-fn session(headers: &HeaderMap, access: &Access) -> Result<Answer, Refusal> {
-    let token = token(headers).ok_or(SIGNED_OUT)?;
-    let user = access.user(token).ok_or(SIGNED_OUT)?;
-    signed_in(&user, token)
-}
-
-fn signed_in(user: &str, token: &str) -> Result<Answer, Refusal> {
-    let mut answer = json_answer(&json!({ "user": user }));
-    set_cookie(&mut answer, token, SESSION_LIFE)?;
+/// Keeps the theme and the language in cookies, also before a login.
+async fn preferences(request: Request<Incoming>) -> Result<Answer, Refusal> {
+    let body = read_json(request).await?;
+    let chosen: Preferences = serde_json::from_slice(&body).map_err(|_| BAD_REQUEST)?;
+    let mut answer = json_answer(&json!({}));
+    for (name, value) in [
+        (THEME_COOKIE, chosen.theme.map(Theme::name)),
+        (LANGUAGE_COOKIE, chosen.language.map(Language::name)),
+    ] {
+        if let Some(value) = value {
+            set_cookie(&mut answer, name, value, PREFERENCE_LIFE)?;
+        }
+    }
     Ok(answer)
 }
 
-fn set_cookie(answer: &mut Answer, token: &str, life: Duration) -> Result<(), Refusal> {
+fn set_cookie(answer: &mut Answer, name: &str, value: &str, life: Duration) -> Result<(), Refusal> {
     let cookie = format!(
-        "{COOKIE}={token}; Path=/; Max-Age={}; HttpOnly; Secure; SameSite=Strict",
+        "{name}={value}; Path=/; Max-Age={}; HttpOnly; Secure; SameSite=Strict",
         life.as_secs()
     );
     let cookie = HeaderValue::from_str(&cookie).map_err(|error| Refusal::internal(&error))?;
-    answer.headers_mut().insert(header::SET_COOKIE, cookie);
+    answer.headers_mut().append(header::SET_COOKIE, cookie);
     Ok(())
 }
 
-/// The session token of the request.
-fn token(headers: &HeaderMap) -> Option<&str> {
+/// The value of the cookie `name` of the request.
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == COOKIE)
-        .map(|(_, token)| token)
+        .find(|(known, _)| *known == name)
+        .map(|(_, value)| value)
 }
 
 async fn read_json(request: Request<Incoming>) -> Result<Bytes, Refusal> {

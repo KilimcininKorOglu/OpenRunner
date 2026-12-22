@@ -314,7 +314,7 @@ async fn a_job_alone_over_the_size_limit_goes_when_it_ends() {
 }
 
 /// A record that no job message fills.
-fn empty_record() -> JobRecord {
+pub(crate) fn empty_record() -> JobRecord {
     JobRecord {
         registration: String::new(),
         job_id: String::new(),

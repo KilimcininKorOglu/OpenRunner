@@ -18,6 +18,7 @@ use tokio::task::{Id, JoinError, JoinSet, LocalSet};
 use crate::command::Terminal;
 use crate::crash_cleanup;
 use crate::listener::{Host, Listener};
+use crate::live::{Link, Live};
 use crate::registrations::Registrations;
 use crate::serve::{
     Exit, Named, SUCCESS, Served, Signals, TERMINATED_ERROR, refuse, serve, turned,
@@ -197,11 +198,16 @@ where
         *signals.drain.borrow() || *signals.shutdown.borrow()
     }
 
+    fn live(&self) -> Rc<Live> {
+        Rc::clone(&self.service.host.jobs.get().live)
+    }
+
     fn start(&mut self, served: Served, added: bool) {
         let (retire, retired) = watch::channel(false);
         let signals = self.service.signals.retired_by(retired);
         let service = Rc::clone(&self.service);
         let name = served.name.clone();
+        self.live().enter(&name);
         let task = self
             .tasks
             .spawn_local(async move { service.serve_one(served, signals, added).await })
@@ -215,7 +221,9 @@ where
             Change::Retire(name) => {
                 self.over.remove(&name);
                 self.waiting.remove(&name);
-                self.retire(&name);
+                if !self.retire(&name) {
+                    self.live().leave(&name);
+                }
             }
         }
     }
@@ -258,7 +266,12 @@ where
             .is_some_and(|running| *running.retire.borrow());
         // A one-time registration ends the process only as the last one.
         let forgotten = exit.removed || (exit.spent && !self.tasks.is_empty());
-        if !retired && !forgotten {
+        if retired || forgotten {
+            self.live().leave(&name);
+        } else {
+            let failed = exit.code != SUCCESS;
+            let link = if failed { Link::Failed } else { Link::Ended };
+            self.live().set(&name, link);
             self.over.insert(name.clone(), exit);
         }
         if self.waiting.remove(&name) {

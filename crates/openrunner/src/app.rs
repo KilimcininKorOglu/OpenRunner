@@ -31,6 +31,7 @@ use crate::followed::Followed;
 use crate::history::History;
 use crate::host::{self, HostError};
 use crate::listener::{Host, Identity};
+use crate::manage::Manager;
 use crate::metrics::{self, Metrics};
 use crate::password::{self, PasswordError};
 use crate::registration::RegistrationError;
@@ -433,23 +434,26 @@ impl Listen {
 #[derive(Default)]
 struct Servers {
     metrics: Option<(TcpListener, Rc<Metrics>)>,
-    web: Option<(TcpListener, Rc<Access>)>,
+    web: Option<(TcpListener, Rc<Access>, Manager)>,
 }
 
 impl Servers {
-    async fn bind(listen: Listen, metrics: Rc<Metrics>) -> Result<Self, AppError> {
+    /// The servers of `listen` for the process that serves with `host`.
+    async fn bind(listen: Listen, host: &Host) -> Result<Self, AppError> {
         let for_metrics = bind("metrics_listen", listen.metrics).await?;
         let for_web = bind("web_listen", listen.web).await?;
+        let jobs = host.jobs.get();
+        let manager = Manager::new(host, (jobs.clock)());
         Ok(Self {
-            metrics: for_metrics.map(|listener| (listener, metrics)),
-            web: for_web.map(|listener| (listener, listen.access)),
+            metrics: for_metrics.map(|listener| (listener, Rc::clone(&jobs.metrics))),
+            web: for_web.map(|listener| (listener, listen.access, manager)),
         })
     }
 
     /// Tells where the web interface is, since the port may be a free one
     /// the system chose.
     fn announce<T: Terminal>(&self, terminal: &Rc<RefCell<T>>) -> io::Result<()> {
-        let Some((listener, _)) = &self.web else {
+        let Some((listener, ..)) = &self.web else {
             return Ok(());
         };
         let address = listener.local_addr()?;
@@ -471,8 +475,8 @@ impl Servers {
         };
         let web = async {
             match self.web {
-                Some((listener, access)) => {
-                    web::serve(listener, access, shutdown.clone(), terminal).await
+                Some((listener, access, manager)) => {
+                    web::serve(listener, access, manager, shutdown.clone(), terminal).await
                 }
                 None => Ok(()),
             }
@@ -608,6 +612,7 @@ fn runner_host(
         execution_mode: config.execution_mode,
         registration_execution_modes: config.registration_execution_modes.clone(),
         metrics: Rc::new(Metrics::new()),
+        live: Rc::default(),
         history: History::new(
             config.data_dir.join(HISTORY),
             config.history,
@@ -648,9 +653,8 @@ fn serve_until_stopped<T: Terminal + 'static>(
     runtime()?.block_on(async {
         let jobs = host.jobs.get();
         let cleanup = crash_cleanup::run(&served, &jobs, terminal).await?;
-        let metrics = Rc::clone(&jobs.metrics);
-        metrics.add_crash_cleanups(cleanup.cleaned_items());
-        let servers = Servers::bind(listen, metrics).await?;
+        jobs.metrics.add_crash_cleanups(cleanup.cleaned_items());
+        let servers = Servers::bind(listen, host).await?;
         servers.announce(terminal)?;
         let (stop, shutdown) = watch::channel(false);
         let (start_drain, drain) = watch::channel(false);

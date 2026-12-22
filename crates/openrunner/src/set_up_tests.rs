@@ -56,6 +56,7 @@ fn settings(root: &Path) -> JobSettings {
         execution_mode: crate::config::ExecutionPolicy::Container,
         registration_execution_modes: std::collections::BTreeMap::new(),
         metrics: std::rc::Rc::new(crate::metrics::Metrics::new()),
+        live: std::rc::Rc::default(),
         history: crate::history::History::new(
             root.join("history"),
             crate::history::Limits::default(),

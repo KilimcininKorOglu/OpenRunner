@@ -18,7 +18,7 @@ pub const BLOCK_SIZE: usize = 2 * 1024 * 1024;
 
 /// The UTF-8 preamble at the start of each block file, even one that gets
 /// no line.
-const BOM: &[u8] = b"\xEF\xBB\xBF";
+pub const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 #[derive(Debug, thiserror::Error)]
 pub enum LogError {
@@ -176,7 +176,8 @@ impl PagingLog {
 
 /// `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` in lower-case hex, the form the job
 /// message model gives every id.
-fn is_guid(text: &str) -> bool {
+#[must_use]
+pub fn is_guid(text: &str) -> bool {
     text.len() == 36
         && text.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',

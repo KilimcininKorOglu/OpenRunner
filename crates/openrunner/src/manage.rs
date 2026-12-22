@@ -1,0 +1,125 @@
+//! What can be seen and done with the process from outside. The web
+//! interface calls it and adds only the HTTP side.
+
+use std::rc::Rc;
+use std::time::SystemTime;
+
+use openrunner_protocol::timestamp::millisecond_utc;
+use serde::Serialize;
+
+use crate::history::History;
+use crate::history_reader::{Cursor, JobDetail, JobPage, LogPart, ReadError};
+use crate::listener::Host;
+use crate::live::{Link, Live};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RegistrationStatus {
+    pub name: String,
+    pub link: Link,
+    /// Whether a job runs.
+    pub busy: bool,
+    /// The running job in the history.
+    pub job: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Status {
+    /// The version of this program.
+    pub version: &'static str,
+    pub machine: String,
+    pub os: String,
+    pub architecture: String,
+    pub started_at: String,
+    pub registrations: Vec<RegistrationStatus>,
+}
+
+pub struct Manager {
+    machine: String,
+    os: String,
+    architecture: String,
+    started_at: String,
+    live: Rc<Live>,
+    history: History,
+}
+
+impl Manager {
+    /// The manager of the process that serves with `host` since `now`.
+    #[must_use]
+    pub fn new(host: &Host, now: SystemTime) -> Self {
+        let jobs = host.jobs.get();
+        Self {
+            machine: jobs.machine_name.clone(),
+            os: host.identity.os.clone(),
+            architecture: host.identity.architecture.clone(),
+            started_at: millisecond_utc(now),
+            live: Rc::clone(&jobs.live),
+            history: jobs.history.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn status(&self) -> Status {
+        let running = self.history.running();
+        let job_of = |name: &str| {
+            let job = running
+                .iter()
+                .find(|(_, registration)| *registration == name);
+            job.map(|(id, _)| id.clone())
+        };
+        let registrations = self
+            .live
+            .registrations()
+            .into_iter()
+            .map(|seen| RegistrationStatus {
+                job: job_of(&seen.name),
+                name: seen.name,
+                link: seen.link,
+                busy: seen.busy,
+            })
+            .collect();
+        Status {
+            version: env!("CARGO_PKG_VERSION"),
+            machine: self.machine.clone(),
+            os: self.os.clone(),
+            architecture: self.architecture.clone(),
+            started_at: self.started_at.clone(),
+            registrations,
+        }
+    }
+
+    /// The jobs of page `page`, counted from 1.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the history cannot be read.
+    pub async fn jobs(&self, page: usize) -> Result<JobPage, ReadError> {
+        self.history.page(page).await
+    }
+
+    /// The job `id` with its steps.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the history has no such job or cannot be read.
+    pub async fn job(&self, id: String) -> Result<JobDetail, ReadError> {
+        self.history.job(id).await
+    }
+
+    /// The log of the step `step` of the job `id` from `from` on.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the history has no such job or cannot be read.
+    pub async fn log(&self, id: String, step: String, from: Cursor) -> Result<LogPart, ReadError> {
+        self.history.log(id, step, from).await
+    }
+
+    /// The summary of the step `step` of the job `id`, in Markdown.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the step has no summary or it cannot be read.
+    pub async fn summary(&self, id: String, step: String) -> Result<String, ReadError> {
+        self.history.summary(id, step).await
+    }
+}

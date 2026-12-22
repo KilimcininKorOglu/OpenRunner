@@ -1,14 +1,14 @@
 //! The job history. While it is on, each job writes its log blocks to a
 //! directory of its own under `<data_dir>/history`, and the blocks of its
 //! steps stay there after their upload. Next to them are the step summaries
-//! (`<step id>.summary`) and [`RECORD`], which is written again each time a
-//! step changes.
+//! (`<step id>` and [`SUMMARY`]) and [`RECORD`], which is written again each
+//! time a step changes.
 //!
 //! A record without a conclusion whose job does not run belongs to a job
 //! that the end of its process cut.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,14 +22,18 @@ use openrunner_protocol::run_service::AcquiredJob;
 use openrunner_protocol::timestamp::millisecond_utc;
 use openrunner_worker::cache::dir_size;
 use openrunner_worker::queue::{QueueError, Sender, Upload, UploadKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::crash_cleanup::remove_entry;
 use crate::files::{self, FileError};
+use crate::history_reader::{self as reader, Cursor, JobDetail, JobPage, LogPart, ReadError};
 use crate::setup::github_field;
 
 /// The record of a job in its directory.
 pub const RECORD: &str = "job.json";
+
+/// The end of the file name of a step summary, after the step id.
+pub const SUMMARY: &str = ".summary";
 
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
@@ -46,7 +50,7 @@ pub enum HistoryError {
 }
 
 /// How a job or a step ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Verdict {
     Success,
@@ -57,7 +61,7 @@ pub enum Verdict {
     Abandoned,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Progress {
     Pending,
@@ -66,7 +70,7 @@ pub enum Progress {
 }
 
 /// One step of a job; its log blocks are the files `<id>.<number>`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepRecord {
     pub id: String,
     pub number: i32,
@@ -103,7 +107,7 @@ impl StepRecord {
 
 /// What the history keeps of a job beside its logs. A field that the job
 /// message leaves out is empty.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobRecord {
     pub registration: String,
     pub job_id: String,
@@ -186,10 +190,11 @@ impl Default for Limits {
     }
 }
 
-/// The names of the directories whose jobs run.
-type RunningJobs = Arc<Mutex<BTreeSet<String>>>;
+/// The names of the directories whose jobs run, each with the registration
+/// that runs the job.
+pub(crate) type RunningJobs = Arc<Mutex<BTreeMap<String, String>>>;
 
-fn locked(running: &RunningJobs) -> MutexGuard<'_, BTreeSet<String>> {
+pub(crate) fn locked(running: &RunningJobs) -> MutexGuard<'_, BTreeMap<String, String>> {
     running.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -236,7 +241,7 @@ impl History {
         let name = new_guid()?;
         let dir = self.0.dir.join(&name);
         // Before the directory exists, so that no prune takes it.
-        locked(&self.0.running).insert(name.clone());
+        locked(&self.0.running).insert(name.clone(), record.registration.clone());
         let recorder = Recorder {
             name,
             dir: dir.clone(),
@@ -261,6 +266,64 @@ impl History {
         tokio::task::spawn_blocking(move || prune(&dir, &running, limits, now))
             .await
             .unwrap_or_else(|_| vec![HistoryError::Blocking.to_string()])
+    }
+
+    /// The running jobs, each with its registration.
+    #[must_use]
+    pub fn running(&self) -> BTreeMap<String, String> {
+        locked(&self.0.running).clone()
+    }
+
+    /// The jobs of page `page`, counted from 1.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the history cannot be read.
+    pub async fn page(&self, page: usize) -> Result<JobPage, ReadError> {
+        self.read(move |dir, running| reader::page(dir, running, page))
+            .await
+    }
+
+    /// The job `id` with its steps.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is no such job or it cannot be read.
+    pub async fn job(&self, id: String) -> Result<JobDetail, ReadError> {
+        self.read(move |dir, running| reader::job(dir, running, &id))
+            .await
+    }
+
+    /// The log of the step `step` of the job `id` from `from` on.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is no such job or it cannot be read.
+    pub async fn log(&self, id: String, step: String, from: Cursor) -> Result<LogPart, ReadError> {
+        self.read(move |dir, _| reader::log(dir, &id, &step, from))
+            .await
+    }
+
+    /// The summary of the step `step` of the job `id`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is no such summary or it cannot be read.
+    pub async fn summary(&self, id: String, step: String) -> Result<String, ReadError> {
+        self.read(move |dir, _| reader::summary(dir, &id, &step))
+            .await
+    }
+
+    /// Runs a read off the runtime thread.
+    async fn read<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Path, &RunningJobs) -> Result<T, ReadError> + Send + 'static,
+    ) -> Result<T, ReadError> {
+        let dir = self.0.dir.clone();
+        let running = Arc::clone(&self.0.running);
+        tokio::task::spawn_blocking(move || work(&dir, &running))
+            .await
+            .map_err(|_| ReadError::Blocking)?
     }
 }
 
@@ -304,7 +367,7 @@ impl Recorder {
     }
 
     async fn keep_summary(&self, step_id: &str, source: PathBuf) {
-        let kept = self.dir.join(format!("{step_id}.summary"));
+        let kept = self.dir.join(format!("{step_id}{SUMMARY}"));
         let copied = blocking(move || {
             let text = fs::read(&source).map_err(|error| HistoryError::Io {
                 path: source,
@@ -451,7 +514,7 @@ fn ended_jobs(dir: &Path, running: &RunningJobs) -> io::Result<Vec<Ended>> {
         let runs = entry
             .file_name()
             .to_str()
-            .is_some_and(|name| locked(running).contains(name));
+            .is_some_and(|name| locked(running).contains_key(name));
         if runs {
             continue;
         }
@@ -465,4 +528,4 @@ fn ended_jobs(dir: &Path, running: &RunningJobs) -> io::Result<Vec<Ended>> {
 
 #[cfg(test)]
 #[path = "history_tests.rs"]
-mod tests;
+pub(crate) mod tests;

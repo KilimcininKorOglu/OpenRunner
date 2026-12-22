@@ -23,9 +23,19 @@ struct Process {
     shutdown: watch::Sender<bool>,
     drain: watch::Sender<bool>,
     screen: Screen,
+    live: Rc<Live>,
 }
 
 impl Process {
+    /// Each registration in the live table: its name, its link and whether a
+    /// job runs.
+    fn seen(&self) -> Vec<(String, Link, bool)> {
+        let registrations = self.live.registrations().into_iter();
+        registrations
+            .map(|seen| (seen.name, seen.link, seen.busy))
+            .collect()
+    }
+
     fn shown(&self, part: &str) -> usize {
         let lines = self.screen.0.borrow();
         lines.iter().filter(|line| line.contains(part)).count()
@@ -74,7 +84,9 @@ async fn follow(
     let (changes, received) = mpsc::unbounded_channel();
     let (shutdown, stopped) = watch::channel(false);
     let (drain, drained) = watch::channel(false);
+    let host = host();
     let process = Process {
+        live: Rc::clone(&host.jobs.get().live),
         root,
         store: store.clone(),
         changes,
@@ -90,7 +102,7 @@ async fn follow(
     let service = Service {
         client: tls.trusting_client(),
         policy: vss::CONNECTION,
-        host: host(),
+        host,
         terminal: Rc::new(RefCell::new(process.screen.clone())),
         signals: Signals::new(stopped, drained),
         pause: no_wait as fn(Duration) -> Duration,
@@ -313,6 +325,37 @@ async fn a_failed_registration_counts_until_it_is_removed() {
         let code = if removed { SUCCESS } else { TERMINATED_ERROR };
         assert_eq!(exit.code, code, "removed: {removed}");
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_live_table_shows_what_each_registration_does() {
+    let tls = TlsMock::start().await;
+    job_for(&tls, "a").await;
+    broker_of(&tls, "c", unknown()).await;
+    let mut broken = prefixed(&tls, "b").registration.unwrap();
+    broken.settings.server_url_v2 = None;
+    let registrations = vec![started(&tls, "a"), ("b", broken), started(&tls, "c")];
+    let (exit, _) = follow(&tls, registrations, async |process| {
+        until_received(&tls, "POST", "/job/renewjob", 1).await;
+        // The server removes "c".
+        while process.seen().len() > 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let failed = ("b".to_owned(), Link::Failed, false);
+        let working = ("a".to_owned(), Link::Connected, true);
+        assert_eq!(process.seen(), [working.clone(), failed]);
+        process.remove("b");
+        while process.seen().len() > 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(process.seen(), [working]);
+        process.remove("a");
+        process.until_idle().await;
+        assert_eq!(process.seen(), []);
+        process.shutdown.send_replace(true);
+    })
+    .await;
+    assert_eq!(exit, SUCCEEDED);
 }
 
 #[tokio::test(flavor = "current_thread")]
