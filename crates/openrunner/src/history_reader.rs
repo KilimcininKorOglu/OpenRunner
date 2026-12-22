@@ -8,7 +8,6 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use openrunner_worker::file_commands::SUMMARY_SIZE_LIMIT;
 use openrunner_worker::log::{BOM, is_guid};
 use serde::Serialize;
 
@@ -90,6 +89,15 @@ pub struct LogPart {
     /// Where the next part starts.
     pub next: Cursor,
     /// Whether more of the log was there already.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SummaryPart {
+    pub text: String,
+    /// The byte where the next part starts.
+    pub next: u64,
+    /// Whether the summary may go on there.
     pub more: bool,
 }
 
@@ -275,16 +283,27 @@ fn whole_characters(bytes: &[u8]) -> &[u8] {
     }
 }
 
-/// The summary of `step`; none that is larger than [`SUMMARY_SIZE_LIMIT`]
-/// is ever kept.
-pub(crate) fn summary(dir: &Path, id: &str, step: &str) -> Result<String, ReadError> {
+/// The summary of `step` from the byte `offset` on, at most `limit` bytes of
+/// it, which must hold more than one character.
+pub(crate) fn summary(
+    dir: &Path,
+    id: &str,
+    step: &str,
+    offset: u64,
+    limit: u64,
+) -> Result<SummaryPart, ReadError> {
     let job = job_dir(dir, id)?;
     if !is_guid(step) {
         return Err(ReadError::NotFound);
     }
     let path = job.join(format!("{step}{SUMMARY}"));
-    let text = read_part(&path, 0, SUMMARY_SIZE_LIMIT)?;
-    Ok(String::from_utf8_lossy(whole_characters(&text)).into_owned())
+    let bytes = read_part(&path, offset, limit)?;
+    let whole = whole_characters(&bytes);
+    Ok(SummaryPart {
+        text: String::from_utf8_lossy(whole).into_owned(),
+        next: offset.saturating_add(whole.len() as u64),
+        more: bytes.len() as u64 == limit,
+    })
 }
 
 #[cfg(test)]

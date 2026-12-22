@@ -520,7 +520,8 @@ async fn a_client_reads_a_job_and_cancels_only_the_named_one() {
         assert_eq!(shown["summaries"], json!([STEP]));
         let of_step = json!({ "job": job, "step": STEP });
         let summary = done(&server, "get_step_summary", &of_step).await;
-        assert_eq!(summary, json!({ "text": "<b>two</b>" }));
+        let expected = json!({ "text": "<b>two</b>", "next": 10, "more": false });
+        assert_eq!(summary, expected);
 
         for job in [job.as_str(), "..", ""] {
             let refused = refused_by(&server, "cancel_job", &json!({ "job": job })).await;
@@ -562,6 +563,41 @@ async fn a_long_log_comes_in_parts_that_a_model_can_take() {
             place["offset"] = part["next"]["offset"].clone();
         }
         assert_eq!(read, whole);
+    })
+    .await;
+}
+
+/// The end of a part falls into a character of two bytes here.
+#[tokio::test(flavor = "current_thread")]
+async fn a_long_summary_comes_in_the_same_parts_without_a_cut_character() {
+    Server::run(async |server| {
+        let job = server.ended_job().await;
+        let whole = format!("x{}", "é".repeat(40_000));
+        let file = server.root.path().join("history").join(&job);
+        fs::write(file.join(format!("{STEP}.summary")), &whole).unwrap();
+        let mut read = String::new();
+        let mut place = json!({ "job": job, "step": STEP });
+        for more in [true, true, false] {
+            let part = done(&server, "get_step_summary", &place).await;
+            let text = part["text"].as_str().unwrap();
+            assert!(text.len() <= 32 * 1024, "{}", text.len());
+            read.push_str(text);
+            assert_eq!(part["more"], more);
+            place["offset"] = part["next"].clone();
+        }
+        assert!(read == whole, "{} of {} bytes", read.len(), whole.len());
+
+        place["offset"] = json!(u64::MAX);
+        let after = done(&server, "get_step_summary", &place).await;
+        assert_eq!(
+            (&after["text"], &after["more"]),
+            (&json!(""), &json!(false))
+        );
+        for offset in [json!(-1), json!("0"), json!(1.5)] {
+            place["offset"] = offset.clone();
+            let refused = refused_by(&server, "get_step_summary", &place).await;
+            assert_eq!(refused, json!({ "error": "bad_request" }), "{offset}");
+        }
     })
     .await;
 }

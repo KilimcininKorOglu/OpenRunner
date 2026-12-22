@@ -180,7 +180,7 @@ Clients with a JSON configuration often take this form:
 | `list_jobs`           | No                | Lists the jobs in the history, 25 on a page                                     |
 | `get_job`             | No                | Shows a job with its steps and errors                                           |
 | `get_step_log`        | No                | Reads the log of a step in parts of at most 32 KiB                              |
-| `get_step_summary`    | No                | Reads the summary of a step                                                     |
+| `get_step_summary`    | No                | Reads the summary of a step in parts of at most 32 KiB                          |
 | `cancel_job`          | Yes               | Cancels a running job                                                           |
 | `get_settings`        | No                | Shows the settings and when a change of each one is used                        |
 | `change_settings`     | Yes               | Changes settings in `config.toml`                                               |

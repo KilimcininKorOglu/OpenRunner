@@ -26,7 +26,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::crash_cleanup::remove_entry;
 use crate::files::{self, FileError};
-use crate::history_reader::{self as reader, Cursor, JobDetail, JobPage, LogPart, ReadError};
+use crate::history_reader::{
+    self as reader, Cursor, JobDetail, JobPage, LogPart, ReadError, SummaryPart,
+};
 use crate::job::Canceller;
 use crate::setup::github_field;
 
@@ -342,13 +344,20 @@ impl History {
             .await
     }
 
-    /// The summary of the step `step` of the job `id`.
+    /// The summary of the step `step` of the job `id` from the byte `offset`
+    /// on, at most `limit` bytes of it.
     ///
     /// # Errors
     ///
     /// Fails when there is no such summary or it cannot be read.
-    pub async fn summary(&self, id: String, step: String) -> Result<String, ReadError> {
-        self.read(move |dir, _| reader::summary(dir, &id, &step))
+    pub async fn summary(
+        &self,
+        id: String,
+        step: String,
+        offset: u64,
+        limit: u64,
+    ) -> Result<SummaryPart, ReadError> {
+        self.read(move |dir, _| reader::summary(dir, &id, &step, offset, limit))
             .await
     }
 

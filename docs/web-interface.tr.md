@@ -180,7 +180,7 @@ JSON ile ayarlanan istemciler genellikle şu biçimi kullanır:
 | `list_jobs`           | Hayır                | Geçmişteki işleri listeler, bir sayfada 25 iş vardır                         |
 | `get_job`             | Hayır                | Bir işi, adımlarını ve hatalarını gösterir                                   |
 | `get_step_log`        | Hayır                | Bir adımın log'unu en çok 32 KiB'lık parçalarla okur                         |
-| `get_step_summary`    | Hayır                | Bir adımın özetini okur                                                      |
+| `get_step_summary`    | Hayır                | Bir adımın özetini en çok 32 KiB'lık parçalarla okur                         |
 | `cancel_job`          | Evet                 | Çalışan bir işi iptal eder                                                   |
 | `get_settings`        | Hayır                | Ayarları ve her değişikliğin ne zaman uygulandığını gösterir                 |
 | `change_settings`     | Evet                 | `config.toml` ayarlarını değiştirir                                          |

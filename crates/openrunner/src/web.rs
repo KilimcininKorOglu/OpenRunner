@@ -25,6 +25,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use openrunner_worker::file_commands::SUMMARY_SIZE_LIMIT;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -604,8 +605,9 @@ async fn carry_out(
         Guarded::Job(id) => serialized(manager.job(id).await),
         Guarded::Log(id, step) => serialized(manager.log(id, step, cursor(query)?, LOG_PART).await),
         Guarded::Summary(id, step) => {
-            let summary = manager.summary(id, step).await;
-            serialized(summary.map(|text| json!({ "text": text })))
+            // The page gets the whole summary: none that is larger is kept.
+            let summary = manager.summary(id, step, 0, SUMMARY_SIZE_LIMIT).await;
+            serialized(summary.map(|part| json!({ "text": part.text })))
         }
         Guarded::Cancel(id) => cancel(&id, manager),
         Guarded::Restart => {

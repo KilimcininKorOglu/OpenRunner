@@ -8,7 +8,7 @@ use openrunner_protocol::timestamp::millisecond_utc;
 use serde::Serialize;
 
 use crate::history::History;
-use crate::history_reader::{Cursor, JobDetail, JobPage, LogPart, ReadError};
+use crate::history_reader::{Cursor, JobDetail, JobPage, LogPart, ReadError, SummaryPart};
 use crate::listener::Host;
 use crate::live::{Link, Live};
 use crate::operation::{Addition, Operation, OperationError, Operations, Removal};
@@ -222,13 +222,20 @@ impl Manager {
         self.history.log(id, step, from, limit).await
     }
 
-    /// The summary of the step `step` of the job `id`, in Markdown.
+    /// The summary of the step `step` of the job `id`, in Markdown, from the
+    /// byte `offset` on, at most `limit` bytes of it.
     ///
     /// # Errors
     ///
     /// Fails when the step has no summary or it cannot be read.
-    pub async fn summary(&self, id: String, step: String) -> Result<String, ReadError> {
-        self.history.summary(id, step).await
+    pub async fn summary(
+        &self,
+        id: String,
+        step: String,
+        offset: u64,
+        limit: u64,
+    ) -> Result<SummaryPart, ReadError> {
+        self.history.summary(id, step, offset, limit).await
     }
 
     /// Asks the job `id` to stop as cancelled; returns false when it does

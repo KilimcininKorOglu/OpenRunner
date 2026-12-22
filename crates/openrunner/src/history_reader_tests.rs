@@ -226,7 +226,7 @@ fn what_is_no_job_is_not_listed_and_no_link_is_followed() {
     )
     .unwrap();
     assert_eq!(disk.log(Cursor::START).text, "");
-    let read = summary(&disk.dir(), JOB, STEP);
+    let read = summary(&disk.dir(), JOB, STEP, 0, LIMIT);
     assert!(matches!(read, Err(ReadError::NotFound)), "{read:?}");
 }
 
@@ -249,7 +249,7 @@ fn a_name_that_is_no_guid_reads_nothing() {
     for step in ["", "secret", "../../outside/x", "/etc/passwd"] {
         let read = log(&disk.dir(), JOB, step, Cursor::START, LIMIT);
         assert!(matches!(read, Err(ReadError::NotFound)), "{step}: {read:?}");
-        let read = summary(&disk.dir(), JOB, step);
+        let read = summary(&disk.dir(), JOB, step, 0, LIMIT);
         assert!(matches!(read, Err(ReadError::NotFound)), "{step}: {read:?}");
     }
 }
@@ -329,5 +329,6 @@ fn a_job_names_the_steps_that_have_a_summary() {
     let running = Arc::clone(&disk.running);
     let shown = job(&disk.dir(), &running, JOB).unwrap();
     assert_eq!(shown.summaries, [STEP]);
-    assert_eq!(summary(&disk.dir(), JOB, STEP).unwrap(), "# Result\n");
+    let read = summary(&disk.dir(), JOB, STEP, 0, LIMIT).unwrap();
+    assert_eq!(read.text, "# Result\n");
 }
