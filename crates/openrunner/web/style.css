@@ -465,6 +465,99 @@ input:not([type="checkbox"]) {
   margin-bottom: 0;
 }
 
+/* The settings */
+
+fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.settings-form {
+  max-width: 860px;
+}
+
+.setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 320px);
+  align-items: start;
+  gap: 8px 24px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+
+.setting code,
+.registration code {
+  font: 600 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.setting select,
+.setting input:not([type="checkbox"]),
+.registration select,
+.registration input {
+  width: 100%;
+}
+
+.settings :disabled {
+  opacity: 0.6;
+}
+
+.settings :disabled :disabled {
+  opacity: 1;
+}
+
+.names {
+  display: grid;
+  gap: 6px;
+}
+
+.names label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.registration {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin-bottom: 12px;
+  padding: 6px 14px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.registration legend {
+  max-width: 100%;
+  padding: 0 6px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.registration > div {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+
+.registration > p {
+  grid-column: 1 / -1;
+}
+
+.settings > .failure {
+  margin-top: 20px;
+}
+
+.settings-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 20px;
+}
+
 /* A job */
 
 .job-head {
@@ -861,6 +954,11 @@ input:not([type="checkbox"]) {
   .step-head {
     top: 52px;
     padding: 9px 10px;
+  }
+
+  .setting,
+  .registration {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .job-row {

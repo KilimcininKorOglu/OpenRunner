@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import { LineReader, styled } from "../log_lines.js";
 import { markdown } from "../markdown.js";
+import { changeOf, risksOf } from "../settings.js";
 import { TEXTS, clock } from "../texts.js";
 
 const TIME = "2026-01-02T03:04:05.1234567Z ";
@@ -198,6 +199,89 @@ test("the time of a line is the one of the reader", () => {
     } else {
       process.env.TZ = zone;
     }
+  }
+});
+
+/** The settings as the server shows them. */
+const VIEW = {
+  revision: "r1",
+  settings: [
+    { key: "label", kind: "text", value: "openrunner", locked: false },
+    { key: "cache_max_size", kind: "size", value: "10GB", locked: false },
+    { key: "history_max_days", kind: "days", value: 90, locked: false },
+    { key: "fork_pull_requests_disabled", kind: "names", value: ["b", "a"], locked: false },
+    { key: "log_level", kind: { choice: ["info", "debug"] }, value: "info", locked: true },
+  ],
+  registrations: [
+    { name: "a", execution_mode: "host", cpus: "2", memory: null },
+    { name: "__proto__", execution_mode: null, cpus: null, memory: null },
+  ],
+  registrations_locked: ["execution_mode"],
+};
+
+/** What the controls hold: the values of `VIEW` with these changes. */
+function held(settings = {}, registrations = {}) {
+  const own = (name, values) => [name, new Map(Object.entries({ ...values, ...registrations[name] }))];
+  return {
+    settings: new Map(
+      Object.entries({
+        label: "openrunner",
+        cache_max_size: "10GB",
+        history_max_days: "90",
+        fork_pull_requests_disabled: ["a", "b"],
+        log_level: "info",
+        ...settings,
+      }),
+    ),
+    registrations: new Map([
+      own("a", { execution_mode: "host", cpus: "2", memory: "" }),
+      own("__proto__", { execution_mode: "", cpus: "", memory: "" }),
+    ]),
+  };
+}
+
+// The server keeps what a change does not name, refuses one that names a
+// locked value, and takes days as a number and null to remove a value.
+test("only what the reader changed goes to the server", () => {
+  const sent = (...changes) => JSON.stringify(changeOf(VIEW, held(...changes)));
+  assert.equal(sent(), '{"revision":"r1","settings":{},"registrations":{}}');
+  assert.equal(
+    sent({ label: "team", history_max_days: "30", fork_pull_requests_disabled: [] }),
+    '{"revision":"r1","settings":{"label":"team","history_max_days":30,"fork_pull_requests_disabled":[]},"registrations":{}}',
+  );
+  assert.equal(
+    sent({ history_max_days: "", log_level: "debug" }),
+    '{"revision":"r1","settings":{"history_max_days":null},"registrations":{}}',
+  );
+  assert.equal(
+    sent({}, { a: { cpus: "", memory: "4GB", execution_mode: "auto" } }),
+    '{"revision":"r1","settings":{},"registrations":{"a":{"cpus":null,"memory":"4GB"}}}',
+  );
+  assert.equal(
+    sent({}, JSON.parse('{"__proto__":{"cpus":"1"}}')),
+    '{"revision":"r1","settings":{},"registrations":{"__proto__":{"cpus":"1"}}}',
+  );
+});
+
+test("a change that can close the page to the reader is asked for", () => {
+  assert.deepEqual(risksOf({ settings: { label: "x", web_listen: "127.0.0.1:8091" } }), []);
+  assert.deepEqual(risksOf({ settings: { web_listen: "" } }), ["settings.ask.web_listen"]);
+  assert.deepEqual(risksOf({ settings: { web_url: "" } }), ["settings.ask.web_url"]);
+});
+
+// These are refusals: the server had no error of its own.
+test("each refused change has a text of its own", () => {
+  for (const code of [
+    "bad_request",
+    "broken_file",
+    "cannot_serve",
+    "file_changed",
+    "invalid_setting",
+    "locked",
+    "read_only",
+    "too_large",
+  ]) {
+    assert.ok(`error.${code}` in TEXTS.en, code);
   }
 });
 

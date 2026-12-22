@@ -31,12 +31,20 @@ export function get(path, signal) {
   return call(path, { signal });
 }
 
-export function post(path, body) {
+function send(method, path, body) {
   return call(path, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+export function post(path, body) {
+  return send("POST", path, body);
+}
+
+export function put(path, body) {
+  return send("PUT", path, body);
 }
 
 /** Tells the page about a failed call, or with null that calls work again. */

@@ -4,6 +4,7 @@ export const TEXTS = {
   en: {
     "menu.status": "Status",
     "menu.jobs": "Jobs",
+    "menu.settings": "Settings",
     "menu.system": "System",
     "menu.open": "Open the menu",
     "menu.label": "Main menu",
@@ -28,6 +29,18 @@ export const TEXTS = {
     "error.no_restart": "The service cannot restart itself.",
     "error.cannot_start":
       "The service was not restarted, because it could not start with its config file. Its log has the reason.",
+    "error.bad_request": "The server did not understand the request. Load the page again.",
+    "error.broken_file":
+      "The config file has an error, so its settings cannot be shown. The log of the service has the reason.",
+    "error.cannot_serve":
+      "Nothing was saved, because the service could not start with this change. Its log has the reason.",
+    "error.file_changed":
+      "Nothing was saved, because the config file was changed in between. Load the settings again. What you typed is lost then.",
+    "error.invalid_setting": "Nothing was saved, because a value cannot be used.",
+    "error.locked": "Nothing was saved, because an environment variable sets this value.",
+    "error.read_only":
+      "The settings cannot be changed here, because the service cannot write to its config file.",
+    "error.too_large": "Nothing was saved, because the change is too large.",
     "error.setting": "Setting: {setting}.",
     "error.other": "The server had an error ({code}). Its log has the details.",
     "status.machine": "Machine",
@@ -86,6 +99,49 @@ export const TEXTS = {
       "The service restarts when no job runs any more. It takes no new job until then.",
     "restart.impossible":
       "The service was not started through its installed link, so it cannot restart itself. Restart it on the server.",
+    "settings.new_jobs": "Used by jobs that start later",
+    "settings.at_once": "Used at once",
+    "settings.restart": "These settings are used after a restart: {names}.",
+    "settings.after_restart": "Used after a restart",
+    "settings.next_command": "Used by the next command",
+    "settings.registrations": "Settings of each registration",
+    "settings.default": "As in the general settings",
+    "settings.no_limit": "No limit",
+    "settings.no_names": "There is no registration.",
+    "settings.locked": "An environment variable sets this, so it cannot be changed here.",
+    "settings.save": "Save changes",
+    "settings.saved": "The changes were saved.",
+    "settings.same": "There is no change to save.",
+    "settings.reload": "Load the settings again",
+    "settings.ask.web_url":
+      "Change web_url? The page then opens only at the new address and at the own address of the server (127.0.0.1).",
+    "settings.ask.web_listen":
+      "Turn the web interface off? This page does not open any more after the next restart. Only an edit of the config file on the server turns it on again.",
+    "settings.about.default_image":
+      "The image for a job that runs in a container and names no image of its own.",
+    "settings.about.execution_mode":
+      "Where jobs run. host: on this machine. container: in a Docker container. auto: where the job asks for.",
+    "settings.about.fork_pull_requests_disabled":
+      "The marked registrations refuse the jobs of pull requests from forks.",
+    "settings.about.cache_max_size":
+      "The size limit of the cache for actions and tools. Example: 10GB.",
+    "settings.about.history_max_days": "Jobs older than this number of days leave the history.",
+    "settings.about.history_max_size":
+      "The size limit of the history. The oldest jobs leave it first. Example: 5GB.",
+    "settings.about.log_level":
+      "How much the service writes to its log: error the least, trace the most.",
+    "settings.about.web_url":
+      "The https address of this page behind a reverse proxy. Empty: the page opens only at the own address of the server.",
+    "settings.about.data_dir":
+      "The directory of the registrations, the work and the caches. A change does not move the old directory.",
+    "settings.about.bin_link": "The link to the installed version. An update changes it.",
+    "settings.about.metrics_listen":
+      "The address of the Prometheus metrics. Example: 127.0.0.1:9090. Empty: off.",
+    "settings.about.web_listen":
+      "The address of this page on the server. Example: 127.0.0.1:8090. Empty: the web interface is off.",
+    "settings.about.reported_version": "The version that GitHub is told.",
+    "settings.about.label": "The label that a new registration gets.",
+    "settings.about.update_url": "The address that has the new versions.",
     "ask.back": "Go back",
     "log.times": "Show times",
     "log.empty": "This step has no log.",
@@ -99,6 +155,7 @@ export const TEXTS = {
   tr: {
     "menu.status": "Durum",
     "menu.jobs": "İşler",
+    "menu.settings": "Ayarlar",
     "menu.system": "Sistem",
     "menu.open": "Menüyü aç",
     "menu.label": "Ana menü",
@@ -123,6 +180,19 @@ export const TEXTS = {
     "error.no_restart": "Servis kendini yeniden başlatamaz.",
     "error.cannot_start":
       "Servis yeniden başlatılmadı, çünkü config dosyasıyla başlayamaz. Nedeni servisin log'unda yazar.",
+    "error.bad_request": "Sunucu isteği anlamadı. Sayfayı yenileyin.",
+    "error.broken_file":
+      "Config dosyasında hata olduğu için ayarlar gösterilemiyor. Nedeni servisin log'unda yazar.",
+    "error.cannot_serve":
+      "Hiçbir değişiklik kaydedilmedi, çünkü servis bu değişiklikle başlayamaz. Nedeni servisin log'unda yazar.",
+    "error.file_changed":
+      "Hiçbir değişiklik kaydedilmedi, çünkü config dosyası bu arada değişti. Ayarları yeniden yükleyin. Yükleyince yazdıklarınız silinir.",
+    "error.invalid_setting": "Hiçbir değişiklik kaydedilmedi, çünkü bir değer kullanılamaz.",
+    "error.locked":
+      "Hiçbir değişiklik kaydedilmedi, çünkü bu değeri bir environment variable belirliyor.",
+    "error.read_only":
+      "Ayarlar buradan değiştirilemez, çünkü servis config dosyasına yazamıyor.",
+    "error.too_large": "Hiçbir değişiklik kaydedilmedi, çünkü değişiklik çok büyük.",
     "error.setting": "Ayar: {setting}.",
     "error.other": "Sunucuda bir hata oluştu ({code}). Ayrıntılar servisin log'unda yazar.",
     "status.machine": "Makine",
@@ -182,6 +252,50 @@ export const TEXTS = {
       "Çalışan iş kalmayınca servis yeniden başlatılacak. Servis o zamana kadar yeni iş almaz.",
     "restart.impossible":
       "Servis kurulu link üzerinden başlatılmadığı için kendini yeniden başlatamaz. Servisi sunucuda yeniden başlatın.",
+    "settings.new_jobs": "Sonra başlayan işlerde uygulananlar",
+    "settings.at_once": "Hemen uygulananlar",
+    "settings.restart": "Şu ayarlar servis yeniden başlatılınca uygulanır: {names}.",
+    "settings.after_restart": "Yeniden başlatınca uygulananlar",
+    "settings.next_command": "Sonraki komutta uygulananlar",
+    "settings.registrations": "Kayıtların kendi ayarları",
+    "settings.default": "Genel ayarla aynı",
+    "settings.no_limit": "Sınır yok",
+    "settings.no_names": "Hiç kayıt yok.",
+    "settings.locked":
+      "Bu değeri bir environment variable belirliyor. Bu yüzden değer buradan değiştirilemez.",
+    "settings.save": "Değişiklikleri kaydet",
+    "settings.saved": "Değişiklikler kaydedildi.",
+    "settings.same": "Kaydedilecek değişiklik yok.",
+    "settings.reload": "Ayarları yeniden yükle",
+    "settings.ask.web_url":
+      "web_url değiştirilsin mi? Sayfa bundan sonra yalnızca yeni adresten ve sunucunun kendi adresinden (127.0.0.1) açılır.",
+    "settings.ask.web_listen":
+      "Web arayüzü kapatılsın mı? Servis yeniden başlatılınca bu sayfa artık açılmaz. Arayüz ancak sunucudaki config dosyası düzenlenerek yeniden açılabilir.",
+    "settings.about.default_image":
+      "Container içinde çalışan ve kendi image'ını belirtmeyen işlerin image'ı.",
+    "settings.about.execution_mode":
+      "İşlerin çalıştığı yer. host: bu makine. container: Docker container'ı. auto: işin istediği yer.",
+    "settings.about.fork_pull_requests_disabled":
+      "İşaretli kayıtlar, fork'lardan gelen pull request'lerin işlerini reddeder.",
+    "settings.about.cache_max_size":
+      "Action ve tool cache'inin boyut sınırı. Örnek: 10GB.",
+    "settings.about.history_max_days": "Bu gün sayısından eski işler geçmişten silinir.",
+    "settings.about.history_max_size":
+      "İş geçmişinin boyut sınırı. Önce en eski işler silinir. Örnek: 5GB.",
+    "settings.about.log_level":
+      "Servisin log'una yazılan satırların miktarı. error en az, trace en çok satırı yazar.",
+    "settings.about.web_url":
+      "Bu sayfanın reverse proxy arkasındaki https adresi. Boşsa sayfa yalnızca sunucunun kendi adresinden açılır.",
+    "settings.about.data_dir":
+      "Kayıtların, çalışma dizinlerinin ve cache'lerin bulunduğu dizin. Değişiklik, eski dizini taşımaz.",
+    "settings.about.bin_link": "Kurulu sürümü gösteren link. Güncelleme bu link'i değiştirir.",
+    "settings.about.metrics_listen":
+      "Prometheus metriklerinin adresi. Örnek: 127.0.0.1:9090. Boşsa kapalıdır.",
+    "settings.about.web_listen":
+      "Bu sayfanın sunucudaki adresi. Örnek: 127.0.0.1:8090. Boşsa web arayüzü kapalıdır.",
+    "settings.about.reported_version": "GitHub'a bildirilen sürüm.",
+    "settings.about.label": "Yeni kayıtlara eklenen label.",
+    "settings.about.update_url": "Yeni sürümlerin bulunduğu adres.",
     "ask.back": "Vazgeç",
     "log.times": "Saatleri göster",
     "log.empty": "Bu adımın log'u yok.",

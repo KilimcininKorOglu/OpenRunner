@@ -4,12 +4,14 @@ import { get, post } from "./api.js";
 import { el, icon, show } from "./dom.js";
 import { jobView } from "./job.js";
 import { jobsView, statusView } from "./jobs.js";
+import { settingsView } from "./settings.js";
 import { systemView } from "./system.js";
 import { errorText, language, t } from "./texts.js";
 
 const MENU = [
   ["#/", "menu.status"],
   ["#/jobs", "menu.jobs"],
+  ["#/settings", "menu.settings"],
   ["#/system", "menu.system"],
 ];
 
@@ -154,6 +156,8 @@ function showSection(main, section, id, query) {
     statusView(main, view.signal);
   } else if (section === "jobs") {
     showJobs(main, id, query);
+  } else if (section === "settings") {
+    settingsView(main, view.signal);
   } else if (section === "system") {
     systemView(main, view.signal);
   } else {
