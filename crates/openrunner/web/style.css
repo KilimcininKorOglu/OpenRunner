@@ -452,6 +452,19 @@ input:not([type="checkbox"]) {
   }
 }
 
+/* Something the reader can do with the service */
+
+.action {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  max-width: 640px;
+}
+
+.action h2 {
+  margin-bottom: 0;
+}
+
 /* A job */
 
 .job-head {

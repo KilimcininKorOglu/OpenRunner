@@ -59,6 +59,18 @@ pub enum ConfigError {
     NoLogin,
 }
 
+impl ConfigError {
+    /// The setting that is wrong; none when the file as a whole is.
+    #[must_use]
+    pub fn key(&self) -> Option<&'static str> {
+        match self {
+            Self::File(_) | Self::Toml { .. } => None,
+            Self::Invalid { key, .. } => Some(key),
+            Self::NoLogin => Some("web_admin_password_hash"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogLevel {
     Error,

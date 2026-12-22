@@ -4,11 +4,13 @@ import { get, post } from "./api.js";
 import { el, icon, show } from "./dom.js";
 import { jobView } from "./job.js";
 import { jobsView, statusView } from "./jobs.js";
+import { systemView } from "./system.js";
 import { errorText, language, t } from "./texts.js";
 
 const MENU = [
   ["#/", "menu.status"],
   ["#/jobs", "menu.jobs"],
+  ["#/system", "menu.system"],
 ];
 
 const app = document.getElementById("app");
@@ -137,6 +139,28 @@ async function signOut() {
   }
 }
 
+/** Shows one job or a page of the list. */
+function showJobs(main, id, query) {
+  if (id) {
+    jobView(main, view.signal, encodeURIComponent(id));
+    return;
+  }
+  const page = Number(new URLSearchParams(query).get("page"));
+  jobsView(main, view.signal, Number.isInteger(page) && page > 0 ? page : 1);
+}
+
+function showSection(main, section, id, query) {
+  if (section === "") {
+    statusView(main, view.signal);
+  } else if (section === "jobs") {
+    showJobs(main, id, query);
+  } else if (section === "system") {
+    systemView(main, view.signal);
+  } else {
+    show(main, el("p", { class: "empty" }, t("error.not_found")));
+  }
+}
+
 /** Shows the view of the address in `main` and marks its menu entry. */
 function route(main, links) {
   view.abort();
@@ -145,24 +169,14 @@ function route(main, links) {
   main.replaceChildren();
   const [path, query] = location.hash.replace(/^#?\/?/, "").split("?");
   const [section, id] = path.split("/");
-  const current = section === "jobs" ? "#/jobs" : "#/";
   for (const link of links) {
-    if (link.getAttribute("href") === current) {
+    if (link.getAttribute("href") === `#/${section}`) {
       link.setAttribute("aria-current", "page");
     } else {
       link.removeAttribute("aria-current");
     }
   }
-  if (section === "") {
-    statusView(main, view.signal);
-  } else if (section === "jobs" && id) {
-    jobView(main, view.signal, encodeURIComponent(id));
-  } else if (section === "jobs") {
-    const page = Number(new URLSearchParams(query).get("page"));
-    jobsView(main, view.signal, Number.isInteger(page) && page > 0 ? page : 1);
-  } else {
-    show(main, el("p", { class: "empty" }, t("error.not_found")));
-  }
+  showSection(main, section, id, query);
 }
 
 /** The menu and the view for the signed in `user`. */

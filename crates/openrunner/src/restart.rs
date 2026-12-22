@@ -1,16 +1,22 @@
-//! The restart of a serving process on a newly installed binary: the process
-//! watches the link it was started through and, once its registrations have
-//! ended, replaces itself with the binary behind that link.
+//! The restart of a serving process, on a newly installed binary or at the
+//! request of its admin: once its registrations have ended, the process
+//! replaces itself with the binary behind the link it was started through.
 
 use std::fs;
 use std::io;
+use std::net::{SocketAddr, TcpListener};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use rustix::fs::{Access, access};
+use tokio::sync::watch;
+
+use crate::app::lookup;
 use crate::cli;
+use crate::config::{Config, ConfigError};
 
 /// The wait between two looks at the link.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(5);
@@ -66,6 +72,173 @@ impl Installed {
     #[must_use]
     pub fn link(&self) -> &Path {
         &self.link
+    }
+}
+
+/// Why a process could not start with some settings.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("{key}: cannot listen on {address}: {source}")]
+    Listen {
+        key: &'static str,
+        address: SocketAddr,
+        source: io::Error,
+    },
+    #[error("data_dir: {path} cannot be used: {source}")]
+    DataDir { path: PathBuf, source: io::Error },
+}
+
+impl StartError {
+    /// The setting that is wrong; none when the file as a whole is.
+    #[must_use]
+    pub fn key(&self) -> Option<&'static str> {
+        match self {
+            Self::Config(error) => error.key(),
+            Self::Listen { key, .. } => Some(key),
+            Self::DataDir { .. } => Some("data_dir"),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RestartError {
+    #[error("the process was not started through its link")]
+    NoLink,
+    #[error("the service cannot start with its config file: {0}")]
+    Settings(#[from] StartError),
+}
+
+/// Tells whether a new process could start with some settings. It has no
+/// old ones to go on with, so nothing would serve when it cannot.
+pub struct StartCheck {
+    config_path: PathBuf,
+    /// Whether this process started with a config file. Its loss is an error
+    /// then, not a change to the defaults.
+    from_file: bool,
+    env: Vec<(String, String)>,
+    data_dir: PathBuf,
+    /// The ports this process listens on and leaves to the next one.
+    ports: Vec<u16>,
+}
+
+impl StartCheck {
+    /// The check for the process that started with `config`, which it read
+    /// from `config_path` when `from_file` is true, and `env`.
+    #[must_use]
+    pub fn new(
+        config_path: &Path,
+        from_file: bool,
+        config: &Config,
+        env: &[(String, String)],
+    ) -> Self {
+        let addresses = [config.metrics_listen, config.web_listen];
+        Self {
+            config_path: config_path.to_path_buf(),
+            from_file,
+            env: env.to_vec(),
+            data_dir: config.data_dir.clone(),
+            ports: addresses.iter().flatten().map(SocketAddr::port).collect(),
+        }
+    }
+
+    /// Checks the settings on disk.
+    fn on_disk(&self) -> Result<(), StartError> {
+        let next = Config::load(&self.config_path, self.from_file, &|name| {
+            lookup(&self.env, name)
+        })?;
+        self.settings(&next)
+    }
+
+    /// Checks `next`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a process that starts with `next` would end at once.
+    pub fn settings(&self, next: &Config) -> Result<(), StartError> {
+        next.check_serving()?;
+        if next.data_dir != self.data_dir {
+            usable_dir(&next.data_dir).map_err(|source| StartError::DataDir {
+                path: next.data_dir.clone(),
+                source,
+            })?;
+        }
+        self.addresses(next)
+    }
+
+    fn addresses(&self, next: &Config) -> Result<(), StartError> {
+        let failed = |key, address, source| StartError::Listen {
+            key,
+            address,
+            source,
+        };
+        let same = next.web_listen.filter(|web| web.port() != 0);
+        if let Some(address) = same.filter(|_| same == next.metrics_listen) {
+            let source = io::Error::from(io::ErrorKind::AddrInUse);
+            return Err(failed("web_listen", address, source));
+        }
+        for (key, address) in [
+            ("metrics_listen", next.metrics_listen),
+            ("web_listen", next.web_listen),
+        ] {
+            let new = address.filter(|address| !self.ports.contains(&address.port()));
+            if let Some(address) = new {
+                TcpListener::bind(address).map_err(|source| failed(key, address, source))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Fails unless files can be listed and made in the directory `path`.
+fn usable_dir(path: &Path) -> io::Result<()> {
+    fs::read_dir(path)?;
+    Ok(access(path, Access::WRITE_OK | Access::EXEC_OK)?)
+}
+
+/// Restarts the process for its admin.
+pub struct Restarter {
+    /// None for a process that cannot replace itself.
+    check: Option<StartCheck>,
+    requested: watch::Sender<bool>,
+}
+
+impl Restarter {
+    /// A restarter that asks for the restart with `requested`; without
+    /// `check` it never does. The process turns `requested` true for a
+    /// restart of its own.
+    #[must_use]
+    pub fn new(check: Option<StartCheck>, requested: watch::Sender<bool>) -> Self {
+        Self { check, requested }
+    }
+
+    /// Whether the process can replace itself.
+    #[must_use]
+    pub fn is_possible(&self) -> bool {
+        self.check.is_some()
+    }
+
+    /// Whether the process takes no new job and ends with the running ones.
+    #[must_use]
+    pub fn is_restarting(&self) -> bool {
+        *self.requested.borrow()
+    }
+
+    /// Lets the process take no new job and restart after the running ones.
+    /// Asking again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the process cannot replace itself or the next one could
+    /// not start.
+    pub fn restart(&self) -> Result<(), RestartError> {
+        let check = self.check.as_ref().ok_or(RestartError::NoLink)?;
+        if !self.is_restarting() {
+            check.on_disk()?;
+            self.requested.send_replace(true);
+        }
+        Ok(())
     }
 }
 

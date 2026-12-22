@@ -4,6 +4,7 @@ export const TEXTS = {
   en: {
     "menu.status": "Status",
     "menu.jobs": "Jobs",
+    "menu.system": "System",
     "menu.open": "Open the menu",
     "menu.label": "Main menu",
     "login.title": "Sign in to OpenRunner",
@@ -24,6 +25,10 @@ export const TEXTS = {
     "error.timeout": "The server took too long to answer.",
     "error.not_found": "This page does not exist.",
     "error.not_running": "This job is not running any more.",
+    "error.no_restart": "The service cannot restart itself.",
+    "error.cannot_start":
+      "The service was not restarted, because it could not start with its config file. Its log has the reason.",
+    "error.setting": "Setting: {setting}.",
     "error.other": "The server had an error ({code}). Its log has the details.",
     "status.machine": "Machine",
     "status.version": "Version",
@@ -71,6 +76,16 @@ export const TEXTS = {
     "state.cut": "Interrupted",
     "state.unreadable": "Unreadable",
     "state.pending": "Waiting",
+    "restart": "Restart",
+    "restart.title": "Restart the service",
+    "restart.about":
+      "The service takes no new job, waits for the running jobs and then restarts. You must sign in again after that.",
+    "restart.question": "Restart the service? The restart cannot be stopped once it waits.",
+    "restart.busy": "It waits for the jobs of these registrations, with no time limit: {names}.",
+    "restart.waiting":
+      "The service restarts when no job runs any more. It takes no new job until then.",
+    "restart.impossible":
+      "The service was not started through its installed link, so it cannot restart itself. Restart it on the server.",
     "ask.back": "Go back",
     "log.times": "Show times",
     "log.empty": "This step has no log.",
@@ -84,6 +99,7 @@ export const TEXTS = {
   tr: {
     "menu.status": "Durum",
     "menu.jobs": "İşler",
+    "menu.system": "Sistem",
     "menu.open": "Menüyü aç",
     "menu.label": "Ana menü",
     "login.title": "OpenRunner'a giriş yap",
@@ -104,6 +120,10 @@ export const TEXTS = {
     "error.timeout": "Sunucu zamanında cevap vermedi.",
     "error.not_found": "Bu sayfa bulunamadı.",
     "error.not_running": "Bu iş artık çalışmıyor.",
+    "error.no_restart": "Servis kendini yeniden başlatamaz.",
+    "error.cannot_start":
+      "Servis yeniden başlatılmadı, çünkü config dosyasıyla başlayamaz. Nedeni servisin log'unda yazar.",
+    "error.setting": "Ayar: {setting}.",
     "error.other": "Sunucuda bir hata oluştu ({code}). Ayrıntılar servisin log'unda yazar.",
     "status.machine": "Makine",
     "status.version": "Sürüm",
@@ -151,6 +171,17 @@ export const TEXTS = {
     "state.cut": "Yarıda kesildi",
     "state.unreadable": "Okunamıyor",
     "state.pending": "Bekliyor",
+    "restart": "Yeniden başlat",
+    "restart.title": "Servisi yeniden başlat",
+    "restart.about":
+      "Servis yeni iş almaz, çalışan işlerin bitmesini bekler ve ardından yeniden başlar. Bundan sonra tekrar giriş yapmanız gerekir.",
+    "restart.question":
+      "Servis yeniden başlatılsın mı? Bekleme başladıktan sonra yeniden başlatma durdurulamaz.",
+    "restart.busy": "Servis şu kayıtların işlerini süre sınırı olmadan bekler: {names}.",
+    "restart.waiting":
+      "Çalışan iş kalmayınca servis yeniden başlatılacak. Servis o zamana kadar yeni iş almaz.",
+    "restart.impossible":
+      "Servis kurulu link üzerinden başlatılmadığı için kendini yeniden başlatamaz. Servisi sunucuda yeniden başlatın.",
     "ask.back": "Vazgeç",
     "log.times": "Saatleri göster",
     "log.empty": "Bu adımın log'u yok.",
@@ -176,10 +207,11 @@ export function t(key, values = {}) {
   );
 }
 
-/** The text for the failure `code` of a call. */
-export function errorText(code) {
+/** The text for the failure `code` of a call, which may be about `setting`. */
+export function errorText(code, setting) {
   const key = `error.${code}`;
-  return key in TEXTS.en ? t(key) : t("error.other", { code });
+  const text = key in TEXTS.en ? t(key) : t("error.other", { code });
+  return setting ? `${text} ${t("error.setting", { setting })}` : text;
 }
 
 /** The local date and time of `text`; a text that is no time stays as it is. */

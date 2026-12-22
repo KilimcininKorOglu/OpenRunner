@@ -1,10 +1,11 @@
 /** The calls to the server and the loops that repeat them. */
 
-/** A call that failed; `code` names the reason. */
+/** A call that failed; `code` names the reason and `key` the setting, if any. */
 export class ApiError extends Error {
-  constructor(code) {
+  constructor(code, key) {
     super(code);
     this.code = code;
+    this.key = key;
   }
 }
 
@@ -21,7 +22,7 @@ async function call(path, options) {
     throw new ApiError("offline");
   }
   if (!response.ok) {
-    throw new ApiError(body.error ?? "internal");
+    throw new ApiError(body.error ?? "internal", body.key);
   }
   return body;
 }

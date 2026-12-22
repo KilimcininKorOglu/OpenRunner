@@ -34,6 +34,7 @@ use crate::access::{Access, SESSION_LIFE};
 use crate::command::Terminal;
 use crate::history_reader::{Cursor, ReadError};
 use crate::manage::Manager;
+use crate::restart::RestartError;
 use crate::serve::turned;
 use crate::web_page::{
     self, Asset, LANGUAGE_COOKIE, Language, Preferences, THEME_COOKIE, Theme, asset,
@@ -81,6 +82,8 @@ type Answer = Response<Full<Bytes>>;
 struct Refusal {
     status: StatusCode,
     code: &'static str,
+    /// The setting the reason is about.
+    key: Option<&'static str>,
     /// The one method the path takes, for a request with another.
     allow: Option<&'static str>,
     /// What failed in the server, for its log and not for the client.
@@ -92,6 +95,7 @@ impl Refusal {
         Self {
             status,
             code,
+            key: None,
             allow: None,
             failure: None,
         }
@@ -114,6 +118,19 @@ impl From<ReadError> for Refusal {
     }
 }
 
+impl From<RestartError> for Refusal {
+    fn from(error: RestartError) -> Self {
+        match error {
+            RestartError::NoLink => NO_RESTART,
+            RestartError::Settings(reason) => Self {
+                key: reason.key(),
+                failure: Some(reason.to_string()),
+                ..CANNOT_START
+            },
+        }
+    }
+}
+
 const BAD_REQUEST: Refusal = Refusal::new(StatusCode::BAD_REQUEST, "bad_request");
 const WRONG_LOGIN: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "wrong_login");
 const SIGNED_OUT: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "signed_out");
@@ -121,6 +138,8 @@ const UNKNOWN_HOST: Refusal = Refusal::new(StatusCode::FORBIDDEN, "unknown_host"
 const WRONG_ORIGIN: Refusal = Refusal::new(StatusCode::FORBIDDEN, "wrong_origin");
 const NOT_FOUND: Refusal = Refusal::new(StatusCode::NOT_FOUND, "not_found");
 const NOT_RUNNING: Refusal = Refusal::new(StatusCode::CONFLICT, "not_running");
+const NO_RESTART: Refusal = Refusal::new(StatusCode::CONFLICT, "no_restart");
+const CANNOT_START: Refusal = Refusal::new(StatusCode::CONFLICT, "cannot_start");
 const TIMEOUT: Refusal = Refusal::new(StatusCode::REQUEST_TIMEOUT, "timeout");
 const TOO_LARGE: Refusal = Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
 const NOT_JSON: Refusal = Refusal::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_json");
@@ -266,7 +285,10 @@ async fn answer(request: Request<Incoming>, site: &Site) -> Answer {
 /// The answer to a refused request. It closes the connection, which gives
 /// its place to the next client.
 fn refused(refusal: &Refusal) -> Answer {
-    let mut answer = json_answer(&json!({ "error": refusal.code }));
+    let mut answer = json_answer(&match refusal.key {
+        Some(key) => json!({ "error": refusal.code, "key": key }),
+        None => json!({ "error": refusal.code }),
+    });
     *answer.status_mut() = refusal.status;
     let headers = answer.headers_mut();
     headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
@@ -317,6 +339,7 @@ enum Guarded {
     Log(String, String),
     Summary(String, String),
     Cancel(String),
+    Restart,
 }
 
 impl Target {
@@ -335,7 +358,7 @@ impl Target {
     fn method(&self) -> &'static str {
         match self {
             Self::Open(Open::Login | Open::Logout | Open::Preferences)
-            | Self::Guarded(Guarded::Cancel(_)) => "POST",
+            | Self::Guarded(Guarded::Cancel(_) | Guarded::Restart) => "POST",
             Self::Open(Open::Page | Open::Asset(_)) | Self::Guarded(_) => "GET",
         }
     }
@@ -347,6 +370,7 @@ impl Guarded {
         match parts[..] {
             ["session"] => Some(Self::Session),
             ["status"] => Some(Self::Status),
+            ["restart"] => Some(Self::Restart),
             ["jobs"] => Some(Self::Jobs),
             ["jobs", id] => Some(Self::Job(id.to_owned())),
             ["jobs", id, "cancel"] => Some(Self::Cancel(id.to_owned())),
@@ -419,6 +443,10 @@ async fn carry_out(
             serialized(summary.map(|text| json!({ "text": text })))
         }
         Guarded::Cancel(id) => cancel(&id, manager),
+        Guarded::Restart => {
+            manager.restart()?;
+            Ok(json_answer(&json!({})))
+        }
     }
 }
 

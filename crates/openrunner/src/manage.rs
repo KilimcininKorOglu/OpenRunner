@@ -11,6 +11,7 @@ use crate::history::History;
 use crate::history_reader::{Cursor, JobDetail, JobPage, LogPart, ReadError};
 use crate::listener::Host;
 use crate::live::{Link, Live};
+use crate::restart::{RestartError, Restarter};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RegistrationStatus {
@@ -30,6 +31,11 @@ pub struct Status {
     pub os: String,
     pub architecture: String,
     pub started_at: String,
+    /// Whether the process can restart itself.
+    pub can_restart: bool,
+    /// Whether the process takes no new job and restarts after the running
+    /// ones.
+    pub restarting: bool,
     pub registrations: Vec<RegistrationStatus>,
 }
 
@@ -40,12 +46,13 @@ pub struct Manager {
     started_at: String,
     live: Rc<Live>,
     history: History,
+    restarter: Restarter,
 }
 
 impl Manager {
     /// The manager of the process that serves with `host` since `now`.
     #[must_use]
-    pub fn new(host: &Host, now: SystemTime) -> Self {
+    pub fn new(host: &Host, now: SystemTime, restarter: Restarter) -> Self {
         let jobs = host.jobs.get();
         Self {
             machine: jobs.machine_name.clone(),
@@ -54,6 +61,7 @@ impl Manager {
             started_at: millisecond_utc(now),
             live: Rc::clone(&jobs.live),
             history: jobs.history.clone(),
+            restarter,
         }
     }
 
@@ -83,6 +91,8 @@ impl Manager {
             os: self.os.clone(),
             architecture: self.architecture.clone(),
             started_at: self.started_at.clone(),
+            can_restart: self.restarter.is_possible(),
+            restarting: self.restarter.is_restarting(),
             registrations,
         }
     }
@@ -128,6 +138,16 @@ impl Manager {
     #[must_use]
     pub fn cancel(&self, id: &str) -> bool {
         self.history.cancel(id, Duration::ZERO)
+    }
+
+    /// Lets the process take no new job and restart after the running ones.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the process cannot restart itself, or could not start with
+    /// the settings on disk.
+    pub fn restart(&self) -> Result<(), RestartError> {
+        self.restarter.restart()
     }
 }
 

@@ -115,6 +115,16 @@ export function facts(pairs) {
   );
 }
 
+/** What the service is and what it runs on. */
+export function serviceFacts(status) {
+  return facts([
+    ["status.machine", status.machine],
+    ["status.version", status.version],
+    ["status.system", `${status.os} ${status.architecture}`],
+    ["status.started", dateTime(status.started_at)],
+  ]);
+}
+
 function registrationList(registrations) {
   return registrations.length === 0
     ? el("p", { class: "empty" }, t("status.none"))
@@ -130,12 +140,8 @@ export function statusView(root, signal) {
     refresh(
       root,
       el("h1", {}, t("menu.status")),
-      facts([
-        ["status.machine", status.machine],
-        ["status.version", status.version],
-        ["status.system", `${status.os} ${status.architecture}`],
-        ["status.started", dateTime(status.started_at)],
-      ]),
+      status.restarting && el("p", { class: "notice" }, t("restart.waiting")),
+      serviceFacts(status),
       el("h2", {}, t("status.registrations")),
       registrationList(status.registrations),
       el("h2", {}, t("status.recent")),

@@ -38,9 +38,9 @@ use crate::registration::RegistrationError;
 use crate::registrations::{Registrations, StoreError};
 use crate::reload::{FileState, ReloadError, Reloader};
 use crate::remove::{Remove, RemoveError};
-use crate::restart::Installed;
+use crate::restart::{Installed, Restarter, StartCheck};
 use crate::roster::{Changes, Service, serve_all};
-use crate::serve::{Exit, Served, Signals};
+use crate::serve::{Exit, Served, Signals, turned};
 use crate::setup::{CurrentSettings, JobSettings};
 use crate::{jit, job, reload, update, web};
 
@@ -386,8 +386,12 @@ fn run_registrations<T: Terminal + 'static>(
     let terminal = Rc::new(RefCell::new(terminal));
     let jobs = host.jobs.clone();
     let access = Rc::clone(&listen.access);
+    let start_check = installed
+        .as_ref()
+        .map(|_| StartCheck::new(config_path, config_file.is_some(), &config, env));
     let watched = Watched {
         installed: installed.as_ref(),
+        start_check,
         reloader: followed.map(|followed| {
             Reloader::new(config_path, config_file, config, jobs, access, followed)
         }),
@@ -438,12 +442,13 @@ struct Servers {
 }
 
 impl Servers {
-    /// The servers of `listen` for the process that serves with `host`.
-    async fn bind(listen: Listen, host: &Host) -> Result<Self, AppError> {
+    /// The servers of `listen` for the process that serves with `host` and
+    /// restarts with `restarter`.
+    async fn bind(listen: Listen, host: &Host, restarter: Restarter) -> Result<Self, AppError> {
         let for_metrics = bind("metrics_listen", listen.metrics).await?;
         let for_web = bind("web_listen", listen.web).await?;
         let jobs = host.jobs.get();
-        let manager = Manager::new(host, (jobs.clock)());
+        let manager = Manager::new(host, (jobs.clock)(), restarter);
         Ok(Self {
             metrics: for_metrics.map(|listener| (listener, Rc::clone(&jobs.metrics))),
             web: for_web.map(|listener| (listener, listen.access, manager)),
@@ -522,6 +527,8 @@ fn after_serving<T: Terminal>(
 /// What a serving process follows beside the messages of its registrations.
 struct Watched<'a> {
     installed: Option<&'a Installed>,
+    /// There when `installed` is, which a restart needs.
+    start_check: Option<StartCheck>,
     reloader: Option<Reloader>,
     changes: Option<Changes>,
 }
@@ -552,7 +559,7 @@ fn watched_binary(jit_config: Option<&str>, config: &Config) -> Option<Installed
 fn restart<T: Terminal>(installed: &Installed, terminal: &Rc<RefCell<T>>) -> Result<u8, AppError> {
     terminal
         .borrow_mut()
-        .write("No job runs any more. Restarting on the new version.\n")?;
+        .write("No job runs any more. Restarting.\n")?;
     Err(AppError::Restart {
         link: installed.link().to_path_buf(),
         source: installed.restart(),
@@ -654,10 +661,12 @@ fn serve_until_stopped<T: Terminal + 'static>(
         let jobs = host.jobs.get();
         let cleanup = crash_cleanup::run(&served, &jobs, terminal).await?;
         jobs.metrics.add_crash_cleanups(cleanup.cleaned_items());
-        let servers = Servers::bind(listen, host).await?;
-        servers.announce(terminal)?;
         let (stop, shutdown) = watch::channel(false);
         let (start_drain, drain) = watch::channel(false);
+        let (requested, _) = watch::channel(false);
+        let restarter = Restarter::new(watched.start_check, requested.clone());
+        let servers = Servers::bind(listen, host, restarter).await?;
+        servers.announce(terminal)?;
         let service = Service {
             client: client.clone(),
             policy,
@@ -672,7 +681,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
         let history = watched.reloader.as_ref().map(|_| &jobs.history);
         let watching = Box::pin(async {
             tokio::try_join!(
-                drain_when_replaced(watched.installed, &start_drain, terminal),
+                drain_before_restart(watched.installed, &requested, &start_drain, terminal),
                 follow_settings(watched.reloader, terminal),
                 prune_history(history, jobs.clock, terminal),
             )
@@ -689,21 +698,29 @@ fn serve_until_stopped<T: Terminal + 'static>(
     })
 }
 
-/// Starts the drain once another binary is behind the link of this process;
-/// without `installed` it never does.
-async fn drain_when_replaced<T: Terminal>(
+/// Starts the drain once another binary is behind the link of this process
+/// or a restart is `requested`; without `installed` it never does.
+async fn drain_before_restart<T: Terminal>(
     installed: Option<&Installed>,
+    requested: &watch::Sender<bool>,
     start_drain: &watch::Sender<bool>,
     terminal: &Rc<RefCell<T>>,
 ) -> io::Result<()> {
     let Some(installed) = installed else {
         return std::future::pending().await;
     };
-    installed.replaced().await;
+    let mut request = requested.subscribe();
+    let reason = tokio::select! {
+        () = installed.replaced() => "A new version is installed.",
+        () = turned(&mut request) => "A restart was requested.",
+    };
+    requested.send_replace(true);
+    // Before the drain, which ends this task at once when nothing runs.
+    terminal.borrow_mut().write(&format!(
+        "{reason} No new job is taken; the restart waits for the running jobs.\n"
+    ))?;
     start_drain.send_replace(true);
-    terminal.borrow_mut().write(
-        "A new version is installed. No new job is taken; the restart waits for the running jobs.\n",
-    )
+    Ok(())
 }
 
 /// Reloads the settings and the registrations while the process serves;

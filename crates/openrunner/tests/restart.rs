@@ -117,12 +117,12 @@ impl Service {
         )
     }
 
-    /// The `host:port` the process has written for its web interface.
+    /// The last `host:port` the process has written for its web interface.
     fn web_address(&self) -> Result<String, Box<dyn Error>> {
         self.wait_until_shown("/\n", 1)?;
         let log = fs::read_to_string(self.path("out.log"))?;
         let (_, rest) = log
-            .split_once("web interface is at http://")
+            .rsplit_once("web interface is at http://")
             .ok_or("no address")?;
         let (address, _) = rest.split_once('/').ok_or("no end of the address")?;
         Ok(address.to_owned())
@@ -288,6 +288,57 @@ fn a_new_password_signs_the_web_interface_out_and_a_missing_one_changes_nothing(
     let refused = service.reload().unwrap();
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     assert_eq!(session(&address, &cookie).unwrap(), "HTTP/1.1 200 OK");
+}
+
+/// The status line of the answer to a restart that the session of `cookie`
+/// asks for.
+fn restart(address: &str, cookie: &str) -> io::Result<String> {
+    let head = format!(
+        "POST /api/restart HTTP/1.1\r\nOrigin: http://{address}\r\nCookie: {cookie}\r\nContent-Type: application/json"
+    );
+    let answer = ask(address, &head, "{}")?;
+    Ok(answer.lines().next().unwrap_or_default().to_owned())
+}
+
+#[test]
+fn the_web_interface_restarts_the_process_with_and_without_a_registration() {
+    let password = "correct horse battery staple";
+    for (served, line) in [(true, "[example]"), (false, "No registration to serve.")] {
+        let service = Service::new().unwrap();
+        if !served {
+            fs::remove_dir_all(service.path("registrations")).unwrap();
+        }
+        let hash = service.password_line(password).unwrap();
+        service.write_web_settings(&hash).unwrap();
+        let mut running = service.start(&service.path("link")).unwrap();
+        service.wait_until_shown(line, 1).unwrap();
+        let address = service.web_address().unwrap();
+        let cookie = login(&address, password).unwrap().unwrap();
+
+        // The next process could not start with this file.
+        service.write_web_settings("").unwrap();
+        let refused = restart(&address, &cookie).unwrap();
+        assert_eq!(refused, "HTTP/1.1 409 Conflict");
+        assert_eq!(session(&address, &cookie).unwrap(), "HTTP/1.1 200 OK");
+
+        service.write_web_settings(&hash).unwrap();
+        let accepted = restart(&address, &cookie).unwrap();
+        assert_eq!(accepted, "HTTP/1.1 200 OK");
+        let shown = "A restart was requested.";
+        service.wait_until_shown(shown, 1).unwrap();
+        let shown = "The web interface is at";
+        service.wait_until_shown(shown, 2).unwrap();
+        // The same process serves again, and it knows no session of before.
+        assert!(running.0.try_wait().unwrap().is_none());
+        let address = service.web_address().unwrap();
+        let ended = session(&address, &cookie).unwrap();
+        assert_eq!(ended, "HTTP/1.1 401 Unauthorized");
+        assert!(login(&address, password).unwrap().is_some());
+        let log = fs::read_to_string(service.path("out.log")).unwrap();
+        let (before, _) = log.split_once("Restarting.").unwrap();
+        let count = before.matches(line).count() + 1;
+        service.wait_until_shown(line, count).unwrap();
+    }
 }
 
 #[test]

@@ -16,12 +16,16 @@ use crate::job::{Canceller, Stop};
 use crate::listener::tests::hosting;
 use crate::live::{Link, Live};
 use crate::password::tests::Console;
+use crate::restart::{Restarter, StartCheck};
 use crate::setup::JobSettings;
 use crate::setup::tests::settings as job_settings;
 
 const URL: &str = "https://runner.example.com";
 const SESSION: &str = "/api/session";
+const RESTART: &str = "/api/restart";
 const STEP: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
+/// The config file in the directory of the process.
+const CONFIG: &str = "config.toml";
 
 /// A served web interface with [`URL`] as its address outside of the host.
 struct Server {
@@ -29,13 +33,22 @@ struct Server {
     client: Client,
     history: History,
     live: Rc<Live>,
+    /// Whether a restart of the process was requested.
+    requested: watch::Receiver<bool>,
+    terminal: Rc<RefCell<Console>>,
     /// The directory of the process.
-    _root: TempDir,
+    root: TempDir,
 }
 
 impl Server {
-    /// Runs `work` while the server answers, which must report no failure.
+    /// Runs `work` while the server answers, which must report no failure
+    /// that `work` has not taken from the terminal.
     async fn run<T>(work: impl AsyncFnOnce(Self) -> T) -> T {
+        Self::run_with(true, work).await
+    }
+
+    /// As [`Self::run`], for a process that restarts only if `can_restart`.
+    async fn run_with<T>(can_restart: bool, work: impl AsyncFnOnce(Self) -> T) -> T {
         let terminal = Rc::new(RefCell::new(Console::default()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = TempDir::new().unwrap();
@@ -43,15 +56,21 @@ impl Server {
             history: History::new(root.path().join("history"), Limits::default(), true),
             ..job_settings(root.path())
         };
+        let config = settings(Some(URL));
+        let (request, requested) = watch::channel(false);
+        let check = StartCheck::new(&root.path().join(CONFIG), false, &config, &[]);
+        let restarter = Restarter::new(can_restart.then_some(check), request);
         let server = Self {
             address: listener.local_addr().unwrap(),
             client: Client::builder().no_proxy().build().unwrap(),
             history: jobs.history.clone(),
             live: Rc::clone(&jobs.live),
-            _root: root,
+            requested,
+            terminal: Rc::clone(&terminal),
+            root,
         };
-        let manager = Manager::new(&hosting(jobs), SystemTime::UNIX_EPOCH);
-        let access = Rc::new(Access::new(&settings(Some(URL))));
+        let manager = Manager::new(&hosting(jobs), SystemTime::UNIX_EPOCH, restarter);
+        let access = Rc::new(Access::new(&config));
         let (_stop, shutdown) = watch::channel(false);
         let local = LocalSet::new();
         let done = local
@@ -430,6 +449,7 @@ async fn every_path_that_changes_something_needs_its_own_page() {
             (LOGOUT, json!({})),
             (PREFERENCES, json!({ "theme": "dark" })),
             (cancel.as_str(), json!({})),
+            (RESTART, json!({})),
         ] {
             for origin in [None, Some("https://attacker.example")] {
                 let mut request = server
@@ -448,6 +468,69 @@ async fn every_path_that_changes_something_needs_its_own_page() {
         }
         assert_eq!(server.session(&pair).await.0, 200);
         assert_eq!(*told.borrow(), Stop::Run);
+        assert!(!*server.requested.borrow());
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_admin_restarts_the_process() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        let refused = refusal(server.post(RESTART)).await;
+        assert_eq!(refused, refused_with(401, "signed_out"));
+        assert_eq!(server.get(RESTART, &pair).await.0, 405);
+        assert!(!*server.requested.borrow());
+        let (_, status) = server.get("/api/status", &pair).await;
+        assert_eq!(status["can_restart"], true);
+        assert_eq!(status["restarting"], false);
+
+        let restart = server.post(RESTART).header(header::COOKIE, &pair);
+        assert_eq!(send(restart).await.0, 200);
+        assert!(*server.requested.borrow());
+        let (_, status) = server.get("/api/status", &pair).await;
+        assert_eq!(status["restarting"], true);
+    })
+    .await;
+}
+
+/// The config file holds the hash of the password, and an error in it quotes
+/// the line that is wrong.
+#[tokio::test(flavor = "current_thread")]
+async fn a_restart_that_would_end_the_service_is_refused_without_the_text_of_the_file() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        for (text, key) in [
+            ("web_admin_password_hash = \"SECRET", None),
+            ("log_level = \"SECRET\"", Some("log_level")),
+        ] {
+            fs::write(server.root.path().join(CONFIG), text).unwrap();
+            let restart = server.post(RESTART).header(header::COOKIE, &pair);
+            let (status, _, body) = send(restart).await;
+            let expected = match key {
+                Some(key) => json!({ "error": "cannot_start", "key": key }),
+                None => json!({ "error": "cannot_start" }),
+            };
+            assert_eq!((status, body), (409, expected), "{text}");
+            assert!(!*server.requested.borrow(), "{text}");
+        }
+        // The log of the service has the reasons.
+        let reasons = std::mem::take(&mut server.terminal.borrow_mut().errors);
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_process_that_cannot_replace_itself_refuses_a_restart() {
+    Server::run_with(false, async |server| {
+        let pair = server.cookie().await;
+        let restart = server.post(RESTART).header(header::COOKIE, &pair);
+        assert_eq!(refusal(restart).await, refused_with(409, "no_restart"));
+        assert!(!*server.requested.borrow());
+        let (_, status) = server.get("/api/status", &pair).await;
+        assert_eq!(status["can_restart"], false);
+        assert_eq!(status["restarting"], false);
     })
     .await;
 }

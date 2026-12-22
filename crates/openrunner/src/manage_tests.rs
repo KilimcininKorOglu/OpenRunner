@@ -36,7 +36,8 @@ async fn a_cancelled_job_is_cut_after_45_seconds_and_another_job_goes_on() {
         history: history.clone(),
         ..settings(root.path())
     };
-    let manager = Manager::new(&hosting(jobs), SystemTime::UNIX_EPOCH);
+    let restarter = Restarter::new(None, watch::channel(false).0);
+    let manager = Manager::new(&hosting(jobs), SystemTime::UNIX_EPOCH, restarter);
     let (recorder, id, told) = job(&history).await;
     let (_other, _, other_told) = job(&history).await;
     // The server that was asked may end long before the job does.
