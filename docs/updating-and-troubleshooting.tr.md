@@ -35,7 +35,15 @@ macOS `LaunchAgent` kurulumlarında `update` komutunun kullanıcı `data_dir` ve
 
 ### Güncellemeden Sonra Servisi Yeniden Başlatma
 
-`openrunner update` çalışan job'ları kesmemek için servisi otomatik yeniden başlatmaz. Yeni sürüme geçmek için servis boştayken yeniden başlatın:
+Güncellemeden sonra servisi elle yeniden başlatmanız gerekmez. Çalışan servis `bin_link` yolunu 5 saniyede bir denetler. `openrunner update` veya kurulum betiği bu yola başka bir binary kurduğunda servis şu adımları uygular:
+
+1. Yeni job almaz. GitHub boştaki kayıtları çevrimdışı gösterir.
+2. Çalışan job'ların bitmesini bekler. Süre sınırı yoktur. Bu sırada bir job'ı GitHub üzerinden iptal edebilirsiniz.
+3. Aynı process ID ile yeni sürümde kendini yeniden başlatır. Bütün kayıtlar tekrar çevrimiçi olur.
+
+Boştaki kayıtlar, en uzun süren job bitene kadar çevrimdışı kalır. Bekleme sırasında servisi durdurursanız servis çalışan job'ları durdurur ve kendini yeniden başlatmaz.
+
+Otomatik yeniden başlatma yalnızca servis `bin_link` üzerinden başlatıldıysa çalışır. Kurulan `systemd` unit'i ve `LaunchAgent` servisi böyle başlatır. Bekleme başladığında servis log'unda `A new version is installed.` satırı görünür. Bu satır güncellemeden sonraki 10 saniye içinde görünmezse çalışan sürümde otomatik yeniden başlatma yoktur. Bu durumda çalışan job yokken servisi bir kez elle yeniden başlatın:
 
 === "Linux (`systemd`)"
 

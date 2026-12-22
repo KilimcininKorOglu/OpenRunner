@@ -35,7 +35,15 @@ Before touching `bin_link`, `openrunner update` performs every check below:
 
 ### Restarting the Service After Update
 
-`openrunner update` swaps the binary on disk without killing running jobs. Restart the service when idle to switch to the updated binary:
+You do not restart the service after an update. A running service checks `bin_link` every 5 seconds. When another binary is installed there, by `openrunner update` or by a new run of the install script, the service does these steps:
+
+1. It takes no new job. GitHub shows the idle registrations as offline.
+2. It waits until the running jobs end. There is no time limit, and you can still cancel a job on GitHub.
+3. It restarts itself on the new version with the same process ID. All registrations come online again.
+
+Idle registrations stay offline until the longest running job ends. If you stop the service during the wait, it stops the running jobs and does not restart itself.
+
+The automatic restart works only when the service was started through `bin_link`, as the installed `systemd` unit and `LaunchAgent` do. The service log shows `A new version is installed.` when the wait starts. If this line does not appear within 10 seconds after the update, the running version does not have the automatic restart. Restart the service once when no job runs:
 
 === "Linux (`systemd`)"
 

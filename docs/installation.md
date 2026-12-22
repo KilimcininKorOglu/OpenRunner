@@ -138,7 +138,7 @@ launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
 
 Useful `LaunchAgent` commands:
 
-- Restart after config or binary updates: `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"`
+- Restart after config changes: `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"`
 - Unload agent: `launchctl bootout "gui/$(id -u)/com.openrunner.agent"`
 - View logs: `tail -f "$HOME/Library/Logs/openrunner/openrunner.out.log" "$HOME/Library/Logs/openrunner/openrunner.err.log"`
 

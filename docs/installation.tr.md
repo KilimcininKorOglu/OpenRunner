@@ -138,7 +138,7 @@ launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
 
 Yararlı `LaunchAgent` komutları:
 
-- Config veya binary güncellemesinden sonra yeniden başlatma: `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"`
+- Config değişikliğinden sonra yeniden başlatma: `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"`
 - Servisi durdurup kaldırma: `launchctl bootout "gui/$(id -u)/com.openrunner.agent"`
 - Logları izleme: `tail -f "$HOME/Library/Logs/openrunner/openrunner.out.log" "$HOME/Library/Logs/openrunner/openrunner.err.log"`
 
