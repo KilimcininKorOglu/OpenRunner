@@ -259,6 +259,30 @@ async fn the_registrations_show_as_starting_and_wait_for_the_clean_up() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_error_of_the_clean_up_is_written_and_ends_the_process() {
+    let tls = TlsMock::start().await;
+    let screen = Screen::default();
+    let (_shutdown, stopped) = watch::channel(false);
+    let (_drain, drained) = watch::channel(false);
+    let service = Service {
+        client: tls.trusting_client(),
+        policy: vss::CONNECTION,
+        host: host(),
+        terminal: Rc::new(RefCell::new(screen.clone())),
+        signals: Signals::new(stopped, drained),
+        pause: no_wait as fn(Duration) -> Duration,
+        retry: RETRY,
+    };
+    let served = vec![prefixed(&tls, "a")];
+    let failed = async |_: &[Served]| Err(io::Error::other("the disk is gone"));
+    let exit = serve_all(service, served, None, failed).await;
+    assert_eq!(exit, Exit::with(TERMINATED_ERROR));
+    let shown = screen.0.borrow().join("\n");
+    assert!(shown.contains("the disk is gone"), "{shown}");
+    assert_eq!(arrivals(&tls).await, Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_shutdown_does_not_wait_for_the_clean_up() {
     let tls = TlsMock::start().await;
     let registrations = vec![started(&tls, "a")];
@@ -274,22 +298,24 @@ async fn a_shutdown_does_not_wait_for_the_clean_up() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_drain_during_the_clean_up_leaves_the_registrations_to_the_new_version() {
     let tls = TlsMock::start().await;
-    let registrations = vec![started(&tls, "a")];
-    let (exit, _) = follow_cleaning(&tls, registrations, async |process| {
-        process.drain.send_replace(true);
-        process.add(&tls, "b");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        process.cleaned.send_replace(true);
-    })
-    .await;
-    assert_eq!(
-        exit,
-        Exit {
+    for added in [false, true] {
+        let registrations = vec![started(&tls, "a")];
+        let (exit, _) = follow_cleaning(&tls, registrations, async |process| {
+            process.drain.send_replace(true);
+            if added {
+                process.add(&tls, "b");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            process.cleaned.send_replace(true);
+        })
+        .await;
+        let expected = Exit {
             drained: true,
             ..SUCCEEDED
-        }
-    );
-    assert_eq!(arrivals(&tls).await, Vec::<String>::new());
+        };
+        assert_eq!(exit, expected, "added: {added}");
+        assert_eq!(arrivals(&tls).await, Vec::<String>::new());
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

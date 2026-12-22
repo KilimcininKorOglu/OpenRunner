@@ -121,7 +121,8 @@ where
 /// other one runs or is tried again then.
 ///
 /// `clean_up` runs before the first registration is served. A shutdown cuts
-/// it, a drain waits for its end, and neither lets a registration start.
+/// it. A drain waits for its end, and the registrations then end without a
+/// session. An error of it is written and ends the process.
 pub async fn serve_all<T, P>(
     service: Service<T, P>,
     served: Vec<Served>,
@@ -144,8 +145,15 @@ where
         waiting: BTreeSet::new(),
         over: BTreeMap::new(),
     };
-    let Ok(held) = roster.hold(&served, clean_up(&served)).await else {
-        return Exit::with(TERMINATED_ERROR);
+    let held = match roster.hold(&served, clean_up(&served)).await {
+        Ok(held) => held,
+        Err(error) => {
+            let mut terminal = roster.service.terminal.borrow_mut();
+            // The exit code reports the failure when the line cannot.
+            return match terminal.write_error(&error.to_string()) {
+                Ok(()) | Err(_) => Exit::with(TERMINATED_ERROR),
+            };
+        }
     };
     LocalSet::new()
         .run_until(async move {

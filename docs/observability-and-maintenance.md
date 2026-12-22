@@ -50,7 +50,7 @@ If the OpenRunner daemon stops unexpectedly while jobs are running, startup cras
 3. On Linux, when the service does not run as `root`, scans the tool cache once. If an entry belongs to another user, it runs a `docker run --rm --user 0` container of `default_image` that mounts the tool cache at `/__t` and gives those entries back to the service user. Each of these cases prints a startup warning: Docker is missing, `default_image` is empty, the container exits with a non-zero code, or an entry still belongs to another user after the container. The repair does not count toward `openrunner_crash_cleanups_total`.
 4. Records total cleaned items into `openrunner_crash_cleanups_total`.
 
-On a host with a large tool cache, these steps can take minutes. The log says when step 2 begins. The web interface, the MCP server, and `/metrics` already answer meanwhile, and each registration shows as starting. No job is taken until the last step ends. A stop does not wait for the cleanup, and the next start does it again.
+On a host with a large tool cache, these steps can take minutes. The log says when step 2 begins. The web interface, the MCP server, and `/metrics` already answer meanwhile, and each registration shows as starting. No job is taken until the last step ends. A stop does not wait for the cleanup, and the next start does it again. A repair container that runs at that moment finishes its work and removes itself.
 
 A registration that is added while the service runs gets step 2 before its polling begins, and its cleaned items count toward the same metric. Steps 1 and 3 run only at startup, because running jobs use the log blocks and the tool cache.
 

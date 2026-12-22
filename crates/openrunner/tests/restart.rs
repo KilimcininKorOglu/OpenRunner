@@ -587,6 +587,22 @@ fn the_web_interface_answers_and_a_stop_works_while_the_start_cleans_up() {
     }
 }
 
+/// The new version must not start while the clean-up of the old one runs.
+#[test]
+fn a_version_installed_during_the_clean_up_runs_after_it() {
+    let service = Service::new().unwrap();
+    let running = service.start_cleaning().unwrap();
+    service
+        .wait_until_shown("No job is taken until this is done.", 1)
+        .unwrap();
+    service.install_next().unwrap();
+    service.wait_until_shown("A new version", 1).unwrap();
+    assert_eq!(service.next_log(Duration::from_secs(1)).unwrap(), None);
+    fs::write(service.path("bin/released"), "").unwrap();
+    let expected = format!("{} run\n", running.0.id());
+    assert_eq!(service.next_log(LIMIT).unwrap(), Some(expected));
+}
+
 #[test]
 fn a_process_without_a_registration_waits_for_one_and_outlives_it() {
     let service = Service::new().unwrap();
