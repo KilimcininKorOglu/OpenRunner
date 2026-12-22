@@ -483,17 +483,6 @@ async fn execute_composite_stage(
         command_failed: false,
     };
     *telemetry_type = Some("composite".to_owned());
-    if stage == Stage::Pre {
-        return Ok((
-            ScriptRan {
-                outcome: Outcome::Succeeded,
-                shell: None,
-                entered_handler: true,
-                command_failed: false,
-            },
-            None,
-        ));
-    }
     set_action_reference(contexts, &step.reference);
     log.debug("Loading inputs");
     let inputs = resolve_inputs(host, job.body, contexts, step, loaded, log).map_err(err_ran)?;

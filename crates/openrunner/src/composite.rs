@@ -98,6 +98,10 @@ pub(crate) async fn run_composite_stage(
     log: &mut dyn ScriptSink,
     nesting: Nesting<'_>,
 ) -> Outcome {
+    let children = match children_of(stage, loaded, comp, actions, ids.state_id) {
+        Ok(children) => children,
+        Err(message) => return Outcome::Error(message),
+    };
     let saved = enter_composite_scope(contexts, inputs);
     let mut progress = CompRunState::new();
     let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
@@ -111,7 +115,7 @@ pub(crate) async fn run_composite_stage(
         origin: nesting.root.unwrap_or(&step.reference),
         nesting: nesting.inside(step),
     };
-    for child in children_of(stage, comp, actions, ids.state_id) {
+    for child in children {
         run_composite_child(
             host,
             job,
@@ -129,10 +133,14 @@ pub(crate) async fn run_composite_stage(
             break;
         }
     }
-    if stage == Stage::Main {
-        actions.composite(ids.state_id).steps = contexts.get("steps").cloned();
-    } else {
-        contexts.push_empty_steps();
+    match stage {
+        Stage::Pre => {}
+        Stage::Main => {
+            actions.composite(ids.state_id).steps = contexts.get("steps").cloned();
+        }
+        Stage::Post => {
+            contexts.push_empty_steps();
+        }
     }
 
     set_action_reference(contexts, &step.reference);
@@ -151,32 +159,37 @@ pub(crate) async fn run_composite_stage(
 /// The children that take part in `stage`, in the order they run.
 fn children_of<'a>(
     stage: Stage,
+    loaded: &LoadedAction,
     comp: &'a CompositeRuns,
     actions: &mut ActionStore,
     id: &str,
-) -> Vec<Child<'a>> {
+) -> Result<Vec<Child<'a>>, String> {
     let steps = comp.steps.iter().enumerate();
-    if stage == Stage::Main {
-        return steps
+    let with = |(index, step): (usize, &'a CompositeStep), condition: String| Child {
+        index,
+        step,
+        condition: Token::new(TokenValue::Expression(condition)),
+    };
+    Ok(match stage {
+        Stage::Pre => steps
+            .zip(actions.child_hooks(loaded, comp)?)
+            .filter_map(|(step, hooks)| Some(with(step, hooks.pre?)))
+            .collect(),
+        Stage::Main => steps
             .map(|(index, step)| Child {
                 index,
                 step,
                 condition: step.if_condition.clone(),
             })
-            .collect();
-    }
-    let posts = &actions.composite(id).posts;
-    steps
-        .rev()
-        .filter_map(|(index, step)| {
-            let condition = TokenValue::Expression(posts.get(&index)?.clone());
-            Some(Child {
-                index,
-                step,
-                condition: Token::new(condition),
-            })
-        })
-        .collect()
+            .collect(),
+        Stage::Post => {
+            let posts = &actions.composite(id).posts;
+            steps
+                .rev()
+                .filter_map(|step| Some(with(step, posts.get(&step.0)?.clone())))
+                .collect()
+        }
+    })
 }
 
 fn enter_composite_scope(contexts: &mut JobContexts, inputs: &[(String, String)]) -> SavedScope {
@@ -265,15 +278,17 @@ async fn run_composite_child(
     let cstep = child.step;
     // The condition of a child asks for the status of the composite action
     // only in the main stage.
-    let mut status = state.status;
-    if family.stage != Stage::Main {
+    let status = match family.stage {
+        Stage::Main => state.status,
+        Stage::Pre | Stage::Post => contexts.job_status(),
+    };
+    if family.stage == Stage::Post {
         // What a child writes here does not reach the next one.
         let steps = actions.composite(family.state_id).steps.clone();
         contexts.push_empty_steps();
         if steps.is_some() {
             contexts.swap_context("steps", steps);
         }
-        status = contexts.job_status();
     }
     contexts.set_inputs(family.inputs);
     set_child_github(contexts, family, state.status);

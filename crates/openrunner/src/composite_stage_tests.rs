@@ -7,7 +7,7 @@ use openrunner_worker::log::is_guid;
 
 use super::scope_tests::{Bench, expression, mapping, outer, text};
 use super::tests::CaptureSink;
-use crate::action_exec::Stage;
+use crate::action_exec::{Stage, without_outputs};
 use crate::script::Outcome;
 
 /// Runs the main stage of `owner/probe` and then its post stage.
@@ -227,6 +227,100 @@ runs:
     let bad = expression("fromJSON('{')");
     let (outcome, _) = fail_with_post(&mut bench, probe, bad).await;
     assert!(matches!(outcome, Outcome::Error(_)), "{outcome:?}");
+}
+
+/// Puts the action `owner/<name>`, whose pre stage runs `script` when
+/// `condition` holds. Its main and post stages write their names.
+fn put_pre_action(bench: &Bench, name: &str, condition: &str, script: &str) {
+    let manifest = format!(
+        "name: {name}\ninputs:\n  value:\n    default: ''\nruns:\n  using: node24\n  pre: pre.js\n  pre-if: {condition}\n  main: main.js\n  post: post.js\n"
+    );
+    let write = |stage: &str| format!("echo {name}-{stage} >> \"$GITHUB_WORKSPACE/seen\"\n");
+    let files = [
+        ("action.yml", manifest.as_str()),
+        ("pre.js", script),
+        ("main.js", &write("main")),
+        ("post.js", &write("post")),
+    ];
+    bench.put_action(&format!("owner/{name}"), "v1", &files);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_children_with_a_pre_stage_run_it_before_the_main_stage() {
+    let mut bench = Bench::new(&[]);
+    let write = "echo \"$INPUT_VALUE\" >> \"$GITHUB_WORKSPACE/seen\"\n";
+    put_pre_action(&bench, "fails", "always()", &format!("{write}exit 3\n"));
+    // Both conditions ask for the state of the job, which did not fail.
+    put_pre_action(&bench, "runs", "success()", write);
+    put_pre_action(&bench, "skipped", "failure()", write);
+    put_post_action(&bench, "none", "always()", "exit 0\n");
+    let nested = "name: Nested
+runs:
+  using: composite
+  steps:
+    - uses: owner/runs@v1
+      with:
+        value: nested
+";
+    bench.put_action("owner/nested", "v1", &[("action.yml", nested)]);
+    let probe = "name: Probe
+inputs:
+  own:
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: owner/none@v1
+    - uses: owner/fails@v1
+      with:
+        value: ${{ inputs.own }}
+    - uses: owner/skipped@v1
+    - uses: owner/nested@v1
+    - uses: owner/runs@v1
+      with:
+        value: last
+";
+    bench.put_action("owner/probe", "probe-sha", &[("action.yml", probe)]);
+    let inputs = mapping(vec![("own", text("own"))]);
+    let step = without_outputs(&outer("owner/probe", "probe-sha", Some(inputs), None));
+    let (pre, sink) = bench.run(&step, Stage::Pre).await;
+    assert_eq!(pre.ran.outcome, Outcome::Reported, "{:?}", sink.errors);
+    assert_eq!(bench.seen(), ["own", "nested", "last"]);
+    assert_eq!(sink.errors, ["Process completed with exit code 3."]);
+
+    // Only the children that started have a post stage.
+    let post = pre.register_post.unwrap();
+    let (ran, sink) = bench.run(&post.step, Stage::Post).await;
+    assert_eq!(ran.ran.outcome, Outcome::Succeeded, "{:?}", sink.errors);
+    assert_eq!(bench.seen()[3..], ["runs-post", "runs-post", "fails-post"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_outputs_of_the_pre_stage_stay_in_the_pre_stage() {
+    let mut bench = Bench::new(&[]);
+    let write = "echo \"pre:$INPUT_VALUE\" >> \"$GITHUB_WORKSPACE/seen\"\necho \"value=made\" >> \"$GITHUB_OUTPUT\"\n";
+    put_pre_action(&bench, "js", "always()", write);
+    let probe = r#"name: Probe
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      run: echo "main:${{ steps.first.outputs.value }}" >> "$GITHUB_WORKSPACE/seen"
+    - id: first
+      uses: owner/js@v1
+    - uses: owner/js@v1
+      with:
+        value: ${{ steps.first.outputs.value }}
+"#;
+    bench.put_action("owner/probe", "probe-sha", &[("action.yml", probe)]);
+    let step = outer("owner/probe", "probe-sha", None, None);
+    let (pre, sink) = bench.run(&without_outputs(&step), Stage::Pre).await;
+    assert_eq!(pre.ran.outcome, Outcome::Succeeded, "{:?}", sink.errors);
+    bench.run_main(&step).await;
+    assert_eq!(
+        bench.seen(),
+        ["pre:", "pre:made", "main:", "js-main", "js-main"]
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -274,7 +274,6 @@ pub async fn prepare_actions<S: Sender>(
         timeline,
         run: step_log,
     };
-    let mut pre_steps = Vec::new();
     let mut resolved_cache: HashMap<String, ActionDownloadInfo> = HashMap::new();
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
     prepare_level(
@@ -285,17 +284,37 @@ pub async fn prepare_actions<S: Sender>(
         &body.actions_dependencies,
         &launch,
         use_bearer,
-        top_level,
-        true,
+        top_level.clone(),
         0,
         &mut resolved_cache,
         &mut store,
         &mut visited_dirs,
-        &mut pre_steps,
     )
     .await?;
 
+    let pre_steps = pre_steps_of(&top_level, &mut store).map_err(PrepareActionError::Step)?;
     Ok(PreparedActions { pre_steps, store })
+}
+
+/// The pre steps of the workflow steps in `items`, whose actions and the
+/// actions they use are on the disk.
+fn pre_steps_of(
+    items: &[PendingRepoRef],
+    store: &mut ActionStore,
+) -> Result<Vec<PreStepSpec>, String> {
+    let mut pre_steps = Vec::new();
+    for item in items {
+        let loaded = load_action(store, &item.step.reference, Path::new(""))?;
+        if let Some(condition) = store.hooks(&loaded)?.pre {
+            pre_steps.push(PreStepSpec {
+                record_id: new_guid().map_err(|err| err.to_string())?,
+                step: without_outputs(&item.step),
+                display_name: format!("Pre {}", item.display_name),
+                condition,
+            });
+        }
+    }
+    Ok(pre_steps)
 }
 
 /// Just-in-time resolution and download for remote `uses:` steps discovered inside
@@ -329,7 +348,6 @@ pub(crate) async fn prepare_jit_uses(
     let mut out = SinkPrepLogger { sink: log };
     let mut resolved_cache: HashMap<String, ActionDownloadInfo> = HashMap::new();
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
-    let mut ignored_pre = Vec::new();
     prepare_level(
         &mut out,
         client,
@@ -339,12 +357,10 @@ pub(crate) async fn prepare_jit_uses(
         &launch,
         use_bearer,
         pending,
-        false,
         0,
         &mut resolved_cache,
         store,
         &mut visited_dirs,
-        &mut ignored_pre,
     )
     .await
     .map_err(step_msg)
@@ -428,15 +444,12 @@ async fn prepare_level(
     launch: &LaunchService,
     use_bearer: bool,
     pending: Vec<PendingRepoRef>,
-    top_level: bool,
     depth: usize,
     resolved_cache: &mut HashMap<String, ActionDownloadInfo>,
     store: &mut ActionStore,
     visited_dirs: &mut HashSet<PathBuf>,
-    pre_steps: &mut Vec<PreStepSpec>,
 ) -> Result<(), PrepareActionError> {
     let mut level = pending;
-    let mut is_top = top_level;
     let mut cur_depth = depth;
     while !level.is_empty() {
         resolve_batch(
@@ -458,18 +471,15 @@ async fn prepare_level(
                 settings,
                 use_bearer,
                 &item,
-                is_top,
                 cur_depth,
                 resolved_cache,
                 store,
                 visited_dirs,
-                pre_steps,
                 &mut next_level,
             )
             .await?;
         }
         level = next_level;
-        is_top = false;
         cur_depth += 1;
     }
     Ok(())
@@ -519,12 +529,10 @@ async fn download_and_inspect(
     settings: &JobSettings,
     use_bearer: bool,
     item: &PendingRepoRef,
-    top_level: bool,
     depth: usize,
     resolved_cache: &HashMap<String, ActionDownloadInfo>,
     store: &mut ActionStore,
     visited_dirs: &mut HashSet<PathBuf>,
-    pre_steps: &mut Vec<PreStepSpec>,
     next_level: &mut Vec<PendingRepoRef>,
 ) -> Result<(), PrepareActionError> {
     let key_lower = item.lookup_key.to_ascii_lowercase();
@@ -548,32 +556,8 @@ async fn download_and_inspect(
     };
     let manifest = load_or_parse_manifest(&action_dir, &mut store.manifests)
         .map_err(PrepareActionError::Step)?;
-    maybe_push_pre_step(top_level, item, &manifest, pre_steps)?;
     inspect_nested_actions(&action_dir, depth, &manifest, visited_dirs, next_level)
         .map_err(PrepareActionError::Step)
-}
-
-fn maybe_push_pre_step(
-    top_level: bool,
-    item: &PendingRepoRef,
-    manifest: &ActionManifest,
-    pre_steps: &mut Vec<PreStepSpec>,
-) -> Result<(), PrepareActionError> {
-    if !top_level {
-        return Ok(());
-    }
-    let Some(pre_cond) = pre_condition_for(manifest) else {
-        return Ok(());
-    };
-    let pre_display = format!("Pre {}", item.display_name);
-    let record_id = new_guid().map_err(|e| PrepareActionError::Step(e.to_string()))?;
-    pre_steps.push(PreStepSpec {
-        record_id,
-        step: without_outputs(&item.step),
-        display_name: pre_display,
-        condition: pre_cond,
-    });
-    Ok(())
 }
 
 fn inspect_nested_actions(
@@ -943,16 +927,6 @@ fn synthetic_docker_manifest(image: &str) -> ActionManifest {
             post_entrypoint: None,
             post_if: "always()".to_owned(),
         }),
-    }
-}
-
-fn pre_condition_for(manifest: &ActionManifest) -> Option<String> {
-    match &manifest.runs {
-        ActionRuns::Node(node) if node.pre.is_some() => Some(node.pre_if.clone()),
-        ActionRuns::Docker(docker) if docker.pre_entrypoint.is_some() => {
-            Some(docker.pre_if.clone())
-        }
-        _ => None,
     }
 }
 
