@@ -41,6 +41,7 @@ pub mod roster;
 pub mod script;
 pub mod serve;
 pub mod set_up;
+pub mod settings;
 pub mod setup;
 pub mod steps;
 pub mod update;

@@ -112,6 +112,7 @@ pub enum RestartError {
 
 /// Tells whether a new process could start with some settings. It has no
 /// old ones to go on with, so nothing would serve when it cannot.
+#[derive(Clone)]
 pub struct StartCheck {
     config_path: PathBuf,
     /// Whether this process started with a config file. Its loss is an error

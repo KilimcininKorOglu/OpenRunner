@@ -12,6 +12,7 @@ use crate::history_reader::{Cursor, JobDetail, JobPage, LogPart, ReadError};
 use crate::listener::Host;
 use crate::live::{Link, Live};
 use crate::restart::{RestartError, Restarter};
+use crate::settings::{SettingsChange, SettingsError, SettingsStore, SettingsView};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RegistrationStatus {
@@ -47,12 +48,18 @@ pub struct Manager {
     live: Rc<Live>,
     history: History,
     restarter: Restarter,
+    settings: SettingsStore,
 }
 
 impl Manager {
     /// The manager of the process that serves with `host` since `now`.
     #[must_use]
-    pub fn new(host: &Host, now: SystemTime, restarter: Restarter) -> Self {
+    pub fn new(
+        host: &Host,
+        now: SystemTime,
+        restarter: Restarter,
+        settings: SettingsStore,
+    ) -> Self {
         let jobs = host.jobs.get();
         Self {
             machine: jobs.machine_name.clone(),
@@ -62,7 +69,33 @@ impl Manager {
             live: Rc::clone(&jobs.live),
             history: jobs.history.clone(),
             restarter,
+            settings,
         }
+    }
+
+    /// The settings of the config file and of each registration.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read or holds a wrong value.
+    pub fn settings(&self) -> Result<SettingsView, SettingsError> {
+        let served = self.live.registrations().into_iter();
+        self.settings.view(served.map(|seen| seen.name).collect())
+    }
+
+    /// Writes `change` to the config file, puts it in use and returns the
+    /// settings after it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the change is refused or cannot be written; the file is
+    /// unchanged then.
+    pub async fn change_settings(
+        &self,
+        change: &SettingsChange,
+    ) -> Result<SettingsView, SettingsError> {
+        self.settings.change(change).await?;
+        self.settings()
     }
 
     #[must_use]

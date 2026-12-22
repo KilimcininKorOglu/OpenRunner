@@ -1,0 +1,607 @@
+//! The settings of the config file as data: when a change of each one holds,
+//! and how the admin of a serving process reads and changes them. A change
+//! keeps the comments and the order of the file, and it is written only when
+//! the service could start with it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use aws_lc_rs::digest::{SHA256, digest};
+use base64::Engine;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use rustix::fs::{Access, access};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use tokio::sync::{mpsc, oneshot};
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
+
+use crate::app::lookup;
+use crate::config::{Config, ConfigError, env_name, read_file};
+use crate::files::{self, FileError, MAX_FILE_BYTES};
+use crate::restart::{StartCheck, StartError};
+
+/// How long an answer waits for the change to be in use. The process takes
+/// it later too.
+const RELOAD_LIMIT: Duration = Duration::from_secs(5);
+
+/// When a changed setting holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Applies {
+    /// For the jobs that start after the change.
+    NewJobs,
+    AtOnce,
+    /// After a restart of the service.
+    Restart,
+    /// For the next command that reads it.
+    NextCommand,
+}
+
+/// What a setting holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Text,
+    /// A byte count with a unit.
+    Size,
+    /// A whole number of days.
+    Days,
+    /// Names of registrations.
+    Names,
+}
+
+impl Kind {
+    /// `value` as the file holds it; none for a value of another type.
+    fn written(self, value: &Json) -> Option<Value> {
+        match self {
+            Self::Text | Self::Size => value.as_str().map(Value::from),
+            Self::Days => value.as_i64().map(Value::from),
+            Self::Names => {
+                let names = value.as_array()?.iter().map(Json::as_str);
+                names.collect::<Option<Array>>().map(Value::from)
+            }
+        }
+    }
+}
+
+/// How the admin sees a setting.
+struct Form {
+    kind: Kind,
+    show: fn(&Config) -> Json,
+}
+
+/// One setting of the file.
+pub struct Setting {
+    pub key: &'static str,
+    applies: Applies,
+    /// None for a setting that only an edit of the file changes, and for the
+    /// registrations, which have more than one value each.
+    form: Option<Form>,
+    differs: fn(&Config, &Config) -> bool,
+}
+
+const fn shown(
+    key: &'static str,
+    applies: Applies,
+    kind: Kind,
+    show: fn(&Config) -> Json,
+    differs: fn(&Config, &Config) -> bool,
+) -> Setting {
+    Setting {
+        key,
+        applies,
+        form: Some(Form { kind, show }),
+        differs,
+    }
+}
+
+const fn hidden(
+    key: &'static str,
+    applies: Applies,
+    differs: fn(&Config, &Config) -> bool,
+) -> Setting {
+    Setting {
+        key,
+        applies,
+        form: None,
+        differs,
+    }
+}
+
+/// Every setting that has an effect.
+pub const SETTINGS: [Setting; 17] = [
+    shown(
+        "default_image",
+        Applies::NewJobs,
+        Kind::Text,
+        |config| json!(config.default_image),
+        |old, new| old.default_image != new.default_image,
+    ),
+    shown(
+        "execution_mode",
+        Applies::NewJobs,
+        Kind::Text,
+        |config| json!(config.execution_mode.name()),
+        |old, new| old.execution_mode != new.execution_mode,
+    ),
+    shown(
+        "fork_pull_requests_disabled",
+        Applies::NewJobs,
+        Kind::Names,
+        |config| json!(config.fork_pull_requests_disabled),
+        |old, new| old.fork_pull_requests_disabled != new.fork_pull_requests_disabled,
+    ),
+    shown(
+        "cache_max_size",
+        Applies::NewJobs,
+        Kind::Size,
+        |config| json!(size_text(config.cache_max_size)),
+        |old, new| old.cache_max_size != new.cache_max_size,
+    ),
+    shown(
+        "history_max_days",
+        Applies::NewJobs,
+        Kind::Days,
+        |config| json!(config.history.max_age.as_secs() / Duration::from_hours(24).as_secs()),
+        |old, new| old.history.max_age != new.history.max_age,
+    ),
+    shown(
+        "history_max_size",
+        Applies::NewJobs,
+        Kind::Size,
+        |config| json!(size_text(config.history.max_bytes)),
+        |old, new| old.history.max_bytes != new.history.max_bytes,
+    ),
+    hidden(REGISTRATIONS, Applies::NewJobs, |old, new| {
+        (&old.registration_limits, &old.registration_execution_modes)
+            != (&new.registration_limits, &new.registration_execution_modes)
+    }),
+    shown(
+        "web_url",
+        Applies::AtOnce,
+        Kind::Text,
+        |config| json!(config.web_url.as_deref().unwrap_or_default()),
+        |old, new| old.web_url != new.web_url,
+    ),
+    hidden("web_admin_user", Applies::AtOnce, |old, new| {
+        old.web_admin_user != new.web_admin_user
+    }),
+    hidden("web_admin_password_hash", Applies::AtOnce, |old, new| {
+        old.web_admin_password_hash != new.web_admin_password_hash
+    }),
+    shown(
+        "data_dir",
+        Applies::Restart,
+        Kind::Text,
+        |config| json!(config.data_dir.to_string_lossy()),
+        |old, new| old.data_dir != new.data_dir,
+    ),
+    shown(
+        "bin_link",
+        Applies::Restart,
+        Kind::Text,
+        |config| json!(config.bin_link.to_string_lossy()),
+        |old, new| old.bin_link != new.bin_link,
+    ),
+    shown(
+        "metrics_listen",
+        Applies::Restart,
+        Kind::Text,
+        |config| json!(address_text(config.metrics_listen)),
+        |old, new| old.metrics_listen != new.metrics_listen,
+    ),
+    shown(
+        "web_listen",
+        Applies::Restart,
+        Kind::Text,
+        |config| json!(address_text(config.web_listen)),
+        |old, new| old.web_listen != new.web_listen,
+    ),
+    shown(
+        "reported_version",
+        Applies::Restart,
+        Kind::Text,
+        |config| json!(config.reported_version),
+        |old, new| old.reported_version != new.reported_version,
+    ),
+    shown(
+        "label",
+        Applies::NextCommand,
+        Kind::Text,
+        |config| json!(config.label),
+        |old, new| old.label != new.label,
+    ),
+    shown(
+        "update_url",
+        Applies::NextCommand,
+        Kind::Text,
+        |config| json!(config.update_url),
+        |old, new| old.update_url != new.update_url,
+    ),
+];
+
+/// The table of the file with a table for each registration.
+const REGISTRATIONS: &str = "registrations";
+
+/// The values a registration can have in the file, each with the setting
+/// whose environment variable replaces it.
+const REGISTRATION_FIELDS: [(&str, &str); 3] = [
+    ("cpus", "registration_limits"),
+    ("memory", "registration_limits"),
+    ("execution_mode", "registration_execution_modes"),
+];
+
+fn address_text(address: Option<std::net::SocketAddr>) -> String {
+    address.map_or_default(|address| address.to_string())
+}
+
+/// `bytes` in the largest unit that holds them as a whole number.
+fn size_text(bytes: u64) -> String {
+    let mut count = bytes;
+    let mut units = ["B", "KB", "MB", "GB", "TB"].into_iter();
+    let mut unit = units.next().unwrap_or_default();
+    while count != 0 && count.is_multiple_of(1024) {
+        let Some(larger) = units.next() else {
+            break;
+        };
+        unit = larger;
+        count /= 1024;
+    }
+    format!("{count}{unit}")
+}
+
+/// The settings that differ between `old` and `new` and hold when `applies`
+/// tells.
+#[must_use]
+pub fn changed(old: &Config, new: &Config, applies: Applies) -> Vec<&'static str> {
+    SETTINGS
+        .iter()
+        .filter(|setting| setting.applies == applies && (setting.differs)(old, new))
+        .map(|setting| setting.key)
+        .collect()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("the config file cannot be used: {0}")]
+    Unusable(ConfigError),
+    #[error("the config file changed in between")]
+    Changed,
+    #[error("the service cannot write to the directory of its config file")]
+    ReadOnly,
+    #[error("no such setting")]
+    Unknown,
+    #[error("{0}: an environment variable sets it")]
+    Locked(&'static str),
+    #[error("{0}: a value of another type is needed")]
+    Type(&'static str),
+    #[error(transparent)]
+    Invalid(ConfigError),
+    #[error("the service could not start with the change: {0}")]
+    Start(#[from] StartError),
+    #[error("the config file would be larger than {MAX_FILE_BYTES} bytes")]
+    TooLarge,
+    #[error(transparent)]
+    File(#[from] FileError),
+}
+
+/// One setting as the admin sees it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SettingView {
+    pub key: &'static str,
+    pub kind: Kind,
+    pub applies: Applies,
+    pub value: Json,
+    /// Whether an environment variable sets it, so that the file does not.
+    pub locked: bool,
+}
+
+/// The values of one registration; one without a value has none of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RegistrationView {
+    pub name: String,
+    pub cpus: Option<String>,
+    pub memory: Option<String>,
+    pub execution_mode: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SettingsView {
+    /// Tells this content of the file from any other.
+    pub revision: String,
+    /// Whether the service can write the file.
+    pub writable: bool,
+    pub settings: Vec<SettingView>,
+    pub registrations: Vec<RegistrationView>,
+    /// The values of the registrations that an environment variable sets.
+    pub registrations_locked: Vec<&'static str>,
+    /// The settings whose values are in use only after a restart.
+    pub needs_restart: Vec<&'static str>,
+}
+
+/// What the admin changes. What it does not name stays as it is.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsChange {
+    /// The revision the change was made on.
+    revision: String,
+    #[serde(default)]
+    settings: BTreeMap<String, Json>,
+    /// For each registration its new values; none removes a value.
+    #[serde(default)]
+    registrations: BTreeMap<String, BTreeMap<String, Option<String>>>,
+}
+
+/// The config file of a serving process.
+pub struct SettingsStore {
+    path: PathBuf,
+    /// Whether the process started with the file. Its loss is an error then,
+    /// not a file without settings.
+    from_file: bool,
+    env: Vec<(String, String)>,
+    /// The settings the process started with.
+    started: Config,
+    check: StartCheck,
+    reload: mpsc::Sender<oneshot::Sender<()>>,
+}
+
+impl SettingsStore {
+    /// The file at `path` for the process that started with `started`, which
+    /// it read from the file when `from_file` is true, and `env`. A change
+    /// must pass `check`, and `reload` puts it in use.
+    #[must_use]
+    pub fn new(
+        path: &Path,
+        from_file: bool,
+        env: &[(String, String)],
+        started: Config,
+        check: StartCheck,
+        reload: mpsc::Sender<oneshot::Sender<()>>,
+    ) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            from_file,
+            env: env.to_vec(),
+            started,
+            check,
+            reload,
+        }
+    }
+
+    /// The settings of the file, with the registrations `names` beside the
+    /// ones it has values for.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read or holds a wrong value.
+    pub fn view(&self, names: Vec<String>) -> Result<SettingsView, SettingsError> {
+        let path = self.file();
+        let text = self.read(&path)?;
+        let config = self.parse(&text).map_err(SettingsError::Unusable)?;
+        let locked = REGISTRATION_FIELDS
+            .iter()
+            .filter(|(_, setting)| self.is_locked(setting))
+            .map(|(field, _)| *field)
+            .collect();
+        Ok(SettingsView {
+            revision: revision(&text),
+            writable: is_writable(&path),
+            settings: self.settings_of(&config),
+            registrations: registrations_of(&config, names),
+            registrations_locked: locked,
+            needs_restart: changed(&self.started, &config, Applies::Restart),
+        })
+    }
+
+    /// Writes `change` to the file and puts it in use.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the change is not allowed, the service could not start
+    /// with it or the file cannot be written; the file is unchanged then.
+    pub async fn change(&self, change: &SettingsChange) -> Result<(), SettingsError> {
+        self.write(change)?;
+        // A reload that takes longer goes on without this request, and the
+        // process takes the change without a request too.
+        tokio::time::timeout(RELOAD_LIMIT, self.reloaded())
+            .await
+            .ok();
+        Ok(())
+    }
+
+    /// Asks for a reload and waits for its end.
+    async fn reloaded(&self) {
+        let (done, reloaded) = oneshot::channel();
+        if self.reload.send(done).await.is_ok() {
+            reloaded.await.ok();
+        }
+    }
+
+    /// Has no point where another change could come between the read and the
+    /// write.
+    fn write(&self, change: &SettingsChange) -> Result<(), SettingsError> {
+        let path = self.file();
+        let text = self.read(&path)?;
+        if revision(&text) != change.revision {
+            return Err(SettingsError::Changed);
+        }
+        if !is_writable(&path) {
+            return Err(SettingsError::ReadOnly);
+        }
+        let next = self.edited(&text, change)?;
+        if next.len() as u64 > MAX_FILE_BYTES {
+            return Err(SettingsError::TooLarge);
+        }
+        let config = self.parse(&next).map_err(SettingsError::Invalid)?;
+        self.check.settings(&config)?;
+        Ok(files::write_private(&path, next.as_bytes())?)
+    }
+
+    /// The file itself, so that a write does not replace a link to it. A
+    /// path that leads to no file is the one of the new file.
+    fn file(&self) -> PathBuf {
+        fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone())
+    }
+
+    fn read(&self, path: &Path) -> Result<String, SettingsError> {
+        read_file(path, self.from_file).map_err(|error| SettingsError::Unusable(error.into()))
+    }
+
+    fn parse(&self, text: &str) -> Result<Config, ConfigError> {
+        Config::parse(text, &self.path, &|name| lookup(&self.env, name))
+    }
+
+    fn is_locked(&self, setting: &str) -> bool {
+        lookup(&self.env, &env_name(setting)).is_some()
+    }
+
+    fn settings_of(&self, config: &Config) -> Vec<SettingView> {
+        let shown = SETTINGS
+            .iter()
+            .filter_map(|setting| Some((setting, setting.form.as_ref()?)));
+        shown
+            .map(|(setting, form)| SettingView {
+                key: setting.key,
+                kind: form.kind,
+                applies: setting.applies,
+                value: (form.show)(config),
+                locked: self.is_locked(setting.key),
+            })
+            .collect()
+    }
+
+    /// `text` with `change`.
+    fn edited(&self, text: &str, change: &SettingsChange) -> Result<String, SettingsError> {
+        // The text was read as settings before the admin saw its revision.
+        let mut document: DocumentMut = text.parse().map_err(|_| SettingsError::Changed)?;
+        for (key, value) in &change.settings {
+            let (key, value) = self.checked(key, value)?;
+            put(document.as_table_mut(), key, value);
+        }
+        for (name, values) in &change.registrations {
+            for (field, value) in values {
+                self.check_field(field)?;
+                edit_registration(document.as_table_mut(), name, field, value.as_deref())?;
+            }
+        }
+        Ok(document.to_string())
+    }
+
+    /// The setting `key` and its new value for the file.
+    fn checked(&self, key: &str, value: &Json) -> Result<(&'static str, Value), SettingsError> {
+        let setting = SETTINGS.iter().find(|setting| setting.key == key);
+        let (key, form) = setting
+            .and_then(|setting| Some((setting.key, setting.form.as_ref()?)))
+            .ok_or(SettingsError::Unknown)?;
+        if self.is_locked(key) {
+            return Err(SettingsError::Locked(key));
+        }
+        let value = form.kind.written(value).ok_or(SettingsError::Type(key))?;
+        Ok((key, value))
+    }
+
+    fn check_field(&self, field: &str) -> Result<(), SettingsError> {
+        let known = REGISTRATION_FIELDS.iter().find(|(name, _)| *name == field);
+        let (field, setting) = known.ok_or(SettingsError::Unknown)?;
+        if self.is_locked(setting) {
+            return Err(SettingsError::Locked(field));
+        }
+        Ok(())
+    }
+}
+
+fn revision(text: &str) -> String {
+    BASE64_URL_SAFE_NO_PAD.encode(digest(&SHA256, text.as_bytes()))
+}
+
+/// Whether a new file can take the place of `path`.
+fn is_writable(path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|dir| access(dir, Access::WRITE_OK | Access::EXEC_OK).is_ok())
+}
+
+fn registrations_of(config: &Config, names: Vec<String>) -> Vec<RegistrationView> {
+    let limited = config.registration_limits.keys();
+    let names: BTreeSet<String> = limited
+        .chain(config.registration_execution_modes.keys())
+        .chain(&config.fork_pull_requests_disabled)
+        .cloned()
+        .chain(names)
+        .collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let limits = config.registration_limits.get(&name);
+            let mode = config.registration_execution_modes.get(&name);
+            RegistrationView {
+                cpus: limits.and_then(|limits| limits.cpus.clone()),
+                memory: limits.and_then(|limits| limits.memory.clone()),
+                execution_mode: mode.map(|mode| mode.name()),
+                name,
+            }
+        })
+        .collect()
+}
+
+/// Sets `key` of `table`. A key that is there keeps its place and the
+/// comments around it.
+fn put(table: &mut dyn TableLike, key: &str, mut value: Value) {
+    let Some(item) = table.get_mut(key) else {
+        table.insert(key, Item::Value(value));
+        return;
+    };
+    if let Some(old) = item.as_value() {
+        *value.decor_mut() = old.decor().clone();
+    }
+    *item = Item::Value(value);
+}
+
+fn edit_registration(
+    root: &mut dyn TableLike,
+    name: &str,
+    field: &str,
+    value: Option<&str>,
+) -> Result<(), SettingsError> {
+    if value.is_none() && !has_registration(root, name) {
+        return Ok(());
+    }
+    let mut all = Table::new();
+    // It has no header of its own beside those of the registrations.
+    all.set_implicit(true);
+    let registration = child(child(root, REGISTRATIONS, all)?, name, Table::new())?;
+    match value {
+        Some(value) => put(registration, field, value.into()),
+        None => {
+            registration.remove(field);
+        }
+    }
+    Ok(())
+}
+
+fn has_registration(root: &dyn TableLike, name: &str) -> bool {
+    root.get(REGISTRATIONS)
+        .and_then(Item::as_table_like)
+        .is_some_and(|all| all.contains_key(name))
+}
+
+/// The table `key` of `parent`, which becomes `missing` when it is not
+/// there.
+fn child<'a>(
+    parent: &'a mut dyn TableLike,
+    key: &str,
+    missing: Table,
+) -> Result<&'a mut dyn TableLike, SettingsError> {
+    if !parent.contains_key(key) {
+        parent.insert(key, Item::Table(missing));
+    }
+    parent
+        .get_mut(key)
+        .and_then(Item::as_table_like_mut)
+        .ok_or(SettingsError::Type(REGISTRATIONS))
+}
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+pub(crate) mod tests;

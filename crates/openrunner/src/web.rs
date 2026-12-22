@@ -36,6 +36,7 @@ use crate::history_reader::{Cursor, ReadError};
 use crate::manage::Manager;
 use crate::restart::RestartError;
 use crate::serve::turned;
+use crate::settings::SettingsError;
 use crate::web_page::{
     self, Asset, LANGUAGE_COOKIE, Language, Preferences, THEME_COOKIE, Theme, asset,
 };
@@ -84,7 +85,7 @@ struct Refusal {
     code: &'static str,
     /// The setting the reason is about.
     key: Option<&'static str>,
-    /// The one method the path takes, for a request with another.
+    /// The methods the path takes, for a request with another.
     allow: Option<&'static str>,
     /// What failed in the server, for its log and not for the client.
     failure: Option<String>,
@@ -131,6 +132,30 @@ impl From<RestartError> for Refusal {
     }
 }
 
+impl From<SettingsError> for Refusal {
+    fn from(error: SettingsError) -> Self {
+        let reason = Some(error.to_string());
+        let of = |key, refusal| Self { key, ..refusal };
+        let logged = |key, refusal| Self {
+            key,
+            failure: reason,
+            ..refusal
+        };
+        match error {
+            SettingsError::Unusable(error) => logged(error.key(), BROKEN_FILE),
+            SettingsError::Start(error) => logged(error.key(), CANNOT_SERVE),
+            SettingsError::File(error) => Self::internal(&error),
+            SettingsError::Locked(key) => of(Some(key), LOCKED),
+            SettingsError::Type(key) => of(Some(key), INVALID_SETTING),
+            SettingsError::Invalid(error) => of(error.key(), INVALID_SETTING),
+            SettingsError::Changed => FILE_CHANGED,
+            SettingsError::ReadOnly => READ_ONLY,
+            SettingsError::Unknown => BAD_REQUEST,
+            SettingsError::TooLarge => TOO_LARGE,
+        }
+    }
+}
+
 const BAD_REQUEST: Refusal = Refusal::new(StatusCode::BAD_REQUEST, "bad_request");
 const WRONG_LOGIN: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "wrong_login");
 const SIGNED_OUT: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "signed_out");
@@ -140,6 +165,12 @@ const NOT_FOUND: Refusal = Refusal::new(StatusCode::NOT_FOUND, "not_found");
 const NOT_RUNNING: Refusal = Refusal::new(StatusCode::CONFLICT, "not_running");
 const NO_RESTART: Refusal = Refusal::new(StatusCode::CONFLICT, "no_restart");
 const CANNOT_START: Refusal = Refusal::new(StatusCode::CONFLICT, "cannot_start");
+const BROKEN_FILE: Refusal = Refusal::new(StatusCode::CONFLICT, "broken_file");
+const CANNOT_SERVE: Refusal = Refusal::new(StatusCode::CONFLICT, "cannot_serve");
+const LOCKED: Refusal = Refusal::new(StatusCode::CONFLICT, "locked");
+const FILE_CHANGED: Refusal = Refusal::new(StatusCode::CONFLICT, "file_changed");
+const READ_ONLY: Refusal = Refusal::new(StatusCode::CONFLICT, "read_only");
+const INVALID_SETTING: Refusal = Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_setting");
 const TIMEOUT: Refusal = Refusal::new(StatusCode::REQUEST_TIMEOUT, "timeout");
 const TOO_LARGE: Refusal = Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
 const NOT_JSON: Refusal = Refusal::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_json");
@@ -340,6 +371,7 @@ enum Guarded {
     Summary(String, String),
     Cancel(String),
     Restart,
+    Settings,
 }
 
 impl Target {
@@ -355,8 +387,10 @@ impl Target {
             .or_else(|| Guarded::of(path).map(Self::Guarded))
     }
 
-    fn method(&self) -> &'static str {
+    /// The methods it takes, as the `Allow` header names them.
+    fn methods(&self) -> &'static str {
         match self {
+            Self::Guarded(Guarded::Settings) => "GET, PUT",
             Self::Open(Open::Login | Open::Logout | Open::Preferences)
             | Self::Guarded(Guarded::Cancel(_) | Guarded::Restart) => "POST",
             Self::Open(Open::Page | Open::Asset(_)) | Self::Guarded(_) => "GET",
@@ -371,6 +405,7 @@ impl Guarded {
             ["session"] => Some(Self::Session),
             ["status"] => Some(Self::Status),
             ["restart"] => Some(Self::Restart),
+            ["settings"] => Some(Self::Settings),
             ["jobs"] => Some(Self::Jobs),
             ["jobs", id] => Some(Self::Job(id.to_owned())),
             ["jobs", id, "cancel"] => Some(Self::Cancel(id.to_owned())),
@@ -384,10 +419,10 @@ impl Guarded {
 async fn route(request: Request<Incoming>, site: &Site) -> Result<Answer, Refusal> {
     check_source(&request, site)?;
     let target = Target::of(request.uri().path()).ok_or(NOT_FOUND)?;
-    check_method(&request, target.method())?;
+    check_method(&request, target.methods())?;
     match target {
         Target::Open(open) => answer_open(open, request, &site.access).await,
-        Target::Guarded(guarded) => answer_guarded(guarded, &request, site).await,
+        Target::Guarded(guarded) => answer_guarded(guarded, request, site).await,
     }
 }
 
@@ -412,24 +447,36 @@ async fn answer_open(
 /// set again, so that it lasts as long as the session does.
 async fn answer_guarded(
     guarded: Guarded,
-    request: &Request<Incoming>,
+    request: Request<Incoming>,
     site: &Site,
 ) -> Result<Answer, Refusal> {
     let token = cookie(request.headers(), COOKIE).ok_or(SIGNED_OUT)?;
-    let user = site.access.user(token).ok_or(SIGNED_OUT)?;
-    let query = request.uri().query().unwrap_or_default();
-    let mut answer = carry_out(guarded, query, &user, &site.manager).await?;
-    set_cookie(&mut answer, COOKIE, token, SESSION_LIFE)?;
+    let token = token.to_owned();
+    let user = site.access.user(&token).ok_or(SIGNED_OUT)?;
+    let mut answer = carry_out(guarded, request, &user, &site.manager).await?;
+    set_cookie(&mut answer, COOKIE, &token, SESSION_LIFE)?;
     Ok(answer)
+}
+
+/// Shows the settings, after a change with `PUT`.
+async fn settings(request: Request<Incoming>, manager: &Manager) -> Result<Answer, Refusal> {
+    if request.method() != Method::PUT {
+        return serialized(Ok(manager.settings()?));
+    }
+    let body = read_json(request).await?;
+    let change = serde_json::from_slice(&body).map_err(|_| BAD_REQUEST)?;
+    serialized(Ok(manager.change_settings(&change).await?))
 }
 
 async fn carry_out(
     guarded: Guarded,
-    query: &str,
+    request: Request<Incoming>,
     user: &str,
     manager: &Manager,
 ) -> Result<Answer, Refusal> {
+    let query = request.uri().query().unwrap_or_default();
     match guarded {
+        Guarded::Settings => settings(request, manager).await,
         Guarded::Session => Ok(json_answer(&json!({ "user": user }))),
         Guarded::Status => serialized(Ok(manager.status())),
         Guarded::Jobs => {
@@ -477,7 +524,8 @@ fn number<T: FromStr>(query: &str, name: &str) -> Result<Option<T>, Refusal> {
 }
 
 fn check_method<B>(request: &Request<B>, allow: &'static str) -> Result<(), Refusal> {
-    if request.method().as_str() == allow {
+    let method = request.method().as_str();
+    if allow.split(", ").any(|allowed| allowed == method) {
         return Ok(());
     }
     Err(Refusal {

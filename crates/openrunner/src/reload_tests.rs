@@ -50,6 +50,8 @@ struct Service {
     log: Rc<RefCell<Console>>,
     /// The changes the last started process sent.
     changes: RefCell<Option<Changes>>,
+    /// Asks the last started process for a reload from within.
+    asks: RefCell<Option<mpsc::Sender<oneshot::Sender<()>>>>,
 }
 
 impl Service {
@@ -70,6 +72,7 @@ impl Service {
             jobs,
             log: Rc::default(),
             changes: RefCell::default(),
+            asks: RefCell::default(),
         };
         if let Some(settings) = settings {
             service.write(settings);
@@ -98,6 +101,8 @@ impl Service {
         let (followed, changes) = Followed::new(&self.registrations()).unwrap();
         self.changes.replace(Some(changes));
         let access = Rc::new(Access::new(&config));
+        let (asks, requests) = mpsc::channel(1);
+        self.asks.replace(Some(asks));
         Reloader::new(
             &self.config(),
             seen,
@@ -105,6 +110,7 @@ impl Service {
             self.jobs.clone(),
             access,
             followed,
+            requests,
         )
     }
 
@@ -148,6 +154,27 @@ impl Service {
         let result = request(self.dir.path(), &mut console).await;
         (result, console.0.concat())
     }
+}
+
+/// A change through the web interface is in use when its answer comes.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_request_of_the_process_itself_reloads_at_once() {
+    let service = Service::new(Some(""), &[]);
+    service
+        .while_running(async {
+            tokio::task::yield_now().await;
+            for image in ["example/next:1", "example/next:2"] {
+                service.write(&format!("default_image = \"{image}\""));
+                let (done, reloaded) = oneshot::channel();
+                let asks = service.asks.borrow().clone().unwrap();
+                asks.send(done).await.unwrap();
+                let waited = tokio::time::timeout(Duration::from_secs(1), reloaded).await;
+                assert_eq!(waited.unwrap(), Ok(()));
+                assert_eq!(service.image(), image);
+            }
+        })
+        .await;
+    assert_eq!(service.logged("Settings reloaded: default_image."), 2);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

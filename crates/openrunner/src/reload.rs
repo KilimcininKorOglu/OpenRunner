@@ -13,12 +13,14 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::access::Access;
 use crate::app::lookup;
 use crate::command::Terminal;
 use crate::config::{Config, ConfigError};
 use crate::followed::{Followed, States};
+use crate::settings::{Applies, changed};
 use crate::setup::{CurrentSettings, JobSettings};
 
 /// The wait between two looks at the config file and the registrations.
@@ -92,6 +94,15 @@ struct Look {
 /// A line for each outcome of a reload, the failures as errors.
 type Report = Vec<Result<String, String>>;
 
+/// Why a reload starts.
+enum Cause {
+    Change,
+    /// A client of the socket asks for it.
+    Client(io::Result<UnixStream>),
+    /// This process asks for it and is told when it is done.
+    Process(oneshot::Sender<()>),
+}
+
 /// The settings and the registrations a process serves with and the files
 /// they came from.
 pub struct Reloader {
@@ -106,12 +117,14 @@ pub struct Reloader {
     jobs: CurrentSettings,
     access: Rc<Access>,
     followed: Followed,
+    requests: mpsc::Receiver<oneshot::Sender<()>>,
 }
 
 impl Reloader {
     /// Follows the file at `path`, which was in the state `file` before
     /// `config` was read from it, and gives its changes to `jobs` and
-    /// `access`; follows the registrations of `followed` too.
+    /// `access`; follows the registrations of `followed` too. Each of
+    /// `requests` is a reload the process itself asks for.
     #[must_use]
     pub fn new(
         path: &Path,
@@ -120,6 +133,7 @@ impl Reloader {
         jobs: CurrentSettings,
         access: Rc<Access>,
         followed: Followed,
+        requests: mpsc::Receiver<oneshot::Sender<()>>,
     ) -> Self {
         Self {
             path: path.to_path_buf(),
@@ -132,6 +146,7 @@ impl Reloader {
             jobs,
             access,
             followed,
+            requests,
         }
     }
 
@@ -152,47 +167,29 @@ impl Reloader {
             }
         };
         loop {
-            let client = tokio::select! {
-                () = self.changed() => None,
-                client = next_client(socket.as_ref()) => Some(client),
-            };
-            match client {
-                None => {
-                    write_report(&self.reload(), terminal)?;
+            match self.cause(socket.as_ref()).await {
+                Cause::Change => write_report(&self.reload(), terminal)?,
+                Cause::Client(client) => self.serve(client, terminal).await?,
+                Cause::Process(done) => {
+                    self.reload_now(terminal).await?;
+                    // The one who asked may have gone.
+                    done.send(()).ok();
                 }
-                Some(client) => self.serve(client, terminal).await?,
             }
+        }
+    }
+
+    async fn cause(&mut self, socket: Option<&ControlSocket>) -> Cause {
+        let change = changed_look(&self.path, &self.followed, &self.seen);
+        tokio::select! {
+            () = change => Cause::Change,
+            client = next_client(socket) => Cause::Client(client),
+            Some(done) = self.requests.recv() => Cause::Process(done),
         }
     }
 
     fn look(&self) -> Look {
-        Look {
-            file: FileState::of(&self.path),
-            registrations: self.followed.look(),
-        }
-    }
-
-    /// Waits until something differs from the last look and is complete.
-    async fn changed(&self) {
-        loop {
-            tokio::time::sleep(CHECK_INTERVAL).await;
-            let look = self.look();
-            if look != self.seen {
-                return self.settled(look).await;
-            }
-        }
-    }
-
-    /// Waits until `look` and the looks after it stay the same.
-    async fn settled(&self, mut look: Look) {
-        loop {
-            tokio::time::sleep(SETTLE).await;
-            let now = self.look();
-            if now == look {
-                return;
-            }
-            look = now;
-        }
+        look(&self.path, &self.followed)
     }
 
     /// Answers one client. A client that fails costs a line and no more.
@@ -206,19 +203,24 @@ impl Reloader {
             Ok(client) => client,
             Err(error) => return write_client_error(&error, terminal),
         };
-        // A registration is several files, which another command may be
-        // writing or deleting now.
-        let look = self.look();
-        if look.registrations != self.seen.registrations {
-            self.settled(look).await;
-        }
-        let report = self.reload();
-        write_report(&report, terminal)?;
-        let answer = answer(&report);
+        let answer = answer(&self.reload_now(terminal).await?);
         match within(CLIENT_LIMIT, client.write_all(answer.as_bytes())).await {
             Ok(()) => Ok(()),
             Err(error) => write_client_error(&error, terminal),
         }
+    }
+
+    /// Reloads for the one who asks for it and writes the report.
+    async fn reload_now<T: Terminal>(&mut self, terminal: &Rc<RefCell<T>>) -> io::Result<Report> {
+        // A registration is several files, which another command may be
+        // writing or deleting now.
+        let now = self.look();
+        if now.registrations != self.seen.registrations {
+            settled(&self.path, &self.followed, now).await;
+        }
+        let report = self.reload();
+        write_report(&report, terminal)?;
+        Ok(report)
     }
 
     /// Puts the changed settings and registrations in use. A file that
@@ -255,9 +257,9 @@ impl Reloader {
         let next = Config::load(&self.path, self.from_file, &|name| lookup(&env.env, name))?;
         next.check_serving()?;
         self.from_file = self.seen.file.is_some();
-        let live = live_changes(&self.config, &next);
-        let web = web_changes(&self.config, &next);
-        let later = restart_changes(&self.config, &next);
+        let live = changed(&self.config, &next, Applies::NewJobs);
+        let web = changed(&self.config, &next, Applies::AtOnce);
+        let later = changed(&self.config, &next, Applies::Restart);
         self.apply(next);
         let mut lines = Vec::new();
         if !live.is_empty() {
@@ -310,63 +312,34 @@ impl Reloader {
     }
 }
 
-/// The names of the pairs that differ.
-fn names(pairs: &[(&'static str, bool)]) -> Vec<&'static str> {
-    pairs
-        .iter()
-        .filter(|(_, differs)| *differs)
-        .map(|(name, _)| *name)
-        .collect()
+fn look(path: &Path, followed: &Followed) -> Look {
+    Look {
+        file: FileState::of(path),
+        registrations: followed.look(),
+    }
 }
 
-/// The changed settings that a job reads when it starts.
-fn live_changes(old: &Config, new: &Config) -> Vec<&'static str> {
-    let registrations = (&old.registration_limits, &old.registration_execution_modes)
-        != (&new.registration_limits, &new.registration_execution_modes);
-    names(&[
-        ("default_image", old.default_image != new.default_image),
-        ("execution_mode", old.execution_mode != new.execution_mode),
-        (
-            "fork_pull_requests_disabled",
-            old.fork_pull_requests_disabled != new.fork_pull_requests_disabled,
-        ),
-        ("cache_max_size", old.cache_max_size != new.cache_max_size),
-        (
-            "history_max_days",
-            old.history.max_age != new.history.max_age,
-        ),
-        (
-            "history_max_size",
-            old.history.max_bytes != new.history.max_bytes,
-        ),
-        ("registrations", registrations),
-    ])
+/// Waits until something differs from `seen` and is complete.
+async fn changed_look(path: &Path, followed: &Followed, seen: &Look) {
+    loop {
+        tokio::time::sleep(CHECK_INTERVAL).await;
+        let now = look(path, followed);
+        if now != *seen {
+            return settled(path, followed, now).await;
+        }
+    }
 }
 
-/// The changed settings of the web interface that hold at once.
-fn web_changes(old: &Config, new: &Config) -> Vec<&'static str> {
-    names(&[
-        ("web_url", old.web_url != new.web_url),
-        ("web_admin_user", old.web_admin_user != new.web_admin_user),
-        (
-            "web_admin_password_hash",
-            old.web_admin_password_hash != new.web_admin_password_hash,
-        ),
-    ])
-}
-
-/// The changed settings that only the start of the process reads.
-fn restart_changes(old: &Config, new: &Config) -> Vec<&'static str> {
-    names(&[
-        ("data_dir", old.data_dir != new.data_dir),
-        ("bin_link", old.bin_link != new.bin_link),
-        ("metrics_listen", old.metrics_listen != new.metrics_listen),
-        ("web_listen", old.web_listen != new.web_listen),
-        (
-            "reported_version",
-            old.reported_version != new.reported_version,
-        ),
-    ])
+/// Waits until `last` and the looks after it stay the same.
+async fn settled(path: &Path, followed: &Followed, mut last: Look) {
+    loop {
+        tokio::time::sleep(SETTLE).await;
+        let now = look(path, followed);
+        if now == last {
+            return;
+        }
+        last = now;
+    }
 }
 
 fn write_report<T: Terminal>(report: &Report, terminal: &Rc<RefCell<T>>) -> io::Result<()> {

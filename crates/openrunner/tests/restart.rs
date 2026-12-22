@@ -341,6 +341,58 @@ fn the_web_interface_restarts_the_process_with_and_without_a_registration() {
     }
 }
 
+/// The answer to a change of the settings with `body` that the session of
+/// `cookie` asks for.
+fn change_settings(address: &str, cookie: &str, body: &str) -> io::Result<String> {
+    let head = format!(
+        "PUT /api/settings HTTP/1.1\r\nOrigin: http://{address}\r\nCookie: {cookie}\r\nContent-Type: application/json"
+    );
+    ask(address, &head, body)
+}
+
+/// The revision in an answer about the settings.
+fn revision(answer: &str) -> Option<&str> {
+    let (_, rest) = answer.split_once("\"revision\":\"")?;
+    rest.split_once('"').map(|(revision, _)| revision)
+}
+
+#[test]
+fn a_change_from_the_web_interface_is_in_use_when_its_answer_comes() {
+    let password = "correct horse battery staple";
+    let service = Service::new().unwrap();
+    let hash = service.password_line(password).unwrap();
+    service.write_web_settings(&hash).unwrap();
+    let _running = service.start(&service.path("link")).unwrap();
+    service.wait_until_serving().unwrap();
+    let address = service.web_address().unwrap();
+    let cookie = login(&address, password).unwrap().unwrap();
+    let head = format!("GET /api/settings HTTP/1.1\r\nCookie: {cookie}");
+    let shown = ask(&address, &head, "").unwrap();
+    let seen = revision(&shown).unwrap();
+
+    let change = |setting: &str| {
+        let body = format!("{{\"revision\":\"{seen}\",\"settings\":{{{setting}}}}}");
+        change_settings(&address, &cookie, &body).unwrap()
+    };
+    let before = fs::read_to_string(service.path("config.toml")).unwrap();
+    // The environment of the process sets this one.
+    let locked = change("\"execution_mode\":\"container\"");
+    assert!(locked.starts_with("HTTP/1.1 409 "), "{locked}");
+    assert!(locked.contains("\"locked\""), "{locked}");
+    let file = fs::read_to_string(service.path("config.toml")).unwrap();
+    assert_eq!(file, before);
+
+    let changed = change("\"default_image\":\"example/next:1\"");
+    assert!(changed.starts_with("HTTP/1.1 200 "), "{changed}");
+    let log = fs::read_to_string(service.path("out.log")).unwrap();
+    assert!(log.contains("Settings reloaded: default_image."), "{log}");
+    let file = fs::read_to_string(service.path("config.toml")).unwrap();
+    assert_eq!(
+        file,
+        format!("{before}default_image = \"example/next:1\"\n")
+    );
+}
+
 #[test]
 fn a_web_interface_without_a_password_stops_the_start() {
     let service = Service::new().unwrap();

@@ -17,12 +17,14 @@ use crate::listener::tests::hosting;
 use crate::live::{Link, Live};
 use crate::password::tests::Console;
 use crate::restart::{Restarter, StartCheck};
+use crate::settings::tests::store;
 use crate::setup::JobSettings;
 use crate::setup::tests::settings as job_settings;
 
 const URL: &str = "https://runner.example.com";
 const SESSION: &str = "/api/session";
 const RESTART: &str = "/api/restart";
+const SETTINGS: &str = "/api/settings";
 const STEP: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
 /// The config file in the directory of the process.
 const CONFIG: &str = "config.toml";
@@ -69,7 +71,8 @@ impl Server {
             terminal: Rc::clone(&terminal),
             root,
         };
-        let manager = Manager::new(&hosting(jobs), SystemTime::UNIX_EPOCH, restarter);
+        let store = store(&server.root.path().join(CONFIG), &config);
+        let manager = Manager::new(&hosting(jobs), SystemTime::UNIX_EPOCH, restarter, store);
         let access = Rc::new(Access::new(&config));
         let (_stop, shutdown) = watch::channel(false);
         let local = LocalSet::new();
@@ -146,6 +149,15 @@ impl Server {
         let id = recorder.dir().file_name().unwrap().to_str().unwrap();
         let path = format!("/api/jobs/{id}/cancel");
         (recorder, path, told)
+    }
+
+    /// Asks for `settings` on the content of the file with `revision`.
+    fn change(&self, revision: &Value, settings: &Value) -> RequestBuilder {
+        let body = json!({ "revision": revision, "settings": settings });
+        self.request(Method::PUT, SETTINGS)
+            .header(header::ORIGIN, self.own_origin())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.to_string())
     }
 
     fn prefer(&self, body: &str) -> RequestBuilder {
@@ -367,6 +379,7 @@ async fn another_method_or_path_is_refused() {
             (Method::GET, LOGIN, "POST"),
             (Method::GET, LOGOUT, "POST"),
             (Method::DELETE, SESSION, "GET"),
+            (Method::POST, SETTINGS, "GET, PUT"),
         ] {
             let request = server
                 .request(method, path)
@@ -426,6 +439,7 @@ async fn every_path_with_data_needs_an_open_session() {
         for path in [
             SESSION.to_owned(),
             "/api/status".to_owned(),
+            SETTINGS.to_owned(),
             "/api/jobs".to_owned(),
             format!("/api/jobs/{job}"),
             format!("/api/jobs/{job}/logs/{STEP}"),
@@ -444,16 +458,23 @@ async fn every_path_that_changes_something_needs_its_own_page() {
     Server::run(async |server| {
         let pair = server.cookie().await;
         let (_job, cancel, told) = server.running_job().await;
-        for (path, body) in [
-            (LOGIN, json!({ "user": USER, "password": PASSWORD })),
-            (LOGOUT, json!({})),
-            (PREFERENCES, json!({ "theme": "dark" })),
-            (cancel.as_str(), json!({})),
-            (RESTART, json!({})),
+        let (_, shown) = server.get(SETTINGS, &pair).await;
+        let change = json!({ "revision": shown["revision"], "settings": { "label": "x" } });
+        for (method, path, body) in [
+            (
+                Method::POST,
+                LOGIN,
+                json!({ "user": USER, "password": PASSWORD }),
+            ),
+            (Method::POST, LOGOUT, json!({})),
+            (Method::POST, PREFERENCES, json!({ "theme": "dark" })),
+            (Method::POST, cancel.as_str(), json!({})),
+            (Method::POST, RESTART, json!({})),
+            (Method::PUT, SETTINGS, change),
         ] {
             for origin in [None, Some("https://attacker.example")] {
                 let mut request = server
-                    .request(Method::POST, path)
+                    .request(method.clone(), path)
                     .header(header::COOKIE, &pair)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(body.to_string());
@@ -469,6 +490,109 @@ async fn every_path_that_changes_something_needs_its_own_page() {
         assert_eq!(server.session(&pair).await.0, 200);
         assert_eq!(*told.borrow(), Stop::Run);
         assert!(!*server.requested.borrow());
+        assert!(!server.root.path().join(CONFIG).exists());
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_admin_changes_the_settings_and_never_the_login() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        let file = server.root.path().join(CONFIG);
+        server.live.enter("served");
+        let (_, shown) = server.get(SETTINGS, &pair).await;
+        assert_eq!(shown["registrations"][0]["name"], "served");
+        let revision = &shown["revision"];
+        let label = json!({ "label": "team" });
+        let signed_out = refusal(server.change(revision, &label)).await;
+        assert_eq!(signed_out, refused_with(401, "signed_out"));
+        let change = |settings: &Value| {
+            server
+                .change(revision, settings)
+                .header(header::COOKIE, &pair)
+        };
+        for (settings, status, refused) in [
+            (
+                json!({ "web_admin_password_hash": "x" }),
+                400,
+                json!({ "error": "bad_request" }),
+            ),
+            (
+                json!({ "history_max_days": 0 }),
+                422,
+                json!({ "error": "invalid_setting", "key": "history_max_days" }),
+            ),
+        ] {
+            let (got, _, body) = send(change(&settings)).await;
+            assert_eq!((got, body), (status, refused), "{settings}");
+        }
+        assert!(!file.exists());
+
+        let (status, _, after) = send(change(&label)).await;
+        assert_eq!(status, 200);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "label = \"team\"\n");
+        // The answer is the state the next change starts from.
+        assert_eq!(server.get(SETTINGS, &pair).await.1, after);
+        let (status, _, body) = send(change(&label)).await;
+        assert_eq!((status, body), (409, json!({ "error": "file_changed" })));
+    })
+    .await;
+}
+
+/// The hash is in the file, and an error of the file quotes its line.
+#[tokio::test(flavor = "current_thread")]
+async fn no_answer_about_the_settings_holds_the_password_hash() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        let file = server.root.path().join(CONFIG);
+        let hash = settings(None).web_admin_password_hash.unwrap().to_string();
+        let line = format!("web_admin_password_hash = \"{hash}\"");
+        fs::write(&file, format!("{line}\n")).unwrap();
+        let (status, shown) = server.get(SETTINGS, &pair).await;
+        assert_eq!(status, 200);
+        assert!(!shown.to_string().contains(&hash), "{shown}");
+        assert!(!shown.to_string().contains("web_admin"), "{shown}");
+
+        for text in [format!("{line} x\n"), format!("{line}\nlabel = 1\n")] {
+            fs::write(&file, text).unwrap();
+            let (status, body) = server.get(SETTINGS, &pair).await;
+            assert_eq!((status, body), (409, json!({ "error": "broken_file" })));
+        }
+        // The log of the service has the reasons.
+        let reasons = std::mem::take(&mut server.terminal.borrow_mut().errors);
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_change_of_the_settings_that_is_no_known_json_is_refused() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        let put = |kind: &str, body: &str| {
+            server
+                .request(Method::PUT, SETTINGS)
+                .header(header::ORIGIN, server.own_origin())
+                .header(header::COOKIE, &pair)
+                .header(header::CONTENT_TYPE, kind)
+                .body(body.to_owned())
+        };
+        let json_kind = "application/json";
+        for body in [
+            "",
+            "[]",
+            "{}",
+            "{\"revision\":1}",
+            "{\"revision\":\"x\",\"admin\":true}",
+            "{\"revision\":\"x\",\"registrations\":{\"a\":{\"cpus\":2}}}",
+        ] {
+            assert_eq!(send(put(json_kind, body)).await.0, 400, "{body}");
+        }
+        assert_eq!(send(put("text/plain", "{}")).await.0, 415);
+        let long = format!("{{\"revision\":\"{}\"}}", "x".repeat(64 * 1024));
+        assert_eq!(send(put(json_kind, &long)).await.0, 413);
+        assert!(!server.root.path().join(CONFIG).exists());
     })
     .await;
 }

@@ -3,7 +3,6 @@
 //! the file.
 
 use std::collections::BTreeMap;
-use std::io;
 use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -112,6 +111,18 @@ pub enum ExecutionPolicy {
     Container,
 }
 
+impl ExecutionPolicy {
+    /// Its name in the settings.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Host => "host",
+            Self::Container => "container",
+        }
+    }
+}
+
 impl FromStr for ExecutionPolicy {
     type Err = String;
 
@@ -163,6 +174,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 struct FileRegistrationLimits {
     cpus: Option<toml::Value>,
     memory: Option<String>,
@@ -172,6 +184,7 @@ struct FileRegistrationLimits {
 /// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
 /// file written for a newer `OpenRunner` still loads.
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 struct FileValues {
     data_dir: Option<String>,
     reported_version: Option<String>,
@@ -212,9 +225,25 @@ impl Config {
         must_exist: bool,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
-        let file = read_file(path, must_exist)?;
-        let origin = path.display().to_string();
-        Self::from_file(file, &origin, env)
+        Self::parse(&read_file(path, must_exist)?, path, env)
+    }
+
+    /// The settings of `text`, which is or would be the file at `path`, and
+    /// of the environment.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `text` is not TOML, or when a value is invalid.
+    pub fn parse(
+        text: &str,
+        path: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let file = toml::from_str(text).map_err(|source| ConfigError::Toml {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::from_file(file, &path.display().to_string(), env)
     }
 
     fn from_file(
@@ -623,11 +652,11 @@ fn parse_size(
     file_origin: &str,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<u64, ConfigError> {
-    let env_name = format!("{ENV_PREFIX}{}", key.to_ascii_uppercase());
-    let (parsed, origin) = match env(&env_name) {
+    let name = env_name(key);
+    let (parsed, origin) = match env(&name) {
         Some(raw) => (
             parse_byte_size(&raw),
-            format!("environment variable {env_name}"),
+            format!("environment variable {name}"),
         ),
         None => (
             file_value.map_or(Ok(default), |value| toml_size(&value)),
@@ -675,20 +704,24 @@ fn size_multiplier(unit: &str) -> Result<u64, &'static str> {
     }
 }
 
-fn read_file(path: &Path, must_exist: bool) -> Result<FileValues, ConfigError> {
-    let text = match files::read_text(path, Access::Shared) {
-        Ok(text) => text,
-        Err(FileError::Io { source, .. })
-            if !must_exist && source.kind() == io::ErrorKind::NotFound =>
-        {
-            return Ok(FileValues::default());
-        }
-        Err(err) => return Err(err.into()),
-    };
-    toml::from_str(&text).map_err(|source| ConfigError::Toml {
-        path: path.to_path_buf(),
-        source,
-    })
+/// The text of the file, which is empty for a missing one that need not
+/// exist.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read.
+pub fn read_file(path: &Path, must_exist: bool) -> Result<String, FileError> {
+    if must_exist {
+        return files::read_text(path, Access::Shared);
+    }
+    let text = files::read_text_if_present(path, Access::Shared)?;
+    Ok(text.unwrap_or_default())
+}
+
+/// The environment variable that sets `key`.
+#[must_use]
+pub fn env_name(key: &str) -> String {
+    format!("{ENV_PREFIX}{}", key.to_ascii_uppercase())
 }
 
 fn pick(
@@ -697,7 +730,7 @@ fn pick(
     file_origin: &str,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> (&'static str, Raw) {
-    let name = format!("{ENV_PREFIX}{}", key.to_ascii_uppercase());
+    let name = env_name(key);
     let raw = match env(&name) {
         Some(value) => Raw {
             value: Some(value),
@@ -880,6 +913,7 @@ fn parse_bin_link((key, raw): (&'static str, Raw)) -> Result<PathBuf, ConfigErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::SETTINGS;
     use std::collections::HashMap;
     use std::fs;
 
@@ -900,6 +934,24 @@ mod tests {
         let path = dir.path().join("config.toml");
         fs::write(&path, text).unwrap();
         (dir, path)
+    }
+
+    /// A new key is a setting the admin sees or one kept out on purpose.
+    #[test]
+    fn every_key_of_the_file_is_in_the_table_of_the_settings() {
+        let file = serde_json::to_value(FileValues::default()).unwrap();
+        let mut keys: Vec<&str> = file
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        // It has no effect.
+        keys.retain(|key| *key != "log_level");
+        let mut table: Vec<&str> = SETTINGS.iter().map(|setting| setting.key).collect();
+        keys.sort_unstable();
+        table.sort_unstable();
+        assert_eq!(table, keys);
     }
 
     #[test]

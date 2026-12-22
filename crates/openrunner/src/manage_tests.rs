@@ -4,10 +4,12 @@ use tokio::sync::watch;
 use tokio::task::LocalSet;
 
 use super::*;
+use crate::access::tests::settings as login;
 use crate::history::tests::empty_record;
 use crate::history::{Limits, Recorder};
 use crate::job::{Canceller, Stop};
 use crate::listener::tests::hosting;
+use crate::settings::tests::store;
 use crate::setup::JobSettings;
 use crate::setup::tests::settings;
 
@@ -37,7 +39,8 @@ async fn a_cancelled_job_is_cut_after_45_seconds_and_another_job_goes_on() {
         ..settings(root.path())
     };
     let restarter = Restarter::new(None, watch::channel(false).0);
-    let manager = Manager::new(&hosting(jobs), SystemTime::UNIX_EPOCH, restarter);
+    let store = store(&root.path().join("config.toml"), &login(None));
+    let manager = Manager::new(&hosting(jobs), SystemTime::UNIX_EPOCH, restarter, store);
     let (recorder, id, told) = job(&history).await;
     let (_other, _, other_told) = job(&history).await;
     // The server that was asked may end long before the job does.

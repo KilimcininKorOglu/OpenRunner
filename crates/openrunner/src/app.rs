@@ -18,7 +18,7 @@ use openrunner_worker::cache::CacheManager;
 use openrunner_worker::process::Waits;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::LocalSet;
 
 use crate::access::Access;
@@ -41,6 +41,7 @@ use crate::remove::{Remove, RemoveError};
 use crate::restart::{Installed, Restarter, StartCheck};
 use crate::roster::{Changes, Service, serve_all};
 use crate::serve::{Exit, Served, Signals, turned};
+use crate::settings::SettingsStore;
 use crate::setup::{CurrentSettings, JobSettings};
 use crate::{jit, job, reload, update, web};
 
@@ -386,14 +387,30 @@ fn run_registrations<T: Terminal + 'static>(
     let terminal = Rc::new(RefCell::new(terminal));
     let jobs = host.jobs.clone();
     let access = Rc::clone(&listen.access);
-    let start_check = installed
-        .as_ref()
-        .map(|_| StartCheck::new(config_path, config_file.is_some(), &config, env));
+    let check = StartCheck::new(config_path, config_file.is_some(), &config, env);
+    let (reload, requests) = mpsc::channel(1);
+    let settings = SettingsStore::new(
+        config_path,
+        config_file.is_some(),
+        env,
+        config.clone(),
+        check.clone(),
+        reload,
+    );
     let watched = Watched {
         installed: installed.as_ref(),
-        start_check,
+        start_check: installed.as_ref().map(|_| check),
+        settings,
         reloader: followed.map(|followed| {
-            Reloader::new(config_path, config_file, config, jobs, access, followed)
+            Reloader::new(
+                config_path,
+                config_file,
+                config,
+                jobs,
+                access,
+                followed,
+                requests,
+            )
         }),
         changes,
     };
@@ -442,15 +459,17 @@ struct Servers {
 }
 
 impl Servers {
-    /// The servers of `listen` for the process that serves with `host` and
-    /// restarts with `restarter`.
-    async fn bind(listen: Listen, host: &Host, restarter: Restarter) -> Result<Self, AppError> {
+    /// The servers of `listen`, which count with `metrics` and are managed
+    /// through `manager`.
+    async fn bind(
+        listen: Listen,
+        metrics: &Rc<Metrics>,
+        manager: Manager,
+    ) -> Result<Self, AppError> {
         let for_metrics = bind("metrics_listen", listen.metrics).await?;
         let for_web = bind("web_listen", listen.web).await?;
-        let jobs = host.jobs.get();
-        let manager = Manager::new(host, (jobs.clock)(), restarter);
         Ok(Self {
-            metrics: for_metrics.map(|listener| (listener, Rc::clone(&jobs.metrics))),
+            metrics: for_metrics.map(|listener| (listener, Rc::clone(metrics))),
             web: for_web.map(|listener| (listener, listen.access, manager)),
         })
     }
@@ -529,6 +548,7 @@ struct Watched<'a> {
     installed: Option<&'a Installed>,
     /// There when `installed` is, which a restart needs.
     start_check: Option<StartCheck>,
+    settings: SettingsStore,
     reloader: Option<Reloader>,
     changes: Option<Changes>,
 }
@@ -665,7 +685,8 @@ fn serve_until_stopped<T: Terminal + 'static>(
         let (start_drain, drain) = watch::channel(false);
         let (requested, _) = watch::channel(false);
         let restarter = Restarter::new(watched.start_check, requested.clone());
-        let servers = Servers::bind(listen, host, restarter).await?;
+        let manager = Manager::new(host, (jobs.clock)(), restarter, watched.settings);
+        let servers = Servers::bind(listen, &jobs.metrics, manager).await?;
         servers.announce(terminal)?;
         let service = Service {
             client: client.clone(),
