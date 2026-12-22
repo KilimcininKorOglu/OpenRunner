@@ -5,7 +5,7 @@ APPLY=0
 NO_USER=0
 NO_SYSTEMD=0
 BINARY=""
-VERSION="0.1.2"
+VERSION="0.1.3"
 CONFIG_DIR="/etc/openrunner"
 DATA_DIR="/var/lib/openrunner"
 BIN_LINK="/usr/local/bin/openrunner"
@@ -51,7 +51,7 @@ and systemd service unit. Runs in dry-run mode unless --apply is passed.
 Options:
   --apply              Apply changes to the system (default: dry-run)
   --binary PATH        Path to the compiled openrunner binary (required)
-  --version VERSION    Version directory name (default: 0.1.2)
+  --version VERSION    Version directory name (default: 0.1.3)
   --config-dir DIR     Configuration directory (default: /etc/openrunner)
   --data-dir DIR       Data directory (default: /var/lib/openrunner)
   --bin-link PATH      Symlink path (default: /usr/local/bin/openrunner)
