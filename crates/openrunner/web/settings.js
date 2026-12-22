@@ -62,6 +62,18 @@ export function changeOf(view, { settings, registrations }) {
   };
 }
 
+function isEmpty({ settings, registrations }) {
+  return Object.keys(settings).length + Object.keys(registrations).length === 0;
+}
+
+/**
+ * The state to show what was typed on. After another change of the file this
+ * is the old state, so that the server refuses to save over that change.
+ */
+export function stateFor(view, kept) {
+  return kept && kept.view.revision !== view.revision ? kept.view : view;
+}
+
 /** The questions before a change that can close this page to the reader. */
 export function risksOf({ settings }) {
   return [
@@ -70,9 +82,23 @@ export function risksOf({ settings }) {
   ].filter(Boolean);
 }
 
-/** A control: its element and the function that reads its value. */
+/** A control: its element and the functions that read and write its value. */
 function control(element) {
-  return { element, read: () => element.value };
+  const write = (value) => {
+    element.value = value;
+  };
+  return { element, read: () => element.value, write };
+}
+
+function readAll(controls) {
+  return new Map([...controls].map(([key, { read }]) => [key, read()]));
+}
+
+/** Writes the values that have a control. */
+function writeAll(controls, values) {
+  for (const [key, value] of values) {
+    controls.get(key)?.write(value);
+  }
 }
 
 function choice(id, value, options, disabled) {
@@ -93,7 +119,13 @@ function names(id, chosen, registrations, disabled) {
     { id, class: "names", role: "group", "aria-labelledby": `${id}-name`, tabindex: "-1" },
     ...(labels.length > 0 ? labels : [el("span", { class: "muted" }, t("settings.no_names"))]),
   );
-  return { element, read: () => boxes.filter((box) => box.checked).map((box) => box.value) };
+  const read = () => boxes.filter((box) => box.checked).map((box) => box.value);
+  const write = (values) => {
+    for (const box of boxes) {
+      box.checked = values.includes(box.value);
+    }
+  };
+  return { element, read, write };
 }
 
 function settingControl(id, { kind, value, locked }, registrations) {
@@ -172,6 +204,20 @@ class Form {
     this.#done.textContent = t("settings.saved");
   }
 
+  /** What was typed and the state it was typed on, or null without a change. */
+  unsaved() {
+    const values = this.#values();
+    return isEmpty(changeOf(this.#view, values)) ? null : { view: this.#view, values };
+  }
+
+  /** Puts back what `unsaved` gave. */
+  fill({ settings, registrations }) {
+    writeAll(this.#settings, settings);
+    for (const [name, values] of registrations) {
+      writeAll(this.#registrations.get(name) ?? new Map(), values);
+    }
+  }
+
   #restart() {
     const waiting = this.#view.needs_restart;
     const text = () => t("settings.restart", { names: waiting.join(", ") });
@@ -225,13 +271,9 @@ class Form {
     );
   }
 
-  #change() {
-    const read = (controls) => new Map([...controls].map(([key, { read }]) => [key, read()]));
-    const own = [...this.#registrations].map(([name, controls]) => [name, read(controls)]);
-    return changeOf(this.#view, {
-      settings: read(this.#settings),
-      registrations: new Map(own),
-    });
+  #values() {
+    const own = [...this.#registrations].map(([name, controls]) => [name, readAll(controls)]);
+    return { settings: readAll(this.#settings), registrations: new Map(own) };
   }
 
   async #save(event) {
@@ -239,8 +281,8 @@ class Form {
     this.#failure.hidden = true;
     this.#again.hidden = true;
     this.#done.textContent = "";
-    const change = this.#change();
-    if (Object.keys({ ...change.settings, ...change.registrations }).length === 0) {
+    const change = changeOf(this.#view, this.#values());
+    if (isEmpty(change)) {
       this.#done.textContent = t("settings.same");
       return;
     }
@@ -270,23 +312,32 @@ class Form {
   }
 }
 
-export function settingsView(root, signal) {
+/**
+ * Shows the settings with what was typed before, `kept`. Returns the function
+ * that gives what is typed and not saved, or null.
+ */
+export function settingsView(root, signal, kept = null) {
   const box = el("div", {});
+  let form = null;
   const page = {
     signal,
     show(view) {
-      const form = new Form(view, page);
+      form = new Form(view, page);
       show(box, form.element);
       return form;
     },
-    /** Shows the state of the server; what was typed is lost. */
-    load() {
+    /** Shows the state of the server; only what was typed in `typed` stays. */
+    load(typed = null) {
       repeat(signal, WAIT, async () => {
-        page.show(await get("/api/settings", signal));
+        const next = page.show(stateFor(await get("/api/settings", signal), typed));
+        if (typed) {
+          next.fill(typed.values);
+        }
         return false;
       });
     },
   };
   show(root, el("h1", {}, t("menu.settings")), box);
-  page.load();
+  page.load(kept);
+  return () => (form ? form.unsaved() : kept);
 }

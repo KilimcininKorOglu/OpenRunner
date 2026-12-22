@@ -1,6 +1,7 @@
 /** The frame of the page: the login, the menu and the choice of the view. */
 
 import { get, post } from "./api.js";
+import { ask } from "./ask.js";
 import { el, icon, show } from "./dom.js";
 import { jobView } from "./job.js";
 import { jobsView, statusView } from "./jobs.js";
@@ -22,11 +23,27 @@ const notice = el("p", { class: "notice", role: "alert", hidden: true });
 let view = new AbortController();
 /** Draws the page again after the language has changed. */
 let draw = start;
+/**
+ * Gives what the reader typed in the view and did not save, or null. It
+ * outlives the end of the session, so that the next login finds it.
+ */
+let unsaved = () => null;
 
 function say(text) {
   notice.textContent = text ?? "";
   notice.hidden = !text;
 }
+
+/** Resolves to whether the view can go: nothing is lost or the reader agrees. */
+async function canLeave() {
+  return !unsaved() || ask(t("settings.ask.leave"), t("settings.leave"), view.signal);
+}
+
+window.addEventListener("beforeunload", (event) => {
+  if (unsaved()) {
+    event.preventDefault();
+  }
+});
 
 window.addEventListener("problem", ({ detail }) => {
   if (detail === "signed_out") {
@@ -133,8 +150,12 @@ function loginPage() {
 }
 
 async function signOut() {
+  if (!(await canLeave())) {
+    return;
+  }
   try {
     await post("/api/logout", {});
+    unsaved = () => null;
     loginPage();
   } catch (error) {
     say(errorText(error.code));
@@ -151,13 +172,13 @@ function showJobs(main, id, query) {
   jobsView(main, view.signal, Number.isInteger(page) && page > 0 ? page : 1);
 }
 
-function showSection(main, section, id, query) {
+function showSection(main, section, id, query, kept) {
   if (section === "") {
     statusView(main, view.signal);
   } else if (section === "jobs") {
     showJobs(main, id, query);
   } else if (section === "settings") {
-    settingsView(main, view.signal);
+    unsaved = settingsView(main, view.signal, kept);
   } else if (section === "system") {
     systemView(main, view.signal);
   } else {
@@ -165,10 +186,14 @@ function showSection(main, section, id, query) {
   }
 }
 
-/** Shows the view of the address in `main` and marks its menu entry. */
-function route(main, links) {
+/**
+ * Shows the view of the address in `main` and marks its menu entry. `kept` is
+ * what `unsaved` gave before the page was drawn again.
+ */
+function route(main, links, kept) {
   view.abort();
   view = new AbortController();
+  unsaved = () => null;
   say(null);
   main.replaceChildren();
   const [path, query] = location.hash.replace(/^#?\/?/, "").split("?");
@@ -180,7 +205,31 @@ function route(main, links) {
       link.removeAttribute("aria-current");
     }
   }
-  showSection(main, section, id, query);
+  showSection(main, section, id, query, kept);
+}
+
+/**
+ * Calls `follow` for each new address of the page. When the reader stays with
+ * what is not saved, the address of the view comes back instead.
+ */
+function followAddress(follow) {
+  let shown = location.hash;
+  let asking = false;
+  return async () => {
+    // The open question is about each address that comes until its answer.
+    if (asking) {
+      return;
+    }
+    asking = true;
+    const leaves = await canLeave();
+    asking = false;
+    if (!leaves) {
+      history.replaceState(null, "", shown);
+    } else if (location.hash !== shown) {
+      shown = location.hash;
+      follow();
+    }
+  };
 }
 
 /** The menu and the view for the signed in `user`. */
@@ -220,13 +269,16 @@ function frame(user) {
   const bar = el("div", { class: "bar" }, toggle, el("span", { class: "brand" }, "OpenRunner"));
   show(app, bar, side, el("div", { class: "content" }, notice, main));
   main.addEventListener("click", () => open(false));
-  window.onhashchange = () => {
-    open(false);
+  const follow = followAddress(() => {
     route(main, links);
     window.scrollTo(0, 0);
+  });
+  window.onhashchange = () => {
+    open(false);
+    follow();
   };
   draw = () => frame(user);
-  route(main, links);
+  route(main, links, unsaved());
 }
 
 async function start() {

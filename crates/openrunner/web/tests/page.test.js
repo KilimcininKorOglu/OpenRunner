@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { LineReader, styled } from "../log_lines.js";
 import { markdown } from "../markdown.js";
-import { changeOf, risksOf } from "../settings.js";
+import { changeOf, risksOf, stateFor } from "../settings.js";
 import { TEXTS, clock } from "../texts.js";
 
 const TIME = "2026-01-02T03:04:05.1234567Z ";
@@ -261,6 +261,16 @@ test("only what the reader changed goes to the server", () => {
     sent({}, JSON.parse('{"__proto__":{"cpus":"1"}}')),
     '{"revision":"r1","settings":{},"registrations":{"__proto__":{"cpus":"1"}}}',
   );
+});
+
+// The server refuses a change that names the revision of an older file.
+test("what was typed before another change of the file is not saved over it", () => {
+  const kept = { view: VIEW, values: held({ label: "team" }) };
+  const revisionSent = (view) => changeOf(stateFor(view, kept), kept.values).revision;
+  assert.equal(revisionSent({ ...VIEW, revision: "r2" }), "r1");
+  const restarted = { ...VIEW, needs_restart: [] };
+  assert.equal(stateFor(restarted, kept), restarted);
+  assert.equal(stateFor(restarted, null), restarted);
 });
 
 test("a change that can close the page to the reader is asked for", () => {

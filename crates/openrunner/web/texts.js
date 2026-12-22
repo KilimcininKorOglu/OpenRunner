@@ -113,6 +113,8 @@ export const TEXTS = {
     "settings.saved": "The changes were saved.",
     "settings.same": "There is no change to save.",
     "settings.reload": "Load the settings again",
+    "settings.leave": "Leave the page",
+    "settings.ask.leave": "There are unsaved changes. They are lost when you leave the page.",
     "settings.ask.web_url":
       "Change web_url? The page then opens only at the new address and at the own address of the server (127.0.0.1).",
     "settings.ask.web_listen":
@@ -267,6 +269,8 @@ export const TEXTS = {
     "settings.saved": "Değişiklikler kaydedildi.",
     "settings.same": "Kaydedilecek değişiklik yok.",
     "settings.reload": "Ayarları yeniden yükle",
+    "settings.leave": "Sayfadan çık",
+    "settings.ask.leave": "Kaydedilmemiş değişiklikler var. Sayfadan çıkarsanız silinirler.",
     "settings.ask.web_url":
       "web_url değiştirilsin mi? Sayfa bundan sonra yalnızca yeni adresten ve sunucunun kendi adresinden (127.0.0.1) açılır.",
     "settings.ask.web_listen":
