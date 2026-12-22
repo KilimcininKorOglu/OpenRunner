@@ -785,6 +785,22 @@ async fn an_existing_registration_directory_stops_before_any_request() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_registration_name_that_is_never_listed_stops_before_any_request() {
+    let tls = TlsMock::start().await;
+    pipelines_adding(&tls, body(ADD)).await;
+    let data = tempfile::tempdir().unwrap();
+    let (mut configure, _) = configure(&tls, data.path(), &ARGS, &["unattended"], &[]);
+    configure.registration = Some(".repo-a".to_owned());
+    let error = run(configure).await.unwrap_err();
+    assert!(
+        matches!(error, ConfigureError::Store(StoreError::BadName(_))),
+        "{error}"
+    );
+    assert_eq!(calls(&tls).await, Vec::<String>::new());
+    assert!(!data.path().join("registrations").exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn an_unknown_runner_group_ends_the_configure() {
     let tls = TlsMock::start().await;
     pipelines_adding(&tls, body(ADD)).await;

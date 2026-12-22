@@ -552,6 +552,17 @@ async fn the_only_registration_is_taken_and_none_is_an_error() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_registration_that_is_not_listed_is_removed_by_its_name() {
+    let tls = TlsMock::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let dir = registration(data.path(), ".repo-a", &settings(false));
+    let args = [("registration", ".repo-a")];
+    let (remove, _) = remover(&tls, data.path(), &args, &["local"], &[]);
+    run(remove).await.unwrap();
+    assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_registration_name_outside_the_directory_is_refused() {
     let tls = TlsMock::start().await;
     let data = tempfile::tempdir().unwrap();

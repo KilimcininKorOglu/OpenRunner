@@ -172,6 +172,26 @@ fn names_outside_the_allowed_characters_are_refused_before_any_directory() {
 }
 
 #[test]
+fn a_new_registration_cannot_have_a_name_that_is_never_listed() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Registrations::new(data.path());
+    for name in [".a", "..a", ".a.new"] {
+        for error in [
+            store.check(name, true).unwrap_err(),
+            store.prepare(name, true).unwrap_err(),
+        ] {
+            assert!(
+                matches!(&error, StoreError::BadName(n) if n == name),
+                "{name:?}: {error}"
+            );
+        }
+        assert!(!data.path().join("registrations").exists(), "{name:?}");
+    }
+    // The work directory of a repository may have such a name.
+    check_name(".github").unwrap();
+}
+
+#[test]
 fn discard_removes_the_staging_directory() {
     let data = tempfile::tempdir().unwrap();
     let store = Registrations::new(data.path());

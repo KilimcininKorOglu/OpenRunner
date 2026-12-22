@@ -33,7 +33,7 @@ openrunner configure --unattended --url https://github.com/<org>/<repo> --token 
 | `--replace`             | Flag   | Replace any existing runner registered with the same name                                                                          |
 | `--disableupdate`       | Flag   | Mark the registration to disable automatic runner updates                                                                          |
 | `--ephemeral`           | Flag   | Configure the runner for one job and exit/unconfigure afterward                                                                    |
-| `--registration <name>` | String | Registration directory name under `<data_dir>/registrations/` (defaults to runner name)                                            |
+| `--registration <name>` | String | Registration directory name under `<data_dir>/registrations/` (defaults to runner name); it cannot start with `.`                  |
 
 ### Script Compatibility Options
 

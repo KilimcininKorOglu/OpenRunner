@@ -26,7 +26,7 @@ const OLD_SUFFIX: &str = ".old";
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error(
-        "registration name {0:?} is not valid: use letters, digits, '-', '_' and '.', not '.' or '..'"
+        "registration name {0:?} is not valid: use letters, digits, '-', '_' and '.', with no '.' at the start"
     )]
     BadName(String),
     #[error(
@@ -147,6 +147,10 @@ impl Registrations {
 
     fn checked(&self, name: &str, replace: bool) -> Result<Staging, StoreError> {
         check_name(name)?;
+        // It would never be listed and so never be served.
+        if name.starts_with('.') {
+            return Err(StoreError::BadName(name.to_owned()));
+        }
         let staging = Staging {
             root: self.root.clone(),
             new: self.root.join(format!(".{name}{NEW_SUFFIX}")),

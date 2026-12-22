@@ -33,7 +33,7 @@ openrunner configure --unattended --url https://github.com/<org>/<repo> --token 
 | `--replace`            | Flag   | Aynı ada sahip mevcut runner kaydını değiştirir                                                                           |
 | `--disableupdate`      | Flag   | Kayıtta otomatik runner güncellemesini devre dışı olarak işaretler                                                        |
 | `--ephemeral`          | Flag   | Runner'ı tek job çalıştırıp ardından kendini kaldıracak biçimde yapılandırır                                              |
-| `--registration <ad>`  | String | `<data_dir>/registrations/` altındaki kayıt dizini adı (varsayılan: runner adı)                                           |
+| `--registration <ad>`  | String | `<data_dir>/registrations/` altındaki kayıt dizini adı (varsayılan: runner adı); `.` ile başlayamaz                       |
 
 ### Script Uyumluluğu Seçenekleri
 
