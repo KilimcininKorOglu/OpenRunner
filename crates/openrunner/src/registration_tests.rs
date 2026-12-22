@@ -194,6 +194,59 @@ fn an_empty_or_null_hosted_flag_is_no_value() {
     }
 }
 
+#[test]
+fn the_first_set_url_tells_whether_a_registration_is_hosted() {
+    let hosted = |flag: Option<bool>, github: &str, server: &str, broker: &str| {
+        RunnerSettings {
+            is_hosted_server: flag,
+            github_url: Some(github.to_owned()),
+            server_url: Some(server.to_owned()),
+            server_url_v2: Some(broker.to_owned()),
+            ..RunnerSettings::default()
+        }
+        .is_hosted()
+    };
+    let (github, pipelines, broker) = (
+        "https://github.com/octo-org",
+        "https://pipelines.actions.githubusercontent.com/x/",
+        "https://broker.actions.githubusercontent.com/",
+    );
+    let other = "https://ghes.example.com/octo-org";
+    // The flag wins over every URL.
+    assert!(!hosted(Some(false), github, pipelines, broker));
+    assert!(hosted(Some(true), other, other, other));
+    // Then the GitHub URL alone counts, in any case and without a scheme.
+    for url in [
+        github,
+        "https://WWW.GitHub.com/octo-org",
+        "github.com/octo-org",
+        "https://tenant.ghe.com/octo-org",
+    ] {
+        assert!(hosted(None, url, other, other), "{url}");
+    }
+    for url in [
+        other,
+        "https://github.com.example.com/octo-org",
+        "https://notgithub.com/octo-org",
+        "https://ghe.com/octo-org",
+        "https://example.com/github.com",
+        "https://",
+    ] {
+        assert!(!hosted(None, url, pipelines, broker), "{url}");
+    }
+    // Then the pipelines URL, then the broker URL.
+    assert!(hosted(None, "", pipelines, other));
+    assert!(hosted(None, "", "https://a.codedev.ms/", other));
+    assert!(!hosted(None, "", other, broker));
+    assert!(hosted(None, "", "", broker));
+    assert!(hosted(None, "", "", "https://broker.tenant.ghe.com/"));
+    assert!(hosted(None, "", "", "https://broker.githubapp.com/"));
+    assert!(!hosted(None, "", "", other));
+    // Without any URL the registration is hosted.
+    assert!(hosted(None, "", "", ""));
+    assert!(RunnerSettings::default().is_hosted());
+}
+
 /// The settings error for `text`, which must fail as JSON of the wrong shape.
 fn settings_type_error(text: &str) -> String {
     let dir = tempfile::tempdir().unwrap();

@@ -256,7 +256,11 @@ where
     let mut code = ended.as_ref().map_or(SUCCESS, exit_code);
     // The other stops have written their own lines already.
     if let Some(
-        ended @ (Ended::PollFailed(_) | Ended::Files(_) | Ended::Output(_) | Ended::Job(_)),
+        ended @ (Ended::PollFailed(_)
+        | Ended::Files(_)
+        | Ended::MigratedSettings(_)
+        | Ended::Output(_)
+        | Ended::Job(_)),
     ) = &ended
     {
         code = refuse(listener.output(), &ended.to_string());

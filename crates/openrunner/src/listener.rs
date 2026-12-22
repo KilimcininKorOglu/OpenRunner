@@ -158,6 +158,9 @@ pub enum Ended {
     /// The credentials cannot be read; this ends the message loop.
     #[error("cannot read the credentials: {0}")]
     Files(RegistrationError),
+    /// `.runner_migrated` of github.com has no usable server URL.
+    #[error("cannot use the migrated settings: {0}")]
+    MigratedSettings(SetupError),
     #[error("cannot write the runner output: {0}")]
     Output(#[from] io::Error),
     /// The job could not write a line, or its task failed.
@@ -289,8 +292,23 @@ where
 /// token requests.
 const MIGRATION_CALL_LIMIT: Duration = Duration::from_secs(30);
 
-/// The failed session attempts with `.runner_migrated` before `.runner`.
+/// The failed session attempts that end an opening with `.runner_migrated`.
 const MIGRATED_RETRIES: u32 = 3;
+
+/// An opening with `.runner_migrated`.
+struct Migrated {
+    /// The failed attempts, conflicts aside.
+    failures: u32,
+    /// A registration of github.com that takes its messages from the broker
+    /// never goes back to `.runner`.
+    stays: bool,
+}
+
+/// Whether a registration with the migrated `settings` never goes back to
+/// `.runner`.
+fn stays_migrated(settings: &RunnerSettings) -> bool {
+    settings.flow.use_v2_flow && settings.is_hosted()
+}
 
 /// What a session takes from the settings it is opened with.
 #[derive(Clone)]
@@ -330,17 +348,10 @@ impl Connection {
 }
 
 /// How an opening ended.
-#[derive(Debug, PartialEq, Eq)]
 enum Opening {
     Opened,
-    /// The migrated settings failed; the original ones are next.
-    FellBack,
-}
-
-/// What follows a failed session attempt.
-enum Step {
-    Retry,
-    FallBack,
+    /// The migrated settings failed, with the reason.
+    MigratedFailed(Ended),
 }
 
 /// The listener of one registration. `pause` turns each wait into the time
@@ -372,8 +383,8 @@ pub struct Listener<O, P> {
     session: Option<String>,
     link: Link,
     session_retries: SessionRetries,
-    /// The failed attempts with `.runner_migrated`; `None` with `.runner`.
-    migrated: Option<u32>,
+    /// `None` with `.runner`.
+    migrated: Option<Migrated>,
     /// The listener of the mode has opened a session
     /// and so sees the changes of the migration.
     watching: bool,
@@ -462,33 +473,40 @@ where
         })
     }
 
-    /// Opens a session: with `.runner_migrated` first when there is one,
-    /// else or after its failure with `.runner`. Each opening retries its
-    /// attempts.
+    /// Opens a session: with `.runner_migrated` when there is one, else with
+    /// `.runner`. A failure with `.runner_migrated` leads to `.runner` only
+    /// for a registration that is not of github.com. Each opening retries
+    /// its attempts.
     ///
     /// # Errors
     ///
-    /// Stops when a failure with `.runner` is not worth another try.
+    /// Stops when a failure is not worth another try and no other settings
+    /// are left.
     pub async fn open(&mut self) -> Result<(), Ended> {
-        if self.open_migrated().await? == Opening::Opened {
+        if self.open_migrated().await? {
             return Ok(());
         }
         self.start(self.original.clone(), None);
         self.open_session().await.map(drop)
     }
 
-    /// A session with `.runner_migrated`; `FellBack` when there is none.
-    async fn open_migrated(&mut self) -> Result<Opening, Ended> {
-        let Some(connection) = self.migrated_connection()? else {
-            return Ok(Opening::FellBack);
+    /// Opens a session with `.runner_migrated`; false leads to `.runner`.
+    async fn open_migrated(&mut self) -> Result<bool, Ended> {
+        let Some((connection, stays)) = self.migrated_connection()? else {
+            return Ok(false);
         };
-        self.start(connection, Some(0));
-        self.open_session().await
+        self.start(connection, Some(Migrated { failures: 0, stays }));
+        match self.open_session().await? {
+            Opening::Opened => Ok(true),
+            Opening::MigratedFailed(ended) if stays => Err(ended),
+            Opening::MigratedFailed(_) => Ok(false),
+        }
     }
 
-    /// The settings of `.runner_migrated`. One that cannot be read or used
-    /// leaves `.runner`, and the listener writes why.
-    fn migrated_connection(&mut self) -> io::Result<Option<Connection>> {
+    /// The settings of `.runner_migrated`, and whether they allow no way
+    /// back to `.runner`. A file that cannot be read leaves `.runner`, and so
+    /// do unusable settings with a way back; the listener writes why.
+    fn migrated_connection(&mut self) -> Result<Option<(Connection, bool)>, Ended> {
         let settings = match self.store.migrated_settings() {
             Ok(Some(settings)) => settings,
             Ok(None) => return Ok(None),
@@ -498,8 +516,10 @@ where
                 return Ok(None);
             }
         };
+        let stays = stays_migrated(&settings);
         match Connection::new(&settings, &self.identity, self.policy) {
-            Ok(connection) => Ok(Some(connection)),
+            Ok(connection) => Ok(Some((connection, stays))),
+            Err(error) if stays => Err(Ended::MigratedSettings(error)),
             Err(error) => {
                 let text = format!("Cannot use the migrated settings: {error}");
                 self.output.log(LogLevel::Warn, &text)?;
@@ -509,7 +529,7 @@ where
     }
 
     /// A new opening with `connection`: its retry counts start anew.
-    fn start(&mut self, connection: Connection, migrated: Option<u32>) {
+    fn start(&mut self, connection: Connection, migrated: Option<Migrated>) {
         self.connection = connection;
         self.migrated = migrated;
         self.watching = false;
@@ -521,32 +541,30 @@ where
         // The pipelines credentials are loaded once per opening, the
         // broker's per attempt.
         if let Err(error) = self.reload_pipelines_credentials() {
-            return self.fall_back(Ended::Files(error));
+            return self.not_opened(Ended::Files(error));
         }
         let mut failing = false;
         loop {
             // Each attempt connects anew and so gets a new token.
             if let Err(error) = self.reload_credentials() {
-                return self.fall_back(Ended::Files(error));
+                return self.not_opened(Ended::Files(error));
             }
             self.output.line("\u{221a} Connected to GitHub")?;
             let error = match self.create_session().await {
                 Ok(session) => return self.opened(session, failing).map(|()| Opening::Opened),
                 Err(error) => error,
             };
-            match self.session_failed(error, &mut failing).await {
-                Ok(Step::Retry) => {}
-                Ok(Step::FallBack) => return Ok(Opening::FellBack),
-                Err(ended) => return self.fall_back(ended),
+            if let Err(ended) = self.session_failed(error, &mut failing).await {
+                return self.not_opened(ended);
             }
         }
     }
 
-    /// With `.runner_migrated` every result but `Success` leads to
-    /// `.runner`; a failed output stops either way.
-    fn fall_back(&self, ended: Ended) -> Result<Opening, Ended> {
+    /// The end of an opening without a session: with `.runner_migrated` the
+    /// caller decides what follows; a failed output stops either way.
+    fn not_opened(&self, ended: Ended) -> Result<Opening, Ended> {
         if self.migrated.is_some() && !matches!(ended, Ended::Output(_)) {
-            Ok(Opening::FellBack)
+            Ok(Opening::MigratedFailed(ended))
         } else {
             Err(ended)
         }
@@ -632,17 +650,18 @@ where
         .await
     }
 
-    /// Reports `error`, then waits for the next attempt, falls back or stops.
-    async fn session_failed(
-        &mut self,
-        error: CallError,
-        failing: &mut bool,
-    ) -> Result<Step, Ended> {
+    /// Reports `error`, then waits for the next attempt or stops.
+    async fn session_failed(&mut self, error: CallError, failing: &mut bool) -> Result<(), Ended> {
         let failure = session_failure(&error);
         let trace = format!("Session creation failed with exception: {error}");
-        if self.migrated_retries_spent(failure) {
-            self.output.log(LogLevel::Debug, &trace)?;
-            return Ok(Step::FallBack);
+        if let Some(stays) = self.migrated_retries_spent(failure) {
+            if stays {
+                self.output
+                    .error(&format!("Failed to create session. {error}"))?;
+            } else {
+                self.output.log(LogLevel::Debug, &trace)?;
+            }
+            return Err(Ended::SessionFailed(error));
         }
         // With the migration allowed no failure stops the attempts; each
         // one defers the migration.
@@ -658,7 +677,7 @@ where
             *failing = true;
         }
         tokio::time::sleep((self.pause)(SESSION_RETRY_WAIT)).await;
-        Ok(Step::Retry)
+        Ok(())
     }
 
     /// The rules that end the attempts while the migration is off: a
@@ -680,16 +699,15 @@ where
     }
 
     /// With `.runner_migrated` every failure but a conflict counts, and the
-    /// third leads to `.runner` at once, before any line or wait.
-    fn migrated_retries_spent(&mut self, failure: SessionFailure) -> bool {
-        let Some(count) = self.migrated.as_mut() else {
-            return false;
-        };
+    /// third ends the opening at once, before any wait. The answer then tells
+    /// whether there is no way back to `.runner`.
+    fn migrated_retries_spent(&mut self, failure: SessionFailure) -> Option<bool> {
+        let migrated = self.migrated.as_mut()?;
         if matches!(failure, SessionFailure::Conflict) {
-            return false;
+            return None;
         }
-        *count += 1;
-        *count >= MIGRATED_RETRIES
+        migrated.failures += 1;
+        (migrated.failures >= MIGRATED_RETRIES).then_some(migrated.stays)
     }
 
     /// `invalid_client` from the token server, at once or when the
@@ -891,7 +909,7 @@ where
                 self.mark_disconnected(true);
                 match self.open_session().await? {
                     Opening::Opened => Ok(()),
-                    Opening::FellBack => Err(Ended::PollFailed(error)),
+                    Opening::MigratedFailed(_) => Err(Ended::PollFailed(error)),
                 }
             }
             PollFailure::RunnerNotFound => {

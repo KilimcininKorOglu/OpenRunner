@@ -32,6 +32,15 @@ fn migrated_runner(tls: &TlsMock) -> Value {
     })
 }
 
+/// [`migrated_runner`] with its flags for the server and the protocol. Only
+/// a hosted server with the V2 flow allows no way back to `.runner`.
+fn migrated_flags(tls: &TlsMock, hosted: bool, v2_flow: bool) -> Value {
+    let mut settings = migrated_runner(tls);
+    settings["isHostedServer"] = json!(hosted);
+    settings["useV2Flow"] = json!(v2_flow);
+    settings
+}
+
 /// `.credentials_migrated` with a new token URL.
 fn migrated_credentials(tls: &TlsMock, scheme: &str) -> Value {
     json!({
@@ -148,6 +157,59 @@ async fn a_failure_that_stops_with_migrated_settings_falls_back() {
         assert_eq!(migrated.len(), tries, "{answer}");
         assert_eq!(requests(&tls, "POST", "/session").await.len(), 1);
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failure_with_the_migrated_settings_of_github_com_stops_the_listener() {
+    // Three server errors, a denied session and a conflict past its limit.
+    for (answer, tries, conflict) in [(500, 3, false), (403, 1, false), (409, 8, true)] {
+        let tls = TlsMock::start().await;
+        mount(&tls, "POST", "/token", token_answer("token-1"), 20).await;
+        let refused = ResponseTemplate::new(answer);
+        mount(&tls, "POST", "/v2/session", refused, 20).await;
+        mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
+        let settings = migrated_flags(&tls, true, true);
+        let store = store_with(&[(ConfigType::Runner, &settings)]);
+        let (opened, run) = open_with(&tls, store).await;
+        let ended = opened.unwrap_err();
+        assert_eq!(matches!(ended, Ended::SessionConflict), conflict);
+        assert_eq!(matches!(ended, Ended::SessionFailed(_)), !conflict);
+        let migrated = requests(&tls, "POST", "/v2/session").await;
+        assert_eq!(migrated.len(), tries, "{answer}");
+        assert!(requests(&tls, "POST", "/session").await.is_empty());
+        assert_eq!(run.lines.count("error: Failed to create session. "), 1);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn migrated_settings_of_another_server_or_flow_still_fall_back() {
+    for (hosted, v2_flow) in [(false, true), (true, false)] {
+        let tls = TlsMock::start().await;
+        mount(&tls, "POST", "/token", token_answer("token-1"), 10).await;
+        mount(&tls, "POST", "/v2/session", ResponseTemplate::new(403), 10).await;
+        mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
+        let settings = migrated_flags(&tls, hosted, v2_flow);
+        let store = store_with(&[(ConfigType::Runner, &settings)]);
+        let (opened, _) = open_with(&tls, store).await;
+        opened.unwrap();
+        assert_eq!(requests(&tls, "POST", "/session").await.len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn migrated_settings_of_github_com_without_a_broker_stop_the_listener() {
+    let tls = TlsMock::start().await;
+    mount(&tls, "POST", "/token", token_answer("token-1"), 10).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_A), 1).await;
+    let mut settings = migrated_flags(&tls, true, true);
+    settings.as_object_mut().unwrap().remove("serverUrlV2");
+    let (opened, _) = open_with(&tls, store_with(&[(ConfigType::Runner, &settings)])).await;
+    let ended = opened.unwrap_err();
+    assert!(
+        matches!(ended, Ended::MigratedSettings(SetupError::NoBroker)),
+        "{ended:?}"
+    );
+    assert!(tls.server().received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -269,7 +331,7 @@ async fn new_migrated_credentials_count_from_a_token_refresh_or_a_failed_poll() 
     let (tokens, _) = with_listener_for(&tls, &registration, store, async |listener| {
         listener.open().await.unwrap();
         put(dir.path(), ".credentials_migrated", &file("OAuth"));
-        // The failed poll reloads the credentials (:391-393).
+        // The failed poll reloads the credentials.
         listener.next_message().await.unwrap();
         let after_poll = requests(&tls, "POST", "/token2").await.len();
         // A scheme other than OAuth leaves .credentials.
@@ -300,8 +362,8 @@ async fn a_failed_new_session_with_migrated_settings_stops_with_the_poll_error()
     })
     .await;
     assert!(matches!(ended, Ended::PollFailed(_)), "{ended:?}");
-    // The listener keeps its count (:43, :180): two failures of the first
-    // opening, so the next one ends it.
+    // The listener keeps its count: two failures of the first opening, so
+    // the next one ends it.
     assert_eq!(requests(&tls, "POST", "/v2/session").await.len(), 4);
     assert!(requests(&tls, "POST", "/session").await.is_empty());
 }

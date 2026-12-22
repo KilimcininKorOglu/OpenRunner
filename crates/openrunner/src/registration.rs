@@ -122,6 +122,58 @@ pub struct RunnerSettings {
     pub server_url_v2: Option<String>,
 }
 
+/// The hosts of github.com and of its data residency tenants.
+const HOSTED_GITHUB: [&str; 3] = ["github.com", "www.github.com", "github.localhost"];
+const HOSTED_GITHUB_SUFFIXES: [&str; 2] = [".ghe.localhost", ".ghe.com"];
+
+/// The hosts of the pipelines service (`ServerUrl`) of github.com.
+const HOSTED_PIPELINES_SUFFIXES: [&str; 2] = [".actions.githubusercontent.com", ".codedev.ms"];
+
+/// The hosts of the broker (`ServerUrlV2`) of github.com.
+const HOSTED_BROKER_SUFFIXES: [&str; 5] = [
+    ".actions.githubusercontent.com",
+    ".githubapp.com",
+    ".ghe.com",
+    ".actions.localhost",
+    ".ghe.localhost",
+];
+
+impl RunnerSettings {
+    /// Whether the registration belongs to github.com: what
+    /// `isHostedServer` says, else what the first URL that is set says.
+    /// Without a URL it does.
+    #[must_use]
+    pub fn is_hosted(&self) -> bool {
+        if let Some(hosted) = self.is_hosted_server {
+            return hosted;
+        }
+        let set = |url: &Option<String>| url.clone().filter(|url| !url.is_empty());
+        if let Some(url) = set(&self.github_url) {
+            return host_is(&url, &HOSTED_GITHUB, &HOSTED_GITHUB_SUFFIXES);
+        }
+        if let Some(url) = set(&self.server_url) {
+            return host_is(&url, &[], &HOSTED_PIPELINES_SUFFIXES);
+        }
+        set(&self.server_url_v2).is_none_or(|url| host_is(&url, &[], &HOSTED_BROKER_SUFFIXES))
+    }
+}
+
+/// Whether the host of `url`, which may lack its scheme, is one of `names`
+/// or ends with one of `suffixes`.
+fn host_is(url: &str, names: &[&str], suffixes: &[&str]) -> bool {
+    let parsed = if url.contains("://") {
+        url::Url::parse(url)
+    } else {
+        url::Url::parse(&format!("http://{url}"))
+    };
+    // A parsed host is in lower case.
+    parsed.is_ok_and(|url| {
+        url.host_str().is_some_and(|host| {
+            names.contains(&host) || suffixes.iter().any(|suffix| host.ends_with(suffix))
+        })
+    })
+}
+
 /// Options chosen at registration time; stored in `.runner` next to the other settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
