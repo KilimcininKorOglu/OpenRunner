@@ -27,7 +27,7 @@ use crate::config::{Config, ConfigError};
 use crate::configure::{Configure, ConfigureError};
 use crate::crash_cleanup;
 use crate::followed::Followed;
-use crate::history::{History, Limits};
+use crate::history::History;
 use crate::host::{self, HostError};
 use crate::listener::{Host, Identity};
 use crate::metrics::{self, Metrics};
@@ -54,6 +54,9 @@ const EXTERNALS: &str = "externals";
 const CACHE: &str = "cache";
 const CACHE_ACTIONS: &str = "actions";
 const CACHE_TOOLS: &str = "tools";
+
+/// The wait between two looks for jobs over the limits of the history.
+const PRUNE_INTERVAL: Duration = Duration::from_hours(24);
 
 /// The exit code of a process that ends with an error.
 pub const TERMINATED_ERROR: u8 = 1;
@@ -483,7 +486,7 @@ fn runner_host(
         execution_mode: config.execution_mode,
         registration_execution_modes: config.registration_execution_modes.clone(),
         metrics: Rc::new(Metrics::new()),
-        history: History::new(config.data_dir.join(HISTORY), Limits::default(), false),
+        history: History::new(config.data_dir.join(HISTORY), config.history, false),
     };
     Ok(Host {
         identity,
@@ -536,10 +539,14 @@ fn serve_until_stopped<T: Terminal + 'static>(
             pause: |wait| wait,
         };
         let serving = Box::pin(serve_all(service, served, watched.changes));
+        // A process without a reloader does not own the data directory: the
+        // jobs of another process may run in the history.
+        let history = watched.reloader.as_ref().map(|_| &jobs.history);
         let watching = Box::pin(async {
             tokio::try_join!(
                 drain_when_replaced(watched.installed, &start_drain, terminal),
                 follow_settings(watched.reloader, terminal),
+                prune_history(history, jobs.clock, terminal),
             )
             .map(|_| ())
         });
@@ -582,6 +589,27 @@ async fn follow_settings<T: Terminal>(
     match reloader {
         Some(reloader) => reloader.run(terminal).await,
         None => std::future::pending().await,
+    }
+}
+
+/// Removes the jobs over the limits of `history` now and then every
+/// [`PRUNE_INTERVAL`], also while no job is recorded; without `history` it
+/// never does.
+async fn prune_history<T: Terminal>(
+    history: Option<&History>,
+    clock: fn() -> SystemTime,
+    terminal: &Rc<RefCell<T>>,
+) -> io::Result<()> {
+    let Some(history) = history else {
+        return std::future::pending().await;
+    };
+    loop {
+        for failure in history.prune(clock()).await {
+            terminal
+                .borrow_mut()
+                .write_error(&job::history_failure(&failure))?;
+        }
+        tokio::time::sleep(PRUNE_INTERVAL).await;
     }
 }
 

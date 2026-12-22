@@ -280,9 +280,10 @@ impl Reloader {
             .clone_from(&next.registration_limits);
         jobs.registration_execution_modes
             .clone_from(&next.registration_execution_modes);
-        // The cache is one for all jobs, so its limit holds for the running
-        // ones too.
+        // The cache and the history are one for all jobs, so their limits hold
+        // for the running ones too.
         jobs.cache.set_max_bytes(next.cache_max_size);
+        jobs.history.set_limits(next.history);
         self.jobs.replace(jobs);
         let started = &self.config;
         self.config = Config {
@@ -316,6 +317,14 @@ fn live_changes(old: &Config, new: &Config) -> Vec<&'static str> {
             old.fork_pull_requests_disabled != new.fork_pull_requests_disabled,
         ),
         ("cache_max_size", old.cache_max_size != new.cache_max_size),
+        (
+            "history_max_days",
+            old.history.max_age != new.history.max_age,
+        ),
+        (
+            "history_max_size",
+            old.history.max_bytes != new.history.max_bytes,
+        ),
         ("registrations", registrations),
     ])
 }

@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use super::*;
 use crate::command::PromptError;
+use crate::history::Limits;
 use crate::registrations::StoreError;
 
 /// Records what is written; the input is closed.
@@ -334,6 +335,52 @@ fn update_command_validates_options_before_network() {
         result,
         Err(AppError::Update(update::UpdateError::Config(_)))
     ));
+}
+
+/// A directory of an ended job in `history`, which holds one byte.
+fn ended_job(history: &Path, name: &str) -> PathBuf {
+    let job = history.join(name);
+    fs::create_dir_all(&job).unwrap();
+    fs::write(job.join("job.json"), "0").unwrap();
+    job
+}
+
+/// The limits hold for jobs that were recorded before the history was
+/// turned off, and for ones that pass them while no job ends.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn ended_jobs_over_the_limits_go_at_the_start_and_every_day() {
+    let root = tempfile::tempdir().unwrap();
+    let limits = Limits {
+        max_bytes: 0,
+        ..Limits::default()
+    };
+    let history = History::new(root.path().to_owned(), limits, false);
+    let terminal = Rc::new(RefCell::new(Recorder::default()));
+    let first = ended_job(root.path(), "first");
+    let looks = async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(!first.exists());
+        let second = ended_job(root.path(), "second");
+        tokio::time::sleep(Duration::from_hours(23)).await;
+        assert!(second.exists());
+        tokio::time::sleep(Duration::from_hours(1)).await;
+        assert!(!second.exists());
+    };
+    tokio::select! {
+        ended = prune_history(Some(&history), SystemTime::now, &terminal) => panic!("{ended:?}"),
+        () = looks => {}
+    }
+    assert_eq!(terminal.borrow().errors(), Vec::<String>::new());
+}
+
+/// The jobs of the service that owns the data directory may run in the
+/// history, which a process with a JIT config cannot see.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_process_without_the_data_directory_removes_no_job() {
+    let terminal = Rc::new(RefCell::new(Recorder::default()));
+    let pruning = prune_history(None, SystemTime::now, &terminal);
+    let waited = tokio::time::timeout(Duration::from_hours(48), pruning).await;
+    assert!(waited.is_err());
 }
 
 #[test]

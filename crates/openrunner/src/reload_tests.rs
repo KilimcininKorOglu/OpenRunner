@@ -1,8 +1,11 @@
+use std::time::SystemTime;
+
 use tempfile::TempDir;
 use tokio::time::sleep;
 
 use super::*;
 use crate::config::ExecutionPolicy;
+use crate::history::{History, Limits};
 use crate::listener::tests::no_results;
 use crate::registrations::Registrations;
 use crate::roster::{Change, Changes};
@@ -161,6 +164,34 @@ async fn a_changed_file_gives_later_jobs_its_settings() {
     assert_eq!(running.cache.max_bytes(), 4096);
     assert_eq!(running.image, "ubuntu:24.04");
     assert_eq!(service.logged("Settings reloaded"), 1);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn changed_history_limits_hold_for_the_history_in_use() {
+    let service = Service::new(Some(""), &[]);
+    let dir = service.dir.path().join("history");
+    service.jobs.replace(JobSettings {
+        history: History::new(dir.clone(), Limits::default(), true),
+        ..no_results()
+    });
+    let started = service.jobs.get();
+    fs::create_dir_all(dir.join("ended")).unwrap();
+    fs::write(dir.join("ended/job.json"), "0123456789").unwrap();
+    let now = SystemTime::now();
+    assert_eq!(started.history.prune(now).await, Vec::<String>::new());
+    assert!(dir.join("ended").exists());
+    service
+        .while_running(async {
+            service.write("history_max_size = 9\nhistory_max_days = 7");
+            sleep(NOTICED).await;
+        })
+        .await;
+    assert_eq!(
+        service.logged("Settings reloaded: history_max_days, history_max_size."),
+        1
+    );
+    assert_eq!(started.history.prune(now).await, Vec::<String>::new());
+    assert!(!dir.join("ended").exists());
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

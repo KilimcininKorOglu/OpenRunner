@@ -5,12 +5,15 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::Deserialize;
 
 use crate::files::{self, Access, FileError};
+use crate::history::Limits;
 use crate::registrations;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/openrunner/config.toml";
@@ -26,6 +29,8 @@ pub const DEFAULT_LABEL: &str = "openrunner";
 pub const DEFAULT_IMAGE: &str = "ubuntu:24.04";
 /// Default shared action/tool cache limit (10 GiB).
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+/// The days a job may stay in the history.
+const HISTORY_DAYS: RangeInclusive<u32> = 1..=36_500;
 /// The longest label a configure takes, in UTF-16 code units.
 const MAX_LABEL_LENGTH: usize = 256;
 
@@ -119,6 +124,8 @@ pub struct Config {
     pub fork_pull_requests_disabled: Vec<String>,
     /// Shared action and tool cache limit in bytes.
     pub cache_max_size: u64,
+    /// What the ended jobs of the history may take.
+    pub history: Limits,
     /// Optional per-registration CPU and memory container limits.
     pub registration_limits: BTreeMap<String, ResourceLimits>,
     /// Optional per-registration execution mode overrides.
@@ -150,6 +157,8 @@ struct FileValues {
     execution_mode: Option<String>,
     fork_pull_requests_disabled: Option<Vec<String>>,
     cache_max_size: Option<toml::Value>,
+    history_max_days: Option<i64>,
+    history_max_size: Option<toml::Value>,
     registrations: Option<BTreeMap<String, FileRegistrationLimits>>,
     metrics_listen: Option<String>,
     update_url: Option<String>,
@@ -208,7 +217,14 @@ impl Config {
                 origin,
                 env,
             )?,
-            cache_max_size: parse_cache_max_size(file.cache_max_size, origin, env)?,
+            cache_max_size: parse_size(
+                "cache_max_size",
+                file.cache_max_size,
+                DEFAULT_CACHE_MAX_BYTES,
+                origin,
+                env,
+            )?,
+            history: parse_history(file.history_max_days, file.history_max_size, origin, env)?,
             registration_limits: parse_registration_limits(file.registrations, origin, env)?,
             registration_execution_modes,
             metrics_listen: parse_metrics_listen(pick(
@@ -475,42 +491,78 @@ fn parse_fork_disabled(
     Ok(items)
 }
 
-fn parse_cache_max_size(
+fn parse_history(
+    max_days: Option<i64>,
+    max_size: Option<toml::Value>,
+    origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Limits, ConfigError> {
+    let defaults = Limits::default();
+    let days = max_days.map(|days| days.to_string());
+    Ok(Limits {
+        max_age: parse_days(
+            pick("history_max_days", days, origin, env),
+            defaults.max_age,
+        )?,
+        max_bytes: parse_size(
+            "history_max_size",
+            max_size,
+            defaults.max_bytes,
+            origin,
+            env,
+        )?,
+    })
+}
+
+fn parse_days((key, raw): (&'static str, Raw), default: Duration) -> Result<Duration, ConfigError> {
+    let Some(value) = &raw.value else {
+        return Ok(default);
+    };
+    match value.parse::<u32>() {
+        Ok(days) if HISTORY_DAYS.contains(&days) => Ok(Duration::from_hours(u64::from(days) * 24)),
+        _ => Err(invalid(
+            key,
+            &raw,
+            format!(
+                "must be a whole number of days from {} to {}",
+                HISTORY_DAYS.start(),
+                HISTORY_DAYS.end()
+            ),
+        )),
+    }
+}
+
+/// A byte count or a size with a unit.
+fn parse_size(
+    key: &'static str,
     file_value: Option<toml::Value>,
+    default: u64,
     file_origin: &str,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<u64, ConfigError> {
-    const KEY: &str = "cache_max_size";
-    const ENV_NAME: &str = "OPENRUNNER_CACHE_MAX_SIZE";
-    if let Some(raw) = env(ENV_NAME) {
-        return parse_byte_size(&raw).map_err(|reason| ConfigError::Invalid {
-            origin: format!("environment variable {ENV_NAME}"),
-            key: KEY,
-            reason: reason.to_owned(),
-        });
-    }
-    let Some(value) = file_value else {
-        return Ok(DEFAULT_CACHE_MAX_BYTES);
+    let env_name = format!("{ENV_PREFIX}{}", key.to_ascii_uppercase());
+    let (parsed, origin) = match env(&env_name) {
+        Some(raw) => (
+            parse_byte_size(&raw),
+            format!("environment variable {env_name}"),
+        ),
+        None => (
+            file_value.map_or(Ok(default), |value| toml_size(&value)),
+            file_origin.to_owned(),
+        ),
     };
-    let origin = file_origin.to_owned();
+    parsed.map_err(|reason| ConfigError::Invalid {
+        origin,
+        key,
+        reason: reason.to_owned(),
+    })
+}
+
+fn toml_size(value: &toml::Value) -> Result<u64, &'static str> {
     match value {
-        toml::Value::Integer(n) => u64::try_from(n).map_err(|_| ConfigError::Invalid {
-            origin,
-            key: KEY,
-            reason: "must be non-negative".to_owned(),
-        }),
-        toml::Value::String(text) => {
-            parse_byte_size(&text).map_err(|reason| ConfigError::Invalid {
-                origin,
-                key: KEY,
-                reason: reason.to_owned(),
-            })
-        }
-        _ => Err(ConfigError::Invalid {
-            origin,
-            key: KEY,
-            reason: "must be an integer byte count or size string such as 10GB".to_owned(),
-        }),
+        toml::Value::Integer(bytes) => u64::try_from(*bytes).map_err(|_| "must be non-negative"),
+        toml::Value::String(text) => parse_byte_size(text),
+        _ => Err("must be an integer byte count or size string such as 10GB"),
     }
 }
 
@@ -759,6 +811,7 @@ mod tests {
                 execution_mode: ExecutionPolicy::Auto,
                 fork_pull_requests_disabled: Vec::new(),
                 cache_max_size: DEFAULT_CACHE_MAX_BYTES,
+                history: limits(90, 5 * 1024 * 1024 * 1024),
                 registration_limits: BTreeMap::new(),
                 registration_execution_modes: BTreeMap::new(),
                 metrics_listen: None,
@@ -1008,6 +1061,58 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn limits(days: u64, max_bytes: u64) -> Limits {
+        Limits {
+            max_age: Duration::from_secs(days * 24 * 60 * 60),
+            max_bytes,
+        }
+    }
+
+    #[test]
+    fn the_history_limits_come_from_the_file_or_the_environment() {
+        let (_dir, path) = config_file("history_max_days = 7\nhistory_max_size = \"1GB\"\n");
+        let config = Config::load(&path, true, &no_env).unwrap();
+        assert_eq!(config.history, limits(7, 1024 * 1024 * 1024));
+        let env = env_of(&[
+            ("OPENRUNNER_HISTORY_MAX_DAYS", "36500"),
+            ("OPENRUNNER_HISTORY_MAX_SIZE", "2048"),
+        ]);
+        let config = Config::load(&path, true, &env).unwrap();
+        assert_eq!(config.history, limits(36_500, 2048));
+    }
+
+    #[test]
+    fn a_history_limit_that_is_no_limit_is_refused() {
+        let names_key = |error: &ConfigError, key: &str| error.to_string().contains(key);
+        for (key, value) in [
+            ("history_max_days", "0"),
+            ("history_max_days", "-1"),
+            ("history_max_days", "36501"),
+            ("history_max_days", "99999999999999999999"),
+            ("history_max_days", "1.5"),
+            ("history_max_days", "\"7\""),
+            ("history_max_size", "-1"),
+            ("history_max_size", "\"5XB\""),
+            ("history_max_size", "true"),
+        ] {
+            let (_dir, path) = config_file(&format!("{key} = {value}\n"));
+            let error = Config::load(&path, true, &no_env).unwrap_err();
+            assert!(names_key(&error, key), "{value}: {error}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (name, value) in [
+            ("OPENRUNNER_HISTORY_MAX_DAYS", ""),
+            ("OPENRUNNER_HISTORY_MAX_DAYS", "0"),
+            ("OPENRUNNER_HISTORY_MAX_DAYS", "7 days"),
+            ("OPENRUNNER_HISTORY_MAX_SIZE", ""),
+            ("OPENRUNNER_HISTORY_MAX_SIZE", "-5"),
+        ] {
+            let env = env_of(&[(name, value)]);
+            let error = Config::load(&dir.path().join("config.toml"), false, &env).unwrap_err();
+            assert!(names_key(&error, name), "{value}: {error}");
+        }
     }
 
     #[test]

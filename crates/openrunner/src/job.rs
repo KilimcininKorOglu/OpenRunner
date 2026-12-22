@@ -586,7 +586,12 @@ async fn finish_history<O: Output>(
 }
 
 fn history_error<O: Output>(output: &mut O, reason: &str) -> io::Result<()> {
-    output.error(&format!("The job history failed: {}", printable(reason)))
+    output.error(&history_failure(reason))
+}
+
+/// The error line of a history that could not be written or cleaned.
+pub(crate) fn history_failure(reason: &str) -> String {
+    format!("The job history failed: {}", printable(reason))
 }
 
 /// Renews the job lock, sends the steps of a readable job while the lock is
