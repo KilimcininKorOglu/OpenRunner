@@ -27,6 +27,7 @@ pub mod metrics;
 pub mod registration;
 pub mod registrations;
 pub mod remove;
+pub mod restart;
 pub mod retries;
 pub mod script;
 pub mod serve;

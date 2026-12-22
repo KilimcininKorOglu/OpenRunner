@@ -363,7 +363,7 @@ async fn apply_or_check<T: Terminal>(
     )
     .await?;
     terminal.write(&format!(
-        "Updated openrunner to {target} ({})\n",
+        "Updated openrunner to {target} ({})\nA running service takes no new job, waits for its running jobs and restarts on this version.\n",
         options.bin_link.display()
     ))?;
     Ok(())

@@ -257,6 +257,12 @@ fn kind_of(name: &str) -> Kind {
         .map_or(Kind::Unsupported, |(_, kind)| kind)
 }
 
+/// Whether `message` offers a job.
+#[must_use]
+pub fn is_job_request(message: &Message) -> bool {
+    matches!(kind_of(&message.message_type), Kind::JobRequest)
+}
+
 /// `JobCancellation`: cancels the running job when the message names it. A
 /// body that cannot be read writes an error line and the job goes on.
 fn cancel_job<O, P>(

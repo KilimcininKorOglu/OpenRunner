@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -38,6 +39,33 @@ pub const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 /// and an acquire, not the job, which the stop ends and waits for
 /// without a limit.
 pub const HANDLE_LIMIT: Duration = Duration::from_secs(30);
+
+/// What ends the serving from outside; each turns true once.
+#[derive(Clone)]
+pub struct Signals {
+    /// End now: a running job is told to stop.
+    pub shutdown: watch::Receiver<bool>,
+    /// Take no new job, and end once no job runs.
+    pub drain: watch::Receiver<bool>,
+}
+
+/// How the serving ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exit {
+    pub code: u8,
+    /// The drain ended it, so there is something left to serve.
+    pub drained: bool,
+}
+
+impl Exit {
+    /// An end the drain did not cause.
+    fn with(code: u8) -> Self {
+        Self {
+            code,
+            drained: false,
+        }
+    }
+}
 
 /// A registration to serve. One that cannot be read is reported and the
 /// others are served.
@@ -91,18 +119,19 @@ fn one_line(text: &str) -> String {
     line
 }
 
-/// Serves every registration until each one ends or `shutdown` turns true;
+/// Serves every registration until each one ends or `signals` end it;
 /// returns the exit code of the first registration that failed, else
-/// success. Server calls retry as `policy` says.
+/// success. The end is drained when the drain ended a registration and no
+/// shutdown came. Server calls retry as `policy` says.
 pub async fn serve_all<T, P>(
     served: Vec<Served>,
     client: &Client,
     policy: vss::Policy,
     host: &Host,
     terminal: Rc<RefCell<T>>,
-    shutdown: &watch::Receiver<bool>,
+    signals: &Signals,
     pause: P,
-) -> u8
+) -> Exit
 where
     T: Terminal + 'static,
     P: FnMut(Duration) -> Duration + Copy + 'static,
@@ -136,24 +165,29 @@ where
                 .map_err(|error| error.to_string())
             });
         let task = match listener {
-            Ok(listener) => local.spawn_local(serve(listener, shutdown.clone())),
-            Err(reason) => local.spawn_local(async move { refuse(&mut setup_output, &reason) }),
+            Ok(listener) => local.spawn_local(serve(listener, signals.clone())),
+            Err(reason) => {
+                local.spawn_local(async move { Exit::with(refuse(&mut setup_output, &reason)) })
+            }
         };
         tasks.push(task);
     }
-    local
+    let mut exit = local
         .run_until(async move {
-            let mut code = SUCCESS;
+            let mut exit = Exit::with(SUCCESS);
             for task in tasks {
                 // A listener that panicked has failed.
-                let ended = task.await.unwrap_or(TERMINATED_ERROR);
-                if code == SUCCESS {
-                    code = ended;
+                let ended = task.await.unwrap_or(Exit::with(TERMINATED_ERROR));
+                if exit.code == SUCCESS {
+                    exit.code = ended.code;
                 }
+                exit.drained |= ended.drained;
             }
-            code
+            exit
         })
-        .await
+        .await;
+    exit.drained &= !*signals.shutdown.borrow();
+    exit
 }
 
 /// Writes `reason` as an error line. Standard error is the last channel
@@ -170,21 +204,24 @@ fn refuse<O: Output>(output: &mut O, reason: &str) -> u8 {
 enum Listened {
     /// `shutdown` turned true.
     Stopped,
+    /// `drain` turned true and no job runs.
+    Drained,
     /// The configuration was refreshed: the session is deleted and the
     /// listener runs again.
     Restart,
 }
 
-/// Listens until the listener stops or `shutdown` turns true, then deletes
-/// the session and, when the stop calls for it, the files in the
-/// registration directory. After a config refresh the session is deleted
-/// and a new one opened; a failed delete stops the registration.
+/// Listens until the listener stops or `signals` end it, then deletes the
+/// session and, when the stop calls for it, the files in the registration
+/// directory. After a config refresh the session is deleted and a new one
+/// opened; a failed delete stops the registration.
 ///
 /// The job of the registration runs in a task of its own on the current
 /// `LocalSet`. Before the session is deleted, a running job is told to stop
-/// and awaited without a time limit: a signal sends it `RunnerShutdown`,
-/// any other end a cancel request.
-pub async fn serve<O, P>(mut listener: Listener<O, P>, mut shutdown: watch::Receiver<bool>) -> u8
+/// and awaited without a time limit: a shutdown sends it `RunnerShutdown`,
+/// any other end a cancel request. A drain tells it nothing and ends the
+/// listening after the job.
+pub async fn serve<O, P>(mut listener: Listener<O, P>, mut signals: Signals) -> Exit
 where
     O: Output + 'static,
     P: FnMut(Duration) -> Duration + Copy,
@@ -193,10 +230,13 @@ where
     loop {
         // A signal sends the job `RunnerShutdown`; any other end of the
         // listener sends it a cancel request.
-        let (ended, stop) = match listen(&mut listener, &mut shutdown, &mut dispatcher).await {
+        let outcome = listen(&mut listener, &mut signals, &mut dispatcher).await;
+        let drained = matches!(outcome, Ok(Listened::Drained));
+        let (ended, stop) = match outcome {
             Ok(Listened::Restart) if close(&mut listener).await => continue,
-            Ok(Listened::Restart) => return TERMINATED_ERROR,
-            Ok(Listened::Stopped) => (None, Stop::Shutdown),
+            Ok(Listened::Restart) => return Exit::with(TERMINATED_ERROR),
+            // No job runs after a drain, so there the stop reaches none.
+            Ok(Listened::Stopped | Listened::Drained) => (None, Stop::Shutdown),
             Err(ended) => (Some(ended), Stop::Cancel),
         };
         let stopped_job = dispatcher.shutdown(stop).await.err();
@@ -208,7 +248,8 @@ where
                 Some(ended)
             }
         };
-        return finish(&mut listener, ended).await;
+        let code = finish(&mut listener, ended).await;
+        return Exit { code, drained };
     }
 }
 
@@ -283,27 +324,26 @@ where
 }
 
 /// Opens a session and handles messages until the listener stops (`Err`),
-/// `shutdown` turns true or the session is to be opened anew (`Ok`). A stop
+/// `signals` end it or the session is to be opened anew (`Ok`). A stop
 /// interrupts the session and the poll, but a received message is handled
 /// to its end within [`HANDLE_LIMIT`] of the stop. An acquired job starts
 /// in its own task, and the next message is read while it runs.
+///
+/// A drain interrupts the session and the poll too, but only while no job
+/// runs; a received message is handled to its end. While a job runs, the
+/// messages are read on, so the job can still be cancelled.
 async fn listen<O, P>(
     listener: &mut Listener<O, P>,
-    shutdown: &mut watch::Receiver<bool>,
+    signals: &mut Signals,
     dispatcher: &mut Dispatcher,
 ) -> Result<Listened, Ended>
 where
     O: Output + 'static,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    tokio::select! {
-        () = stopped(shutdown) => return Ok(Listened::Stopped),
-        opened = listener.open() => opened?,
+    if let Some(outcome) = open(listener, signals).await? {
+        return Ok(outcome);
     }
-    let version = listener.version().to_owned();
-    let output = listener.output();
-    output.line(&format!("Current runner version: '{version}'"))?;
-    output.line("Listening for Jobs")?;
     let mut throttle = AcquireThrottle::default();
     let mut restart_pending = false;
     loop {
@@ -312,9 +352,11 @@ where
         {
             return Ok(listened);
         }
-        let Some(message) = receive(listener, shutdown, dispatcher).await? else {
-            return Ok(Listened::Stopped);
+        let message = match receive_wanted(listener, signals, dispatcher).await? {
+            ControlFlow::Continue(message) => message,
+            ControlFlow::Break(outcome) => return Ok(outcome),
         };
+        let shutdown = &mut signals.shutdown;
         let Some(next) = handled(listener, &message, &mut throttle, shutdown, dispatcher).await?
         else {
             return Ok(Listened::Stopped);
@@ -326,6 +368,58 @@ where
             Next::RestartSession => restart_pending = true,
         }
     }
+}
+
+/// Opens a session and reports it; `Some` when `signals` end the listening
+/// first.
+async fn open<O, P>(
+    listener: &mut Listener<O, P>,
+    signals: &mut Signals,
+) -> Result<Option<Listened>, Ended>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    tokio::select! {
+        biased;
+        () = turned(&mut signals.shutdown) => return Ok(Some(Listened::Stopped)),
+        () = turned(&mut signals.drain) => return Ok(Some(Listened::Drained)),
+        opened = listener.open() => opened?,
+    }
+    let version = listener.version().to_owned();
+    let output = listener.output();
+    output.line(&format!("Current runner version: '{version}'"))?;
+    output.line("Listening for Jobs")?;
+    Ok(None)
+}
+
+/// [`receive`] without the job requests a drain leaves alone.
+async fn receive_wanted<O, P>(
+    listener: &mut Listener<O, P>,
+    signals: &mut Signals,
+    dispatcher: &mut Dispatcher,
+) -> Result<ControlFlow<Listened, Message>, Ended>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    loop {
+        let received = receive(listener, signals, dispatcher).await?;
+        match &received {
+            ControlFlow::Continue(message) if left_to_others(message, signals, dispatcher) => {
+                listener.output().line(
+                    "A job request was not taken: this process ends after its running job.",
+                )?;
+            }
+            _ => return Ok(received),
+        }
+    }
+}
+
+/// Whether `message` offers a job during a drain while a job runs. It is
+/// not acknowledged, since a new job would cancel the running one.
+fn left_to_others(message: &Message, signals: &Signals, dispatcher: &Dispatcher) -> bool {
+    *signals.drain.borrow() && dispatcher.is_running() && job::is_job_request(message)
 }
 
 /// Handles `message` to its end within [`HANDLE_LIMIT`] of a stop and
@@ -366,14 +460,14 @@ async fn before_read(
     Ok((restart_pending && !dispatcher.is_running()).then_some(Listened::Restart))
 }
 
-/// Reads the next message; `None` when `shutdown` turned true. The end of
-/// the job is taken while the read goes on; it ends a one-time
-/// registration.
+/// Reads the next message, or breaks when `signals` end the listening: a
+/// shutdown at once, a drain while no job runs. The end of the job is taken
+/// while the read goes on; it ends a one-time registration.
 async fn receive<O, P>(
     listener: &mut Listener<O, P>,
-    shutdown: &mut watch::Receiver<bool>,
+    signals: &mut Signals,
     dispatcher: &mut Dispatcher,
-) -> Result<Option<Message>, Ended>
+) -> Result<ControlFlow<Listened, Message>, Ended>
 where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
@@ -383,8 +477,16 @@ where
     tokio::pin!(next);
     loop {
         tokio::select! {
-            () = stopped(shutdown) => return Ok(None),
-            message = &mut next => return Ok(Some(message?)),
+            // In this order, so that no poll that could bring a job is sent
+            // between the end of the last job and the end of a drain.
+            biased;
+            () = turned(&mut signals.shutdown) => {
+                return Ok(ControlFlow::Break(Listened::Stopped));
+            }
+            () = turned(&mut signals.drain), if !dispatcher.is_running() => {
+                return Ok(ControlFlow::Break(Listened::Drained));
+            }
+            message = &mut next => return Ok(ControlFlow::Continue(message?)),
             ended = dispatcher.ended() => {
                 ended?;
                 if run_once {
@@ -397,13 +499,13 @@ where
 
 /// Ends [`HANDLE_LIMIT`] after `shutdown` turns true.
 async fn after_stop(shutdown: &mut watch::Receiver<bool>) {
-    stopped(shutdown).await;
+    turned(shutdown).await;
     tokio::time::sleep(HANDLE_LIMIT).await;
 }
 
-/// Waits until `shutdown` turns true. Without a sender no shutdown can come.
-async fn stopped(shutdown: &mut watch::Receiver<bool>) {
-    if shutdown.wait_for(|stop| *stop).await.is_err() {
+/// Waits until `signal` turns true. Without a sender it never does.
+async fn turned(signal: &mut watch::Receiver<bool>) {
+    if signal.wait_for(|on| *on).await.is_err() {
         std::future::pending::<()>().await;
     }
 }

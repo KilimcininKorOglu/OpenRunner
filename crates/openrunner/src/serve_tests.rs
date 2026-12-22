@@ -67,11 +67,42 @@ async fn serve_with<O: Output + Clone + 'static>(
 /// [`serve_with`] whose jobs run with `jobs`.
 async fn serve_hosting<O: Output + Clone + 'static>(
     tls: &TlsMock,
-    (registration, store): (&Registration, ConfigStore),
+    registered: (&Registration, ConfigStore),
     jobs: Host,
     output: O,
     stop: impl AsyncFnOnce(watch::Sender<bool>),
 ) -> u8 {
+    let exit = serve_signalled(tls, registered, jobs, output, async |shutdown, _drain| {
+        stop(shutdown).await;
+    })
+    .await;
+    assert!(!exit.drained, "no drain came");
+    exit.code
+}
+
+/// Serves the registration of `tls` with no directory; `signal` gets the
+/// shutdown and the drain sender once the listener runs.
+async fn serve_draining(
+    tls: &TlsMock,
+    ephemeral: bool,
+    signal: impl AsyncFnOnce(watch::Sender<bool>, watch::Sender<bool>),
+) -> (Exit, Lines) {
+    let lines = Lines::default();
+    let mut registration = registration(tls, false);
+    registration.settings.options.ephemeral = ephemeral;
+    let registered = (&registration, no_files());
+    let exit = serve_signalled(tls, registered, host(), lines.clone(), signal).await;
+    (exit, lines)
+}
+
+/// [`serve_hosting`] whose `signal` gets the drain sender too.
+async fn serve_signalled<O: Output + Clone + 'static>(
+    tls: &TlsMock,
+    (registration, store): (&Registration, ConfigStore),
+    jobs: Host,
+    output: O,
+    signal: impl AsyncFnOnce(watch::Sender<bool>, watch::Sender<bool>),
+) -> Exit {
     let listener = Listener::new(
         tls.trusting_client(),
         vss::CONNECTION,
@@ -82,13 +113,14 @@ async fn serve_hosting<O: Output + Clone + 'static>(
         no_wait as fn(Duration) -> Duration,
     )
     .unwrap();
-    let (sender, shutdown) = watch::channel(false);
+    let (stop, shutdown) = watch::channel(false);
+    let (start_drain, drain) = watch::channel(false);
     let both = async {
         // On the heap, as `spawn_local` puts it under `serve_all`.
-        let mut serving = Box::pin(serve(listener, shutdown));
+        let mut serving = Box::pin(serve(listener, Signals { shutdown, drain }));
         tokio::select! {
-            code = &mut serving => code,
-            () = stop(sender) => serving.await,
+            exit = &mut serving => exit,
+            () = signal(stop, start_drain) => serving.await,
         }
     };
     // The job runs in a task of its own, as under `serve_all`.
@@ -1401,9 +1433,25 @@ async fn serve_many(
     served: Vec<Served>,
     stop: impl AsyncFnOnce(watch::Sender<bool>),
 ) -> (u8, Vec<String>) {
+    let (exit, shown) = serve_many_signalled(tls, served, async |shutdown, _drain| {
+        stop(shutdown).await;
+    })
+    .await;
+    assert!(!exit.drained, "no drain came");
+    (exit.code, shown)
+}
+
+/// [`serve_many`] whose `signal` gets the drain sender too.
+async fn serve_many_signalled(
+    tls: &TlsMock,
+    served: Vec<Served>,
+    signal: impl AsyncFnOnce(watch::Sender<bool>, watch::Sender<bool>),
+) -> (Exit, Vec<String>) {
     let screen = Screen::default();
     let terminal = Rc::new(RefCell::new(screen.clone()));
-    let (sender, shutdown) = watch::channel(false);
+    let (stop, shutdown) = watch::channel(false);
+    let (start_drain, drain) = watch::channel(false);
+    let signals = Signals { shutdown, drain };
     let client = tls.trusting_client();
     let host = host();
     let both = async {
@@ -1413,16 +1461,16 @@ async fn serve_many(
             vss::CONNECTION,
             &host,
             terminal,
-            &shutdown,
+            &signals,
             no_wait,
         );
         tokio::pin!(serving);
         tokio::select! {
-            code = &mut serving => code,
-            () = stop(sender) => serving.await,
+            exit = &mut serving => exit,
+            () = signal(stop, start_drain) => serving.await,
         }
     };
-    let Ok(code) = tokio::time::timeout(TEST_LIMIT, both).await else {
+    let Ok(exit) = tokio::time::timeout(TEST_LIMIT, both).await else {
         let shown = screen.0.borrow().clone();
         panic!(
             "serve_all did not stop; requests {:?}, shown {shown:?}",
@@ -1430,7 +1478,7 @@ async fn serve_many(
         );
     };
     let shown = screen.0.borrow().clone();
-    (code, shown)
+    (exit, shown)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1597,6 +1645,181 @@ async fn the_exit_code_is_that_of_the_first_failed_registration_in_order() {
     assert_eq!(code, SESSION_CONFLICT);
     let refused = "error: [b] /data/b/.runner: not JSON".to_owned();
     assert!(shown.contains(&refused), "{shown:?}");
+}
+
+// The drain: after an update no new job is taken, the running job goes on to
+// its end, and only then the process is to be restarted.
+
+const DRAINED: Exit = Exit {
+    code: SUCCESS,
+    drained: true,
+};
+const NOT_DRAINED: Exit = Exit {
+    code: SUCCESS,
+    drained: false,
+};
+
+/// Starts the drain once the first renew of the job is on its way, and
+/// sends no shutdown.
+async fn drain_during_the_job(
+    tls: &TlsMock,
+    shutdown: watch::Sender<bool>,
+    drain: watch::Sender<bool>,
+) {
+    until_received(tls, "POST", "/job/renewjob", 1).await;
+    drain.send_replace(true);
+    never_stop(shutdown).await;
+}
+
+/// The first renew of a job answers after this, so the job runs that long;
+/// a job told to stop before is not completed.
+fn long_renew() -> ResponseTemplate {
+    renewed().set_delay(Duration::from_millis(500))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_drain_ends_an_idle_registration_and_deletes_its_session() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(&tls, "GET", "/message", held_poll(), 1).await;
+    delete_answer(&tls, 204).await;
+    let (exit, _) = serve_draining(&tls, false, async |shutdown, drain| {
+        until_received(&tls, "GET", "/message", 1).await;
+        drain.send_replace(true);
+        never_stop(shutdown).await;
+    })
+    .await;
+    assert_eq!(exit, DRAINED);
+    assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_drain_lets_the_running_job_complete_and_polls_for_no_other() {
+    let tls = TlsMock::start().await;
+    job_with(&tls, long_renew(), ResponseTemplate::new(204)).await;
+    delete_answer(&tls, 204).await;
+    let (exit, lines) = serve_draining(&tls, false, async |shutdown, drain| {
+        drain_during_the_job(&tls, shutdown, drain).await;
+    })
+    .await;
+    assert_eq!(exit, DRAINED);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    assert!(lines.has("Job basic completed with result: "));
+    // No poll offers to take a job once the job has ended.
+    assert_eq!(statuses(&tls, "GET", "/message").await, ["Online", "Busy"]);
+    let order = arrivals(&tls).await;
+    assert_eq!(order.last().map(String::as_str), Some("DELETE /session"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_request_during_a_drain_is_not_taken_and_the_running_job_goes_on() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/message", job.clone(), 1).await;
+    let second = job.set_delay(Duration::from_millis(200));
+    mount(&tls, "GET", "/message", second, 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 2).await;
+    run_service_with(&tls, long_renew(), ResponseTemplate::new(204)).await;
+    delete_answer(&tls, 204).await;
+    let (exit, lines) = serve_draining(&tls, false, async |shutdown, drain| {
+        drain_during_the_job(&tls, shutdown, drain).await;
+    })
+    .await;
+    assert_eq!(exit, DRAINED);
+    assert_eq!(requests(&tls, "POST", "/acknowledge").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    assert_eq!(lines.count("A job request was not taken"), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancellation_during_a_drain_still_cancels_the_job() {
+    let tls = TlsMock::start().await;
+    let mut body = valid_cancellation();
+    body["jobId"] = json!(basic_job_id(&tls));
+    let late = cancellation(&body.to_string()).set_delay(Duration::from_millis(200));
+    job_then(&tls, late).await;
+    let (exit, lines) = serve_draining(&tls, false, async |shutdown, drain| {
+        drain_during_the_job(&tls, shutdown, drain).await;
+    })
+    .await;
+    // The cancellation ends the wait for the first renew, so the job is
+    // not completed.
+    assert_eq!(exit, DRAINED);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 0);
+    assert!(lines.has("Running job: basic"));
+    assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_one_time_registration_whose_job_ends_during_a_drain_is_done() {
+    let tls = TlsMock::start().await;
+    job_with(&tls, long_renew(), ResponseTemplate::new(204)).await;
+    delete_answer(&tls, 204).await;
+    let (exit, _) = serve_draining(&tls, true, async |shutdown, drain| {
+        drain_during_the_job(&tls, shutdown, drain).await;
+    })
+    .await;
+    // It is spent, so there is nothing to restart for.
+    assert_eq!(exit, NOT_DRAINED);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_shutdown_during_a_drain_stops_the_job_and_nothing_is_restarted() {
+    let tls = TlsMock::start().await;
+    broker_of(&tls, "a", held_poll()).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/b/message", job, 1).await;
+    broker_of(&tls, "b", held_poll()).await;
+    mount(
+        &tls,
+        "POST",
+        "/b/acknowledge",
+        ResponseTemplate::new(200),
+        1,
+    )
+    .await;
+    let held_renew = renewed().set_delay(Duration::from_secs(60));
+    run_service_with(&tls, held_renew, ResponseTemplate::new(204)).await;
+    let served = vec![prefixed(&tls, "a"), prefixed(&tls, "b")];
+    let (exit, _) = serve_many_signalled(&tls, served, async |shutdown, drain| {
+        until_received(&tls, "POST", "/job/renewjob", 1).await;
+        drain.send_replace(true);
+        // The idle registration has drained, the other one runs its job.
+        until_received(&tls, "DELETE", "/a/session", 1).await;
+        assert_eq!(requests(&tls, "DELETE", "/b/session").await.len(), 0);
+        shutdown.send_replace(true);
+    })
+    .await;
+    assert_eq!(exit, NOT_DRAINED);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 0);
+    assert_eq!(requests(&tls, "DELETE", "/b/session").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_process_is_drained_once_its_last_job_has_ended() {
+    let tls = TlsMock::start().await;
+    broker_of(&tls, "a", held_poll()).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/b/message", job, 1).await;
+    broker_of(&tls, "b", held_poll()).await;
+    let acknowledged = ResponseTemplate::new(200);
+    mount(&tls, "POST", "/b/acknowledge", acknowledged, 1).await;
+    run_service_with(&tls, long_renew(), ResponseTemplate::new(204)).await;
+    let served = vec![prefixed(&tls, "a"), prefixed(&tls, "b")];
+    let (exit, _) = serve_many_signalled(&tls, served, async |shutdown, drain| {
+        drain_during_the_job(&tls, shutdown, drain).await;
+    })
+    .await;
+    assert_eq!(exit, DRAINED);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    for name in ["a", "b"] {
+        let deletes = requests(&tls, "DELETE", &format!("/{name}/session")).await;
+        assert_eq!(deletes.len(), 1, "{name}");
+    }
 }
 
 #[test]

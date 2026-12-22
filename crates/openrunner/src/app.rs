@@ -33,7 +33,8 @@ use crate::metrics::{self, Metrics};
 use crate::registration::{RegistrationDir, RegistrationError};
 use crate::registrations::{Registrations, StoreError};
 use crate::remove::{Remove, RemoveError};
-use crate::serve::{Served, serve_all};
+use crate::restart::Installed;
+use crate::serve::{Exit, Served, Signals, serve_all};
 use crate::setup::JobSettings;
 use crate::{jit, job, update};
 
@@ -95,6 +96,12 @@ pub enum AppError {
     Registration(#[from] RegistrationError),
     #[error(transparent)]
     Update(#[from] update::UpdateError),
+    #[error("cannot restart with {link}: {source}")]
+    Restart {
+        link: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 }
 
 /// Runs the command `words` names with `terminal`; returns the exit code.
@@ -301,7 +308,9 @@ fn run_update<T: Terminal>(
 }
 
 /// `run`: serves every registration until each one ends or a stop signal
-/// comes.
+/// comes. A new binary behind the link of this process drains the
+/// registrations, and the process then runs that binary. A JIT config is
+/// served once, so its process is not restarted.
 fn run_registrations<T: Terminal + 'static>(
     jit_config: Option<&str>,
     env: &[(String, String)],
@@ -309,6 +318,7 @@ fn run_registrations<T: Terminal + 'static>(
     mut terminal: T,
 ) -> Result<u8, AppError> {
     let config = load_config(config_path, env)?;
+    let installed = watched_binary(jit_config, &config);
     let store = Registrations::new(&config.data_dir);
     let Some(served) = checked(to_serve(jit_config, &store)?, &mut terminal)? else {
         return Ok(TERMINATED_ERROR);
@@ -317,14 +327,40 @@ fn run_registrations<T: Terminal + 'static>(
     let (client, policy) = client_with(env, &proxies)?;
     let host = runner_host(&config, env, &proxies, policy)?;
     let terminal = Rc::new(RefCell::new(terminal));
-    serve_until_stopped(
+    let exit = serve_until_stopped(
         served,
         &client,
         policy,
         &host,
         config.metrics_listen,
+        installed.as_ref(),
         &terminal,
-    )
+    )?;
+    match installed {
+        Some(installed) if exit.drained => restart(&installed, &terminal),
+        _ => Ok(exit.code),
+    }
+}
+
+/// The binary whose replacement restarts this process; none for a JIT
+/// config, which only this process holds.
+fn watched_binary(jit_config: Option<&str>, config: &Config) -> Option<Installed> {
+    match jit_config {
+        Some(_) => None,
+        None => Installed::running(&config.bin_link),
+    }
+}
+
+/// Replaces this process with the installed binary; returns only when that
+/// fails.
+fn restart<T: Terminal>(installed: &Installed, terminal: &Rc<RefCell<T>>) -> Result<u8, AppError> {
+    terminal
+        .borrow_mut()
+        .write("No job runs any more. Restarting on the new version.\n")?;
+    Err(AppError::Restart {
+        link: installed.link().to_path_buf(),
+        source: installed.restart(),
+    })
 }
 
 /// The registrations to serve; `None` once the reason there are none is
@@ -419,15 +455,17 @@ fn current_dir() -> io::Result<String> {
 }
 
 /// Serves until every registration ends, or until a stop signal comes and
-/// every registration has closed its session.
+/// every registration has closed its session. A replaced `installed` binary
+/// starts the drain.
 fn serve_until_stopped<T: Terminal + 'static>(
     served: Vec<Served>,
     client: &reqwest::Client,
     policy: vss::Policy,
     host: &Host,
     metrics_listen: Option<SocketAddr>,
+    installed: Option<&Installed>,
     terminal: &Rc<RefCell<T>>,
-) -> Result<u8, AppError> {
+) -> Result<Exit, AppError> {
     runtime()?.block_on(async {
         let cleanup = crash_cleanup::run(&served, &host.jobs, terminal).await?;
         host.jobs
@@ -438,25 +476,66 @@ fn serve_until_stopped<T: Terminal + 'static>(
             None => None,
         };
         let (stop, shutdown) = watch::channel(false);
+        let (start_drain, drain) = watch::channel(false);
+        let signals = Signals {
+            shutdown: shutdown.clone(),
+            drain,
+        };
         let serving = serve_all(
             served,
             client,
             policy,
             host,
             Rc::clone(terminal),
-            &shutdown,
+            &signals,
             |w| w,
         );
-        run_serving_and_metrics(
-            serving,
+        let draining = drain_when_replaced(installed, &start_drain, terminal);
+        let exit = run_serving_and_metrics(
+            serving_to_the_end(serving, draining),
             stop_signal(terminal),
             metrics_listener,
             Rc::clone(&host.jobs.metrics),
             &stop,
             &shutdown,
         )
-        .await
+        .await??;
+        Ok(exit)
     })
+}
+
+/// Starts the drain once another binary is behind the link of this process;
+/// without `installed` it never does.
+async fn drain_when_replaced<T: Terminal>(
+    installed: Option<&Installed>,
+    start_drain: &watch::Sender<bool>,
+    terminal: &Rc<RefCell<T>>,
+) -> io::Result<()> {
+    let Some(installed) = installed else {
+        return std::future::pending().await;
+    };
+    installed.replaced().await;
+    start_drain.send_replace(true);
+    terminal.borrow_mut().write(
+        "A new version is installed. No new job is taken; the restart waits for the running jobs.\n",
+    )
+}
+
+/// The end of `serving`, with `draining` run beside it. A failure of
+/// `draining` cuts no job: it is returned after the serving has ended.
+async fn serving_to_the_end<F, D>(serving: F, draining: D) -> io::Result<Exit>
+where
+    F: std::future::Future<Output = Exit>,
+    D: std::future::Future<Output = io::Result<()>>,
+{
+    tokio::pin!(serving);
+    tokio::select! {
+        exit = &mut serving => Ok(exit),
+        drained = draining => {
+            let exit = serving.await;
+            drained.map(|()| exit)
+        }
+    }
 }
 
 async fn run_serving_and_metrics<F, S>(
@@ -466,9 +545,9 @@ async fn run_serving_and_metrics<F, S>(
     metrics: Rc<Metrics>,
     stop: &watch::Sender<bool>,
     shutdown: &watch::Receiver<bool>,
-) -> Result<u8, AppError>
+) -> Result<F::Output, AppError>
 where
-    F: std::future::Future<Output = u8>,
+    F: std::future::Future,
     S: std::future::Future<Output = io::Result<()>>,
 {
     let run_serve = async {
