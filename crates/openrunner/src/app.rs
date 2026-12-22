@@ -40,7 +40,7 @@ use crate::registrations::{Registrations, StoreError};
 use crate::reload::{FileState, InUse, ReloadError, Reloader};
 use crate::remove::{Remove, RemoveError};
 use crate::restart::{Installed, Restarter, StartCheck};
-use crate::roster::{Changes, Service, serve_all};
+use crate::roster::{self, Changes, Service, serve_all};
 use crate::serve::{Exit, Served, Signals, turned};
 use crate::service_log::ServiceLog;
 use crate::settings::SettingsStore;
@@ -705,6 +705,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
             terminal: Rc::clone(terminal),
             signals: Signals::new(shutdown.clone(), drain),
             pause: |wait| wait,
+            retry: roster::RETRY,
         };
         let serving = Box::pin(serve_all(service, served, watched.changes));
         // A process without a reloader does not own the data directory: the

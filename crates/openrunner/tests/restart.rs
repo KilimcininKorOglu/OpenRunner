@@ -470,6 +470,28 @@ fn a_process_without_a_registration_waits_for_one_and_outlives_it() {
 }
 
 #[test]
+fn a_process_whose_only_registration_is_broken_keeps_running_and_can_restart() {
+    let service = Service::new().unwrap();
+    let file = service.path("registrations/example/.runner");
+    fs::write(&file, "{ not json").unwrap();
+    let mut running = service.start(&service.path("link")).unwrap();
+    service
+        .wait_until_shown("[example] It is tried again in 60 seconds.", 1)
+        .unwrap();
+    let log = fs::read_to_string(service.path("out.log")).unwrap();
+    assert!(
+        log.contains("[example] ") && log.contains(".runner"),
+        "{log}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{ not json");
+    assert!(running.0.try_wait().unwrap().is_none());
+    // A new version may be what repairs it.
+    service.install_next().unwrap();
+    let expected = format!("{} run\n", running.0.id());
+    assert_eq!(service.next_log(LIMIT).unwrap(), Some(expected));
+}
+
+#[test]
 fn a_process_not_started_through_the_link_keeps_running() {
     let service = Service::new().unwrap();
     let copy = service.path("copy");

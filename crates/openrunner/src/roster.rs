@@ -1,7 +1,8 @@
 //! The registrations of a serving process. Each one runs in a task of its
 //! own. A registration that is added, replaced or removed while the process
-//! serves changes only its own task. The process ends with the last task,
-//! or stays and waits for a registration when all of them were removed.
+//! serves changes only its own task. One that failed is tried again. The
+//! process ends with the last task, or stays and waits for a registration
+//! when all of them were removed.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,15 +15,20 @@ use openrunner_protocol::vss;
 use reqwest::Client;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{Id, JoinError, JoinSet, LocalSet};
+use tokio::time::Instant;
 
 use crate::command::Terminal;
+use crate::config::LogLevel;
 use crate::crash_cleanup;
-use crate::listener::{Host, Listener};
+use crate::listener::{Host, Listener, Output};
 use crate::live::{Link, Live};
 use crate::registrations::Registrations;
 use crate::serve::{
     Exit, Named, SUCCESS, Served, Signals, TERMINATED_ERROR, refuse, serve, turned,
 };
+
+/// The wait before a registration that failed is tried again.
+pub const RETRY: Duration = Duration::from_secs(60);
 
 /// Written each time the last registration is gone.
 const IDLE: &str =
@@ -52,6 +58,8 @@ pub struct Service<T, P> {
     pub terminal: Rc<RefCell<T>>,
     pub signals: Signals,
     pub pause: P,
+    /// The wait before a registration that failed is tried again.
+    pub retry: Duration,
 }
 
 impl<T, P> Service<T, P>
@@ -106,8 +114,10 @@ where
 ///
 /// With `changes`, registrations come and go meanwhile. One that was removed
 /// counts neither as an end nor as a failure, so a process whose
-/// registrations were all removed waits for the next one. A one-time
-/// registration that ran its job counts only when no other one runs then.
+/// registrations were all removed waits for the next one. One that failed is
+/// read and tried again after a while, so failures alone do not end the
+/// process. A one-time registration that ran its job counts only when no
+/// other one runs or is tried again then.
 pub async fn serve_all<T, P>(
     service: Service<T, P>,
     served: Vec<Served>,
@@ -145,6 +155,13 @@ struct Running {
     retire: watch::Sender<bool>,
 }
 
+/// A registration whose task has ended.
+struct Over {
+    exit: Exit,
+    /// When it is tried again; None when it is not.
+    retry: Option<Instant>,
+}
+
 struct Roster<T, P> {
     service: Rc<Service<T, P>>,
     store: Option<Registrations>,
@@ -155,8 +172,8 @@ struct Roster<T, P> {
     /// The registrations to start once the running one of the same name has
     /// ended; during a drain or a shutdown they are not started.
     waiting: BTreeSet<String>,
-    /// How the registrations that end the process ended.
-    over: BTreeMap<String, Exit>,
+    /// How the registrations that count for the end of the process ended.
+    over: BTreeMap<String, Over>,
 }
 
 impl<T, P> Roster<T, P>
@@ -164,32 +181,70 @@ where
     T: Terminal + 'static,
     P: FnMut(Duration) -> Duration + Copy + 'static,
 {
-    async fn run(mut self) -> Exit {
+    /// Runs until the roster is over. A terminal that cannot be written ends
+    /// the process with a failure.
+    async fn run(self) -> Exit {
+        let ended = self.run_until_over().await;
+        ended.unwrap_or_else(|_| Exit::with(TERMINATED_ERROR))
+    }
+
+    async fn run_until_over(mut self) -> io::Result<Exit> {
         let mut signals = self.service.signals.clone();
         let mut idle = false;
         while !self.is_over() {
-            let was_idle = std::mem::replace(&mut idle, self.tasks.is_empty());
-            if idle && !was_idle && self.service.terminal.borrow_mut().write(IDLE).is_err() {
-                return Exit::with(TERMINATED_ERROR);
-            }
+            idle = self.announce_idle(idle)?;
+            // The tasks end by the signals themselves.
+            let goes_on = !self.is_ending();
+            let retry = self.next_retry();
             tokio::select! {
-                Some(ended) = self.tasks.join_next_with_id() => self.ended(ended),
+                Some(ended) = self.tasks.join_next_with_id() => self.ended(ended)?,
                 change = next_change(&mut self.received) => match change {
                     Some(change) => self.follow(change),
                     None => self.received = None,
                 },
-                // The tasks end by the signals themselves.
-                () = turned(&mut signals.shutdown), if idle => {}
-                () = turned(&mut signals.drain), if idle => {}
+                () = reached(retry), if goes_on => self.try_again(),
+                () = turned(&mut signals.shutdown), if goes_on => {}
+                () = turned(&mut signals.drain), if goes_on => {}
             }
         }
-        self.exit()
+        Ok(self.exit())
+    }
+
+    /// Whether the process has no registration, which is written when it was
+    /// not so before.
+    fn announce_idle(&self, was_idle: bool) -> io::Result<bool> {
+        let idle = self.tasks.is_empty() && self.over.is_empty();
+        if idle && !was_idle {
+            self.service.terminal.borrow_mut().write(IDLE)?;
+        }
+        Ok(idle)
     }
 
     /// Whether nothing runs and nothing is to come.
     fn is_over(&self) -> bool {
-        let waits = self.received.is_some() && self.over.is_empty() && !self.is_ending();
-        self.tasks.is_empty() && !waits
+        let waits = self.received.is_some() && self.over.is_empty();
+        let is_done = self.is_ending() || !(waits || self.next_retry().is_some());
+        self.tasks.is_empty() && is_done
+    }
+
+    /// When the next failed registration is tried again.
+    fn next_retry(&self) -> Option<Instant> {
+        self.over.values().filter_map(|over| over.retry).min()
+    }
+
+    /// Starts each failed registration whose wait is over.
+    fn try_again(&mut self) {
+        let now = Instant::now();
+        let is_due = |over: &Over| over.retry.is_some_and(|retry| retry <= now);
+        let due: Vec<String> = self
+            .over
+            .iter()
+            .filter(|(_, over)| is_due(over))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in due {
+            self.serve(name);
+        }
     }
 
     /// Whether the process takes no new registration.
@@ -249,7 +304,7 @@ where
             .is_some()
     }
 
-    fn ended(&mut self, ended: Result<(Id, Exit), JoinError>) {
+    fn ended(&mut self, ended: Result<(Id, Exit), JoinError>) -> io::Result<()> {
         // A task that panicked has failed.
         let (task, exit) = ended.unwrap_or_else(|error| (error.id(), Exit::with(TERMINATED_ERROR)));
         let Some(name) = self
@@ -258,36 +313,54 @@ where
             .find(|(_, running)| running.task == task)
             .map(|(name, _)| name.clone())
         else {
-            return;
+            return Ok(());
         };
         let retired = self
             .running
             .remove(&name)
             .is_some_and(|running| *running.retire.borrow());
         // A one-time registration ends the process only as the last one.
-        let forgotten = exit.removed || (exit.spent && !self.tasks.is_empty());
+        let is_last = self.tasks.is_empty() && self.next_retry().is_none();
+        let forgotten = exit.removed || (exit.spent && !is_last);
         if retired || forgotten {
             self.live().leave(&name);
         } else {
-            let failed = exit.code != SUCCESS;
-            let link = if failed { Link::Failed } else { Link::Ended };
-            self.live().set(&name, link);
-            self.over.insert(name.clone(), exit);
+            self.count(&name, exit)?;
         }
         if self.waiting.remove(&name) {
             self.serve(name);
         }
+        Ok(())
+    }
+
+    /// Keeps how the registration `name` ended. A failed one with a directory
+    /// to be read from is tried again, by the next process when this one
+    /// ends first.
+    fn count(&mut self, name: &str, exit: Exit) -> io::Result<()> {
+        let failed = exit.code != SUCCESS;
+        let link = if failed { Link::Failed } else { Link::Ended };
+        self.live().set(name, link);
+        let wait = self.service.retry;
+        let retry = (failed && self.store.is_some()).then(|| Instant::now() + wait);
+        if retry.is_some() && !self.is_ending() {
+            let text = format!("It is tried again in {} seconds.", wait.as_secs());
+            Named::new(name, &self.service.terminal).log(LogLevel::Warn, &text)?;
+        }
+        self.over.insert(name.to_owned(), Over { exit, retry });
+        Ok(())
     }
 
     fn exit(&self) -> Exit {
         let signals = &self.service.signals;
-        let ends = || self.over.values();
+        let ends = || self.over.values().map(|over| over.exit);
         let code = ends()
             .map(|exit| exit.code)
             .find(|code| *code != SUCCESS)
             .unwrap_or(SUCCESS);
-        let left =
-            self.over.is_empty() || !self.waiting.is_empty() || ends().any(|exit| exit.drained);
+        let left = self.over.is_empty()
+            || !self.waiting.is_empty()
+            || self.next_retry().is_some()
+            || ends().any(|exit| exit.drained);
         Exit {
             drained: *signals.drain.borrow() && left && !*signals.shutdown.borrow(),
             ..Exit::with(code)
@@ -299,6 +372,14 @@ where
 async fn next_change(received: &mut Option<mpsc::UnboundedReceiver<Change>>) -> Option<Change> {
     match received {
         Some(received) => received.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Waits until `time`; forever without one.
+async fn reached(time: Option<Instant>) {
+    match time {
+        Some(time) => tokio::time::sleep_until(time).await,
         None => std::future::pending().await,
     }
 }

@@ -104,47 +104,16 @@ fn version_prints_the_openrunner_version() {
 }
 
 #[test]
-fn run_reports_a_registration_it_cannot_read_and_fails() {
-    // One unreadable registration does not keep the others from being
-    // served; it is reported under its name and fails the process.
-    let (dir, path) = config();
-    let broken = dir.path().join("data/registrations/broken");
-    fs::create_dir_all(&broken).unwrap();
-    fs::write(broken.join(".runner"), "{ not json").unwrap();
-    let terminal = Recorder::default();
-    let result = run(words(&["run"]), Vec::new(), &path, terminal.clone());
-    assert_eq!(result.unwrap(), TERMINATED_ERROR);
-    let errors = terminal.errors();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].starts_with("[broken] "), "{errors:?}");
-    assert!(errors[0].contains(".runner"), "{errors:?}");
-    // The file is left as it was.
-    let kept = fs::read_to_string(broken.join(".runner")).unwrap();
-    assert_eq!(kept, "{ not json");
-}
-
-#[test]
 fn a_proxy_that_cannot_be_used_is_reported_without_its_value() {
-    let (dir, path) = config();
-    let broken = dir.path().join("data/registrations/broken");
-    fs::create_dir_all(&broken).unwrap();
-    fs::write(broken.join(".runner"), "{ not json").unwrap();
-    let terminal = Recorder::default();
-    let proxy = vars(&[(
-        "https_proxy",
-        "socks5://user:secret-value@proxy.example:1080",
-    )]);
-    let result = run(words(&["run"]), proxy, &path, terminal.clone());
-    assert_eq!(result.unwrap(), TERMINATED_ERROR);
-    let errors = terminal.errors();
+    let mut terminal = Recorder::default();
+    let value = "socks5://user:secret-value@proxy.example:1080";
+    let env = [("https_proxy".to_owned(), value.to_owned())];
+    client(&env, &mut terminal).unwrap();
     assert_eq!(
-        errors[0],
-        "https_proxy does not hold an http or https proxy URL; requests go without this proxy."
+        terminal.errors(),
+        ["https_proxy does not hold an http or https proxy URL; requests go without this proxy."]
     );
-    assert!(
-        errors.iter().all(|line| !line.contains("secret-value")),
-        "{errors:?}"
-    );
+    assert_eq!(terminal.output(), "");
 }
 
 #[test]

@@ -72,11 +72,9 @@ Değişen dosyada hata varsa veya dosya silindiyse servis hatayı log'una yazar 
 - **Eklenen kayıt**: Servis, aynı adlı eski bir kayıttan kalanları temizler. Ardından yeni kayıt için job almaya başlar.
 - **Değiştirilen kayıt** (`configure --replace`): Eski kayıt yeni job almaz. Yeni kayıt, eskisinin çalışan job'ı bitince başlar.
 - **Silinen kayıt**: Kayıt yeni job almaz ve çalışan job'ı bitince kapanır. Diğer kayıtlar etkilenmez.
+- **Hata veren kayıt**: Servis hatayı log'una yazar ve kaydı dakikada bir yeniden dener. Her denemede kaydın dosyalarını yeniden okur. Diğer kayıtlar etkilenmez.
 
-Hiç kayıt kalmadığında servis açık kalır ve yeni kayıt bekler. Kayıt yokken başlatılan servis de aynı şekilde bekler. Bunun iki istisnası vardır:
-
-- **Ephemeral kayıt**: Job'ını bitirdiği anda çalışan başka kayıt yoksa süreç kapanır.
-- **Hata veren kayıt**: Dizini durduğu sürece, çalışan başka kayıt kalmadığında süreç hata koduyla kapanır.
+Hiç kayıt kalmadığında servis açık kalır ve yeni kayıt bekler. Kayıt yokken başlatılan servis de aynı şekilde bekler. Bunun tek istisnası ephemeral kayıttır: Job'ını bitirdiği anda başka kayıt yoksa süreç kapanır.
 
 ## Örnek `config.toml`
 

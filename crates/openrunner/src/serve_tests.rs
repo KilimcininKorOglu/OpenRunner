@@ -1506,6 +1506,7 @@ async fn serve_many_signalled(
         terminal,
         signals: Signals::new(shutdown, drain),
         pause: no_wait as fn(Duration) -> Duration,
+        retry: Duration::ZERO,
     };
     let both = async {
         let serving = serve_all(service, served, None);

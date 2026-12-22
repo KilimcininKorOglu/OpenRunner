@@ -79,6 +79,16 @@ async fn follow(
     registrations: Vec<(&str, Registration)>,
     work: impl AsyncFnOnce(&Process),
 ) -> (Exit, Process) {
+    follow_with(tls, RETRY, registrations, work).await
+}
+
+/// [`follow`] that tries a failed registration again after `retry`.
+async fn follow_with(
+    tls: &TlsMock,
+    retry: Duration,
+    registrations: Vec<(&str, Registration)>,
+    work: impl AsyncFnOnce(&Process),
+) -> (Exit, Process) {
     let root = tempfile::tempdir().unwrap();
     let store = Registrations::new(root.path());
     let (changes, received) = mpsc::unbounded_channel();
@@ -106,6 +116,7 @@ async fn follow(
         terminal: Rc::new(RefCell::new(process.screen.clone())),
         signals: Signals::new(stopped, drained),
         pause: no_wait as fn(Duration) -> Duration,
+        retry,
     };
     let both = async {
         let serving = serve_all(service, served, Some(Changes { store, received }));
@@ -326,6 +337,71 @@ async fn a_failed_registration_counts_until_it_is_removed() {
         let code = if removed { SUCCESS } else { TERMINATED_ERROR };
         assert_eq!(exit.code, code, "removed: {removed}");
     }
+}
+
+/// The registration `name` that no listener can start with.
+fn broken<'a>(tls: &TlsMock, name: &'a str) -> (&'a str, Registration) {
+    let (name, mut registration) = started(tls, name);
+    registration.settings.server_url_v2 = None;
+    (name, registration)
+}
+
+// The service must not end because of a failed registration.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_registration_is_tried_again_until_it_works() {
+    let tls = TlsMock::start().await;
+    broker_of(&tls, "b", held_poll()).await;
+    let retry = Duration::from_millis(20);
+    let registrations = vec![broken(&tls, "b")];
+    let (exit, process) = follow_with(&tls, retry, registrations, async |process| {
+        while process.shown("error: [b] ServerUrlV2 is not set") < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The files are replaced in place, which is no change to follow.
+        let (_, repaired) = started(&tls, "b");
+        let dir = process.store.dir("b");
+        RegistrationDir::new(&dir).save(&repaired).unwrap();
+        until_polled(&tls, &["b"], 1).await;
+        process.shutdown.send_replace(true);
+    })
+    .await;
+    assert_eq!(exit, SUCCEEDED);
+    assert_eq!(process.shown(IDLE), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_registration_waits_before_it_is_tried_again() {
+    let tls = TlsMock::start().await;
+    let registrations = vec![broken(&tls, "b")];
+    let (exit, process) = follow(&tls, registrations, async |process| {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(process.seen(), [("b".to_owned(), Link::Failed, false)]);
+        process.shutdown.send_replace(true);
+    })
+    .await;
+    assert_eq!(exit.code, TERMINATED_ERROR);
+    assert_eq!(process.shown("error: [b] ServerUrlV2 is not set"), 1);
+    assert_eq!(process.shown("[b] It is tried again in 60 seconds."), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_one_time_registration_ends_no_process_that_tries_another_one_again() {
+    let tls = TlsMock::start().await;
+    job_for(&tls, "a").await;
+    let (name, mut registration) = started(&tls, "a");
+    registration.settings.options.ephemeral = true;
+    let registrations = vec![(name, registration), broken(&tls, "b")];
+    let (exit, process) = follow(&tls, registrations, async |process| {
+        while process.store.dir("a").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        process.remove("b");
+        process.until_idle().await;
+        process.shutdown.send_replace(true);
+    })
+    .await;
+    assert_eq!(exit, SUCCEEDED);
+    assert_eq!(process.shown(IDLE), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -72,11 +72,9 @@ A running service checks `<data_dir>/registrations/` at the same times as its co
 - **Added**: The service cleans up what an earlier registration of the same name left and then starts to take jobs for the new one.
 - **Replaced** (`configure --replace`): The old registration takes no new job. The new one starts after the running job of the old one.
 - **Removed**: The registration takes no new job and ends after its running job. The other registrations are not affected.
+- **Failed**: The service writes the error to its log and tries the registration again every minute. It reads the files of the registration again each time. The other registrations are not affected.
 
-When no registration is left, the service stays up and waits for the next one. A service that starts without a registration does the same. There are two exceptions:
-
-- **Ephemeral registration**: When it has run its job and no other registration runs at that moment, the process ends.
-- **Failed registration**: While its directory exists, the process ends with an error as soon as no other registration runs.
+When no registration is left, the service stays up and waits for the next one. A service that starts without a registration does the same. There is one exception: when an ephemeral registration has run its job and there is no other registration at that moment, the process ends.
 
 ## Example `config.toml`
 
