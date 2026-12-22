@@ -79,7 +79,8 @@ pub struct ResourceLimits {
     pub memory: Option<String>,
 }
 
-/// How a macOS runner chooses between native host and Docker container execution.
+/// Whether jobs run on the host or in Docker containers; `Auto` decides it for
+/// each job.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExecutionPolicy {
     #[default]
@@ -167,8 +168,8 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Fails when the file cannot be read or parsed, has an unknown key, or a
-    /// value from the file or the environment is invalid.
+    /// Fails when the file cannot be read or parsed, or when a value from the
+    /// file or the environment is invalid.
     pub fn load(
         path: &Path,
         must_exist: bool,

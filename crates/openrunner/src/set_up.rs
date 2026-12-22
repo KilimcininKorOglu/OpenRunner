@@ -78,7 +78,7 @@ pub struct Registered<'a> {
     pub label: &'a Result<String, String>,
 }
 
-/// Prepares a Linux container job of `body`.
+/// Prepares the job of `body` on Linux.
 ///
 /// # Errors
 ///
@@ -91,7 +91,8 @@ pub fn prepare(
     prepare_for_os(settings, registered, body, "Linux")
 }
 
-/// Prepares the job execution environment for `os` (`macOS` uses host mode without Docker).
+/// Prepares the job of `body` on `os`. The execution policy of the
+/// registration, not `os`, picks host or container execution.
 ///
 /// # Errors
 ///
