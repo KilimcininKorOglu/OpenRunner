@@ -5,6 +5,7 @@ import { ask } from "./ask.js";
 import { el, icon, show } from "./dom.js";
 import { jobView } from "./job.js";
 import { jobsView, statusView } from "./jobs.js";
+import { registrationsView } from "./registrations.js";
 import { settingsView } from "./settings.js";
 import { systemView } from "./system.js";
 import { errorText, language, t } from "./texts.js";
@@ -12,6 +13,7 @@ import { errorText, language, t } from "./texts.js";
 const MENU = [
   ["#/", "menu.status"],
   ["#/jobs", "menu.jobs"],
+  ["#/registrations", "menu.registrations"],
   ["#/settings", "menu.settings"],
   ["#/system", "menu.system"],
 ];
@@ -28,6 +30,8 @@ let draw = start;
  * outlives the end of the session, so that the next login finds it.
  */
 let unsaved = () => null;
+/** The section of the view that `unsaved` is about. */
+let unsavedSection = "";
 
 function say(text) {
   notice.textContent = text ?? "";
@@ -106,8 +110,16 @@ async function signIn(user, password) {
   }
 }
 
+/** Keeps what was typed for the next login, but no token. */
+function dropSecret() {
+  const kept = unsaved();
+  delete kept?.secret;
+  unsaved = () => kept;
+}
+
 function loginPage() {
   view.abort();
+  dropSecret();
   window.onhashchange = null;
   draw = loginPage;
   say(null);
@@ -179,6 +191,8 @@ function showSection(main, section, id, query, kept) {
     showJobs(main, id, query);
   } else if (section === "settings") {
     unsaved = settingsView(main, view.signal, kept);
+  } else if (section === "registrations") {
+    unsaved = registrationsView(main, view.signal, kept);
   } else if (section === "system") {
     systemView(main, view.signal);
   } else {
@@ -205,7 +219,9 @@ function route(main, links, kept) {
       link.removeAttribute("aria-current");
     }
   }
-  showSection(main, section, id, query, kept);
+  const own = section === unsavedSection ? kept : null;
+  unsavedSection = section;
+  showSection(main, section, id, query, own);
 }
 
 /**

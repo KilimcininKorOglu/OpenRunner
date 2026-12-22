@@ -88,7 +88,8 @@ function jobList(jobs) {
     : el("ul", { class: "rows" }, ...jobs.map(jobRow));
 }
 
-function registrationRow(registration) {
+/** A registration and what it does, with `actions` at the end. */
+export function registrationRow(registration, ...actions) {
   const job = registration.job
     ? el("a", { href: `#/jobs/${registration.job}` }, t("status.job"))
     : t(registration.busy ? "status.job" : "status.idle");
@@ -103,6 +104,7 @@ function registrationRow(registration) {
       el("p", { class: "muted" }, t(`link.${registration.link}`)),
     ),
     registration.link === "connected" && el("span", { class: "muted" }, job),
+    ...actions,
   );
 }
 
@@ -128,7 +130,7 @@ export function serviceFacts(status) {
 function registrationList(registrations) {
   return registrations.length === 0
     ? el("p", { class: "empty" }, t("status.none"))
-    : el("ul", { class: "rows" }, ...registrations.map(registrationRow));
+    : el("ul", { class: "rows" }, ...registrations.map((one) => registrationRow(one)));
 }
 
 export function statusView(root, signal) {

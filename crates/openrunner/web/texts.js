@@ -4,6 +4,7 @@ export const TEXTS = {
   en: {
     "menu.status": "Status",
     "menu.jobs": "Jobs",
+    "menu.registrations": "Registrations",
     "menu.settings": "Settings",
     "menu.system": "System",
     "menu.open": "Open the menu",
@@ -41,6 +42,12 @@ export const TEXTS = {
     "error.read_only":
       "The settings cannot be changed here, because the service cannot write to its config file.",
     "error.too_large": "Nothing was saved, because the change is too large.",
+    "error.operation_runs":
+      "Another registration is being added or removed. Try again when that is done.",
+    "error.restarting": "The service waits for its restart, so nothing was started.",
+    "error.unknown_registration": "This registration is not on this machine any more.",
+    "error.one_token": "A token is needed.",
+    "error.long_label": "A label can have 256 characters at most.",
     "error.setting": "Setting: {setting}.",
     "error.other": "The server had an error ({code}). Its log has the details.",
     "status.machine": "Machine",
@@ -48,7 +55,7 @@ export const TEXTS = {
     "status.system": "System",
     "status.started": "Running since",
     "status.registrations": "Registrations",
-    "status.none": "There is no registration. Add one with 'openrunner configure'.",
+    "status.none": "There is no registration. Add one on the Registrations page.",
     "status.recent": "Latest jobs",
     "status.all": "All jobs",
     "status.idle": "Idle",
@@ -144,6 +151,85 @@ export const TEXTS = {
     "settings.about.reported_version": "The version that GitHub is told.",
     "settings.about.label": "The label that a new registration gets.",
     "settings.about.update_url": "The address that has the new versions.",
+    "registrations.none": "There is no registration. Add one with the form below.",
+    "registrations.add": "Add a registration",
+    "registrations.remove": "Remove",
+    "registrations.options": "More options",
+    "token": "Token",
+    "token.kind": "Kind of token",
+    "token.registration": "Registration token",
+    "token.removal": "Removal token",
+    "token.pat": "Personal access token (PAT)",
+    "token.about": "It is used only for this step and is not saved.",
+    "add.url": "Address on GitHub",
+    "add.about.url": "The address of a repository, an organization or an enterprise.",
+    "add.about.kind":
+      "The registration token is in the command that GitHub shows under Settings > Actions > Runners > New self-hosted runner. It is valid for 1 hour. A classic PAT needs the repo scope for a repository and admin:org for an organization.",
+    "add.name": "Runner name",
+    "add.about.name": "The name that GitHub shows. Empty: the name of this machine.",
+    "add.labels": "Labels",
+    "add.about.labels": "Extra labels with a comma between them. Example: gpu,large.",
+    "add.runner_group": "Runner group",
+    "add.about.runner_group": "Empty: the default group.",
+    "add.registration": "Registration name",
+    "add.about.registration":
+      "The name on this machine. Empty: the runner name. Letters, digits, '-', '_' and '.' can be used, with no '.' at the start.",
+    "add.work": "Work directory",
+    "add.about.work":
+      "The name that is saved in the registration. Empty: _work. It does not change where jobs run.",
+    "add.replace": "Replace the runner of the same name",
+    "add.about.replace": "GitHub may have a runner of this name already. This one takes its place.",
+    "add.no_default_labels": "Leave out the default labels",
+    "add.about.no_default_labels":
+      "The runner gets only the labels that you typed, so at least one is needed.",
+    "add.ephemeral": "Run one job only",
+    "add.about.ephemeral": "The registration runs one job and is removed after it.",
+    "add.disable_update": "Tell GitHub that automatic updates are off",
+    "add.about.disable_update": "It does not change how OpenRunner is updated.",
+    "remove.label": "Remove {name}",
+    "remove.question": "Remove the registration {name}?",
+    "remove.about": "Its own values in the config file are removed too.",
+    "remove.busy": "This registration runs a job. That job goes on to its end.",
+    "remove.about.token":
+      "The removal token is in the command that GitHub shows under Settings > Actions > Runners > the runner > Remove. It is valid for 1 hour and is not saved.",
+    "remove.local": "Delete only the files on this machine",
+    "remove.about.local":
+      "GitHub is not asked, so no token is needed. A runner that GitHub still has stays in its list.",
+    "operation.add.running": "The registration {name} is being added…",
+    "operation.add.done": "The registration {name} was added.",
+    "operation.add.failed": "The registration {name} was not added.",
+    "operation.remove.running": "The registration {name} is being removed…",
+    "operation.remove.done": "The registration {name} was removed.",
+    "operation.remove.failed": "The registration {name} was not removed.",
+    "operation.only_files":
+      "If GitHub does not have this registration any more, choose to delete only the files.",
+    "operation.on_github":
+      "GitHub has the runner {name} (id {id}) now. Remove it there before you try again.",
+    "operation.code.wrong_url":
+      "The address is not that of a repository, an organization or an enterprise on https://github.com.",
+    "operation.code.token_refused":
+      "GitHub did not accept the token. It may be wrong, expired or for another address, or the address does not exist.",
+    "operation.code.github_unreachable": "GitHub could not be reached.",
+    "operation.code.github_failed":
+      "GitHub answered with an error. The log of the service has the details.",
+    "operation.code.no_group": "GitHub has no runner group of this name for this address.",
+    "operation.code.no_labels": "Without the default labels, at least one label is needed.",
+    "operation.code.wrong_name":
+      "The registration name can have only letters, digits, '-', '_' and '.', with no '.' at the start.",
+    "operation.code.name_taken":
+      "This machine has a registration of this name already. Type another registration name.",
+    "operation.code.leftover":
+      "An interrupted change left a directory of this name. The log of the service names it. Delete it on the server.",
+    "operation.code.taken_on_github":
+      "GitHub has a runner of this name already. Type another runner name or choose to replace it.",
+    "operation.code.not_saved": "It could not be saved on this machine.",
+    "operation.code.broken_registration":
+      "Its files cannot be used to ask GitHub. Choose to delete only the files.",
+    "operation.code.files_left":
+      "Not all of its files could be deleted. The log of the service has the details.",
+    "operation.code.settings_kept":
+      "Its values are still in the config file, because the service could not change that file. The log of the service has the reason.",
+    "operation.code.internal": "The log of the service has the reason.",
     "ask.back": "Go back",
     "log.times": "Show times",
     "log.empty": "This step has no log.",
@@ -157,6 +243,7 @@ export const TEXTS = {
   tr: {
     "menu.status": "Durum",
     "menu.jobs": "İşler",
+    "menu.registrations": "Kayıtlar",
     "menu.settings": "Ayarlar",
     "menu.system": "Sistem",
     "menu.open": "Menüyü aç",
@@ -195,6 +282,12 @@ export const TEXTS = {
     "error.read_only":
       "Ayarlar buradan değiştirilemez, çünkü servis config dosyasına yazamıyor.",
     "error.too_large": "Hiçbir değişiklik kaydedilmedi, çünkü değişiklik çok büyük.",
+    "error.operation_runs":
+      "Şu anda başka bir kayıt ekleniyor veya siliniyor. Bu işlem bitince yeniden deneyin.",
+    "error.restarting": "Servis yeniden başlatılmayı beklediği için işlem başlatılmadı.",
+    "error.unknown_registration": "Bu kayıt artık bu makinede yok.",
+    "error.one_token": "Token girmeniz gerekir.",
+    "error.long_label": "Bir label en çok 256 karakter olabilir.",
     "error.setting": "Ayar: {setting}.",
     "error.other": "Sunucuda bir hata oluştu ({code}). Ayrıntılar servisin log'unda yazar.",
     "status.machine": "Makine",
@@ -202,7 +295,7 @@ export const TEXTS = {
     "status.system": "Sistem",
     "status.started": "Çalışmaya başladı",
     "status.registrations": "Kayıtlar",
-    "status.none": "Hiç kayıt yok. 'openrunner configure' ile kayıt ekleyin.",
+    "status.none": "Hiç kayıt yok. Kayıtlar sayfasından kayıt ekleyin.",
     "status.recent": "Son işler",
     "status.all": "Bütün işler",
     "status.idle": "Boşta",
@@ -300,6 +393,85 @@ export const TEXTS = {
     "settings.about.reported_version": "GitHub'a bildirilen sürüm.",
     "settings.about.label": "Yeni kayıtlara eklenen label.",
     "settings.about.update_url": "Yeni sürümlerin bulunduğu adres.",
+    "registrations.none": "Hiç kayıt yok. Aşağıdaki formla kayıt ekleyin.",
+    "registrations.add": "Kayıt ekle",
+    "registrations.remove": "Sil",
+    "registrations.options": "Diğer seçenekler",
+    "token": "Token",
+    "token.kind": "Token türü",
+    "token.registration": "Registration token",
+    "token.removal": "Removal token",
+    "token.pat": "Personal access token (PAT)",
+    "token.about": "Token yalnızca bu işlemde kullanılır ve kaydedilmez.",
+    "add.url": "GitHub adresi",
+    "add.about.url": "Repository, organization veya enterprise adresi.",
+    "add.about.kind":
+      "Registration token, GitHub'da Settings > Actions > Runners > New self-hosted runner sayfasındaki komutta yazar ve 1 saat geçerlidir. Classic PAT için repository'de repo, organization'da admin:org yetkisi gerekir.",
+    "add.name": "Runner adı",
+    "add.about.name": "GitHub'da görünen ad. Boşsa bu makinenin adı kullanılır.",
+    "add.labels": "Label'lar",
+    "add.about.labels": "Eklenecek label'lar. Aralarına virgül koyun. Örnek: gpu,large.",
+    "add.runner_group": "Runner group",
+    "add.about.runner_group": "Boşsa varsayılan grup kullanılır.",
+    "add.registration": "Kayıt adı",
+    "add.about.registration":
+      "Kaydın bu makinedeki adı. Boşsa runner adı kullanılır. Harf (a-z), rakam, '-', '_' ve '.' kullanılabilir. Ad '.' ile başlayamaz.",
+    "add.work": "Çalışma dizini",
+    "add.about.work":
+      "Kayda yazılan dizin adı. Boşsa _work kullanılır. İşlerin çalıştığı dizin değişmez.",
+    "add.replace": "Aynı adlı runner'ın yerine geç",
+    "add.about.replace": "GitHub'da bu adda bir runner varsa yeni kayıt onun yerini alır.",
+    "add.no_default_labels": "Varsayılan label'lar eklenmesin",
+    "add.about.no_default_labels":
+      "Runner yalnızca yazdığınız label'ları alır. Bu yüzden en az bir label yazmanız gerekir.",
+    "add.ephemeral": "Tek iş çalıştır",
+    "add.about.ephemeral": "Kayıt tek bir iş çalıştırır ve ardından silinir.",
+    "add.disable_update": "GitHub'a otomatik güncellemenin kapalı olduğunu bildir",
+    "add.about.disable_update": "OpenRunner'ın güncellenme biçimi değişmez.",
+    "remove.label": "{name} kaydını sil",
+    "remove.question": "{name} kaydı silinsin mi?",
+    "remove.about": "Kaydın config dosyasındaki kendi ayarları da silinir.",
+    "remove.busy": "Bu kayıt şu anda bir iş çalıştırıyor. Bu iş sonuna kadar çalışır.",
+    "remove.about.token":
+      "Removal token, GitHub'da Settings > Actions > Runners > runner'ın adı > Remove sayfasındaki komutta yazar. 1 saat geçerlidir ve kaydedilmez.",
+    "remove.local": "Yalnızca bu makinedeki dosyaları sil",
+    "remove.about.local":
+      "GitHub'a istek gönderilmez, bu yüzden token gerekmez. Runner GitHub'da duruyorsa listede kalır.",
+    "operation.add.running": "{name} kaydı ekleniyor…",
+    "operation.add.done": "{name} kaydı eklendi.",
+    "operation.add.failed": "{name} kaydı eklenemedi.",
+    "operation.remove.running": "{name} kaydı siliniyor…",
+    "operation.remove.done": "{name} kaydı silindi.",
+    "operation.remove.failed": "{name} kaydı silinemedi.",
+    "operation.only_files":
+      "Bu kayıt GitHub'da artık yoksa yalnızca bu makinedeki dosyaları silmeyi seçin.",
+    "operation.on_github":
+      "GitHub'da {name} adlı runner (id {id}) oluştu. Yeniden denemeden önce onu GitHub'dan silin.",
+    "operation.code.wrong_url":
+      "Adres, https://github.com üzerindeki bir repository, organization veya enterprise adresi değil.",
+    "operation.code.token_refused":
+      "GitHub token'ı kabul etmedi. Token yanlış, süresi dolmuş veya başka bir adrese ait olabilir. Adres de yanlış olabilir.",
+    "operation.code.github_unreachable": "GitHub'a ulaşılamadı.",
+    "operation.code.github_failed":
+      "GitHub hata cevabı verdi. Ayrıntılar servisin log'unda yazar.",
+    "operation.code.no_group": "GitHub'da bu adres için bu adda bir runner group yok.",
+    "operation.code.no_labels":
+      "Varsayılan label'lar eklenmeyecekse en az bir label yazmanız gerekir.",
+    "operation.code.wrong_name":
+      "Kayıt adında yalnızca harf (a-z), rakam, '-', '_' ve '.' kullanılabilir. Ad '.' ile başlayamaz.",
+    "operation.code.name_taken": "Bu makinede bu adda bir kayıt var. Başka bir kayıt adı yazın.",
+    "operation.code.leftover":
+      "Yarıda kesilen bir işlemden bu adda bir dizin kaldı. Dizinin yolu servisin log'unda yazar. Dizini sunucuda silin.",
+    "operation.code.taken_on_github":
+      "GitHub'da bu adda bir runner var. Başka bir runner adı yazın veya onun yerine geçmeyi seçin.",
+    "operation.code.not_saved": "Kayıt bu makineye kaydedilemedi.",
+    "operation.code.broken_registration":
+      "Kaydın dosyaları GitHub'a istek göndermek için kullanılamıyor. Yalnızca bu makinedeki dosyaları silmeyi seçin.",
+    "operation.code.files_left":
+      "Kaydın bütün dosyaları silinemedi. Ayrıntılar servisin log'unda yazar.",
+    "operation.code.settings_kept":
+      "Kaydın ayarları config dosyasında kaldı, çünkü servis bu dosyayı değiştiremedi. Nedeni servisin log'unda yazar.",
+    "operation.code.internal": "Nedeni servisin log'unda yazar.",
     "ask.back": "Vazgeç",
     "log.times": "Saatleri göster",
     "log.empty": "Bu adımın log'u yok.",

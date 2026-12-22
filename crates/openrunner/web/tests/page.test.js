@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import { LineReader, styled } from "../log_lines.js";
 import { markdown } from "../markdown.js";
+import { requestOf, told } from "../registrations.js";
 import { changeOf, risksOf, stateFor } from "../settings.js";
 import { TEXTS, clock } from "../texts.js";
 
@@ -288,11 +289,84 @@ test("each refused change has a text of its own", () => {
     "file_changed",
     "invalid_setting",
     "locked",
+    "long_label",
+    "one_token",
+    "operation_runs",
     "read_only",
+    "restarting",
     "too_large",
+    "unknown_registration",
   ]) {
     assert.ok(`error.${code}` in TEXTS.en, code);
   }
+});
+
+// The server refuses a request with two tokens, and an unknown name in it.
+test("a new registration is sent with one token and without what is empty", () => {
+  const values = [
+    ["url", "https://github.com/example-owner/example-repo"],
+    ["kind", "token"],
+    ["token", "t"],
+    ["name", ""],
+    ["labels", "gpu,large"],
+    ["replace", false],
+    ["ephemeral", true],
+  ];
+  const url = values[0][1];
+  assert.deepEqual(requestOf(new Map(values)), { url, token: "t", labels: "gpu,large", ephemeral: true });
+  const pat = requestOf(new Map([...values, ["kind", "pat"]]));
+  assert.deepEqual([pat.pat, "token" in pat, "kind" in pat], ["t", false, false]);
+  assert.deepEqual(requestOf(new Map()), {});
+});
+
+/** What the reader is told in English about an operation of the server. */
+function toldInEnglish(more) {
+  const operation = { id: 1, kind: "add", registration: "a", state: "failed", code: null, on_github: null };
+  globalThis.document = { documentElement: { lang: "en" } };
+  try {
+    return told({ ...operation, ...more });
+  } finally {
+    delete globalThis.document;
+  }
+}
+
+test("the reader is told how each operation goes and why it failed", () => {
+  for (const code of [
+    "broken_registration",
+    "files_left",
+    "github_failed",
+    "github_unreachable",
+    "internal",
+    "leftover",
+    "name_taken",
+    "no_group",
+    "no_labels",
+    "not_saved",
+    "settings_kept",
+    "taken_on_github",
+    "token_refused",
+    "wrong_name",
+    "wrong_url",
+  ]) {
+    const text = TEXTS.en[`operation.code.${code}`];
+    assert.ok(text && toldInEnglish({ code }).endsWith(text), code);
+  }
+  for (const kind of ["add", "remove"]) {
+    for (const state of ["running", "done", "failed"]) {
+      const text = TEXTS.en[`operation.${kind}.${state}`].replace("{name}", "a");
+      assert.equal(toldInEnglish({ kind, state }), text);
+    }
+  }
+});
+
+// Only the reader can remove what GitHub alone has, and no token helps to
+// remove what GitHub does not have any more.
+test("the reader is told what only they can do", () => {
+  const left = toldInEnglish({ code: "not_saved", on_github: { name: "runner-1", id: 36 } });
+  assert.match(left, /runner-1.*36/);
+  const refused = (kind) => toldInEnglish({ kind, code: "token_refused" });
+  assert.ok(refused("remove").endsWith(TEXTS.en["operation.only_files"]));
+  assert.ok(!refused("add").includes(TEXTS.en["operation.only_files"]));
 });
 
 test("each text is there in both languages with the same values", () => {
