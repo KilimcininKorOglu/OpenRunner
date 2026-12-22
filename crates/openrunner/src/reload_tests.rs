@@ -4,6 +4,8 @@ use tokio::time::sleep;
 use super::*;
 use crate::config::ExecutionPolicy;
 use crate::listener::tests::no_results;
+use crate::registrations::Registrations;
+use crate::roster::{Change, Changes};
 
 /// Longer than one look at the file and the time it has to stay the same.
 const NOTICED: Duration = Duration::from_secs(12);
@@ -43,6 +45,8 @@ struct Service {
     dir: TempDir,
     jobs: CurrentSettings,
     log: Rc<RefCell<Console>>,
+    /// The changes the last started process sent.
+    changes: RefCell<Option<Changes>>,
 }
 
 impl Service {
@@ -62,6 +66,7 @@ impl Service {
             dir,
             jobs,
             log: Rc::default(),
+            changes: RefCell::default(),
         };
         if let Some(settings) = settings {
             service.write(settings);
@@ -87,7 +92,27 @@ impl Service {
         let seen = FileState::of(&self.config());
         let mut config = Config::load(&self.config(), false, &|_| None).unwrap();
         config.data_dir = self.dir.path().to_path_buf();
-        Reloader::new(&self.config(), seen, config, self.jobs.clone())
+        let (followed, changes) = Followed::new(&self.registrations()).unwrap();
+        self.changes.replace(Some(changes));
+        Reloader::new(&self.config(), seen, config, self.jobs.clone(), followed)
+    }
+
+    fn registrations(&self) -> Registrations {
+        Registrations::new(self.dir.path())
+    }
+
+    /// Writes `text` to `file` of the registration `name`.
+    fn write_registration(&self, name: &str, file: &str, text: &str) {
+        let dir = self.registrations().dir(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(file), text).unwrap();
+    }
+
+    /// The changes sent since the last call.
+    fn sent(&self) -> Vec<Change> {
+        let mut changes = self.changes.borrow_mut();
+        let received = &mut changes.as_mut().unwrap().received;
+        std::iter::from_fn(|| received.try_recv().ok()).collect()
     }
 
     /// Runs `work` while the process follows its file.
@@ -242,6 +267,107 @@ async fn a_setting_only_the_start_reads_is_named_at_each_reload() {
     let line = "only with a restart of the service: bin_link, metrics_listen, reported_version.";
     assert_eq!(service.logged(line), 2, "{:?}", service.log.borrow().0);
     assert_eq!(service.image(), "example/next:1");
+}
+
+fn serve(name: &str) -> Change {
+    Change::Serve(name.to_owned())
+}
+
+fn retire(name: &str) -> Change {
+    Change::Retire(name.to_owned())
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn added_replaced_and_removed_registrations_are_sent_once() {
+    let service = Service::new(Some(""), &[]);
+    for name in ["kept", "replaced", "removed"] {
+        service.write_registration(name, ".runner", "first");
+    }
+    let dir = |name: &str| service.registrations().dir(name);
+    service
+        .while_running(async {
+            // The running registration writes these files itself, and a
+            // configure works in directories whose names start with a dot.
+            service.write_registration("kept", ".runner_migrated", "new");
+            service.write_registration("kept", ".credentials_migrated", "new");
+            service.write_registration(".added.new", ".runner", "first");
+            sleep(NOTICED).await;
+            assert_eq!(service.sent(), []);
+            fs::rename(dir(".added.new"), dir("added")).unwrap();
+            fs::rename(dir("replaced"), dir(".replaced.old")).unwrap();
+            service.write_registration("replaced", ".runner", "first");
+            fs::remove_dir_all(dir("removed")).unwrap();
+            sleep(NOTICED).await;
+            assert_eq!(
+                service.sent(),
+                [serve("added"), serve("replaced"), retire("removed")]
+            );
+            sleep(NOTICED * 2).await;
+            assert_eq!(service.sent(), []);
+        })
+        .await;
+    for line in [
+        "Registration added was added.",
+        "Registration replaced was replaced",
+        "Registration removed was removed",
+    ] {
+        assert_eq!(service.logged(line), 1, "{line}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_registration_that_is_still_copied_is_not_sent() {
+    let service = Service::new(Some(""), &[]);
+    service
+        .while_running(async {
+            // Seen by the look at 5 s, completed before 6 s.
+            service.write_registration("copied", ".runner", "text");
+            sleep(Duration::from_millis(5500)).await;
+            service.write_registration("copied", ".credentials", "text");
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(service.sent(), []);
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(service.sent(), [serve("copied")]);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn registrations_that_cannot_be_listed_are_not_removed() {
+    let service = Service::new(Some(""), &[]);
+    service.write_registration("kept", ".runner", "first");
+    let root = service.registrations().root().to_path_buf();
+    let aside = service.dir.path().join("aside");
+    service
+        .while_running(async {
+            fs::rename(&root, &aside).unwrap();
+            fs::write(&root, "not a directory").unwrap();
+            sleep(NOTICED * 3).await;
+            fs::remove_file(&root).unwrap();
+            fs::rename(&aside, &root).unwrap();
+            sleep(NOTICED).await;
+        })
+        .await;
+    assert_eq!(service.sent(), []);
+    assert_eq!(service.logged("error: The registrations stay"), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_takes_new_registrations_beside_a_file_with_an_error() {
+    let service = Service::new(Some(""), &[]);
+    service
+        .while_running(async {
+            sleep(Duration::from_millis(50)).await;
+            service.write("default_image = ");
+            service.write_registration("added", ".runner", "text");
+            let (result, shown) = service.request().await;
+            assert!(!result.unwrap());
+            assert!(shown.contains("The settings were not reloaded"), "{shown}");
+            assert!(shown.contains("Registration added was added."), "{shown}");
+            assert_eq!(service.sent(), [serve("added")]);
+        })
+        .await;
+    assert_eq!(service.image(), "ubuntu:24.04");
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -24,18 +24,19 @@ use tokio::task::LocalSet;
 use crate::cli::{self, CommandLine, NotText};
 use crate::command::{CommandSettings, Terminal};
 use crate::config::{Config, ConfigError};
-use crate::config_store::ConfigStore;
 use crate::configure::{Configure, ConfigureError};
 use crate::crash_cleanup;
+use crate::followed::Followed;
 use crate::host::{self, HostError};
 use crate::listener::{Host, Identity};
 use crate::metrics::{self, Metrics};
-use crate::registration::{RegistrationDir, RegistrationError};
+use crate::registration::RegistrationError;
 use crate::registrations::{Registrations, StoreError};
 use crate::reload::{FileState, ReloadError, Reloader};
 use crate::remove::{Remove, RemoveError};
 use crate::restart::Installed;
-use crate::serve::{Exit, Served, Signals, serve_all};
+use crate::roster::{Changes, Service, serve_all};
+use crate::serve::{Exit, Served, Signals};
 use crate::setup::{CurrentSettings, JobSettings};
 use crate::{jit, job, reload, update};
 
@@ -328,10 +329,10 @@ fn run_update<T: Terminal>(
 }
 
 /// `run`: serves every registration until each one ends or a stop signal
-/// comes. A new binary behind the link of this process drains the
-/// registrations, and the process then runs that binary. A JIT config is
-/// served once, so its process is not restarted and does not follow the
-/// config file.
+/// comes, and waits for one while there is none. A new binary behind the
+/// link of this process drains the registrations, and the process then runs
+/// that binary. A JIT config is served once, so its process is not restarted
+/// and follows neither the config file nor the registrations.
 fn run_registrations<T: Terminal + 'static>(
     jit_config: Option<&str>,
     env: &[(String, String)],
@@ -343,18 +344,25 @@ fn run_registrations<T: Terminal + 'static>(
     let config = load_config(config_path, env)?;
     let installed = watched_binary(jit_config, &config);
     let store = Registrations::new(&config.data_dir);
-    let Some(served) = checked(to_serve(jit_config, &store)?, &mut terminal)? else {
-        return Ok(TERMINATED_ERROR);
+    let (followed, changes) = follow(jit_config, &store)?;
+    let served = match to_serve(jit_config, &store)? {
+        Ok(served) => served,
+        Err(refused) => {
+            terminal.write_error(&refused.to_string())?;
+            return Ok(TERMINATED_ERROR);
+        }
     };
     let proxies = proxies(env, &mut terminal)?;
     let (client, policy) = client_with(env, &proxies)?;
     let host = runner_host(&config, env, &proxies, policy)?;
     let terminal = Rc::new(RefCell::new(terminal));
     let metrics_listen = config.metrics_listen;
-    let reloader = Reloader::new(config_path, config_file, config, host.jobs.clone());
+    let jobs = host.jobs.clone();
     let watched = Watched {
         installed: installed.as_ref(),
-        reloader: jit_config.is_none().then_some(reloader),
+        reloader: followed
+            .map(|followed| Reloader::new(config_path, config_file, config, jobs, followed)),
+        changes,
     };
     let exit = serve_until_stopped(
         served,
@@ -365,16 +373,39 @@ fn run_registrations<T: Terminal + 'static>(
         watched,
         &terminal,
     )?;
+    after_serving(installed.as_ref(), exit, &terminal)
+}
+
+/// Runs the installed binary when the drain ended the serving, else gives
+/// the exit code.
+fn after_serving<T: Terminal>(
+    installed: Option<&Installed>,
+    exit: Exit,
+    terminal: &Rc<RefCell<T>>,
+) -> Result<u8, AppError> {
     match installed {
-        Some(installed) if exit.drained => restart(&installed, &terminal),
+        Some(installed) if exit.drained => restart(installed, terminal),
         _ => Ok(exit.code),
     }
 }
 
-/// What a serving process follows beside its registrations.
+/// What a serving process follows beside the messages of its registrations.
 struct Watched<'a> {
     installed: Option<&'a Installed>,
     reloader: Option<Reloader>,
+    changes: Option<Changes>,
+}
+
+/// Follows the registrations of `store`; a JIT config leaves the store
+/// alone.
+fn follow(
+    jit_config: Option<&str>,
+    store: &Registrations,
+) -> Result<(Option<Followed>, Option<Changes>), StoreError> {
+    if jit_config.is_some() {
+        return Ok((None, None));
+    }
+    Followed::new(store).map(|(followed, changes)| (Some(followed), Some(changes)))
 }
 
 /// The binary whose replacement restarts this process; none for a JIT
@@ -396,26 +427,6 @@ fn restart<T: Terminal>(installed: &Installed, terminal: &Rc<RefCell<T>>) -> Res
         link: installed.link().to_path_buf(),
         source: installed.restart(),
     })
-}
-
-/// The registrations to serve; `None` once the reason there are none is
-/// written: a JIT config that cannot be read or no registration.
-fn checked<T: Terminal>(
-    served: Result<Vec<Served>, RegistrationError>,
-    terminal: &mut T,
-) -> io::Result<Option<Vec<Served>>> {
-    match served {
-        Err(refused) => {
-            terminal.write_error(&refused.to_string())?;
-            Ok(None)
-        }
-        Ok(served) if served.is_empty() => {
-            terminal.write_error("Runner is not configured.")?;
-            terminal.write(cli::USAGE)?;
-            Ok(None)
-        }
-        Ok(served) => Ok(Some(served)),
-    }
 }
 
 /// What every listener reports about this host, and what its jobs share:
@@ -491,7 +502,7 @@ fn current_dir() -> io::Result<String> {
 
 /// Serves until every registration ends, or until a stop signal comes and
 /// every registration has closed its session. A replaced installed binary
-/// starts the drain, and a changed config file is reloaded.
+/// starts the drain, and changed settings and registrations are reloaded.
 fn serve_until_stopped<T: Terminal + 'static>(
     served: Vec<Served>,
     client: &reqwest::Client,
@@ -512,19 +523,15 @@ fn serve_until_stopped<T: Terminal + 'static>(
         };
         let (stop, shutdown) = watch::channel(false);
         let (start_drain, drain) = watch::channel(false);
-        let signals = Signals {
-            shutdown: shutdown.clone(),
-            drain,
-        };
-        let serving = serve_all(
-            served,
-            client,
+        let service = Service {
+            client: client.clone(),
             policy,
-            host,
-            Rc::clone(terminal),
-            &signals,
-            |w| w,
-        );
+            host: host.clone(),
+            terminal: Rc::clone(terminal),
+            signals: Signals::new(shutdown.clone(), drain),
+            pause: |wait| wait,
+        };
+        let serving = Box::pin(serve_all(service, served, watched.changes));
         let watching = Box::pin(async {
             tokio::try_join!(
                 drain_when_replaced(watched.installed, &start_drain, terminal),
@@ -562,8 +569,8 @@ async fn drain_when_replaced<T: Terminal>(
     )
 }
 
-/// Reloads the settings while the process serves; without `reloader` it
-/// never does.
+/// Reloads the settings and the registrations while the process serves;
+/// without `reloader` it never does.
 async fn follow_settings<T: Terminal>(
     reloader: Option<Reloader>,
     terminal: &Rc<RefCell<T>>,
@@ -649,20 +656,13 @@ fn to_serve(
     }))
 }
 
-/// Every registration of the store, in name order. One that cannot be read
-/// keeps its error, so the others are still served.
-fn load_registrations(store: &Registrations) -> Result<Vec<Served>, AppError> {
-    let mut served = Vec::new();
-    for name in store.names()? {
-        let dir = store.dir(&name);
-        let registration = RegistrationDir::new(&dir).load();
-        served.push(Served {
-            name,
-            registration,
-            store: ConfigStore::Dir(dir),
-        });
-    }
-    Ok(served)
+/// Every registration of the store, in name order.
+fn load_registrations(store: &Registrations) -> Result<Vec<Served>, StoreError> {
+    let names = store.names()?;
+    Ok(names
+        .into_iter()
+        .map(|name| Served::load(store, name))
+        .collect())
 }
 
 /// Waits for SIGINT or SIGTERM. Ctrl-C also writes a line.

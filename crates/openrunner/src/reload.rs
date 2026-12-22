@@ -1,6 +1,7 @@
-//! The reload of a serving process: it follows its config file and gives the
-//! changed settings to the jobs that start later. `openrunner reload` asks
-//! for a reload at once over a socket in the data directory.
+//! The reload of a serving process: it follows its config file and its
+//! registrations, gives the changed settings to the jobs that start later
+//! and sends the changed registrations to the roster. `openrunner reload`
+//! asks for a reload at once over a socket in the data directory.
 
 use std::cell::RefCell;
 use std::fs::{self, Permissions};
@@ -16,14 +17,18 @@ use tokio::net::{UnixListener, UnixStream};
 use crate::app::lookup;
 use crate::command::Terminal;
 use crate::config::{Config, ConfigError};
+use crate::followed::{Followed, States};
 use crate::setup::{CurrentSettings, JobSettings};
 
-/// The wait between two looks at the config file.
+/// The wait between two looks at the config file and the registrations.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
-/// A changed file is read once it stayed the same this long, so a file an
-/// editor is still writing is not taken.
+/// A change is taken once it stayed the same this long, so a file an editor
+/// is still writing or a directory that is still copied is not taken.
 pub const SETTLE: Duration = Duration::from_secs(1);
+
+/// The one line of a reload without a change.
+const NOTHING: &str = "No setting and no registration of the running service changed.";
 
 /// The socket in the data directory of a serving process.
 pub const SOCKET: &str = "control.sock";
@@ -76,41 +81,58 @@ impl FileState {
     }
 }
 
-/// The settings a process serves with and the file they came from.
+/// The config file and the registrations as one look shows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Look {
+    file: Option<FileState>,
+    registrations: Result<States, String>,
+}
+
+/// A line for each outcome of a reload, the failures as errors.
+type Report = Vec<Result<String, String>>;
+
+/// The settings and the registrations a process serves with and the files
+/// they came from.
 pub struct Reloader {
     path: PathBuf,
-    /// The file as the last look showed it.
-    seen: Option<FileState>,
+    /// The last look.
+    seen: Look,
     /// Whether the settings in use came from the file. Its loss is an error
     /// then, not a change to the defaults.
     from_file: bool,
     /// The settings in use.
     config: Config,
     jobs: CurrentSettings,
+    followed: Followed,
 }
 
 impl Reloader {
-    /// Follows the file at `path`, which was in the state `seen` before
-    /// `config` was read from it, and gives its changes to `jobs`.
+    /// Follows the file at `path`, which was in the state `file` before
+    /// `config` was read from it, and gives its changes to `jobs`; follows
+    /// the registrations of `followed` too.
     #[must_use]
     pub fn new(
         path: &Path,
-        seen: Option<FileState>,
+        file: Option<FileState>,
         config: Config,
         jobs: CurrentSettings,
+        followed: Followed,
     ) -> Self {
         Self {
             path: path.to_path_buf(),
-            seen,
-            from_file: seen.is_some(),
+            seen: Look {
+                file,
+                registrations: Ok(followed.known().clone()),
+            },
+            from_file: file.is_some(),
             config,
             jobs,
+            followed,
         }
     }
 
-    /// Reloads after each change of the file and on each request, for as
-    /// long as the process serves. Without the socket the file is still
-    /// followed.
+    /// Reloads after each change and on each request, for as long as the
+    /// process serves. Without the socket the files are still followed.
     ///
     /// # Errors
     ///
@@ -139,26 +161,38 @@ impl Reloader {
         }
     }
 
-    /// Waits until the file differs from the last look and is complete.
+    fn look(&self) -> Look {
+        Look {
+            file: FileState::of(&self.path),
+            registrations: self.followed.look(),
+        }
+    }
+
+    /// Waits until something differs from the last look and is complete.
     async fn changed(&self) {
         loop {
             tokio::time::sleep(CHECK_INTERVAL).await;
-            let mut state = FileState::of(&self.path);
-            if state == self.seen {
-                continue;
-            }
-            loop {
-                tokio::time::sleep(SETTLE).await;
-                let now = FileState::of(&self.path);
-                if now == state {
-                    return;
-                }
-                state = now;
+            let look = self.look();
+            if look != self.seen {
+                return self.settled(look).await;
             }
         }
     }
 
+    /// Waits until `look` and the looks after it stay the same.
+    async fn settled(&self, mut look: Look) {
+        loop {
+            tokio::time::sleep(SETTLE).await;
+            let now = self.look();
+            if now == look {
+                return;
+            }
+            look = now;
+        }
+    }
+
     /// Answers one client. A client that fails costs a line and no more.
+    /// The answer tells what was started: a registration may still end.
     async fn serve<T: Terminal>(
         &mut self,
         client: io::Result<UnixStream>,
@@ -168,6 +202,12 @@ impl Reloader {
             Ok(client) => client,
             Err(error) => return write_client_error(&error, terminal),
         };
+        // A registration is several files, which another command may be
+        // writing or deleting now.
+        let look = self.look();
+        if look.registrations != self.seen.registrations {
+            self.settled(look).await;
+        }
         let report = self.reload();
         write_report(&report, terminal)?;
         let answer = answer(&report);
@@ -177,18 +217,39 @@ impl Reloader {
         }
     }
 
-    /// Reads the file and puts the changed settings in use; returns a line
-    /// for each kind of change. A file that cannot be used changes nothing.
-    fn reload(&mut self) -> Result<Vec<String>, String> {
-        self.seen = FileState::of(&self.path);
-        self.try_reload()
-            .map_err(|error| format!("The settings were not reloaded, the old ones stay: {error}"))
+    /// Puts the changed settings and registrations in use. A file that
+    /// cannot be used changes no setting, and registrations that cannot be
+    /// listed stay; neither keeps the other from its change.
+    fn reload(&mut self) -> Report {
+        self.seen = self.look();
+        let settings = self
+            .reload_settings()
+            .map_err(|error| format!("The settings were not reloaded, the old ones stay: {error}"));
+        let registrations = self
+            .seen
+            .registrations
+            .clone()
+            .map(|now| self.followed.apply(now))
+            .map_err(|error| format!("The registrations stay as they are: {error}"));
+        let mut report: Report = [settings, registrations]
+            .into_iter()
+            .flat_map(|part| match part {
+                Ok(lines) => lines.into_iter().map(Ok).collect(),
+                Err(error) => vec![Err(error)],
+            })
+            .collect();
+        if report.is_empty() {
+            report.push(Ok(NOTHING.to_owned()));
+        }
+        report
     }
 
-    fn try_reload(&mut self) -> Result<Vec<String>, ConfigError> {
+    /// Reads the file and puts the changed settings in use; returns a line
+    /// for each kind of change.
+    fn reload_settings(&mut self) -> Result<Vec<String>, ConfigError> {
         let env = self.jobs.get();
         let next = Config::load(&self.path, self.from_file, &|name| lookup(&env.env, name))?;
-        self.from_file = self.seen.is_some();
+        self.from_file = self.seen.file.is_some();
         let live = live_changes(&self.config, &next);
         let later = restart_changes(&self.config, &next);
         self.apply(next);
@@ -204,9 +265,6 @@ impl Reloader {
                 "These settings change only with a restart of the service: {}.",
                 later.join(", ")
             ));
-        }
-        if lines.is_empty() {
-            lines.push("No setting of the running service changed.".to_owned());
         }
         Ok(lines)
     }
@@ -275,17 +333,12 @@ fn restart_changes(old: &Config, new: &Config) -> Vec<&'static str> {
     ])
 }
 
-fn write_report<T: Terminal>(
-    report: &Result<Vec<String>, String>,
-    terminal: &Rc<RefCell<T>>,
-) -> io::Result<()> {
+fn write_report<T: Terminal>(report: &Report, terminal: &Rc<RefCell<T>>) -> io::Result<()> {
     let mut terminal = terminal.borrow_mut();
-    match report {
-        Ok(lines) => lines
-            .iter()
-            .try_for_each(|line| terminal.write(&format!("{line}\n"))),
+    report.iter().try_for_each(|line| match line {
+        Ok(line) => terminal.write(&format!("{line}\n")),
         Err(error) => terminal.write_error(error),
-    }
+    })
 }
 
 fn write_client_error<T: Terminal>(error: &io::Error, terminal: &Rc<RefCell<T>>) -> io::Result<()> {
@@ -294,11 +347,16 @@ fn write_client_error<T: Terminal>(error: &io::Error, terminal: &Rc<RefCell<T>>)
         .write_error(&format!("A reload request failed: {error}"))
 }
 
-fn answer(report: &Result<Vec<String>, String>) -> String {
-    match report {
-        Ok(lines) => format!("{DONE}\n{}\n", lines.join("\n")),
-        Err(error) => format!("{REFUSED}\n{error}\n"),
+/// The outcome in the first line, then every line of the report.
+fn answer(report: &Report) -> String {
+    let failed = report.iter().any(Result::is_err);
+    let mut answer = String::from(if failed { REFUSED } else { DONE });
+    for Ok(line) | Err(line) in report {
+        answer.push('\n');
+        answer.push_str(line);
     }
+    answer.push('\n');
+    answer
 }
 
 /// The end of `work`, or a timeout error after `limit`.
@@ -382,7 +440,7 @@ fn in_use(path: &Path, reason: &str) -> io::Error {
 }
 
 /// Asks the process that serves `data_dir` for a reload and writes its
-/// answer; returns whether the settings were reloaded.
+/// answer; returns whether nothing failed.
 ///
 /// # Errors
 ///

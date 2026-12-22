@@ -65,6 +65,19 @@ Bu environment variable'lar tanımlandığında TOML içindeki ilgili kayıt aya
 
 Değişen dosyada hata varsa veya dosya silindiyse servis hatayı log'una yazar ve bütün eski ayarları korur.
 
+### Kayıt Ekleme ve Silme
+
+Çalışan servis `<data_dir>/registrations/` dizinini config dosyasıyla aynı anda denetler. Bu yüzden `openrunner configure` ve `openrunner remove` komutlarından sonra yeniden başlatma gerekmez:
+
+- **Eklenen kayıt**: Servis, aynı adlı eski bir kayıttan kalanları temizler. Ardından yeni kayıt için job almaya başlar.
+- **Değiştirilen kayıt** (`configure --replace`): Eski kayıt yeni job almaz. Yeni kayıt, eskisinin çalışan job'ı bitince başlar.
+- **Silinen kayıt**: Kayıt yeni job almaz ve çalışan job'ı bitince kapanır. Diğer kayıtlar etkilenmez.
+
+Hiç kayıt kalmadığında servis açık kalır ve yeni kayıt bekler. Kayıt yokken başlatılan servis de aynı şekilde bekler. Bunun iki istisnası vardır:
+
+- **Ephemeral kayıt**: Job'ını bitirdiği anda çalışan başka kayıt yoksa süreç kapanır.
+- **Hata veren kayıt**: Dizini durduğu sürece, çalışan başka kayıt kalmadığında süreç hata koduyla kapanır.
+
 ## Örnek `config.toml`
 
 ```toml

@@ -81,7 +81,7 @@ Obtain a registration token from GitHub (**Settings -> Actions -> Runners -> New
       --registration <name>
     ```
 
-Add more registrations by re-running `configure` with a different `--registration <name>`. All registrations under the same `data_dir` are served by a single OpenRunner process.
+Add more registrations by re-running `configure` with a different `--registration <name>`. All registrations under the same `data_dir` are served by a single OpenRunner process. A running service takes a new registration within a few seconds, without a restart.
 
 ## 4. Start the Service
 

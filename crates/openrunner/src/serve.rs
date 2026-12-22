@@ -1,6 +1,5 @@
-//! `openrunner run`: one broker listener for each registration, in one
-//! process. Each registration ends on its own, and the process ends when all
-//! of them have.
+//! `openrunner run`: the serving of one registration, from its session to
+//! its end.
 
 use std::cell::RefCell;
 use std::io;
@@ -10,17 +9,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use openrunner_protocol::broker::Message;
-use openrunner_protocol::vss;
-use reqwest::Client;
 use tokio::sync::watch;
-use tokio::task::LocalSet;
 
 use crate::command::Terminal;
 use crate::config_store::ConfigStore;
 use crate::dispatch::Dispatcher;
 use crate::job::{self, Next, Stop};
-use crate::listener::{Ended, Host, Listener, Output};
-use crate::registration::{Registration, RegistrationError};
+use crate::listener::{Ended, Listener, Output};
+use crate::registration::{Registration, RegistrationDir, RegistrationError};
+use crate::registrations::Registrations;
 use crate::remove::delete_local_config;
 use crate::retries::AcquireThrottle;
 
@@ -47,6 +44,29 @@ pub struct Signals {
     pub shutdown: watch::Receiver<bool>,
     /// Take no new job, and end once no job runs.
     pub drain: watch::Receiver<bool>,
+    /// The same for one registration, which was replaced or removed.
+    retire: watch::Receiver<bool>,
+}
+
+impl Signals {
+    /// The signals of the process, which retire no registration.
+    #[must_use]
+    pub fn new(shutdown: watch::Receiver<bool>, drain: watch::Receiver<bool>) -> Self {
+        Self {
+            shutdown,
+            drain,
+            retire: watch::channel(false).1,
+        }
+    }
+
+    /// These signals for a registration that `retire` ends too.
+    #[must_use]
+    pub fn retired_by(&self, retire: watch::Receiver<bool>) -> Self {
+        Self {
+            retire,
+            ..self.clone()
+        }
+    }
 }
 
 /// How the serving ended.
@@ -55,14 +75,22 @@ pub struct Exit {
     pub code: u8,
     /// The drain ended it, so there is something left to serve.
     pub drained: bool,
+    /// The registration is not there any more or another one took its place.
+    /// A one-time registration that ran its job is not meant.
+    pub removed: bool,
+    /// A one-time registration ran its job and its files are deleted.
+    pub spent: bool,
 }
 
 impl Exit {
-    /// An end the drain did not cause.
-    fn with(code: u8) -> Self {
+    /// An end of which nothing but the code is known.
+    #[must_use]
+    pub fn with(code: u8) -> Self {
         Self {
             code,
             drained: false,
+            removed: false,
+            spent: false,
         }
     }
 }
@@ -76,12 +104,36 @@ pub struct Served {
     pub store: ConfigStore,
 }
 
+impl Served {
+    /// The registration `name` of `store`. One that cannot be read keeps its
+    /// error, so the others are still served.
+    #[must_use]
+    pub fn load(store: &Registrations, name: String) -> Self {
+        let dir = store.dir(&name);
+        Self {
+            name,
+            registration: RegistrationDir::new(&dir).load(),
+            store: ConfigStore::Dir(dir),
+        }
+    }
+}
+
 /// The lines of one registration on the shared terminal, each with the
 /// registration name in front. Control characters are escaped, so one
 /// write is one line whatever text the server sent.
 pub struct Named<T> {
     name: String,
     terminal: Rc<RefCell<T>>,
+}
+
+impl<T> Named<T> {
+    #[must_use]
+    pub fn new(name: &str, terminal: &Rc<RefCell<T>>) -> Self {
+        Self {
+            name: name.to_owned(),
+            terminal: Rc::clone(terminal),
+        }
+    }
 }
 
 impl<T> Clone for Named<T> {
@@ -107,7 +159,7 @@ impl<T: Terminal> Output for Named<T> {
 
 /// `text` with each control character written as its escape; other
 /// characters, backslashes included, stay as they are.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let mut line = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_control() {
@@ -119,81 +171,10 @@ fn one_line(text: &str) -> String {
     line
 }
 
-/// Serves every registration until each one ends or `signals` end it;
-/// returns the exit code of the first registration that failed, else
-/// success. The end is drained when the drain ended a registration and no
-/// shutdown came. Server calls retry as `policy` says.
-pub async fn serve_all<T, P>(
-    served: Vec<Served>,
-    client: &Client,
-    policy: vss::Policy,
-    host: &Host,
-    terminal: Rc<RefCell<T>>,
-    signals: &Signals,
-    pause: P,
-) -> Exit
-where
-    T: Terminal + 'static,
-    P: FnMut(Duration) -> Duration + Copy + 'static,
-{
-    let local = LocalSet::new();
-    let mut tasks = Vec::new();
-    for Served {
-        name,
-        registration,
-        store,
-    } in served
-    {
-        let named = |name| Named {
-            name,
-            terminal: Rc::clone(&terminal),
-        };
-        let mut setup_output = named(name.clone());
-        let output = named(name);
-        let listener = registration
-            .map_err(|error| error.to_string())
-            .and_then(|registration| {
-                Listener::new(
-                    client.clone(),
-                    policy,
-                    &registration,
-                    store,
-                    host.clone(),
-                    output,
-                    pause,
-                )
-                .map_err(|error| error.to_string())
-            });
-        let task = match listener {
-            Ok(listener) => local.spawn_local(serve(listener, signals.clone())),
-            Err(reason) => {
-                local.spawn_local(async move { Exit::with(refuse(&mut setup_output, &reason)) })
-            }
-        };
-        tasks.push(task);
-    }
-    let mut exit = local
-        .run_until(async move {
-            let mut exit = Exit::with(SUCCESS);
-            for task in tasks {
-                // A listener that panicked has failed.
-                let ended = task.await.unwrap_or(Exit::with(TERMINATED_ERROR));
-                if exit.code == SUCCESS {
-                    exit.code = ended.code;
-                }
-                exit.drained |= ended.drained;
-            }
-            exit
-        })
-        .await;
-    exit.drained &= !*signals.shutdown.borrow();
-    exit
-}
-
 /// Writes `reason` as an error line. Standard error is the last channel
 /// left, so a failed write is not reported anywhere else; the exit code
 /// reports the failure either way.
-fn refuse<O: Output>(output: &mut O, reason: &str) -> u8 {
+pub(crate) fn refuse<O: Output>(output: &mut O, reason: &str) -> u8 {
     match output.error(reason) {
         Ok(()) | Err(_) => TERMINATED_ERROR,
     }
@@ -206,6 +187,8 @@ enum Listened {
     Stopped,
     /// `drain` turned true and no job runs.
     Drained,
+    /// `retire` turned true and no job runs.
+    Retired,
     /// The configuration was refreshed: the session is deleted and the
     /// listener runs again.
     Restart,
@@ -219,8 +202,8 @@ enum Listened {
 /// The job of the registration runs in a task of its own on the current
 /// `LocalSet`. Before the session is deleted, a running job is told to stop
 /// and awaited without a time limit: a shutdown sends it `RunnerShutdown`,
-/// any other end a cancel request. A drain tells it nothing and ends the
-/// listening after the job.
+/// any other end a cancel request. A drain and a retirement tell it nothing
+/// and end the listening after the job.
 pub async fn serve<O, P>(mut listener: Listener<O, P>, mut signals: Signals) -> Exit
 where
     O: Output + 'static,
@@ -235,8 +218,9 @@ where
         let (ended, stop) = match outcome {
             Ok(Listened::Restart) if close(&mut listener).await => continue,
             Ok(Listened::Restart) => return Exit::with(TERMINATED_ERROR),
-            // No job runs after a drain, so there the stop reaches none.
-            Ok(Listened::Stopped | Listened::Drained) => (None, Stop::Shutdown),
+            // No job runs after a drain or a retirement, so there the stop
+            // reaches none.
+            Ok(Listened::Stopped | Listened::Drained | Listened::Retired) => (None, Stop::Shutdown),
             Err(ended) => (Some(ended), Stop::Cancel),
         };
         let stopped_job = dispatcher.shutdown(stop).await.err();
@@ -248,8 +232,14 @@ where
                 Some(ended)
             }
         };
+        let one_time_done = matches!(ended, Some(Ended::RunOnceDone));
         let code = finish(&mut listener, ended).await;
-        return Exit { code, drained };
+        return Exit {
+            code,
+            drained,
+            removed: !one_time_done && !listener.owns_directory(),
+            spent: one_time_done && code == SUCCESS,
+        };
     }
 }
 
@@ -303,7 +293,9 @@ fn clean_up<O: Output>(output: &mut O, dir: &Path) -> bool {
 }
 
 /// Deletes the session within [`CLOSE_LIMIT`]. A one-time registration
-/// ignores a failure, since the server may have deleted it already.
+/// ignores a failure, since the server may have deleted it already. For a
+/// registration that was replaced or removed the same holds, and the failure
+/// is written as a plain line.
 async fn close<O, P>(listener: &mut Listener<O, P>) -> bool
 where
     O: Output,
@@ -316,6 +308,10 @@ where
     };
     if listener.run_once() {
         return true;
+    }
+    if !listener.owns_directory() {
+        let line = format!("The session of the removed registration was not deleted: {reason}");
+        return listener.output().line(&line).is_ok();
     }
     refuse(
         listener.output(),
@@ -330,9 +326,9 @@ where
 /// to its end within [`HANDLE_LIMIT`] of the stop. An acquired job starts
 /// in its own task, and the next message is read while it runs.
 ///
-/// A drain interrupts the session and the poll too, but only while no job
-/// runs; a received message is handled to its end. While a job runs, the
-/// messages are read on, so the job can still be cancelled.
+/// A drain or a retirement interrupts the session and the poll too, but only
+/// while no job runs; a received message is handled to its end. While a job
+/// runs, the messages are read on, so the job can still be cancelled.
 async fn listen<O, P>(
     listener: &mut Listener<O, P>,
     signals: &mut Signals,
@@ -384,7 +380,7 @@ where
     tokio::select! {
         biased;
         () = turned(&mut signals.shutdown) => return Ok(Some(Listened::Stopped)),
-        () = turned(&mut signals.drain) => return Ok(Some(Listened::Drained)),
+        left = leaving(&mut signals.drain, &mut signals.retire) => return Ok(Some(left)),
         opened = listener.open() => opened?,
     }
     let version = listener.version().to_owned();
@@ -394,7 +390,7 @@ where
     Ok(None)
 }
 
-/// [`receive`] without the job requests a drain leaves alone.
+/// [`receive`] without the job requests a drain or a retirement leaves alone.
 async fn receive_wanted<O, P>(
     listener: &mut Listener<O, P>,
     signals: &mut Signals,
@@ -409,7 +405,7 @@ where
         match &received {
             ControlFlow::Continue(message) if left_to_others(message, signals, dispatcher) => {
                 listener.output().line(
-                    "A job request was not taken: this process ends after its running job.",
+                    "A job request was not taken: this registration ends after its running job.",
                 )?;
             }
             _ => return Ok(received),
@@ -417,10 +413,12 @@ where
     }
 }
 
-/// Whether `message` offers a job during a drain while a job runs. It is
-/// not acknowledged, since a new job would cancel the running one.
+/// Whether `message` offers a job during a drain or a retirement while a job
+/// runs. It is not acknowledged, since a new job would cancel the running
+/// one.
 fn left_to_others(message: &Message, signals: &Signals, dispatcher: &Dispatcher) -> bool {
-    *signals.drain.borrow() && dispatcher.is_running() && job::is_job_request(message)
+    let leaving = *signals.drain.borrow() || *signals.retire.borrow();
+    leaving && dispatcher.is_running() && job::is_job_request(message)
 }
 
 /// Handles `message` to its end within [`HANDLE_LIMIT`] of a stop and
@@ -462,8 +460,8 @@ async fn before_read(
 }
 
 /// Reads the next message, or breaks when `signals` end the listening: a
-/// shutdown at once, a drain while no job runs. The end of the job is taken
-/// while the read goes on; it ends a one-time registration.
+/// shutdown at once, a drain or a retirement while no job runs. The end of
+/// the job is taken while the read goes on; it ends a one-time registration.
 async fn receive<O, P>(
     listener: &mut Listener<O, P>,
     signals: &mut Signals,
@@ -484,8 +482,8 @@ where
             () = turned(&mut signals.shutdown) => {
                 return Ok(ControlFlow::Break(Listened::Stopped));
             }
-            () = turned(&mut signals.drain), if !dispatcher.is_running() => {
-                return Ok(ControlFlow::Break(Listened::Drained));
+            left = leaving(&mut signals.drain, &mut signals.retire), if !dispatcher.is_running() => {
+                return Ok(ControlFlow::Break(left));
             }
             message = &mut next => return Ok(ControlFlow::Continue(message?)),
             ended = dispatcher.ended() => {
@@ -504,8 +502,20 @@ async fn after_stop(shutdown: &mut watch::Receiver<bool>) {
     tokio::time::sleep(HANDLE_LIMIT).await;
 }
 
+/// Waits until no new job is to be taken, and tells which signal said so.
+async fn leaving(
+    drain: &mut watch::Receiver<bool>,
+    retire: &mut watch::Receiver<bool>,
+) -> Listened {
+    tokio::select! {
+        biased;
+        () = turned(drain) => Listened::Drained,
+        () = turned(retire) => Listened::Retired,
+    }
+}
+
 /// Waits until `signal` turns true. Without a sender it never does.
-async fn turned(signal: &mut watch::Receiver<bool>) {
+pub(crate) async fn turned(signal: &mut watch::Receiver<bool>) {
     if signal.wait_for(|on| *on).await.is_err() {
         std::future::pending::<()>().await;
     }
@@ -526,4 +536,4 @@ fn exit_code(ended: &Ended) -> u8 {
 
 #[cfg(test)]
 #[path = "serve_tests.rs"]
-mod tests;
+pub(crate) mod tests;

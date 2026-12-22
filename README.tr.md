@@ -17,28 +17,28 @@ Tek bir `openrunner` süreci birçok repository, organization ve enterprise kayd
 
 Tam dokümantasyon sitesini **https://kilimcininkoroglu.github.io/OpenRunner/tr/** adresinden okuyabilir veya aşağıdaki konu kılavuzlarını doğrudan açabilirsiniz:
 
-| Kılavuz | İçerik |
-| --- | --- |
-| [Genel Bakış](docs/index.tr.md) | Özellikler, desteklenen platformlar ve dokümantasyon haritası |
-| [Hızlı Başlangıç](docs/getting-started.tr.md) | İndirme, imza doğrulama, servis kurulumu, kayıt ekleme ve test workflow |
-| [Kurulum](docs/installation.tr.md) | Release dosyaları, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh` ve kaynaktan build |
-| [CLI Referansı](docs/cli.tr.md) | `configure`, `remove`, `run`, `update`, uyumluluk flag'leri ve `ACTIONS_RUNNER_INPUT_*` |
-| [Yapılandırma](docs/configuration.tr.md) | `config.toml`, `OPENRUNNER_*` değişkenleri, kayıt bazlı sınırlar, proxy ve HTTP ayarları |
-| [Çalışma Modları](docs/execution-modes.tr.md) | `auto`, `host` ve `container` davranışları, Docker olmayan makineler ve Node.js `externals` |
-| [Güvenlik ve Hook'lar](docs/security-and-hooks.tr.md) | Fork PR engelleme, `0600` izinleri, maskeleme, TLS, `systemd` sertleştirme ve job hook'ları |
-| [Gözlemlenebilirlik ve Bakım](docs/observability-and-maintenance.tr.md) | Prometheus `/metrics`, açılış crash temizliği, ortak cache'ler ve tanılama logları |
-| [Güncelleme ve Sorun Giderme](docs/updating-and-troubleshooting.tr.md) | İmzalı `openrunner update`, servis yeniden başlatma ve yaygın hata çözümleri |
-| [Performans Karşılaştırmaları](docs/benchmarks.tr.md) | Yan yana boşta bellek, test repository'si ve gerçek Go servis repository'si karşılaştırması |
-| [Runner Protokolü](docs/protocol.tr.md) | Kaynak referansları ve temizlenmiş kayıtlarla desteklenen HTTP/WebSocket protokolü |
+| Kılavuz                                                                 | İçerik                                                                                                |
+|-------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
+| [Genel Bakış](docs/index.tr.md)                                         | Özellikler, desteklenen platformlar ve dokümantasyon haritası                                         |
+| [Hızlı Başlangıç](docs/getting-started.tr.md)                           | İndirme, imza doğrulama, servis kurulumu, kayıt ekleme ve test workflow                               |
+| [Kurulum](docs/installation.tr.md)                                      | Release dosyaları, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh` ve kaynaktan build |
+| [CLI Referansı](docs/cli.tr.md)                                         | `configure`, `remove`, `run`, `update`, `reload`, uyumluluk flag'leri ve `ACTIONS_RUNNER_INPUT_*`     |
+| [Yapılandırma](docs/configuration.tr.md)                                | `config.toml`, `OPENRUNNER_*` değişkenleri, kayıt bazlı sınırlar, proxy ve HTTP ayarları              |
+| [Çalışma Modları](docs/execution-modes.tr.md)                           | `auto`, `host` ve `container` davranışları, Docker olmayan makineler ve Node.js `externals`           |
+| [Güvenlik ve Hook'lar](docs/security-and-hooks.tr.md)                   | Fork PR engelleme, `0600` izinleri, maskeleme, TLS, `systemd` sertleştirme ve job hook'ları           |
+| [Gözlemlenebilirlik ve Bakım](docs/observability-and-maintenance.tr.md) | Prometheus `/metrics`, açılış crash temizliği, ortak cache'ler ve tanılama logları                    |
+| [Güncelleme ve Sorun Giderme](docs/updating-and-troubleshooting.tr.md)  | İmzalı `openrunner update`, servis yeniden başlatma ve yaygın hata çözümleri                          |
+| [Performans Karşılaştırmaları](docs/benchmarks.tr.md)                   | Yan yana boşta bellek, test repository'si ve gerçek Go servis repository'si karşılaştırması           |
+| [Runner Protokolü](docs/protocol.tr.md)                                 | Kaynak referansları ve temizlenmiş kayıtlarla desteklenen HTTP/WebSocket protokolü                    |
 
 ## Performans Özeti
 
 Boştaki bellek kullanımı ve workflow uyumluluğu AlmaLinux arm64 üzerinde resmi runner (`actions/runner`, commit `d1eb12d4b115c301201de27d667284e1a80f2ab5`) ile yan yana ölçüldü:
 
-| Runner | Kayıt | Süreç | Thread | `Pss` (kB) | `Pss_Anon` (kB) | `Pss_File` (kB) | `Pss_Shmem` (kB) | `VmRSS` (kB) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Resmi `actions/runner` | 1 | 1 (`Runner.Listener`) | 19 | 93898 | 20756 | 55414 | 17728 | 99480 |
-| OpenRunner | 3 | 1 | 1 | 5264 | 976 | 4288 | 0 | 5276 |
+| Runner                 | Kayıt | Süreç                 | Thread | `Pss` (kB) | `Pss_Anon` (kB) | `Pss_File` (kB) | `Pss_Shmem` (kB) | `VmRSS` (kB) |
+|------------------------|-------|-----------------------|--------|------------|-----------------|-----------------|------------------|--------------|
+| Resmi `actions/runner` | 1     | 1 (`Runner.Listener`) | 19     | 93898      | 20756           | 55414           | 17728            | 99480        |
+| OpenRunner             | 3     | 1                     | 1      | 5264       | 976             | 4288            | 0                | 5276         |
 
 13 test repository workflow'unun tamamı (`container`, `services`, `docker-build`, composite/container action'lar, `cancel`, `timeout` ve `pull-request` dahil) ile gerçek bir Go servis repository'sinin CI ve temizlik workflow'ları iki runner'da da aynı sonuçları, secret maskelerini (`***`) ve annotation'ları üretti. Tüm tablolar için [Performans Karşılaştırmaları](docs/benchmarks.tr.md) sayfasına bakın.
 
@@ -67,7 +67,6 @@ sudo systemctl enable --now openrunner
 ```sh
 deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <sürüm> --apply
 OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" configure --unattended --url <url> --token <token> --registration <ad>
-launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
 ```
 
 Tüm seçenekler ve ayrıntılar için [Hızlı Başlangıç](docs/getting-started.tr.md), [Kurulum](docs/installation.tr.md), [Yapılandırma](docs/configuration.tr.md) ve [Güncelleme ve Sorun Giderme](docs/updating-and-troubleshooting.tr.md) kılavuzlarına bakın.

@@ -1,13 +1,16 @@
 use std::path::PathBuf;
 
 use openrunner_protocol::broker::Message;
+use openrunner_protocol::vss;
 use openrunner_testkit::TlsMock;
 use serde_json::{Value, json};
+use tokio::task::LocalSet;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
 use crate::job::tests::{RESULTS_ENDPOINT, job_message, job_request, renew_gone, renewed};
+use crate::listener::Host;
 use crate::listener::tests::{
     Lines, RUNNER_NOT_FOUND, SESSION_A, TEST_LIMIT, bearer, fixture_body, host, hosting,
     json_answer, mount, no_files, no_results, query, registration, requests, session_answer,
@@ -16,6 +19,7 @@ use crate::listener::tests::{
 use crate::registration::{
     CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, Registration, RegistrationDir, invalid,
 };
+use crate::roster::{Service, serve_all};
 use crate::setup::JobSettings;
 
 const SHUTDOWN: &str =
@@ -24,7 +28,7 @@ const DEPROVISIONED: &str = include_str!(
     "../../../tests/fixtures/protocol/source/get-message-error-HostedRunnerDeprovisioned.json"
 );
 
-fn no_wait(_: Duration) -> Duration {
+pub(crate) fn no_wait(_: Duration) -> Duration {
     Duration::ZERO
 }
 
@@ -117,7 +121,7 @@ async fn serve_signalled<O: Output + Clone + 'static>(
     let (start_drain, drain) = watch::channel(false);
     let both = async {
         // On the heap, as `spawn_local` puts it under `serve_all`.
-        let mut serving = Box::pin(serve(listener, Signals { shutdown, drain }));
+        let mut serving = Box::pin(serve(listener, Signals::new(shutdown, drain)));
         tokio::select! {
             exit = &mut serving => exit,
             () = signal(stop, start_drain) => serving.await,
@@ -157,7 +161,7 @@ async fn delete_answer(tls: &TlsMock, status: u16) {
         .await;
 }
 
-fn held_poll() -> ResponseTemplate {
+pub(crate) fn held_poll() -> ResponseTemplate {
     // Longer than the test may run, like the broker's 65 s long poll.
     ResponseTemplate::new(202).set_delay(Duration::from_secs(60))
 }
@@ -413,7 +417,7 @@ async fn unreadable_migrated_credentials_fail_the_runner_with_a_line() {
     assert!(tls.server().received_requests().await.unwrap().is_empty());
 }
 
-async fn arrivals(tls: &TlsMock) -> Vec<String> {
+pub(crate) async fn arrivals(tls: &TlsMock) -> Vec<String> {
     tls.server()
         .received_requests()
         .await
@@ -424,14 +428,14 @@ async fn arrivals(tls: &TlsMock) -> Vec<String> {
 }
 
 /// Waits until `count` requests `verb route` have reached `tls`.
-async fn until_received(tls: &TlsMock, verb: &str, route: &str, count: usize) {
+pub(crate) async fn until_received(tls: &TlsMock, verb: &str, route: &str, count: usize) {
     while requests(tls, verb, route).await.len() < count {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
 /// The `status` query of each `verb route` request, in order.
-async fn statuses(tls: &TlsMock, verb: &str, route: &str) -> Vec<String> {
+pub(crate) async fn statuses(tls: &TlsMock, verb: &str, route: &str) -> Vec<String> {
     let received = requests(tls, verb, route).await;
     received
         .iter()
@@ -469,7 +473,11 @@ async fn job_without_acknowledge(
 
 /// A run service that hands out the job, renews it as `renew` and
 /// completes it as `complete`.
-async fn run_service_with(tls: &TlsMock, renew: ResponseTemplate, complete: ResponseTemplate) {
+pub(crate) async fn run_service_with(
+    tls: &TlsMock,
+    renew: ResponseTemplate,
+    complete: ResponseTemplate,
+) {
     let acquired = json_answer(200, &job_message(tls, "basic"));
     mount(tls, "POST", "/run/acquirejob", acquired, 100).await;
     mount(tls, "POST", "/job/renewjob", renew, 100).await;
@@ -1415,7 +1423,7 @@ async fn a_file_the_cleanup_cannot_delete_fails_the_runner() {
 }
 
 /// The broker answer that carries `message`.
-fn fixture_body_of(message: &Message) -> Value {
+pub(crate) fn fixture_body_of(message: &Message) -> Value {
     json!({
         "messageId": message.message_id,
         "messageType": message.message_type,
@@ -1426,7 +1434,7 @@ fn fixture_body_of(message: &Message) -> Value {
 // The process.
 
 #[derive(Clone, Default)]
-struct Screen(Rc<RefCell<Vec<String>>>);
+pub(crate) struct Screen(pub(crate) Rc<RefCell<Vec<String>>>);
 
 impl Terminal for Screen {
     fn write(&mut self, text: &str) -> io::Result<()> {
@@ -1473,19 +1481,16 @@ async fn serve_many_signalled(
     let terminal = Rc::new(RefCell::new(screen.clone()));
     let (stop, shutdown) = watch::channel(false);
     let (start_drain, drain) = watch::channel(false);
-    let signals = Signals { shutdown, drain };
-    let client = tls.trusting_client();
-    let host = host();
+    let service = Service {
+        client: tls.trusting_client(),
+        policy: vss::CONNECTION,
+        host: host(),
+        terminal,
+        signals: Signals::new(shutdown, drain),
+        pause: no_wait as fn(Duration) -> Duration,
+    };
     let both = async {
-        let serving = serve_all(
-            served,
-            &client,
-            vss::CONNECTION,
-            &host,
-            terminal,
-            &signals,
-            no_wait,
-        );
+        let serving = serve_all(service, served, None);
         tokio::pin!(serving);
         tokio::select! {
             exit = &mut serving => exit,
@@ -1549,7 +1554,7 @@ const NAMES: [&str; 3] = ["a", "b", "c"];
 
 /// The registration `name`, whose broker and token service are under
 /// `/{name}/` on `tls`.
-fn prefixed(tls: &TlsMock, name: &str) -> Served {
+pub(crate) fn prefixed(tls: &TlsMock, name: &str) -> Served {
     let mut registration = registration(tls, false);
     registration.settings.agent_name = name.to_owned();
     registration.settings.server_url_v2 = Some(tls.url(&format!("/{name}/")));
@@ -1562,13 +1567,13 @@ fn prefixed(tls: &TlsMock, name: &str) -> Served {
 }
 
 /// The session id the broker of `name` hands out; `name` is one hex digit.
-fn session_of(name: &str) -> String {
+pub(crate) fn session_of(name: &str) -> String {
     format!("00000000-0000-4000-8000-00000000000{name}")
 }
 
 /// The token service and broker of registration `name`: its own token and
 /// session, `polls` for each poll, and session deletion.
-async fn broker_of(tls: &TlsMock, name: &str, polls: ResponseTemplate) {
+pub(crate) async fn broker_of(tls: &TlsMock, name: &str, polls: ResponseTemplate) {
     let token = token_answer(&format!("token-{name}"));
     mount(tls, "POST", &format!("/{name}/token"), token, 100).await;
     let session = session_answer(&session_of(name));
@@ -1581,12 +1586,12 @@ async fn broker_of(tls: &TlsMock, name: &str, polls: ResponseTemplate) {
         .await;
 }
 
-async fn polls_of(tls: &TlsMock, name: &str) -> Vec<wiremock::Request> {
+pub(crate) async fn polls_of(tls: &TlsMock, name: &str) -> Vec<wiremock::Request> {
     requests(tls, "GET", &format!("/{name}/message")).await
 }
 
 /// Waits until each of `names` has polled at least `count` times.
-async fn until_polled(tls: &TlsMock, names: &[&str], count: usize) {
+pub(crate) async fn until_polled(tls: &TlsMock, names: &[&str], count: usize) {
     for name in names {
         while polls_of(tls, name).await.len() < count {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1675,10 +1680,14 @@ async fn the_exit_code_is_that_of_the_first_failed_registration_in_order() {
 const DRAINED: Exit = Exit {
     code: SUCCESS,
     drained: true,
+    removed: false,
+    spent: false,
 };
 const NOT_DRAINED: Exit = Exit {
     code: SUCCESS,
     drained: false,
+    removed: false,
+    spent: false,
 };
 
 /// Starts the drain once the first renew of the job is on its way, and
@@ -1695,7 +1704,7 @@ async fn drain_during_the_job(
 
 /// The first renew of a job answers after this, so the job runs that long;
 /// a job told to stop before is not completed.
-fn long_renew() -> ResponseTemplate {
+pub(crate) fn long_renew() -> ResponseTemplate {
     renewed().set_delay(Duration::from_millis(500))
 }
 
@@ -1785,7 +1794,11 @@ async fn a_one_time_registration_whose_job_ends_during_a_drain_is_done() {
     })
     .await;
     // It is spent, so there is nothing to restart for.
-    assert_eq!(exit, NOT_DRAINED);
+    let spent = Exit {
+        spent: true,
+        ..NOT_DRAINED
+    };
+    assert_eq!(exit, spent);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
 }
 

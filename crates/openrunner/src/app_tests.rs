@@ -97,14 +97,6 @@ fn version_prints_the_openrunner_version() {
 }
 
 #[test]
-fn run_without_a_registration_fails_like_an_unconfigured_runner() {
-    let (result, terminal) = run_with(&["run"], Vec::new());
-    assert_eq!(result.unwrap(), TERMINATED_ERROR);
-    assert_eq!(terminal.errors(), ["Runner is not configured."]);
-    assert_eq!(terminal.output(), cli::USAGE);
-}
-
-#[test]
 fn run_reports_a_registration_it_cannot_read_and_fails() {
     // One unreadable registration does not keep the others from being
     // served; it is reported under its name and fails the process.

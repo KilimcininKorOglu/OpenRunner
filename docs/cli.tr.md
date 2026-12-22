@@ -66,7 +66,7 @@ openrunner remove --token <token> --registration <ad>
 
 ## `openrunner run`
 
-Runner döngüsünü başlatır. `--jitconfig` verilmediğinde OpenRunner `<data_dir>/registrations/` altındaki tüm kayıtları yükler ve aynı süreç içinde eşzamanlı çalıştırır.
+Runner döngüsünü başlatır. `--jitconfig` verilmediğinde OpenRunner `<data_dir>/registrations/` altındaki tüm kayıtları yükler ve aynı süreç içinde eşzamanlı çalıştırır. Sonradan `configure` ile eklenen kaydı da çalıştırır, silinen kaydı bırakır. Hiç kayıt yoksa süreç açık kalır ve kayıt bekler. Ayrıntılar: [Kayıt Ekleme ve Silme](configuration.tr.md#kayt-ekleme-ve-silme).
 
 ```sh
 openrunner run
@@ -103,15 +103,15 @@ openrunner update --version <sürüm>
 
 ## `openrunner reload`
 
-Çalışan servisin config dosyasını hemen yeniden okumasını sağlar ve sonucu yazdırır. Komutun seçeneği yoktur.
+Çalışan servisin config dosyasını ve kayıtlarını hemen yeniden okumasını sağlar ve sonucu yazdırır. Komutun seçeneği yoktur.
 
 ```sh
 sudo -u openrunner openrunner reload
 ```
 
-Ayarlar yeniden yüklendiyse çıkış kodu `0` olur. Config dosyasında hata varsa veya hiçbir servis yanıt vermezse çıkış kodu `1` olur. Komut servise `<data_dir>/control.sock` socket'i üzerinden ulaşır. Bu socket'i yalnızca servis kullanıcısı ve `root` açabilir.
+Yeniden yükleme başarılıysa çıkış kodu `0` olur. Config dosyasında hata varsa, kayıtlar listelenemezse veya hiçbir servis yanıt vermezse çıkış kodu `1` olur. Komut, silinen veya değiştirilen bir kaydın çalışan job'ının bitmesini beklemez. Komut servise `<data_dir>/control.sock` socket'i üzerinden ulaşır. Bu socket'i yalnızca servis kullanıcısı ve `root` açabilir.
 
-Bu komuta yalnızca beklemek istemediğinizde ihtiyacınız olur. Servis, değişen config dosyasını kendisi de fark eder. Ayrıntılar: [Değişiklikleri Çalışan Servise Uygulama](configuration.tr.md#degisiklikleri-calsan-servise-uygulama).
+Bu komuta yalnızca beklemek istemediğinizde ihtiyacınız olur. Servis, değişen config dosyasını ve kayıtları kendisi de fark eder. Ayrıntılar: [Değişiklikleri Çalışan Servise Uygulama](configuration.tr.md#degisiklikleri-calsan-servise-uygulama).
 
 ## Environment Girişleri (`ACTIONS_RUNNER_INPUT_*`)
 
@@ -138,7 +138,6 @@ Her repository, organization veya enterprise kaydına ayrı bir `--registration`
 ```sh
 sudo -u openrunner openrunner configure --unattended --url https://github.com/<org>/<repo-a> --token <token-a> --registration repo-a
 sudo -u openrunner openrunner configure --unattended --url https://github.com/<org> --token <token-b> --registration org-b
-sudo systemctl restart openrunner
 ```
 
-macOS `LaunchAgent` kurulumlarında komutların başına `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` ekleyin ve `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"` ile yeniden başlatın. Her kayıt kendi kimlik bilgilerini `<data_dir>/registrations/<ad>` dizininde saklar ve iş alanlarını `<data_dir>/work/<ad>` altında izole eder.
+Çalışan servis yeni kayıtları birkaç saniye içinde alır, yeniden başlatma gerekmez. macOS `LaunchAgent` kurulumlarında komutların başına `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` ekleyin. Her kayıt kendi kimlik bilgilerini `<data_dir>/registrations/<ad>` dizininde saklar ve iş alanlarını `<data_dir>/work/<ad>` altında izole eder.

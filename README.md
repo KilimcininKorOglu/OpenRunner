@@ -17,28 +17,28 @@ One `openrunner` process serves many repository, organization, and enterprise re
 
 Browse the full documentation site at **https://kilimcininkoroglu.github.io/OpenRunner/** or read any topic directly below:
 
-| Guide | Covers |
-| --- | --- |
-| [Overview](docs/index.md) | Capabilities, supported platforms, and documentation map |
-| [Quick Start](docs/getting-started.md) | Download, signature verification, service setup, registration, and smoke workflow |
-| [Installation](docs/installation.md) | Release artifacts, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, and source builds |
-| [CLI Reference](docs/cli.md) | `configure`, `remove`, `run`, `update`, compatibility flags, and `ACTIONS_RUNNER_INPUT_*` |
-| [Configuration](docs/configuration.md) | `config.toml`, `OPENRUNNER_*` overrides, per-registration limits, proxies, and HTTP tuning |
-| [Execution Modes](docs/execution-modes.md) | `auto`, `host`, and `container` behavior, Docker-less hosts, and Node.js `externals` |
-| [Security and Hooks](docs/security-and-hooks.md) | Fork PR blocking, `0600` permissions, masking, TLS, `systemd` hardening, and job hooks |
-| [Observability and Maintenance](docs/observability-and-maintenance.md) | Prometheus `/metrics`, startup crash cleanup, shared caches, and diagnostic logs |
-| [Updating and Troubleshooting](docs/updating-and-troubleshooting.md) | Signed `openrunner update`, service restarts, and common issue fixes |
-| [Benchmarks](docs/benchmarks.md) | Side-by-side idle memory, testbed workflows, and production Go repo comparison |
-| [Runner Protocol](docs/protocol.md) | HTTP/WebSocket protocol specification backed by source references and scrubbed captures |
+| Guide                                                                  | Covers                                                                                                |
+|------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
+| [Overview](docs/index.md)                                              | Capabilities, supported platforms, and documentation map                                              |
+| [Quick Start](docs/getting-started.md)                                 | Download, signature verification, service setup, registration, and smoke workflow                     |
+| [Installation](docs/installation.md)                                   | Release artifacts, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, and source builds |
+| [CLI Reference](docs/cli.md)                                           | `configure`, `remove`, `run`, `update`, `reload`, compatibility flags, and `ACTIONS_RUNNER_INPUT_*`   |
+| [Configuration](docs/configuration.md)                                 | `config.toml`, `OPENRUNNER_*` overrides, per-registration limits, proxies, and HTTP tuning            |
+| [Execution Modes](docs/execution-modes.md)                             | `auto`, `host`, and `container` behavior, Docker-less hosts, and Node.js `externals`                  |
+| [Security and Hooks](docs/security-and-hooks.md)                       | Fork PR blocking, `0600` permissions, masking, TLS, `systemd` hardening, and job hooks                |
+| [Observability and Maintenance](docs/observability-and-maintenance.md) | Prometheus `/metrics`, startup crash cleanup, shared caches, and diagnostic logs                      |
+| [Updating and Troubleshooting](docs/updating-and-troubleshooting.md)   | Signed `openrunner update`, service restarts, and common issue fixes                                  |
+| [Benchmarks](docs/benchmarks.md)                                       | Side-by-side idle memory, testbed workflows, and production Go repo comparison                        |
+| [Runner Protocol](docs/protocol.md)                                    | HTTP/WebSocket protocol specification backed by source references and scrubbed captures               |
 
 ## Benchmarks Summary
 
 Idle memory and workflow compatibility were measured side by side on AlmaLinux arm64 against the official runner (`actions/runner` at commit `d1eb12d4b115c301201de27d667284e1a80f2ab5`):
 
-| Runner | Registrations | Processes | Threads | `Pss` (kB) | `Pss_Anon` (kB) | `Pss_File` (kB) | `Pss_Shmem` (kB) | `VmRSS` (kB) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Official `actions/runner` | 1 | 1 (`Runner.Listener`) | 19 | 93898 | 20756 | 55414 | 17728 | 99480 |
-| OpenRunner | 3 | 1 | 1 | 5264 | 976 | 4288 | 0 | 5276 |
+| Runner                    | Registrations | Processes             | Threads | `Pss` (kB) | `Pss_Anon` (kB) | `Pss_File` (kB) | `Pss_Shmem` (kB) | `VmRSS` (kB) |
+|---------------------------|---------------|-----------------------|---------|------------|-----------------|-----------------|------------------|--------------|
+| Official `actions/runner` | 1             | 1 (`Runner.Listener`) | 19      | 93898      | 20756           | 55414           | 17728            | 99480        |
+| OpenRunner                | 3             | 1                     | 1       | 5264       | 976             | 4288            | 0                | 5276         |
 
 All 13 test repository workflows (including `container`, `services`, `docker-build`, composite/container actions, `cancel`, `timeout`, and `pull-request`) and production Go service repository CI and cleanup workflows produced matching conclusions, outputs, secret masking (`***`), and check-run annotations. See [Benchmarks](docs/benchmarks.md) for the full tables.
 
@@ -67,7 +67,6 @@ sudo systemctl enable --now openrunner
 ```sh
 deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <version> --apply
 OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" configure --unattended --url <url> --token <token> --registration <name>
-launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
 ```
 
 See the [Quick Start](docs/getting-started.md), [Installation](docs/installation.md), [Configuration](docs/configuration.md), and [Updating and Troubleshooting](docs/updating-and-troubleshooting.md) guides for all options and details.

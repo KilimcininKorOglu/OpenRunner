@@ -133,8 +133,9 @@ OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openr
   --url https://github.com/<org>/<repo> \
   --token <token> \
   --registration <ad>
-launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
 ```
+
+Çalışan servis yeni kaydı birkaç saniye içinde alır, yeniden başlatma gerekmez.
 
 Yararlı `LaunchAgent` komutları:
 

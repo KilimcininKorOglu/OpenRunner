@@ -50,6 +50,8 @@ OpenRunner daemon'u job çalışırken beklenmedik biçimde durursa, kayıt sorg
 3. Linux üzerinde servis `root` olarak çalışmıyorsa tool cache dizinini bir kez tarar. Başka bir kullanıcıya ait bir girdi bulursa `default_image` ile bir `docker run --rm --user 0` container'ı çalıştırır. Bu container tool cache dizinini `/__t` olarak mount eder ve bu girdileri servis kullanıcısına geri verir. Şu durumların her biri açılışta bir uyarı yazar: Docker yoktur, `default_image` boştur, container sıfırdan farklı bir exit code ile biter veya container'dan sonra bir girdi hâlâ başka bir kullanıcıya aittir. Bu onarım `openrunner_crash_cleanups_total` sayacına girmez.
 4. Temizlenen toplam öğe sayısını `openrunner_crash_cleanups_total` metriğine ekler.
 
+Servis çalışırken eklenen bir kayıt için 2. adım, kaydın sorgulamaları başlamadan önce çalışır. Bu adımda temizlenen öğeler de aynı metriğe eklenir. 1. ve 3. adım yalnızca açılışta çalışır, çünkü çalışan job'lar log bloklarını ve tool cache dizinini kullanır.
+
 ## Ortak Action ve Tool Cache
 
 Aynı `data_dir` dizinini paylaşan tüm kayıtlar indirilen action'ları (`<data_dir>/cache/actions`) ve tool cache'leri (`<data_dir>/cache/tools`) ortak kullanır; böylece aynı host'taki çoklu kayıtlarda aynı dosyalar tekrar indirilmez.

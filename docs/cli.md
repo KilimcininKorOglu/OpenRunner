@@ -66,7 +66,7 @@ openrunner remove --token <token> --registration <name>
 
 ## `openrunner run`
 
-Starts the runner loop. When invoked without `--jitconfig`, OpenRunner loads all configured registrations under `<data_dir>/registrations/` and runs them concurrently in one process.
+Starts the runner loop. When invoked without `--jitconfig`, OpenRunner loads all configured registrations under `<data_dir>/registrations/` and runs them concurrently in one process. It also serves a registration that `configure` adds later and lets go of one that is removed. Without any registration, the process stays up and waits for one. See [Adding and Removing Registrations](configuration.md#adding-and-removing-registrations).
 
 ```sh
 openrunner run
@@ -103,15 +103,15 @@ openrunner update --version <version>
 
 ## `openrunner reload`
 
-Makes the running service read its config file again at once and prints the result. The command has no options.
+Makes the running service read its config file and its registrations again at once and prints the result. The command has no options.
 
 ```sh
 sudo -u openrunner openrunner reload
 ```
 
-The exit code is `0` when the settings were reloaded. It is `1` when the config file has an error or when no service answers. The command reaches the service through the socket `<data_dir>/control.sock`, which only the service user and `root` can open.
+The exit code is `0` when the reload succeeded. It is `1` when the config file has an error, when the registrations cannot be listed, or when no service answers. The command does not wait for a removed or replaced registration to finish its running job. The command reaches the service through the socket `<data_dir>/control.sock`, which only the service user and `root` can open.
 
-You need this command only when you do not want to wait: the service also finds a changed config file by itself. See [Applying Changes to a Running Service](configuration.md#applying-changes-to-a-running-service).
+You need this command only when you do not want to wait: the service also finds a changed config file and changed registrations by itself. See [Applying Changes to a Running Service](configuration.md#applying-changes-to-a-running-service).
 
 ## Environment Inputs (`ACTIONS_RUNNER_INPUT_*`)
 
@@ -138,7 +138,6 @@ Give each repository, organization, or enterprise registration a distinct `--reg
 ```sh
 sudo -u openrunner openrunner configure --unattended --url https://github.com/<org>/<repo-a> --token <token-a> --registration repo-a
 sudo -u openrunner openrunner configure --unattended --url https://github.com/<org> --token <token-b> --registration org-b
-sudo systemctl restart openrunner
 ```
 
-On macOS `LaunchAgent` installs, prefix the commands with `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` and restart with `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"`. Each registration stores its own credentials in `<data_dir>/registrations/<name>` and isolates its job workspaces in `<data_dir>/work/<name>`.
+A running service takes the new registrations within a few seconds, without a restart. On macOS `LaunchAgent` installs, prefix the commands with `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"`. Each registration stores its own credentials in `<data_dir>/registrations/<name>` and isolates its job workspaces in `<data_dir>/work/<name>`.

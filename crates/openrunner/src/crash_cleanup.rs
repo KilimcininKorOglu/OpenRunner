@@ -65,6 +65,27 @@ pub async fn run<T: Terminal>(
     run_with_mode(served, jobs, terminal, None, tools_owner(&tools)).await
 }
 
+/// Cleans what an earlier registration of the same name left, before one
+/// that was added while the process serves starts. The pages and the tool
+/// cache are left alone, since running jobs use them.
+///
+/// # Errors
+///
+/// Returns an I/O error if writing cleanup warnings to `terminal` fails.
+pub async fn run_for_added<T: Terminal>(
+    served: &Served,
+    jobs: &JobSettings,
+    terminal: &Rc<RefCell<T>>,
+) -> io::Result<StartupCleanupReport> {
+    let mut report = StartupCleanupReport::default();
+    let served = std::slice::from_ref(served);
+    let targets = registration_targets(served, &jobs.work, &mut report);
+    let selinux = selinux_enforcing(jobs);
+    clean_targets(&targets, jobs, None, selinux, &mut report).await;
+    write_warnings(&report, terminal)?;
+    Ok(report)
+}
+
 /// The docker path found in the job `PATH`.
 fn find_docker(jobs: &JobSettings) -> Option<String> {
     which::find_docker(jobs.variable("PATH").as_deref(), &jobs.cwd, &|name| {
@@ -105,50 +126,74 @@ async fn run_with_mode<T: Terminal>(
     clean_pages(&jobs.pages, &mut report);
     let targets = registration_targets(served, &jobs.work, &mut report);
     if !targets.is_empty() {
-        let needs_docker = targets
-            .iter()
-            .any(|target| !cleanup_flags(jobs, &target.work_name, forced).0);
-        let docker = if needs_docker {
-            find_docker(jobs)
-        } else {
-            None
-        };
-        let selinux_enforcing = !cfg!(target_os = "macos")
-            && matches!(prepare::enforces(fs::read(&jobs.selinux_enforce)), Ok(true));
-        let cwd = PathBuf::from(&jobs.cwd);
-        for target in &targets {
-            let (host_only, quiet_docker_errors) = cleanup_flags(jobs, &target.work_name, forced);
-            let target_docker = if host_only { None } else { docker.as_deref() };
-            let worker_report = cleanup_stale(&StaleCleanup {
-                docker: target_docker,
-                cwd: &cwd,
-                env: &jobs.env,
-                waits: jobs.docker_waits,
-                label: &target.label,
-                reg_work: &target.reg_work,
-                image: &jobs.image,
-                selinux: !host_only && selinux_enforcing,
-                host_only,
-                quiet_docker_errors,
-            })
-            .await;
-            merge_worker_report(&mut report, worker_report);
-        }
+        let selinux = selinux_enforcing(jobs);
+        clean_targets(&targets, jobs, forced, selinux, &mut report).await;
         let repair = ToolsRepair {
             owner: tools,
-            cwd: &cwd,
+            cwd: Path::new(&jobs.cwd),
             env: &jobs.env,
             waits: jobs.docker_waits,
             image: &jobs.image,
-            selinux: selinux_enforcing,
+            selinux,
         };
         let warnings = repair_tools_owner(&repair, &|| find_docker(jobs)).await;
         report.warnings.extend(warnings);
     }
-    for warning in &report.warnings {
-        terminal.borrow_mut().write_error(warning)?;
-    }
+    write_warnings(&report, terminal)?;
     Ok(report)
+}
+
+fn selinux_enforcing(jobs: &JobSettings) -> bool {
+    !cfg!(target_os = "macos")
+        && matches!(prepare::enforces(fs::read(&jobs.selinux_enforce)), Ok(true))
+}
+
+fn write_warnings<T: Terminal>(
+    report: &StartupCleanupReport,
+    terminal: &Rc<RefCell<T>>,
+) -> io::Result<()> {
+    let mut terminal = terminal.borrow_mut();
+    report
+        .warnings
+        .iter()
+        .try_for_each(|warning| terminal.write_error(warning))
+}
+
+/// Cleans the stale containers, networks, `_temp` folder and workspaces of
+/// each of `targets`.
+async fn clean_targets(
+    targets: &[CleanupTarget],
+    jobs: &JobSettings,
+    forced: Option<(bool, bool)>,
+    selinux: bool,
+    report: &mut StartupCleanupReport,
+) {
+    let needs_docker = targets
+        .iter()
+        .any(|target| !cleanup_flags(jobs, &target.work_name, forced).0);
+    let docker = if needs_docker {
+        find_docker(jobs)
+    } else {
+        None
+    };
+    for target in targets {
+        let (host_only, quiet_docker_errors) = cleanup_flags(jobs, &target.work_name, forced);
+        let target_docker = if host_only { None } else { docker.as_deref() };
+        let worker_report = cleanup_stale(&StaleCleanup {
+            docker: target_docker,
+            cwd: Path::new(&jobs.cwd),
+            env: &jobs.env,
+            waits: jobs.docker_waits,
+            label: &target.label,
+            reg_work: &target.reg_work,
+            image: &jobs.image,
+            selinux: !host_only && selinux,
+            host_only,
+            quiet_docker_errors,
+        })
+        .await;
+        merge_worker_report(report, worker_report);
+    }
 }
 
 fn merge_worker_report(
@@ -359,6 +404,34 @@ mod tests {
         };
         assert!(calls.contains("rm --force ctr-stale"), "{calls}");
         assert!(calls.contains("network rm net-stale"), "{calls}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_added_registration_is_cleaned_and_the_files_of_running_jobs_stay() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = JobSettings {
+            execution_mode: ExecutionPolicy::Container,
+            ..with_docker(root.path())
+        };
+        let docker_log = install_fake_docker(root.path());
+        // The log blocks and the workspace of a job of another registration.
+        let page = settings.pages.join("running/block.txt");
+        let workspace = settings.work.join("reg-b/repo/repo/a");
+        let stale = settings.work.join("reg-a/repo/repo/a");
+        for file in [&page, &workspace, &stale] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "text").unwrap();
+        }
+        let served = make_reg(root.path(), "reg-a", 11);
+        let terminal = Rc::new(RefCell::new(Recorder::default()));
+        let report = run_for_added(&served, &settings, &terminal).await.unwrap();
+        assert!(!stale.exists());
+        assert!(page.is_file());
+        assert!(workspace.is_file());
+        assert_eq!(report.workspaces_removed, 1);
+        assert_eq!(report.pages_removed, 0);
+        let calls = fs::read_to_string(&docker_log).unwrap();
+        assert!(calls.contains("rm --force ctr-stale"), "{calls}");
     }
 
     /// With two registrations the tool cache repair runs once, after the

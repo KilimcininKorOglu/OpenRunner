@@ -65,6 +65,19 @@ A running service checks its config file every 5 seconds. It reads a changed fil
 
 If the changed file has an error, or if it was deleted, the service writes the error to its log and keeps all old settings.
 
+### Adding and Removing Registrations
+
+A running service checks `<data_dir>/registrations/` at the same times as its config file. `openrunner configure` and `openrunner remove` therefore need no restart:
+
+- **Added**: The service cleans up what an earlier registration of the same name left and then starts to take jobs for the new one.
+- **Replaced** (`configure --replace`): The old registration takes no new job. The new one starts after the running job of the old one.
+- **Removed**: The registration takes no new job and ends after its running job. The other registrations are not affected.
+
+When no registration is left, the service stays up and waits for the next one. A service that starts without a registration does the same. There are two exceptions:
+
+- **Ephemeral registration**: When it has run its job and no other registration runs at that moment, the process ends.
+- **Failed registration**: While its directory exists, the process ends with an error as soon as no other registration runs.
+
 ## Example `config.toml`
 
 ```toml

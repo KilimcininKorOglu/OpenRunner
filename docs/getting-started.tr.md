@@ -81,7 +81,7 @@ GitHub arayüzünden (**Settings -> Actions -> Runners -> New self-hosted runner
       --registration <ad>
     ```
 
-Farklı bir `--registration <ad>` değeriyle `configure` komutunu tekrar çalıştırarak ek kayıtlar ekleyebilirsiniz. Aynı `data_dir` altındaki tüm kayıtlar tek bir OpenRunner süreci tarafından yönetilir.
+Farklı bir `--registration <ad>` değeriyle `configure` komutunu tekrar çalıştırarak ek kayıtlar ekleyebilirsiniz. Aynı `data_dir` altındaki tüm kayıtlar tek bir OpenRunner süreci tarafından yönetilir. Çalışan servis yeni kaydı birkaç saniye içinde alır, yeniden başlatma gerekmez.
 
 ## 4. Servisi Başlatın
 

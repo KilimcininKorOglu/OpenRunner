@@ -1,6 +1,6 @@
 //! Runs the `openrunner` binary through a link, installs another program
-//! behind that link or changes the config file, and checks what the running
-//! process does.
+//! behind that link, changes the config file or the registrations, and
+//! checks what the running process does.
 
 use std::error::Error;
 use std::fs;
@@ -46,14 +46,20 @@ impl Service {
     fn new() -> Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let service = Self { root };
-        let registration = service.path("registrations/example");
-        fs::create_dir_all(&registration)?;
-        fs::set_permissions(&registration, fs::Permissions::from_mode(0o700))?;
-        RegistrationDir::new(&registration).save(&example()?)?;
+        service.register()?;
         fs::write(service.path("next"), NEXT)?;
         fs::set_permissions(service.path("next"), fs::Permissions::from_mode(0o755))?;
         symlink(env!("CARGO_BIN_EXE_openrunner"), service.path("link"))?;
         Ok(service)
+    }
+
+    /// Writes the registration directory.
+    fn register(&self) -> Result<(), Box<dyn Error>> {
+        let registration = self.path("registrations/example");
+        fs::create_dir_all(&registration)?;
+        fs::set_permissions(&registration, fs::Permissions::from_mode(0o700))?;
+        RegistrationDir::new(&registration).save(&example()?)?;
+        Ok(())
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -87,14 +93,19 @@ impl Service {
 
     /// Waits until the process serves its registration.
     fn wait_until_serving(&self) -> io::Result<()> {
+        self.wait_until_shown("[example]", 1)
+    }
+
+    /// Waits until the process has written `part` `count` times.
+    fn wait_until_shown(&self, part: &str, count: usize) -> io::Result<()> {
         let started = Instant::now();
         loop {
             let shown = fs::read_to_string(self.path("out.log"))?;
-            if shown.contains("[example]") {
+            if shown.matches(part).count() >= count {
                 return Ok(());
             }
             if started.elapsed() > LIMIT {
-                return Err(io::Error::other(format!("not serving: {shown:?}")));
+                return Err(io::Error::other(format!("no {part:?} in {shown:?}")));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -169,6 +180,37 @@ fn the_reload_command_gives_the_running_process_the_changed_settings() {
     // The process writes the same line to its own log.
     let log = fs::read_to_string(service.path("out.log")).unwrap();
     assert!(log.contains(shown.trim_end()), "{log}");
+}
+
+#[test]
+fn a_process_without_a_registration_waits_for_one_and_outlives_it() {
+    let service = Service::new().unwrap();
+    fs::remove_dir_all(service.path("registrations")).unwrap();
+    let mut running = service.start(&service.path("link")).unwrap();
+    service
+        .wait_until_shown("No registration to serve.", 1)
+        .unwrap();
+    // The process finds the registration by itself.
+    service.register().unwrap();
+    service.wait_until_serving().unwrap();
+    fs::remove_dir_all(service.path("registrations/example")).unwrap();
+    let reloaded = service.reload().unwrap();
+    assert_eq!(reloaded.status.code(), Some(0), "{reloaded:?}");
+    let shown = String::from_utf8(reloaded.stdout).unwrap();
+    assert!(
+        shown.contains("Registration example was removed"),
+        "{shown}"
+    );
+    service
+        .wait_until_shown("No registration to serve.", 2)
+        .unwrap();
+    // A stop signal ends it with success.
+    let stopped = Command::new("kill")
+        .args(["-TERM", &running.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(stopped.success());
+    assert_eq!(running.0.wait().unwrap().code(), Some(0));
 }
 
 #[test]

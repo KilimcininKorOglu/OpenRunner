@@ -133,8 +133,9 @@ OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openr
   --url https://github.com/<org>/<repo> \
   --token <token> \
   --registration <name>
-launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
 ```
+
+The running agent takes the new registration within a few seconds, without a restart.
 
 Useful `LaunchAgent` commands:
 
