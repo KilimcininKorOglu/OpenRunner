@@ -136,6 +136,11 @@ impl CacheManager {
         self.inner.borrow().max_bytes
     }
 
+    /// Sets the limit of the next eviction.
+    pub fn set_max_bytes(&self, max_bytes: u64) {
+        self.inner.borrow_mut().max_bytes = max_bytes;
+    }
+
     #[must_use]
     pub fn begin_job(&self) -> CacheLease {
         let mut state = self.inner.borrow_mut();

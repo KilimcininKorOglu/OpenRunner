@@ -1,6 +1,6 @@
 # CLI Reference
 
-OpenRunner provides four subcommands: `configure`, `remove`, `run`, and `update`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
+OpenRunner provides five subcommands: `configure`, `remove`, `run`, `update`, and `reload`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
 
 ## Global Options
 
@@ -100,6 +100,18 @@ openrunner update --version <version>
 | `--version <version>` | String | Download and install a specific version (for example `<version>`)                       |
 | `--bin-link <path>`   | Path   | Override `bin_link` from config for this update invocation                              |
 | `--force`             | Flag   | Install even when the target version matches or is older than the running binary        |
+
+## `openrunner reload`
+
+Makes the running service read its config file again at once and prints the result. The command has no options.
+
+```sh
+sudo -u openrunner openrunner reload
+```
+
+The exit code is `0` when the settings were reloaded. It is `1` when the config file has an error or when no service answers. The command reaches the service through the socket `<data_dir>/control.sock`, which only the service user and `root` can open.
+
+You need this command only when you do not want to wait: the service also finds a changed config file by itself. See [Applying Changes to a Running Service](configuration.md#applying-changes-to-a-running-service).
 
 ## Environment Inputs (`ACTIONS_RUNNER_INPUT_*`)
 

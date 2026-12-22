@@ -12,6 +12,7 @@ pub const CONFIGURE: &str = "configure";
 pub const REMOVE: &str = "remove";
 pub const RUN: &str = "run";
 pub const UPDATE: &str = "update";
+pub const RELOAD: &str = "reload";
 
 /// Flags every command takes; `OpenRunner` has
 /// no `--commit` or `--check`.
@@ -55,11 +56,12 @@ const RUN_OPTIONS: [&str; 2] = ["jitconfig", "startuptype"];
 const UPDATE_OPTIONS: [&str; 4] = ["check", "version", "bin-link", "force"];
 
 /// The commands and their options, in the order they are tested.
-const COMMANDS: [(&str, &[&str]); 4] = [
+const COMMANDS: [(&str, &[&str]); 5] = [
     (CONFIGURE, &CONFIGURE_OPTIONS),
     (REMOVE, &REMOVE_OPTIONS),
     (RUN, &RUN_OPTIONS),
     (UPDATE, &UPDATE_OPTIONS),
+    (RELOAD, &[]),
 ];
 
 /// The usage text of the commands `OpenRunner` has.
@@ -69,6 +71,7 @@ Commands:
  openrunner remove      Unconfigures a registration
  openrunner run         Runs every registration
  openrunner update      Updates the openrunner binary from a signed release
+ openrunner reload      Makes the running service read its config file again now
 
 Options:
  --help     Prints the help for each command

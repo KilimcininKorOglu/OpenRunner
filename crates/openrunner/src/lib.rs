@@ -26,6 +26,7 @@ pub mod listener;
 pub mod metrics;
 pub mod registration;
 pub mod registrations;
+pub mod reload;
 pub mod remove;
 pub mod restart;
 pub mod retries;

@@ -1,0 +1,321 @@
+use tempfile::TempDir;
+use tokio::time::sleep;
+
+use super::*;
+use crate::config::ExecutionPolicy;
+use crate::listener::tests::no_results;
+
+/// Longer than one look at the file and the time it has to stay the same.
+const NOTICED: Duration = Duration::from_secs(12);
+
+/// Records each written text and error; the input is closed.
+#[derive(Default)]
+struct Console(Vec<String>);
+
+impl Console {
+    fn count(&self, part: &str) -> usize {
+        self.0.iter().filter(|line| line.contains(part)).count()
+    }
+}
+
+impl Terminal for Console {
+    fn write(&mut self, text: &str) -> io::Result<()> {
+        self.0.push(text.to_owned());
+        Ok(())
+    }
+
+    fn write_error(&mut self, line: &str) -> io::Result<()> {
+        self.0.push(format!("error: {line}"));
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn read_secret(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+/// A process that serves with the settings of a config file.
+struct Service {
+    dir: TempDir,
+    jobs: CurrentSettings,
+    log: Rc<RefCell<Console>>,
+}
+
+impl Service {
+    /// Starts with `settings` in the config file and `env`; no file is
+    /// written for none.
+    fn new(settings: Option<&str>, env: &[(&str, &str)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let jobs = CurrentSettings::new(JobSettings {
+            env,
+            ..no_results()
+        });
+        let service = Self {
+            dir,
+            jobs,
+            log: Rc::default(),
+        };
+        if let Some(settings) = settings {
+            service.write(settings);
+        }
+        service
+    }
+
+    fn config(&self) -> PathBuf {
+        self.dir.path().join("config.toml")
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.dir.path().join(SOCKET)
+    }
+
+    /// Puts `settings` and the data directory in the config file.
+    fn write(&self, settings: &str) {
+        let data = self.dir.path().display().to_string();
+        fs::write(self.config(), format!("data_dir = {data:?}\n{settings}\n")).unwrap();
+    }
+
+    fn reloader(&self) -> Reloader {
+        let seen = FileState::of(&self.config());
+        let mut config = Config::load(&self.config(), false, &|_| None).unwrap();
+        config.data_dir = self.dir.path().to_path_buf();
+        Reloader::new(&self.config(), seen, config, self.jobs.clone())
+    }
+
+    /// Runs `work` while the process follows its file.
+    async fn while_running<T>(&self, work: impl Future<Output = T>) -> T {
+        tokio::select! {
+            ended = self.reloader().run(&self.log) => panic!("the reloader ended: {ended:?}"),
+            done = work => done,
+        }
+    }
+
+    fn image(&self) -> String {
+        self.jobs.get().image.clone()
+    }
+
+    fn logged(&self, part: &str) -> usize {
+        self.log.borrow().count(part)
+    }
+
+    /// The outcome of `openrunner reload` and what it wrote.
+    async fn request(&self) -> (Result<bool, ReloadError>, String) {
+        let mut console = Console::default();
+        let result = request(self.dir.path(), &mut console).await;
+        (result, console.0.concat())
+    }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_changed_file_gives_later_jobs_its_settings() {
+    let service = Service::new(Some(""), &[]);
+    let running = service.jobs.get();
+    service
+        .while_running(async {
+            service.write(
+                "default_image = \"example/next:1\"\nexecution_mode = \"host\"\nfork_pull_requests_disabled = [\"repo-a\"]\ncache_max_size = 4096\n[registrations.repo-b]\nexecution_mode = \"container\"\ncpus = 2",
+            );
+            sleep(NOTICED).await;
+        })
+        .await;
+    let next = service.jobs.get();
+    assert_eq!(next.image, "example/next:1");
+    assert_eq!(next.execution_mode, ExecutionPolicy::Host);
+    assert_eq!(next.fork_pull_requests_disabled, ["repo-a"]);
+    assert_eq!(next.execution_policy("repo-b"), ExecutionPolicy::Container);
+    assert!(next.registration_limits.contains_key("repo-b"));
+    // The cache is one for all jobs; the rest of a started job stays.
+    assert_eq!(running.cache.max_bytes(), 4096);
+    assert_eq!(running.image, "ubuntu:24.04");
+    assert_eq!(service.logged("Settings reloaded"), 1);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_file_that_is_still_written_is_not_taken() {
+    let service = Service::new(Some(""), &[]);
+    service
+        .while_running(async {
+            // Seen by the look at 5 s, changed again before 6 s.
+            service.write("default_image = \"example/half:1\"");
+            sleep(Duration::from_millis(5500)).await;
+            service.write("default_image = \"example/complete:1\"");
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(service.image(), "ubuntu:24.04");
+            sleep(Duration::from_secs(1)).await;
+            assert_eq!(service.image(), "example/complete:1");
+        })
+        .await;
+    assert_eq!(service.logged("Settings reloaded"), 1);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_file_that_cannot_be_used_changes_nothing_until_it_is_corrected() {
+    let bad = [
+        "default_image = ",
+        "execution_mode = \"root\"\ndefault_image = \"example/bad:1\"",
+        "cache_max_size = -1\ndefault_image = \"example/worse:1\"",
+    ];
+    for settings in bad {
+        let service = Service::new(Some("default_image = \"example/first:1\""), &[]);
+        service.jobs.replace(JobSettings {
+            image: "example/first:1".to_owned(),
+            ..no_results()
+        });
+        service
+            .while_running(async {
+                service.write(settings);
+                sleep(NOTICED * 3).await;
+                assert_eq!(service.image(), "example/first:1", "{settings}");
+                assert_eq!(service.logged("error: "), 1, "{settings}");
+                service.write("default_image = \"example/corrected:1\"");
+                sleep(NOTICED).await;
+                assert_eq!(service.image(), "example/corrected:1", "{settings}");
+            })
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_lost_file_does_not_bring_the_defaults_back() {
+    let service = Service::new(Some("execution_mode = \"host\""), &[]);
+    service.jobs.replace(JobSettings {
+        execution_mode: ExecutionPolicy::Host,
+        ..no_results()
+    });
+    service
+        .while_running(async {
+            fs::remove_file(service.config()).unwrap();
+            sleep(NOTICED * 3).await;
+        })
+        .await;
+    assert_eq!(service.jobs.get().execution_mode, ExecutionPolicy::Host);
+    assert_eq!(service.logged("error: "), 1);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_file_that_did_not_exist_at_the_start_is_taken() {
+    let service = Service::new(None, &[]);
+    service
+        .while_running(async {
+            service.write("default_image = \"example/next:1\"");
+            sleep(NOTICED).await;
+        })
+        .await;
+    assert_eq!(service.image(), "example/next:1");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn an_environment_variable_still_overrides_the_reloaded_file() {
+    let service = Service::new(
+        Some(""),
+        &[("OPENRUNNER_DEFAULT_IMAGE", "example/environment:1")],
+    );
+    service
+        .while_running(async {
+            service.write("default_image = \"example/file:1\"");
+            sleep(NOTICED).await;
+        })
+        .await;
+    assert_eq!(service.image(), "example/environment:1");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_setting_only_the_start_reads_is_named_at_each_reload() {
+    let service = Service::new(Some(""), &[]);
+    let later = "metrics_listen = \"127.0.0.1:9\"\nreported_version = \"3.1.0\"\nbin_link = \"/opt/example/openrunner\"";
+    service
+        .while_running(async {
+            service.write(later);
+            sleep(NOTICED).await;
+            service.write(&format!("{later}\ndefault_image = \"example/next:1\""));
+            sleep(NOTICED).await;
+        })
+        .await;
+    let line = "only with a restart of the service: bin_link, metrics_listen, reported_version.";
+    assert_eq!(service.logged(line), 2, "{:?}", service.log.borrow().0);
+    assert_eq!(service.image(), "example/next:1");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_reloads_at_once_and_shows_the_outcome() {
+    let service = Service::new(Some(""), &[]);
+    service
+        .while_running(async {
+            sleep(Duration::from_millis(50)).await;
+            service.write("default_image = \"example/next:1\"");
+            let (result, shown) = service.request().await;
+            assert!(result.unwrap());
+            assert!(shown.contains("default_image"), "{shown}");
+            assert_eq!(service.image(), "example/next:1");
+            service.write("default_image = ");
+            let (result, shown) = service.request().await;
+            assert!(!result.unwrap());
+            assert!(shown.starts_with("error: "), "{shown}");
+            assert_eq!(service.image(), "example/next:1");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_that_sends_something_else_or_nothing_is_refused() {
+    let service = Service::new(Some(""), &[]);
+    service
+        .while_running(async {
+            sleep(Duration::from_millis(50)).await;
+            service.write("default_image = \"example/next:1\"");
+            let mut client = UnixStream::connect(service.socket()).await.unwrap();
+            client.write_all(&[b'x'; 4096]).await.unwrap();
+            sleep(Duration::from_millis(100)).await;
+            assert_eq!(service.logged("error: A reload request failed"), 1);
+            assert_eq!(service.image(), "ubuntu:24.04");
+            // This one stays connected and silent while the next one asks.
+            let silent = UnixStream::connect(service.socket()).await.unwrap();
+            let (result, _) = service.request().await;
+            assert!(result.unwrap());
+            drop(silent);
+        })
+        .await;
+    assert_eq!(service.image(), "example/next:1");
+    assert_eq!(service.logged("error: A reload request failed"), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_owner_reaches_the_socket_and_it_goes_with_the_process() {
+    let service = Service::new(Some(""), &[]);
+    service
+        .while_running(async {
+            sleep(Duration::from_millis(50)).await;
+            let mode = fs::metadata(service.socket()).unwrap().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        })
+        .await;
+    assert!(!service.socket().exists());
+    let (result, _) = service.request().await;
+    assert!(
+        matches!(result, Err(ReloadError::NoProcess { .. })),
+        "{result:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_socket_of_a_crashed_process_is_replaced_and_no_other_file_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(SOCKET);
+    drop(UnixListener::bind(&path).unwrap());
+    let first = ControlSocket::bind(dir.path()).await.unwrap();
+    let second = ControlSocket::bind(dir.path()).await.map(drop);
+    assert_eq!(second.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    assert!(UnixStream::connect(&path).await.is_ok());
+    drop(first);
+    fs::write(&path, "kept").unwrap();
+    assert!(ControlSocket::bind(dir.path()).await.is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "kept");
+}

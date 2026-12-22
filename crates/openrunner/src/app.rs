@@ -32,11 +32,12 @@ use crate::listener::{Host, Identity};
 use crate::metrics::{self, Metrics};
 use crate::registration::{RegistrationDir, RegistrationError};
 use crate::registrations::{Registrations, StoreError};
+use crate::reload::{FileState, ReloadError, Reloader};
 use crate::remove::{Remove, RemoveError};
 use crate::restart::Installed;
 use crate::serve::{Exit, Served, Signals, serve_all};
-use crate::setup::JobSettings;
-use crate::{jit, job, update};
+use crate::setup::{CurrentSettings, JobSettings};
+use crate::{jit, job, reload, update};
 
 /// The directory under the data directory where each job writes its log
 /// blocks until they are uploaded.
@@ -96,6 +97,8 @@ pub enum AppError {
     Registration(#[from] RegistrationError),
     #[error(transparent)]
     Update(#[from] update::UpdateError),
+    #[error(transparent)]
+    Reload(#[from] ReloadError),
     #[error("cannot restart with {link}: {source}")]
     Restart {
         link: PathBuf,
@@ -160,8 +163,24 @@ fn dispatch<T: Terminal + 'static>(
             command.into_terminal(),
         );
     }
+    if line.has_command(cli::RELOAD) {
+        return request_reload(&env, config_path, terminal);
+    }
     terminal.write(cli::USAGE)?;
     Ok(TERMINATED_ERROR)
+}
+
+/// `reload`: asks the process that serves the data directory; the exit code
+/// tells whether the settings were reloaded.
+fn request_reload<T: Terminal>(
+    env: &[(String, String)],
+    config_path: &Path,
+    mut terminal: T,
+) -> Result<u8, AppError> {
+    let config = load_config(config_path, env)?;
+    let request = reload::request(&config.data_dir, &mut terminal);
+    let reloaded = runtime()?.block_on(request)?;
+    Ok(if reloaded { 0 } else { TERMINATED_ERROR })
 }
 
 /// The UTF-8 environment. A value `OpenRunner` reads that is not text is
@@ -195,7 +214,8 @@ fn is_read(name: &str) -> bool {
             .any(|proxy| name.eq_ignore_ascii_case(proxy))
 }
 
-fn lookup(env: &[(String, String)], name: &str) -> Option<String> {
+/// The value of `name` in `env`; the name matches with case.
+pub(crate) fn lookup(env: &[(String, String)], name: &str) -> Option<String> {
     env.iter()
         .find(|(key, _)| key == name)
         .map(|(_, value)| value.clone())
@@ -310,13 +330,16 @@ fn run_update<T: Terminal>(
 /// `run`: serves every registration until each one ends or a stop signal
 /// comes. A new binary behind the link of this process drains the
 /// registrations, and the process then runs that binary. A JIT config is
-/// served once, so its process is not restarted.
+/// served once, so its process is not restarted and does not follow the
+/// config file.
 fn run_registrations<T: Terminal + 'static>(
     jit_config: Option<&str>,
     env: &[(String, String)],
     config_path: &Path,
     mut terminal: T,
 ) -> Result<u8, AppError> {
+    // Before the read, so that a change during the start is seen later.
+    let config_file = FileState::of(config_path);
     let config = load_config(config_path, env)?;
     let installed = watched_binary(jit_config, &config);
     let store = Registrations::new(&config.data_dir);
@@ -327,19 +350,31 @@ fn run_registrations<T: Terminal + 'static>(
     let (client, policy) = client_with(env, &proxies)?;
     let host = runner_host(&config, env, &proxies, policy)?;
     let terminal = Rc::new(RefCell::new(terminal));
+    let metrics_listen = config.metrics_listen;
+    let reloader = Reloader::new(config_path, config_file, config, host.jobs.clone());
+    let watched = Watched {
+        installed: installed.as_ref(),
+        reloader: jit_config.is_none().then_some(reloader),
+    };
     let exit = serve_until_stopped(
         served,
         &client,
         policy,
         &host,
-        config.metrics_listen,
-        installed.as_ref(),
+        metrics_listen,
+        watched,
         &terminal,
     )?;
     match installed {
         Some(installed) if exit.drained => restart(&installed, &terminal),
         _ => Ok(exit.code),
     }
+}
+
+/// What a serving process follows beside its registrations.
+struct Watched<'a> {
+    installed: Option<&'a Installed>,
+    reloader: Option<Reloader>,
 }
 
 /// The binary whose replacement restarts this process; none for a JIT
@@ -437,7 +472,7 @@ fn runner_host(
     };
     Ok(Host {
         identity,
-        jobs: Rc::new(jobs),
+        jobs: CurrentSettings::new(jobs),
     })
 }
 
@@ -455,22 +490,22 @@ fn current_dir() -> io::Result<String> {
 }
 
 /// Serves until every registration ends, or until a stop signal comes and
-/// every registration has closed its session. A replaced `installed` binary
-/// starts the drain.
+/// every registration has closed its session. A replaced installed binary
+/// starts the drain, and a changed config file is reloaded.
 fn serve_until_stopped<T: Terminal + 'static>(
     served: Vec<Served>,
     client: &reqwest::Client,
     policy: vss::Policy,
     host: &Host,
     metrics_listen: Option<SocketAddr>,
-    installed: Option<&Installed>,
+    watched: Watched<'_>,
     terminal: &Rc<RefCell<T>>,
 ) -> Result<Exit, AppError> {
     runtime()?.block_on(async {
-        let cleanup = crash_cleanup::run(&served, &host.jobs, terminal).await?;
-        host.jobs
-            .metrics
-            .add_crash_cleanups(cleanup.cleaned_items());
+        let jobs = host.jobs.get();
+        let cleanup = crash_cleanup::run(&served, &jobs, terminal).await?;
+        let metrics = Rc::clone(&jobs.metrics);
+        metrics.add_crash_cleanups(cleanup.cleaned_items());
         let metrics_listener = match metrics_listen {
             Some(addr) => Some(TcpListener::bind(addr).await?),
             None => None,
@@ -490,12 +525,18 @@ fn serve_until_stopped<T: Terminal + 'static>(
             &signals,
             |w| w,
         );
-        let draining = drain_when_replaced(installed, &start_drain, terminal);
+        let watching = Box::pin(async {
+            tokio::try_join!(
+                drain_when_replaced(watched.installed, &start_drain, terminal),
+                follow_settings(watched.reloader, terminal),
+            )
+            .map(|_| ())
+        });
         let exit = run_serving_and_metrics(
-            serving_to_the_end(serving, draining),
+            serving_to_the_end(serving, watching),
             stop_signal(terminal),
             metrics_listener,
-            Rc::clone(&host.jobs.metrics),
+            metrics,
             &stop,
             &shutdown,
         )
@@ -521,9 +562,21 @@ async fn drain_when_replaced<T: Terminal>(
     )
 }
 
-/// The end of `serving`, with `draining` run beside it. A failure of
-/// `draining` cuts no job: it is returned after the serving has ended.
-async fn serving_to_the_end<F, D>(serving: F, draining: D) -> io::Result<Exit>
+/// Reloads the settings while the process serves; without `reloader` it
+/// never does.
+async fn follow_settings<T: Terminal>(
+    reloader: Option<Reloader>,
+    terminal: &Rc<RefCell<T>>,
+) -> io::Result<()> {
+    match reloader {
+        Some(reloader) => reloader.run(terminal).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The end of `serving`, with `watching` run beside it. A failure of
+/// `watching` cuts no job: it is returned after the serving has ended.
+async fn serving_to_the_end<F, D>(serving: F, watching: D) -> io::Result<Exit>
 where
     F: std::future::Future<Output = Exit>,
     D: std::future::Future<Output = io::Result<()>>,
@@ -531,9 +584,9 @@ where
     tokio::pin!(serving);
     tokio::select! {
         exit = &mut serving => Ok(exit),
-        drained = draining => {
+        watched = watching => {
             let exit = serving.await;
-            drained.map(|()| exit)
+            watched.map(|()| exit)
         }
     }
 }

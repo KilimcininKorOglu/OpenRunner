@@ -1,6 +1,6 @@
 # CLI Referansı
 
-OpenRunner dört alt komut sunar: `configure`, `remove`, `run` ve `update`. Seçenek adları büyük/küçük harf duyarsız eşleştirilir. Aynı argüman birden fazla kez verilirse ilk değer geçerli olur.
+OpenRunner beş alt komut sunar: `configure`, `remove`, `run`, `update` ve `reload`. Seçenek adları büyük/küçük harf duyarsız eşleştirilir. Aynı argüman birden fazla kez verilirse ilk değer geçerli olur.
 
 ## Genel Seçenekler
 
@@ -100,6 +100,18 @@ openrunner update --version <sürüm>
 | `--version <sürüm>` | String | Belirli bir sürümü indirip kurar                                                                   |
 | `--bin-link <yol>`  | Path   | Bu güncelleme komutu için config dosyasındaki `bin_link` yolunu ezer                               |
 | `--force`           | Flag   | Hedef sürüm mevcut sürümle aynı veya daha eski olsa bile kurulumu zorlar                           |
+
+## `openrunner reload`
+
+Çalışan servisin config dosyasını hemen yeniden okumasını sağlar ve sonucu yazdırır. Komutun seçeneği yoktur.
+
+```sh
+sudo -u openrunner openrunner reload
+```
+
+Ayarlar yeniden yüklendiyse çıkış kodu `0` olur. Config dosyasında hata varsa veya hiçbir servis yanıt vermezse çıkış kodu `1` olur. Komut servise `<data_dir>/control.sock` socket'i üzerinden ulaşır. Bu socket'i yalnızca servis kullanıcısı ve `root` açabilir.
+
+Bu komuta yalnızca beklemek istemediğinizde ihtiyacınız olur. Servis, değişen config dosyasını kendisi de fark eder. Ayrıntılar: [Değişiklikleri Çalışan Servise Uygulama](configuration.tr.md#degisiklikleri-calsan-servise-uygulama).
 
 ## Environment Girişleri (`ACTIONS_RUNNER_INPUT_*`)
 

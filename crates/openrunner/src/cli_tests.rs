@@ -211,6 +211,13 @@ fn the_unknown_input_message_names_the_help_command() {
 }
 
 #[test]
+fn reload_is_a_command_without_options() {
+    let parsed = line(&["Reload", "--force"]);
+    assert_eq!(parsed.command_name(), Some("reload"));
+    assert_eq!(parsed.unknown(), owned(&["force"]));
+}
+
+#[test]
 fn update_accepts_its_options_and_rejects_others() {
     let parsed = line(&[
         "UPDATE",

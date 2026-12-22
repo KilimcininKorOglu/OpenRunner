@@ -65,7 +65,29 @@ const FEED_STREAM_URL: &str = "FeedStreamUrl";
 const CONTAINER_OPS_LINUX_ONLY: &str = "Container operations are only supported on Linux runners";
 const CONTAINER_OPS_HOST_MODE: &str = "Container operations are disabled in host execution mode";
 
+/// The settings the next job starts with. A job keeps the ones it started
+/// with when others are put in place.
+#[derive(Clone)]
+pub struct CurrentSettings(Rc<RefCell<Rc<JobSettings>>>);
+
+impl CurrentSettings {
+    #[must_use]
+    pub fn new(settings: JobSettings) -> Self {
+        Self(Rc::new(RefCell::new(Rc::new(settings))))
+    }
+
+    #[must_use]
+    pub fn get(&self) -> Rc<JobSettings> {
+        Rc::clone(&self.0.borrow())
+    }
+
+    pub fn replace(&self, settings: JobSettings) {
+        self.0.replace(Rc::new(settings));
+    }
+}
+
 /// What every job of the process shares.
+#[derive(Clone)]
 pub struct JobSettings {
     /// `<data_dir>/pages`: each job writes its log blocks to a directory of
     /// its own under it, named by the job id.

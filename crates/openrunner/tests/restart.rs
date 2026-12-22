@@ -1,12 +1,13 @@
 //! Runs the `openrunner` binary through a link, installs another program
-//! behind that link and checks what the running process does.
+//! behind that link or changes the config file, and checks what the running
+//! process does.
 
 use std::error::Error;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
 use openrunner::registration::{
@@ -75,6 +76,15 @@ impl Service {
             .map(Running)
     }
 
+    /// Runs `reload` with the config file and data directory of the process.
+    fn reload(&self) -> io::Result<Output> {
+        Command::new(self.path("link"))
+            .arg("reload")
+            .env("OPENRUNNER_CONFIG", self.path("config.toml"))
+            .env("OPENRUNNER_DATA_DIR", self.root.path())
+            .output()
+    }
+
     /// Waits until the process serves its registration.
     fn wait_until_serving(&self) -> io::Result<()> {
         let started = Instant::now();
@@ -138,6 +148,27 @@ fn an_idle_process_runs_the_newly_installed_binary_with_the_same_process_id() {
     service.install_next().unwrap();
     let expected = format!("{} run\n", running.0.id());
     assert_eq!(service.next_log(LIMIT).unwrap(), Some(expected));
+}
+
+#[test]
+fn the_reload_command_gives_the_running_process_the_changed_settings() {
+    let service = Service::new().unwrap();
+    let without_process = service.reload().unwrap();
+    assert_eq!(without_process.status.code(), Some(1));
+    let _running = service.start(&service.path("link")).unwrap();
+    service.wait_until_serving().unwrap();
+    fs::write(
+        service.path("config.toml"),
+        "default_image = \"example/next:1\"\n",
+    )
+    .unwrap();
+    let reloaded = service.reload().unwrap();
+    assert_eq!(reloaded.status.code(), Some(0), "{reloaded:?}");
+    let shown = String::from_utf8(reloaded.stdout).unwrap();
+    assert!(shown.contains("default_image"), "{shown}");
+    // The process writes the same line to its own log.
+    let log = fs::read_to_string(service.path("out.log")).unwrap();
+    assert!(log.contains(shown.trim_end()), "{log}");
 }
 
 #[test]

@@ -11,6 +11,7 @@ use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
 use crate::registration::RunnerSettings;
+use crate::setup::JobSettings;
 
 // The helpers before the tests are shared with the tests of `serve`.
 
@@ -115,7 +116,7 @@ pub(crate) fn host() -> Host {
 pub(crate) fn hosting(jobs: JobSettings) -> Host {
     Host {
         identity: identity(),
-        jobs: Rc::new(jobs),
+        jobs: CurrentSettings::new(jobs),
     }
 }
 
@@ -739,6 +740,32 @@ fn only_a_removed_runner_keeps_its_session() {
     assert!(!Ended::RunnerNotFound.deletes_session());
     assert!(Ended::Deprovisioned.deletes_session());
     assert!(Ended::SessionConflict.deletes_session());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_takes_the_settings_in_place_when_it_starts_and_keeps_them() {
+    let tls = TlsMock::start().await;
+    let registration = registration(&tls, false);
+    let host = host();
+    let settings = host.jobs.clone();
+    let ((running, next), _) = with_host(
+        &tls,
+        &registration,
+        no_files(),
+        vss::CONNECTION,
+        host,
+        async |listener| {
+            let running = listener.job_inputs();
+            settings.replace(JobSettings {
+                image: "example/other:1".to_owned(),
+                ..no_results()
+            });
+            (running, listener.job_inputs())
+        },
+    )
+    .await;
+    assert_eq!(running.settings.image, "ubuntu:24.04");
+    assert_eq!(next.settings.image, "example/other:1");
 }
 
 /// The work directory name and the label a job of `store` takes.

@@ -34,7 +34,7 @@ use crate::registration::{OAuthCredentials, Registration, RegistrationError, Run
 use crate::retries::{
     PollRetries, PollStep, SESSION_RETRY_WAIT, SessionFailure, SessionRetries, SessionStep,
 };
-use crate::setup::JobSettings;
+use crate::setup::CurrentSettings;
 
 /// The lines a listener writes for the user. A clone writes to
 /// the same place, so a job can write while the listener polls.
@@ -76,7 +76,7 @@ pub const UNREADABLE_RUNNER: &str = "The .runner file of the registration could 
 #[derive(Clone)]
 pub struct Host {
     pub identity: Identity,
-    pub jobs: Rc<JobSettings>,
+    pub jobs: CurrentSettings,
 }
 
 /// A failed call of the listener.
@@ -352,7 +352,7 @@ pub struct Listener<O, P> {
     poll_retries: PollRetries,
     /// `AgentName` of `.runner`.
     agent_name: String,
-    jobs: Rc<JobSettings>,
+    jobs: CurrentSettings,
     /// True while a job of the registration runs: the poll and the
     /// acknowledge report `Busy`, and a change cancels the poll in flight.
     busy: Rc<watch::Sender<bool>>,
@@ -544,17 +544,17 @@ where
     fn mark_connected(&mut self, reconnected: bool) {
         let prev = self.link;
         if prev != LinkState::Connected {
-            self.jobs.metrics.inc_connected();
+            self.jobs.get().metrics.inc_connected();
         }
         if reconnected || prev == LinkState::Reconnecting {
-            self.jobs.metrics.inc_reconnects();
+            self.jobs.get().metrics.inc_reconnects();
         }
         self.link = LinkState::Connected;
     }
 
     fn mark_disconnected(&mut self, reopening: bool) {
         if self.link == LinkState::Connected {
-            self.jobs.metrics.dec_connected();
+            self.jobs.get().metrics.dec_connected();
         }
         self.link = if reopening {
             LinkState::Reconnecting
@@ -1049,7 +1049,7 @@ where
         JobInputs {
             output: self.output.clone(),
             client: self.client.clone(),
-            settings: Rc::clone(&self.jobs),
+            settings: self.jobs.get(),
             version: self.identity.version.clone(),
             agent_name: self.agent_name.clone(),
             os: self.identity.os.clone(),
@@ -1074,7 +1074,7 @@ where
 impl<O, P> Drop for Listener<O, P> {
     fn drop(&mut self) {
         if self.link == LinkState::Connected {
-            self.jobs.metrics.dec_connected();
+            self.jobs.get().metrics.dec_connected();
         }
     }
 }
