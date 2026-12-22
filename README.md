@@ -6,7 +6,7 @@ OpenRunner is an open-source self-hosted runner for GitHub Actions (`github.com`
 
 One `openrunner` process serves many repository, organization, and enterprise registrations concurrently while using minimal memory while idle.
 
-[![Film of OpenRunner: idle memory next to the official runner, running jobs, a live log, a failed job, a new registration, the settings, and an AI client over MCP](docs/assets/openrunner-demo.webp)](https://kilimcininkoroglu.github.io/OpenRunner/assets/openrunner-demo.mp4)
+[![Film of OpenRunner: idle memory next to the official runner, running jobs, a live log, a failed job, a new registration, the settings, and an AI client over MCP](docs/assets/openrunner-demo.webp)](https://openrunner.keremgok.tr/assets/openrunner-demo.mp4)
 
 Select the picture to open the film in full quality and with sound. The [Web Interface and MCP](docs/web-interface.md) guide explains how to turn the web interface on.
 
@@ -19,7 +19,7 @@ Select the picture to open the film in full quality and with sound. The [Web Int
 
 ## Documentation
 
-Browse the full documentation site at **https://kilimcininkoroglu.github.io/OpenRunner/** or read any topic directly below:
+Browse the full documentation site at **https://openrunner.keremgok.tr/** or read any topic directly below:
 
 | Guide                                                                  | Covers                                                                                                                           |
 |------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|

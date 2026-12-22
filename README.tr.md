@@ -6,7 +6,7 @@ OpenRunner, GitHub Actions (`github.com`) için Rust ile yazılmış açık kayn
 
 Tek bir `openrunner` süreci birçok repository, organization ve enterprise kaydına eşzamanlı hizmet verir ve boşta beklerken çok az bellek kullanır.
 
-[![OpenRunner'ın tanıtım filmi: resmi runner ile bellek karşılaştırması, çalışan job'lar, canlı log, hata veren bir job, yeni kayıt, ayarlar ve MCP ile bağlanan bir yapay zekâ istemcisi](docs/assets/openrunner-demo.webp)](https://kilimcininkoroglu.github.io/OpenRunner/assets/openrunner-demo.mp4)
+[![OpenRunner'ın tanıtım filmi: resmi runner ile bellek karşılaştırması, çalışan job'lar, canlı log, hata veren bir job, yeni kayıt, ayarlar ve MCP ile bağlanan bir yapay zekâ istemcisi](docs/assets/openrunner-demo.webp)](https://openrunner.keremgok.tr/assets/openrunner-demo.mp4)
 
 Filmi yüksek kalitede ve sesli açmak için görüntüye tıklayın. Web arayüzünün nasıl açılacağı [Web Arayüzü ve MCP](docs/web-interface.tr.md) kılavuzunda anlatılır.
 
@@ -19,7 +19,7 @@ Filmi yüksek kalitede ve sesli açmak için görüntüye tıklayın. Web arayü
 
 ## Dokümantasyon
 
-Tam dokümantasyon sitesini **https://kilimcininkoroglu.github.io/OpenRunner/tr/** adresinden okuyabilir veya aşağıdaki konu kılavuzlarını doğrudan açabilirsiniz:
+Tam dokümantasyon sitesini **https://openrunner.keremgok.tr/tr/** adresinden okuyabilir veya aşağıdaki konu kılavuzlarını doğrudan açabilirsiniz:
 
 | Kılavuz                                                                 | İçerik                                                                                                                         |
 |-------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|
