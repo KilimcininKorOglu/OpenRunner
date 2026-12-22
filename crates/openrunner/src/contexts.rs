@@ -182,6 +182,25 @@ impl JobContexts {
         self.set_in("job", "status", Some(ContextData::String(text.to_owned())));
     }
 
+    /// The status in `job.status`; success while there is none.
+    #[must_use]
+    pub fn job_status(&self) -> JobStatus {
+        let Some(ContextData::Dictionary(job) | ContextData::CaseSensitiveDictionary(job)) =
+            self.get("job")
+        else {
+            return JobStatus::Success;
+        };
+        match lookup(job, "status") {
+            Some(ContextData::String(text)) if eq_ignore_case(text, "failure") => {
+                JobStatus::Failure
+            }
+            Some(ContextData::String(text)) if eq_ignore_case(text, "cancelled") => {
+                JobStatus::Cancelled
+            }
+            _ => JobStatus::Success,
+        }
+    }
+
     /// Records `job.container.network`.
     pub fn set_job_container_network(&mut self, network: &str) {
         with_pairs(slot(&mut self.values, "job"), |job, _| {

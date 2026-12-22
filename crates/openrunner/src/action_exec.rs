@@ -432,8 +432,8 @@ async fn execute_composite_stage(
         command_failed: false,
     };
     *telemetry_type = Some("composite".to_owned());
-    match stage {
-        Stage::Pre => Ok((
+    if stage == Stage::Pre {
+        return Ok((
             ScriptRan {
                 outcome: Outcome::Succeeded,
                 shell: None,
@@ -441,80 +441,21 @@ async fn execute_composite_stage(
                 command_failed: false,
             },
             None,
-        )),
-        Stage::Post => {
-            let outcome = composite::run_composite_post(
-                host,
-                job,
-                actions,
-                contexts,
-                ids.state_id,
-                container_libc,
-                cancel,
-                log,
-                nesting.inside(step),
-            )
-            .await;
-            Ok((
-                ScriptRan {
-                    outcome,
-                    shell: None,
-                    entered_handler: true,
-                    command_failed: false,
-                },
-                None,
-            ))
-        }
-        Stage::Main => {
-            execute_composite_main(
-                host,
-                job,
-                actions,
-                contexts,
-                step,
-                ids,
-                loaded,
-                comp,
-                container_libc,
-                cancel,
-                log,
-                nesting,
-                register_post,
-                &err_ran,
-            )
-            .await
-        }
+        ));
     }
-}
-
-#[expect(clippy::too_many_arguments, reason = "composite main execution helper")]
-async fn execute_composite_main(
-    host: &ActionHost<'_>,
-    job: &mut ScriptJob<'_>,
-    actions: &mut ActionStore,
-    contexts: &mut JobContexts,
-    step: &Step,
-    ids: &StepIds<'_>,
-    loaded: &LoadedAction,
-    comp: &openrunner_template::CompositeRuns,
-    container_libc: &mut Option<ContainerLibc>,
-    cancel: &mut Cancel<'_>,
-    log: &mut dyn ScriptSink,
-    nesting: Nesting<'_>,
-    register_post: &mut Option<PostStepPlan>,
-    err_ran: &dyn Fn(Outcome) -> ScriptRan,
-) -> Result<(ScriptRan, Option<String>), ScriptRan> {
     set_action_reference(contexts, &step.reference);
     log.debug("Loading inputs");
     let inputs = resolve_inputs(host, job.body, contexts, step, loaded, log).map_err(err_ran)?;
+    log.debug("Loading env");
     let context_env = env_context(contexts);
-    print_action_details(step, Stage::Main, &inputs, &context_env, log);
-    let (outcome, child_posts) = composite::run_composite_main(
+    print_action_details(step, stage, &inputs, &context_env, log);
+    let outcome = composite::run_composite_stage(
         host,
         job,
         actions,
         contexts,
         step,
+        stage,
         ids,
         loaded,
         comp,
@@ -525,23 +466,17 @@ async fn execute_composite_main(
         nesting,
     )
     .await;
-    if !child_posts.is_empty() {
-        actions
-            .composite_posts
-            .entry(ids.state_id.to_owned())
-            .or_default()
-            .extend(child_posts);
-        if register_post.is_none()
-            && let Ok(record_id) = new_guid()
-        {
-            *register_post = Some(PostStepPlan {
-                record_id,
-                parent_step_id: step.id.clone(),
-                step: without_outputs(step),
-                display_name: format!("Post {}", ids.base_display_name),
-                condition: "always()".to_owned(),
-            });
-        }
+    if stage == Stage::Main
+        && !actions.composite(ids.state_id).posts.is_empty()
+        && let Ok(record_id) = new_guid()
+    {
+        *register_post = Some(PostStepPlan {
+            record_id,
+            parent_step_id: step.id.clone(),
+            step: without_outputs(step),
+            display_name: format!("Post {}", ids.base_display_name),
+            condition: "always()".to_owned(),
+        });
     }
     Ok((
         ScriptRan {

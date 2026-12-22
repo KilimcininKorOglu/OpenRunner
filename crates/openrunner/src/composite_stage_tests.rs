@@ -4,9 +4,203 @@ use std::collections::HashSet;
 
 use openrunner_worker::log::is_guid;
 
-use super::scope_tests::{Bench, outer};
+use super::scope_tests::{Bench, expression, mapping, outer, text};
+use super::tests::CaptureSink;
 use crate::action_exec::Stage;
 use crate::script::Outcome;
+
+/// Runs the main stage of `owner/probe` and then its post stage.
+async fn run_with_post(
+    bench: &mut Bench,
+    probe: &str,
+    own: Option<&str>,
+) -> (Outcome, CaptureSink) {
+    bench.put_action("owner/probe", "probe-sha", &[("action.yml", probe)]);
+    let inputs = own.map(|own| mapping(vec![("own", text(own))]));
+    let env = mapping(vec![("AROUND", expression("github.job"))]);
+    let main = bench
+        .run_main(&outer("owner/probe", "probe-sha", inputs, Some(env)))
+        .await;
+    let post = main.register_post.unwrap();
+    assert_eq!(post.display_name, "Post outer");
+    assert_eq!(post.condition, "always()");
+    let (ran, sink) = bench.run(&post.step, Stage::Post).await;
+    (ran.ran.outcome, sink)
+}
+
+/// Puts the action `owner/<name>`, whose post stage runs `script` when
+/// `condition` holds.
+fn put_post_action(bench: &Bench, name: &str, condition: &str, script: &str) {
+    let manifest = format!(
+        "name: {name}\ninputs:\n  value:\n    default: ''\nruns:\n  using: node24\n  main: main.js\n  post: post.js\n  post-if: {condition}\n"
+    );
+    let files = [
+        ("action.yml", manifest.as_str()),
+        ("main.js", "exit 0\n"),
+        ("post.js", script),
+    ];
+    bench.put_action(&format!("owner/{name}"), "v1", &files);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_child_sees_the_same_contexts_in_its_post_stage() {
+    let mut bench = Bench::new(&[]);
+    let script = "echo \"$INPUT_VALUE|$CHILD|$GITHUB_ACTION_REPOSITORY@$GITHUB_ACTION_REF|$GITHUB_ACTION_PATH\" >> \"$GITHUB_WORKSPACE/seen\"\n";
+    put_post_action(&bench, "js", "always()", script);
+    let probe = r#"name: Probe
+inputs:
+  own:
+    default: ''
+runs:
+  using: composite
+  steps:
+    - id: made
+      shell: sh
+      run: echo "value=output" >> "$GITHUB_OUTPUT"
+    - uses: owner/js@v1
+      with:
+        value: ${{ inputs.own }}|${{ steps.made.outputs.value }}|${{ steps.made.outcome }}|${{ github.action_repository }}|${{ github.action_status }}
+      env:
+        CHILD: ${{ steps.made.outputs.value }}@${{ github.action_repository }}
+"#;
+    let (outcome, sink) = run_with_post(&mut bench, probe, Some("own")).await;
+    assert_eq!(outcome, Outcome::Succeeded, "{:?}", sink.errors);
+    let dir = bench.action_dir("owner/probe", "probe-sha");
+    assert_eq!(
+        bench.seen(),
+        [format!(
+            "own|output|success|owner/js|success|output@owner/probe|owner/js@v1|{}",
+            dir.display()
+        )]
+    );
+    // One line for the composite action and one for its child.
+    let clean_ups = sink
+        .outputs
+        .iter()
+        .filter(|line| *line == "Post job cleanup.");
+    assert_eq!(clean_ups.count(), 2, "{:?}", sink.outputs);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_nested_composite_keeps_its_own_steps_for_its_post_stage() {
+    let mut bench = Bench::new(&[]);
+    let script = "echo \"$INPUT_VALUE\" >> \"$GITHUB_WORKSPACE/seen\"\n";
+    put_post_action(&bench, "js", "always()", script);
+    let composite = |name: &str, uses: &str| {
+        format!(
+            r#"name: Composite
+runs:
+  using: composite
+  steps:
+    - id: made
+      shell: sh
+      run: echo "value={name}" >> "$GITHUB_OUTPUT"
+    - uses: {uses}
+    - uses: owner/js@v1
+      with:
+        value: ${{{{ steps.made.outputs.value }}}}
+"#
+        )
+    };
+    let nested = composite("nested", "owner/js@v1");
+    bench.put_action("owner/nested", "v1", &[("action.yml", &nested)]);
+    let probe = composite("probe", "owner/nested@v1");
+    let (outcome, sink) = run_with_post(&mut bench, &probe, None).await;
+    assert_eq!(outcome, Outcome::Succeeded, "{:?}", sink.errors);
+    assert_eq!(bench.seen(), ["probe", "nested", ""]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_post_condition_that_cannot_be_read_ends_the_post_stage() {
+    let mut bench = Bench::new(&[]);
+    for (name, condition) in [
+        ("first", "always()"),
+        ("second", "always() && fromJSON('{')"),
+        ("third", "success()"),
+        ("fourth", "always()"),
+    ] {
+        let end = if name == "fourth" { "exit 3" } else { "exit 0" };
+        let script = format!("echo {name} >> \"$GITHUB_WORKSPACE/seen\"\n{end}\n");
+        put_post_action(&bench, name, condition, &script);
+    }
+    let probe = "name: Probe
+runs:
+  using: composite
+  steps:
+    - uses: owner/first@v1
+    - uses: owner/second@v1
+    - uses: owner/third@v1
+    - uses: owner/fourth@v1
+";
+    let (outcome, sink) = run_with_post(&mut bench, probe, None).await;
+    assert_eq!(outcome, Outcome::Reported);
+    // `success()` asks for the state of the job here, not of the action.
+    assert_eq!(bench.seen(), ["fourth", "third"]);
+    assert_eq!(sink.errors.len(), 2, "{:?}", sink.errors);
+    assert_eq!(sink.errors[0], "Process completed with exit code 3.");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_child_that_may_fail_may_fail_in_its_post_stage() {
+    let mut bench = Bench::new(&[]);
+    put_post_action(&bench, "js", "always()", "exit 3\n");
+    let probe = "name: Probe
+runs:
+  using: composite
+  steps:
+    - uses: owner/js@v1
+      continue-on-error: true
+";
+    let (outcome, sink) = run_with_post(&mut bench, probe, None).await;
+    assert_eq!(outcome, Outcome::Succeeded, "{:?}", sink.errors);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_outputs_of_a_composite_are_read_after_its_post_stage_too() {
+    let mut bench = Bench::new(&[]);
+    put_post_action(&bench, "js", "always()", "exit 0\n");
+    let probe = r#"name: Probe
+outputs:
+  value:
+    value: ${{ fromJSON(steps.made.outputs.value) }}
+runs:
+  using: composite
+  steps:
+    - id: made
+      shell: sh
+      run: echo "value=1" >> "$GITHUB_OUTPUT"
+    - uses: owner/js@v1
+"#;
+    // The outputs of the main stage are not there any more.
+    let (outcome, sink) = run_with_post(&mut bench, probe, None).await;
+    assert_eq!(outcome, Outcome::Reported);
+    assert_eq!(sink.errors.len(), 1, "{:?}", sink.errors);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_child_has_one_summary_for_all_its_stages() {
+    let mut bench = Bench::new(&[]);
+    let write = "echo text >> \"$GITHUB_STEP_SUMMARY\"\n";
+    bench.put_action(
+        "owner/js",
+        "v1",
+        &[
+            (
+                "action.yml",
+                "name: JS\nruns:\n  using: node24\n  main: write.js\n  post: write.js\n",
+            ),
+            ("write.js", write),
+        ],
+    );
+    let probe = "name: Probe\nruns:\n  using: composite\n  steps:\n    - uses: owner/js@v1\n";
+    bench.put_action("owner/probe", "probe-sha", &[("action.yml", probe)]);
+    let step = outer("owner/probe", "probe-sha", None, None);
+    let (main, main_sink) = bench.run(&step, Stage::Main).await;
+    let post = main.register_post.unwrap();
+    let (_, post_sink) = bench.run(&post.step, Stage::Post).await;
+    assert_eq!(main_sink.summaries.len(), 1);
+    assert_eq!(main_sink.summaries, post_sink.summaries);
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_summary_of_each_child_has_a_guid_of_its_own() {

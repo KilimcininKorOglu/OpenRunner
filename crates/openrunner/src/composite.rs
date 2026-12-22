@@ -6,9 +6,7 @@ use openrunner_template::{CompositeRuns, CompositeStep, CompositeStepKind, Funct
 use openrunner_worker::node::ContainerLibc;
 use openrunner_worker::process::Cancel;
 
-use crate::action_exec::{
-    self, ActionHost, Nesting, PostStepPlan, Stage, StepIds, set_action_reference,
-};
+use crate::action_exec::{self, ActionHost, Nesting, Stage, StepIds, set_action_reference};
 use crate::actions::{
     self, ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH, resolve_composite_uses,
 };
@@ -30,6 +28,7 @@ struct SavedScope {
 /// What the children of one composite action share.
 struct Family<'a> {
     loaded: &'a LoadedAction,
+    stage: Stage,
     /// The id of the composite action in the state of the job.
     state_id: &'a str,
     inputs: &'a [(String, String)],
@@ -47,7 +46,13 @@ struct CompRunState {
     status: JobStatus,
     /// True when no further child may run.
     ended: bool,
-    child_posts: Vec<PostStepPlan>,
+}
+
+/// A child that takes part in a stage.
+struct Child<'a> {
+    index: usize,
+    step: &'a CompositeStep,
+    condition: Token,
 }
 
 impl CompRunState {
@@ -55,7 +60,6 @@ impl CompRunState {
         Self {
             status: JobStatus::Success,
             ended: false,
-            child_posts: Vec::new(),
         }
     }
 
@@ -78,14 +82,15 @@ impl CompRunState {
     }
 }
 
-/// Runs the `Main` stage of a composite action.
+/// Runs one stage of a composite action.
 #[expect(clippy::too_many_arguments, reason = "composite execution context")]
-pub(crate) async fn run_composite_main(
+pub(crate) async fn run_composite_stage(
     host: &ActionHost<'_>,
     job: &mut ScriptJob<'_>,
     actions: &mut ActionStore,
     contexts: &mut JobContexts,
     step: &Step,
+    stage: Stage,
     ids: &StepIds<'_>,
     loaded: &LoadedAction,
     comp: &CompositeRuns,
@@ -94,27 +99,27 @@ pub(crate) async fn run_composite_main(
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
     nesting: Nesting<'_>,
-) -> (Outcome, Vec<PostStepPlan>) {
+) -> Outcome {
     if nesting.depth >= MAX_COMPOSITE_DEPTH {
-        return (
-            Outcome::Error(format!(
-                "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
-            )),
-            Vec::new(),
-        );
+        return Outcome::Error(format!(
+            "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
+        ));
     }
 
     let saved = enter_composite_scope(contexts, inputs);
-    let mut state = CompRunState::new();
+    let mut progress = CompRunState::new();
 
-    if let Err(err) = prepare_local_jit_uses(host, job, actions, loaded, comp, log).await {
+    if stage == Stage::Main
+        && let Err(err) = prepare_local_jit_uses(host, job, actions, loaded, comp, log).await
+    {
         leave_composite_scope(contexts, saved.steps, saved.inputs);
-        return (Outcome::Error(err), state.child_posts);
+        return Outcome::Error(err);
     }
 
     let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
     let family = Family {
         loaded,
+        stage,
         state_id: ids.state_id,
         inputs,
         step_env: step_env(contexts),
@@ -122,37 +127,72 @@ pub(crate) async fn run_composite_main(
         origin: nesting.root.unwrap_or(&step.reference),
         nesting: nesting.inside(step),
     };
-    for (idx, cstep) in comp.steps.iter().enumerate() {
+    for child in children_of(stage, comp, actions, ids.state_id) {
         run_composite_child(
             host,
             job,
             actions,
             contexts,
             &family,
-            cstep,
-            idx,
+            &child,
             container_libc,
             cancel,
             log,
-            &mut state,
+            &mut progress,
         )
         .await;
-        if state.ended {
+        if progress.ended {
             break;
         }
+    }
+    if stage == Stage::Main {
+        actions.composite(ids.state_id).steps = contexts.get("steps").cloned();
+    } else {
+        contexts.push_empty_steps();
     }
 
     set_action_reference(contexts, &step.reference);
     contexts.restore_github(saved.github);
     contexts.restore_env(saved.env);
-    let outputs = evaluate_outputs(job, contexts, loaded, inputs, log, &mut state);
+    let outputs = evaluate_outputs(job, contexts, loaded, inputs, log, &mut progress);
     leave_composite_scope(contexts, saved.steps, saved.inputs);
     if let Some(parent_ctx) = step.context_name.as_deref() {
         for (key, value) in outputs {
             contexts.set_step_output(parent_ctx, &key, &value);
         }
     }
-    (state.outcome(), state.child_posts)
+    progress.outcome()
+}
+
+/// The children that take part in `stage`, in the order they run.
+fn children_of<'a>(
+    stage: Stage,
+    comp: &'a CompositeRuns,
+    actions: &mut ActionStore,
+    id: &str,
+) -> Vec<Child<'a>> {
+    let steps = comp.steps.iter().enumerate();
+    if stage == Stage::Main {
+        return steps
+            .map(|(index, step)| Child {
+                index,
+                step,
+                condition: step.if_condition.clone(),
+            })
+            .collect();
+    }
+    let posts = &actions.composite(id).posts;
+    steps
+        .rev()
+        .filter_map(|(index, step)| {
+            let condition = TokenValue::Expression(posts.get(&index)?.clone());
+            Some(Child {
+                index,
+                step,
+                condition: Token::new(condition),
+            })
+        })
+        .collect()
 }
 
 fn enter_composite_scope(contexts: &mut JobContexts, inputs: &[(String, String)]) -> SavedScope {
@@ -231,13 +271,25 @@ async fn run_composite_child(
     actions: &mut ActionStore,
     contexts: &mut JobContexts,
     family: &Family<'_>,
-    cstep: &CompositeStep,
-    idx: usize,
+    child: &Child<'_>,
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
     state: &mut CompRunState,
 ) {
+    let cstep = child.step;
+    // The condition of a child asks for the status of the composite action
+    // only in the main stage.
+    let mut status = state.status;
+    if family.stage != Stage::Main {
+        // What a child writes here does not reach the next one.
+        let steps = actions.composite(family.state_id).steps.clone();
+        contexts.push_empty_steps();
+        if steps.is_some() {
+            contexts.swap_context("steps", steps);
+        }
+        status = contexts.job_status();
+    }
     contexts.set_inputs(family.inputs);
     set_child_github(contexts, family, state.status);
     // A child whose `env` cannot be read runs without it and fails.
@@ -245,7 +297,7 @@ async fn run_composite_child(
     if let Err(err) = &env {
         log.error(err);
     }
-    match eval_child_if(job, contexts, &cstep.if_condition, state.status) {
+    match eval_child_if(job, contexts, &child.condition, status) {
         Ok(true) => {}
         Ok(false) => {
             contexts.set_step_result(&cstep.id, StepResult::Skipped, StepResult::Skipped);
@@ -259,7 +311,7 @@ async fn run_composite_child(
             return;
         }
     }
-    let mut outcome = match (actions.child_id(family.state_id, idx), &cstep.kind) {
+    let mut outcome = match (actions.child_id(family.state_id, child.index), &cstep.kind) {
         (Err(err), _) => Outcome::Error(err.to_string()),
         (Ok(id), CompositeStepKind::Run { run, shell }) => {
             run_composite_script(host, job, contexts, cstep, &id, (run, shell), cancel, log).await
@@ -270,13 +322,12 @@ async fn run_composite_child(
                 job,
                 actions,
                 contexts,
-                cstep,
+                child,
                 (&id, uses, with.as_ref()),
                 family,
                 container_libc,
                 cancel,
                 log,
-                state,
             )
             .await
         }
@@ -425,14 +476,14 @@ async fn run_composite_uses(
     job: &mut ScriptJob<'_>,
     actions: &mut ActionStore,
     contexts: &mut JobContexts,
-    cstep: &CompositeStep,
+    child: &Child<'_>,
     (child_guid, uses, with): (&str, &str, Option<&Token>),
     family: &Family<'_>,
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
-    state: &mut CompRunState,
 ) -> Outcome {
+    let cstep = child.step;
     let step_ref = match resolve_composite_uses(uses, family.loaded) {
         Ok(r) => r,
         Err(msg) => return Outcome::Error(msg),
@@ -462,7 +513,7 @@ async fn run_composite_uses(
         actions,
         contexts,
         &child_step,
-        Stage::Main,
+        family.stage,
         StepIds {
             record_id: child_guid,
             state_id: child_guid,
@@ -475,8 +526,9 @@ async fn run_composite_uses(
         family.nesting,
     ))
     .await;
-    if let Some(post_plan) = ran.register_post {
-        state.child_posts.push(post_plan);
+    if let Some(post) = ran.register_post {
+        let posts = &mut actions.composite(family.state_id).posts;
+        posts.entry(child.index).or_insert(post.condition);
     }
     ran.ran.merged()
 }
@@ -543,85 +595,6 @@ fn evaluate_outputs(
             Vec::new()
         }
     }
-}
-
-/// Runs deferred `Post` hooks registered by steps inside a composite action in LIFO order.
-/// `nesting` is the place of these steps.
-#[expect(clippy::too_many_arguments, reason = "composite post cleanup context")]
-pub(crate) async fn run_composite_post(
-    host: &ActionHost<'_>,
-    job: &mut ScriptJob<'_>,
-    actions: &mut ActionStore,
-    contexts: &mut JobContexts,
-    parent_state_id: &str,
-    container_libc: &mut Option<ContainerLibc>,
-    cancel: &mut Cancel<'_>,
-    log: &mut dyn ScriptSink,
-    nesting: Nesting<'_>,
-) -> Outcome {
-    let Some(mut children) = actions.composite_posts.remove(parent_state_id) else {
-        return Outcome::Succeeded;
-    };
-    let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
-    let mut state = CompRunState::new();
-
-    while let Some(plan) = children.pop() {
-        let should_run = eval_post_condition(job, contexts, &plan.condition);
-        if !should_run {
-            continue;
-        }
-        let Ok(child_loaded) = actions::load_action(
-            actions,
-            &plan.step.reference,
-            std::path::Path::new(&workspace),
-        ) else {
-            log.error(&format!("Failed to load post step '{}'", plan.display_name));
-            state.merge(StepResult::Failure);
-            continue;
-        };
-        let ran = Box::pin(action_exec::run_nested_action(
-            host,
-            job,
-            actions,
-            contexts,
-            &plan.step,
-            Stage::Post,
-            StepIds {
-                record_id: &plan.record_id,
-                state_id: &plan.parent_step_id,
-                base_display_name: &plan.display_name,
-            },
-            &child_loaded,
-            container_libc,
-            cancel,
-            log,
-            nesting,
-        ))
-        .await;
-        state.merge(report_child(&ran.ran.merged(), log));
-    }
-    state.outcome()
-}
-
-fn eval_post_condition(job: &ScriptJob<'_>, contexts: &JobContexts, condition: &str) -> bool {
-    let values = contexts.contexts();
-    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
-    let token = Token::new(TokenValue::Expression(condition.to_owned()));
-    let job_status = match contexts.get("job") {
-        Some(ContextData::Dictionary(pairs)) => match pairs
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("status"))
-            .and_then(|(_, v)| v.as_ref())
-        {
-            Some(ContextData::String(s)) if s.eq_ignore_ascii_case("failure") => JobStatus::Failure,
-            Some(ContextData::String(s)) if s.eq_ignore_ascii_case("cancelled") => {
-                JobStatus::Cancelled
-            }
-            _ => JobStatus::Success,
-        },
-        _ => JobStatus::Success,
-    };
-    templates.step_if(Some(&token), job_status).unwrap_or(true)
 }
 
 fn status_text(status: JobStatus) -> &'static str {

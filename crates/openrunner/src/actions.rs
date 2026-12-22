@@ -1,12 +1,12 @@
 //! Resolves, downloads, caches and loads GitHub Actions referenced by a job.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use openrunner_protocol::github::Secret;
 use openrunner_protocol::guid::{RandomError, new_guid};
-use openrunner_protocol::job_message::{JobBody, Step, StepReference};
+use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference};
 use openrunner_protocol::launch::{
     ActionDownloadInfo, ActionReference, DownloadAuth, LaunchService,
 };
@@ -22,7 +22,7 @@ use openrunner_worker::queue::Sender;
 use openrunner_worker::timeline::{StepRun, Timeline};
 use reqwest::Client;
 
-use crate::action_exec::{PostStepPlan, without_outputs};
+use crate::action_exec::without_outputs;
 use crate::contexts;
 use crate::display_name::StepDisplayName;
 use crate::script::{self, Sink as ScriptSink};
@@ -54,11 +54,20 @@ pub struct PreStepSpec {
     pub condition: String,
 }
 
+/// What the stages of one composite action leave for its post stage.
+#[derive(Default)]
+pub(crate) struct CompositeRecord {
+    /// The children with a post stage and its condition, by their index.
+    pub posts: BTreeMap<usize, String>,
+    /// The `steps` context at the end of the main stage.
+    pub steps: Option<ContextData>,
+}
+
 /// Pinned cache lease and prepared action manifests retained for one job.
 pub struct ActionStore {
     pub lease: CacheLease,
     pub actions_dir: PathBuf,
-    pub composite_posts: HashMap<String, Vec<PostStepPlan>>,
+    composites: HashMap<String, CompositeRecord>,
     pub docker_images: HashMap<String, String>,
     pub built_docker_images: Vec<String>,
     manifests: HashMap<PathBuf, ActionManifest>,
@@ -72,7 +81,7 @@ impl ActionStore {
         Self {
             lease,
             actions_dir,
-            composite_posts: HashMap::new(),
+            composites: HashMap::new(),
             docker_images: HashMap::new(),
             built_docker_images: Vec::new(),
             manifests: HashMap::new(),
@@ -94,6 +103,11 @@ impl ActionStore {
         let id = new_guid()?;
         self.child_ids.insert(key, id.clone());
         Ok(id)
+    }
+
+    /// The record of the composite action `id`.
+    pub(crate) fn composite(&mut self, id: &str) -> &mut CompositeRecord {
+        self.composites.entry(id.to_owned()).or_default()
     }
 }
 

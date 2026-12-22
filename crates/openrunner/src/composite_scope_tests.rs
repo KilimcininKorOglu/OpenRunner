@@ -76,7 +76,7 @@ impl Bench {
     }
 
     /// The directory of the action `name` at `git_ref`.
-    fn action_dir(&self, name: &str, git_ref: &str) -> PathBuf {
+    pub(super) fn action_dir(&self, name: &str, git_ref: &str) -> PathBuf {
         self.store.actions_dir.join(name).join(git_ref)
     }
 
@@ -157,15 +157,15 @@ impl Bench {
     }
 }
 
-fn text(value: &str) -> Token {
+pub(super) fn text(value: &str) -> Token {
     Token::new(TokenValue::String(value.to_owned()))
 }
 
-fn expression(value: &str) -> Token {
+pub(super) fn expression(value: &str) -> Token {
     Token::new(TokenValue::Expression(value.to_owned()))
 }
 
-fn mapping(pairs: Vec<(&str, Token)>) -> Token {
+pub(super) fn mapping(pairs: Vec<(&str, Token)>) -> Token {
     let pairs = pairs
         .into_iter()
         .map(|(name, value)| (text(name), value))
