@@ -43,19 +43,17 @@ Container job'ları ortak tool cache dizinini `/__t` olarak mount eder. `ubuntu:
 
 OpenRunner, JavaScript action veya `.js` hook çalıştırırken sabitlenmiş Node.js runtime paketlerini `<data_dir>/externals` altına otomatik indirir ve doğrular:
 
-| Çalışma Hedefi                            | `externals` Dizini               | Mimari / Libc                                                                       |
-|-------------------------------------------|----------------------------------|-------------------------------------------------------------------------------------|
-| Linux `glibc` host veya container         | `node20`, `node24`               | Resmi Linux `x64` / `arm64` glibc paketi                                            |
-| Linux `musl` (Alpine) host veya container | `node20_alpine`, `node24_alpine` | Linux `x64` / `arm64` musl paketi (`arm64` için sabitlenmiş `libgcc_s.so.1` içerir) |
-| Apple Silicon macOS host                  | `node20_darwin`, `node24_darwin` | Resmi macOS `darwin-arm64` paketi                                                   |
+| Çalışma Hedefi                            | `externals` Dizini | Mimari / Libc                                                                       |
+|-------------------------------------------|--------------------|-------------------------------------------------------------------------------------|
+| Linux `glibc` host veya container         | `node24`           | Resmi Linux `x64` / `arm64` glibc paketi                                            |
+| Linux `musl` (Alpine) host veya container | `node24_alpine`    | Linux `x64` / `arm64` musl paketi (`arm64` için sabitlenmiş `libgcc_s.so.1` içerir) |
+| Apple Silicon macOS host                  | `node24_darwin`    | Resmi macOS `darwin-arm64` paketi                                                   |
 
-OpenRunner host libc (`/lib/ld-musl-*.so.*`) ve container libc (`ldd --version`) bilgisini tespit eder, indirilen paketlerin SHA-256 özetini doğrular ve `<data_dir>/externals/<dizin>` altında saklar.
+OpenRunner `musl` ile `glibc` ayrımı için host'ta veya çalışan container'da `/lib/ld-musl-*.so.1` dosyasını arar. İndirilen paketlerin SHA-256 özetini doğrular ve paketleri `<data_dir>/externals/<dizin>` altında saklar.
 
-Workflow'larda desteklenen Node runtime environment flag'leri:
+Bütün JavaScript action'ları Node.js 24 ile çalışır. `action.yml` dosyasında `node12`, `node16` veya `node20` yazan bir action da Node.js 24 ile çalışır ve hiçbir değişken eski bir sürümü seçemez. Böyle bir action hata verirse action'ın daha yeni bir sürümünü kullanın.
 
-- `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`: Node 20 hedefleyen JavaScript action'larını Node 24 ile çalıştırır.
-- `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION`: Yapılandırıldığında eski JavaScript action runtime'larına izin verir.
-- `ACTIONS_RUNNER_DISABLE_NODE_MAGLEV`: Node 20/24 action alt süreçlerinde V8 Maglev JIT özelliğini kapatır.
+JavaScript action'larında V8 Maglev derleyicisini kapatmak için workflow'da veya servis ortamında `ACTIONS_RUNNER_DISABLE_NODE_MAGLEV` değerini `true` yapın.
 
 ## Kayıt Bazında Mod Karıştırma
 

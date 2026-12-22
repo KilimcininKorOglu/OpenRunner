@@ -94,8 +94,6 @@ Hook paths must point to an existing file with one of the supported extensions:
 
 - `.sh`: Executed via `sh` / `bash` on the host.
 - `.ps1`: Executed via PowerShell (`pwsh`) when available.
-- `.js`: Executed via OpenRunner's provisioned Node.js runtime (`<data_dir>/externals`).
-
-By default, `.js` hooks prefer `node24` (or `node20` if forced). Set `ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION` to `node20` or `node24` to pin the internal Node version used for `.js` hooks.
+- `.js`: Executed via OpenRunner's Node.js 24 runtime (`<data_dir>/externals`). OpenRunner downloads the runtime when a hook needs it for the first time.
 
 Hook scripts can write workflow commands (`GITHUB_ENV`, `GITHUB_PATH`, `::add-mask::`, `::warning::`, `::error::`) just like job steps. If a pre-job hook exits non-zero, the job fails cleanly without running workflow steps.

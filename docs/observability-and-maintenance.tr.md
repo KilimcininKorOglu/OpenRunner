@@ -42,7 +42,7 @@ scrape_configs:
 
 OpenRunner daemon'u job çalışırken beklenmedik biçimde durursa, kayıt sorgulamaları başlamadan önce açılış cleanup'ı çalışır:
 
-1. `<data_dir>/pages` altında kalmış log yükleme bloklarını temizler.
+1. `<data_dir>/pages` altında kalmış log yükleme bloklarını temizler. `<data_dir>/externals` altındaki `node20`, `node20_alpine` ve `node20_darwin` dizinlerini siler, çünkü artık hiçbir action bu runtime'ları kullanmaz. Silinemeyen bir dizin açılışta bir uyarı yazar.
 2. `<data_dir>/registrations/` altındaki her kaydı tarar:
    - Kaydın etkin `execution_mode` ayarı `auto` veya `container` ise eski container'ları ve Docker ağlarını kaldırır.
    - `<data_dir>/work/<kayıt>` altındaki artık `_temp` klasörlerini ve çalışma dizinlerini temizler.

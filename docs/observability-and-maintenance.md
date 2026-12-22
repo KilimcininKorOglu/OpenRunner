@@ -42,7 +42,7 @@ scrape_configs:
 
 If the OpenRunner daemon stops unexpectedly while jobs are running, startup crash cleanup runs before registration polling begins:
 
-1. Clears leftover log upload blocks under `<data_dir>/pages`.
+1. Clears leftover log upload blocks under `<data_dir>/pages`. Removes the directories `node20`, `node20_alpine`, and `node20_darwin` under `<data_dir>/externals`, because no action uses these runtimes any more. A directory that cannot be removed prints a startup warning.
 2. Scans each configured registration under `<data_dir>/registrations/`:
    - Removes leftover per-registration stale containers and networks when the registration's effective `execution_mode` is `auto` or `container`.
    - Cleans stale `_temp` folders and workspaces under `<data_dir>/work/<registration>`.

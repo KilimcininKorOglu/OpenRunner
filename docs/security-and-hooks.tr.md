@@ -94,8 +94,6 @@ Hook yolları mevcut bir dosyayı göstermeli ve desteklenen uzantılardan birin
 
 - `.sh`: Host üzerinde `sh` / `bash` ile çalıştırılır.
 - `.ps1`: Kuruluysa PowerShell (`pwsh`) ile çalıştırılır.
-- `.js`: OpenRunner'ın `<data_dir>/externals` altındaki Node.js runtime'ı ile çalıştırılır.
-
-`.js` hook'ları varsayılan olarak `node24` (veya zorlandığında `node20`) kullanır. Dahili Node sürümünü sabitlemek için `ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION` değerini `node20` veya `node24` olarak ayarlayın.
+- `.js`: OpenRunner'ın `<data_dir>/externals` altındaki Node.js 24 runtime'ı ile çalıştırılır. OpenRunner bu runtime'ı bir hook ona ilk kez ihtiyaç duyduğunda indirir.
 
 Hook script'leri de normal adımlar gibi workflow komutlarını (`GITHUB_ENV`, `GITHUB_PATH`, `::add-mask::`, `::warning::`, `::error::`) kullanabilir. Ön hook sıfır dışında çıkış kodu döndürürse workflow adımları çalıştırılmadan job hata ile sonlanır.

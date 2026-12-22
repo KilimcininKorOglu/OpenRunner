@@ -43,19 +43,17 @@ Container jobs mount the shared tool cache at `/__t`. Images such as `ubuntu:24.
 
 OpenRunner downloads and verifies pinned Node.js runtimes automatically into `<data_dir>/externals` when executing JavaScript actions or JavaScript hooks:
 
-| Execution Target                        | `externals` Directory            | Source Architecture / Libc                                                    |
-|-----------------------------------------|----------------------------------|-------------------------------------------------------------------------------|
-| Linux `glibc` host or container         | `node20`, `node24`               | Linux `x64` / `arm64` official glibc build                                    |
-| Linux `musl` (Alpine) host or container | `node20_alpine`, `node24_alpine` | Linux `x64` / `arm64` musl build (includes pinned `libgcc_s.so.1` on `arm64`) |
-| Apple Silicon macOS host                | `node20_darwin`, `node24_darwin` | macOS `darwin-arm64` official build                                           |
+| Execution Target                        | `externals` Directory | Source Architecture / Libc                                                    |
+|-----------------------------------------|-----------------------|-------------------------------------------------------------------------------|
+| Linux `glibc` host or container         | `node24`              | Linux `x64` / `arm64` official glibc build                                    |
+| Linux `musl` (Alpine) host or container | `node24_alpine`       | Linux `x64` / `arm64` musl build (includes pinned `libgcc_s.so.1` on `arm64`) |
+| Apple Silicon macOS host                | `node24_darwin`       | macOS `darwin-arm64` official build                                           |
 
-OpenRunner detects host libc (`/lib/ld-musl-*.so.*`) and container libc (`ldd --version` inside the running container), verifies SHA-256 checksums of the downloaded archives, and caches them under `<data_dir>/externals/<dir_name>`.
+OpenRunner looks for `/lib/ld-musl-*.so.1` on the host or inside the running container to tell `musl` from `glibc`, verifies SHA-256 checksums of the downloaded archives, and caches them under `<data_dir>/externals/<dir_name>`.
 
-Runtime Node environment flags supported in workflows:
+Every JavaScript action runs on Node.js 24. An action whose `action.yml` names `node12`, `node16`, or `node20` runs on Node.js 24 too, and no variable selects an older version. If such an action fails, use a newer version of the action.
 
-- `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`: Run Node 20 JavaScript actions with Node 24.
-- `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION`: Permit older JavaScript action runtimes where configured.
-- `ACTIONS_RUNNER_DISABLE_NODE_MAGLEV`: Disable V8 Maglev JIT in Node 20/24 action subprocesses.
+Set `ACTIONS_RUNNER_DISABLE_NODE_MAGLEV` to `true` in a workflow or in the service environment to turn off the V8 Maglev compiler for JavaScript actions.
 
 ## Mixing Modes Per Registration
 
