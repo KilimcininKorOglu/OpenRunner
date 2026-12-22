@@ -14,6 +14,7 @@ use crate::actions::{
 };
 use crate::contexts::{EnvScope, JobContexts, StepResult};
 use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink};
+use crate::steps::CONTINUE_ON_ERROR_MSG;
 
 /// The `github` values that each child gets from its composite action.
 const CHILD_GITHUB_KEYS: &[&str] = &["action_path", "action_status"];
@@ -41,11 +42,40 @@ struct Family<'a> {
     nesting: Nesting<'a>,
 }
 
+/// How the children of a composite action went so far.
 struct CompRunState {
     status: JobStatus,
-    outcome: Outcome,
-    command_failed: bool,
+    /// True when no further child may run.
+    ended: bool,
     child_posts: Vec<PostStepPlan>,
+}
+
+impl CompRunState {
+    fn new() -> Self {
+        Self {
+            status: JobStatus::Success,
+            ended: false,
+            child_posts: Vec::new(),
+        }
+    }
+
+    /// Adds the conclusion of a child; a cancelled composite stays cancelled.
+    fn merge(&mut self, conclusion: StepResult) {
+        self.status = match (self.status, conclusion) {
+            (JobStatus::Cancelled, _) | (_, StepResult::Cancelled) => JobStatus::Cancelled,
+            (_, StepResult::Failure) => JobStatus::Failure,
+            (status, StepResult::Success | StepResult::Skipped) => status,
+        };
+    }
+
+    /// How the composite action ended; its children wrote their errors.
+    fn outcome(&self) -> Outcome {
+        match self.status {
+            JobStatus::Success | JobStatus::Skipped => Outcome::Succeeded,
+            JobStatus::Failure => Outcome::Reported,
+            JobStatus::Cancelled => Outcome::Canceled,
+        }
+    }
 }
 
 /// Runs the `Main` stage of a composite action.
@@ -64,28 +94,22 @@ pub(crate) async fn run_composite_main(
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
     nesting: Nesting<'_>,
-) -> (Outcome, Vec<PostStepPlan>, bool) {
+) -> (Outcome, Vec<PostStepPlan>) {
     if nesting.depth >= MAX_COMPOSITE_DEPTH {
         return (
             Outcome::Error(format!(
                 "Composite action recursion limit ({MAX_COMPOSITE_DEPTH}) exceeded"
             )),
             Vec::new(),
-            false,
         );
     }
 
     let saved = enter_composite_scope(contexts, inputs);
-    let mut state = CompRunState {
-        status: JobStatus::Success,
-        outcome: Outcome::Succeeded,
-        command_failed: false,
-        child_posts: Vec::new(),
-    };
+    let mut state = CompRunState::new();
 
     if let Err(err) = prepare_local_jit_uses(host, job, actions, loaded, comp, log).await {
         leave_composite_scope(contexts, saved.steps, saved.inputs);
-        return (Outcome::Error(err), state.child_posts, false);
+        return (Outcome::Error(err), state.child_posts);
     }
 
     let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
@@ -113,7 +137,7 @@ pub(crate) async fn run_composite_main(
             &mut state,
         )
         .await;
-        if matches!(state.outcome, Outcome::Error(_)) {
+        if state.ended {
             break;
         }
     }
@@ -128,7 +152,7 @@ pub(crate) async fn run_composite_main(
             contexts.set_step_output(parent_ctx, &key, &value);
         }
     }
-    (state.outcome, state.child_posts, state.command_failed)
+    (state.outcome(), state.child_posts)
 }
 
 fn enter_composite_scope(contexts: &mut JobContexts, inputs: &[(String, String)]) -> SavedScope {
@@ -217,7 +241,10 @@ async fn run_composite_child(
     contexts.set_inputs(family.inputs);
     set_child_github(contexts, family, state.status);
     if let Err(err) = rebuild_child_env(job, contexts, &family.step_env, cstep.env.as_ref()) {
-        record_child_error(contexts, &cstep.id, &err, log, state);
+        log.error(&err);
+        contexts.set_step_result(&cstep.id, StepResult::Failure, StepResult::Failure);
+        state.status = JobStatus::Failure;
+        state.ended = true;
         return;
     }
     match eval_child_if(job, contexts, &cstep.if_condition, state.status) {
@@ -227,14 +254,17 @@ async fn run_composite_child(
             return;
         }
         Err(err) => {
-            record_child_error(contexts, &cstep.id, &err, log, state);
+            log.error(&err);
+            contexts.set_step_result(&cstep.id, StepResult::Failure, StepResult::Failure);
+            state.status = JobStatus::Failure;
+            state.ended = true;
             return;
         }
     }
     let child_guid = format!("{}__{idx}", family.state_id);
-    let ran_outcome = match &cstep.kind {
+    let outcome = match &cstep.kind {
         CompositeStepKind::Run { run, shell } => {
-            run_composite_script(host, job, contexts, cstep, run, shell, cancel, log, state).await
+            run_composite_script(host, job, contexts, cstep, run, shell, cancel, log).await
         }
         CompositeStepKind::Uses { uses, with } => {
             run_composite_uses(
@@ -253,7 +283,8 @@ async fn run_composite_child(
             .await
         }
     };
-    finish_composite_child(job, contexts, cstep, ran_outcome, log, state);
+    finish_composite_child(job, contexts, cstep, &outcome, log, state);
+    state.ended = matches!(outcome, Outcome::Error(_)) && state.status == JobStatus::Failure;
 }
 
 fn rebuild_child_env(
@@ -293,19 +324,6 @@ fn eval_child_if(
         .map_err(|err| err.to_string())
 }
 
-fn record_child_error(
-    contexts: &mut JobContexts,
-    step_id: &str,
-    err: &str,
-    log: &mut dyn ScriptSink,
-    state: &mut CompRunState,
-) {
-    log.error(err);
-    contexts.set_step_result(step_id, StepResult::Failure, StepResult::Failure);
-    state.status = JobStatus::Failure;
-    state.outcome = Outcome::Error(err.to_owned());
-}
-
 #[expect(clippy::too_many_arguments, reason = "composite script step runner")]
 async fn run_composite_script(
     host: &ActionHost<'_>,
@@ -316,7 +334,6 @@ async fn run_composite_script(
     shell_token: &Token,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
-    state: &mut CompRunState,
 ) -> Outcome {
     set_action_reference(contexts, &StepReference::Script);
     let step = match build_script_step(host, job, contexts, cstep, run_token, shell_token) {
@@ -334,10 +351,7 @@ async fn run_composite_script(
         waits: host.waits,
     };
     let ran = Box::pin(script::run(&script_host, job, &step, contexts, cancel, log)).await;
-    if ran.command_failed {
-        state.command_failed = true;
-    }
-    ran.outcome
+    ran.merged()
 }
 
 fn build_script_step(
@@ -461,31 +475,21 @@ async fn run_composite_uses(
         family.nesting,
     ))
     .await;
-    if ran.ran.command_failed {
-        state.command_failed = true;
-    }
     if let Some(post_plan) = ran.register_post {
         state.child_posts.push(post_plan);
     }
-    ran.ran.outcome
+    ran.ran.merged()
 }
 
 fn finish_composite_child(
     job: &ScriptJob<'_>,
     contexts: &mut JobContexts,
     cstep: &CompositeStep,
-    outcome: Outcome,
+    outcome: &Outcome,
     log: &mut dyn ScriptSink,
     state: &mut CompRunState,
 ) {
-    if let Some(err_line) = outcome.error() {
-        log.error(&err_line);
-    }
-    let raw = match &outcome {
-        Outcome::Succeeded => StepResult::Success,
-        Outcome::Canceled => StepResult::Cancelled,
-        Outcome::Failed(_) | Outcome::Error(_) => StepResult::Failure,
-    };
+    let raw = report_child(outcome, log);
     let mut conclusion = raw;
     if raw == StepResult::Failure
         && let Some(token) = &cstep.continue_on_error
@@ -495,16 +499,25 @@ fn finish_composite_child(
         match templates.step_continue_on_error(Some(token)) {
             Ok(true) => conclusion = StepResult::Success,
             Ok(false) => {}
-            Err(err) => log.error(&err.to_string()),
+            Err(err) => {
+                log.error(CONTINUE_ON_ERROR_MSG);
+                log.error(&err.to_string());
+            }
         }
     }
     contexts.set_step_result(&cstep.id, raw, conclusion);
-    if conclusion == StepResult::Cancelled {
-        state.status = JobStatus::Cancelled;
-        state.outcome = Outcome::Canceled;
-    } else if conclusion == StepResult::Failure {
-        state.status = JobStatus::Failure;
-        state.outcome = outcome;
+    state.merge(conclusion);
+}
+
+/// Writes the error of a child, if any, and gives its result.
+fn report_child(outcome: &Outcome, log: &mut dyn ScriptSink) -> StepResult {
+    if let Some(line) = outcome.error() {
+        log.error(&line);
+    }
+    match outcome {
+        Outcome::Succeeded => StepResult::Success,
+        Outcome::Canceled => StepResult::Cancelled,
+        Outcome::Failed(_) | Outcome::Error(_) | Outcome::Reported => StepResult::Failure,
     }
 }
 
@@ -526,9 +539,7 @@ fn evaluate_outputs(
         Ok(pairs) => pairs,
         Err(err) => {
             log.error(&err.to_string());
-            if state.outcome == Outcome::Succeeded {
-                state.outcome = Outcome::Failed(1);
-            }
+            state.merge(StepResult::Failure);
             Vec::new()
         }
     }
@@ -547,13 +558,12 @@ pub(crate) async fn run_composite_post(
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
     nesting: Nesting<'_>,
-) -> (Outcome, bool) {
+) -> Outcome {
     let Some(mut children) = actions.composite_posts.remove(parent_state_id) else {
-        return (Outcome::Succeeded, false);
+        return Outcome::Succeeded;
     };
     let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
-    let mut final_outcome = Outcome::Succeeded;
-    let mut command_failed = false;
+    let mut state = CompRunState::new();
 
     while let Some(plan) = children.pop() {
         let should_run = eval_post_condition(job, contexts, &plan.condition);
@@ -566,7 +576,7 @@ pub(crate) async fn run_composite_post(
             std::path::Path::new(&workspace),
         ) else {
             log.error(&format!("Failed to load post step '{}'", plan.display_name));
-            final_outcome = Outcome::Failed(1);
+            state.merge(StepResult::Failure);
             continue;
         };
         let ran = Box::pin(action_exec::run_nested_action(
@@ -588,19 +598,9 @@ pub(crate) async fn run_composite_post(
             nesting,
         ))
         .await;
-        if ran.ran.command_failed {
-            command_failed = true;
-        }
-        if ran.ran.outcome != Outcome::Succeeded {
-            if let Some(err) = ran.ran.outcome.error() {
-                log.error(&err);
-            }
-            if final_outcome == Outcome::Succeeded {
-                final_outcome = ran.ran.outcome;
-            }
-        }
+        state.merge(report_child(&ran.ran.merged(), log));
     }
-    (final_outcome, command_failed)
+    state.outcome()
 }
 
 fn eval_post_condition(job: &ScriptJob<'_>, contexts: &JobContexts, condition: &str) -> bool {
@@ -640,3 +640,7 @@ mod tests;
 #[cfg(test)]
 #[path = "composite_scope_tests.rs"]
 mod scope_tests;
+
+#[cfg(test)]
+#[path = "composite_error_tests.rs"]
+mod error_tests;

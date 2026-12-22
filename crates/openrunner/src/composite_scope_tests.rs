@@ -26,7 +26,7 @@ use crate::script::Outcome;
 use crate::steps::prepare_step_context;
 
 /// A job on the host with the actions it uses on disk.
-struct Bench {
+pub(super) struct Bench {
     _root: TempDir,
     fix: CompFixture,
     store: ActionStore,
@@ -37,7 +37,7 @@ struct Bench {
 }
 
 impl Bench {
-    fn new(variables: &[(&str, &str)]) -> Self {
+    pub(super) fn new(variables: &[(&str, &str)]) -> Self {
         let root = TempDir::new().unwrap();
         let (mut fix, store) = setup_comp_fixture(root.path(), "");
         fix.settings.cwd = root.path().display().to_string();
@@ -80,7 +80,7 @@ impl Bench {
         self.store.actions_dir.join(name).join(git_ref)
     }
 
-    fn put_action(&self, name: &str, git_ref: &str, files: &[(&str, &str)]) {
+    pub(super) fn put_action(&self, name: &str, git_ref: &str, files: &[(&str, &str)]) {
         let dir = self.action_dir(name, git_ref);
         fs::create_dir_all(&dir).unwrap();
         for (file, text) in files {
@@ -89,7 +89,7 @@ impl Bench {
     }
 
     /// Runs `stage` of `step` as a step of the workflow.
-    async fn run(&mut self, step: &Step, stage: Stage) -> (ActionRan, CaptureSink) {
+    pub(super) async fn run(&mut self, step: &Step, stage: Stage) -> (ActionRan, CaptureSink) {
         prepare_step_context(step, &self.body, &self.env, &mut self.contexts).unwrap();
         let loaded = load_action(&mut self.store, &step.reference, &self.fix.ws).unwrap();
         let client = reqwest::Client::new();
@@ -126,14 +126,14 @@ impl Bench {
     }
 
     /// Runs the main stage of `step`, which must succeed.
-    async fn run_main(&mut self, step: &Step) -> ActionRan {
+    pub(super) async fn run_main(&mut self, step: &Step) -> ActionRan {
         let (ran, sink) = self.run(step, Stage::Main).await;
         assert_eq!(ran.ran.outcome, Outcome::Succeeded, "{:?}", sink.errors);
         ran
     }
 
     /// The lines the children wrote.
-    fn seen(&self) -> Vec<String> {
+    pub(super) fn seen(&self) -> Vec<String> {
         let text = fs::read_to_string(self.fix.ws.join("seen")).unwrap();
         text.lines().map(str::to_owned).collect()
     }
@@ -174,7 +174,12 @@ fn mapping(pairs: Vec<(&str, Token)>) -> Token {
 }
 
 /// The workflow step `outer` that uses the action `name` at `git_ref`.
-fn outer(name: &str, git_ref: &str, inputs: Option<Token>, environment: Option<Token>) -> Step {
+pub(super) fn outer(
+    name: &str,
+    git_ref: &str,
+    inputs: Option<Token>,
+    environment: Option<Token>,
+) -> Step {
     Step {
         id: "outer-id".to_owned(),
         name: Some("outer".to_owned()),

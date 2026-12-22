@@ -59,7 +59,7 @@ pub const HOOK_JOB_COMPLETED: &str = "ACTIONS_RUNNER_HOOK_JOB_COMPLETED";
 /// The message a cut step writes.
 pub const CANCELED: &str = "The operation was canceled.";
 
-const CONTINUE_ON_ERROR_MSG: &str = "The step failed and an error occurred when attempting to determine whether to continue on error.";
+pub(crate) const CONTINUE_ON_ERROR_MSG: &str = "The step failed and an error occurred when attempting to determine whether to continue on error.";
 const STEP_TIMEOUT_DETERMINE_MSG: &str =
     "An error occurred when attempting to determine the step timeout.";
 
@@ -1770,6 +1770,7 @@ fn record_script_outcome<S: Sender>(
             timeline.error(record, message)?;
             TaskResult::Failed
         }
+        ScriptOutcome::Reported => TaskResult::Failed,
         ScriptOutcome::Canceled => {
             timeline.error(record, CANCELED)?;
             TaskResult::Canceled

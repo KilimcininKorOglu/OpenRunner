@@ -443,7 +443,7 @@ async fn execute_composite_stage(
             None,
         )),
         Stage::Post => {
-            let (outcome, command_failed) = composite::run_composite_post(
+            let outcome = composite::run_composite_post(
                 host,
                 job,
                 actions,
@@ -460,7 +460,7 @@ async fn execute_composite_stage(
                     outcome,
                     shell: None,
                     entered_handler: true,
-                    command_failed,
+                    command_failed: false,
                 },
                 None,
             ))
@@ -509,7 +509,7 @@ async fn execute_composite_main(
     let inputs = resolve_inputs(host, job.body, contexts, step, loaded, log).map_err(err_ran)?;
     let context_env = env_context(contexts);
     print_action_details(step, Stage::Main, &inputs, &context_env, log);
-    let (outcome, child_posts, command_failed) = composite::run_composite_main(
+    let (outcome, child_posts) = composite::run_composite_main(
         host,
         job,
         actions,
@@ -548,7 +548,7 @@ async fn execute_composite_main(
             outcome,
             shell: None,
             entered_handler: true,
-            command_failed,
+            command_failed: false,
         },
         None,
     ))

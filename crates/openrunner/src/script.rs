@@ -402,6 +402,8 @@ pub enum Outcome {
     Failed(i32),
     /// The step could not run; the text says why.
     Error(String),
+    /// The step failed, and its log has the errors already.
+    Reported,
     /// The cancel stopped the step.
     Canceled,
 }
@@ -413,7 +415,7 @@ impl Outcome {
         match self {
             Outcome::Failed(code) => Some(format!("Process completed with exit code {code}.")),
             Outcome::Error(text) => Some(text.clone()),
-            Outcome::Succeeded | Outcome::Canceled => None,
+            Outcome::Succeeded | Outcome::Reported | Outcome::Canceled => None,
         }
     }
 }
@@ -428,6 +430,17 @@ pub struct Ran {
     pub entered_handler: bool,
     /// True when processing file or workflow commands failed.
     pub command_failed: bool,
+}
+
+impl Ran {
+    /// How the step ended when a failed command fails it too.
+    #[must_use]
+    pub fn merged(self) -> Outcome {
+        match self.outcome {
+            Outcome::Succeeded if self.command_failed => Outcome::Reported,
+            outcome => outcome,
+        }
+    }
 }
 
 /// What a script step works with.
