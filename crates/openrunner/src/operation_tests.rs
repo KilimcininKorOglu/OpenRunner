@@ -1,10 +1,11 @@
 //! The admin gives an address and a token, and the registration is added on
 //! GitHub and served, or removed there with everything that belongs to it
-//! here. The token stays out of every answer, log line and file.
+//! here. The token stays out of every answer, log line and file. The admin
+//! also has a new version installed.
 
 use std::cell::Cell;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use openrunner_testkit::TlsMock;
@@ -22,6 +23,8 @@ use crate::password::tests::Console;
 use crate::remove::tests as removing;
 use crate::remove::tests::REMOVE_TOKEN;
 use crate::restart::StartCheck;
+use crate::update::tests::{TestSigner, mount_here, sample_signer, trust_client};
+use crate::updates::tests::{NEW, find, updates};
 
 const PAT: &str = "pat-value-for-tests";
 const TENANT_CALL: &str = "/actions/runner-registration";
@@ -31,7 +34,11 @@ const NOWHERE: &str = "https://127.0.0.1:1/";
 type Reloads = mpsc::Receiver<oneshot::Sender<()>>;
 
 /// The operations of a process that has no GitHub to talk to.
-pub(crate) fn offline(data: &Path, settings: Rc<SettingsStore>) -> (Operations, Worker) {
+pub(crate) fn offline(
+    data: &Path,
+    settings: Rc<SettingsStore>,
+    updates: Rc<Updates>,
+) -> (Operations, Worker) {
     let github = GitHub {
         api: Api::with_base(NOWHERE.to_owned(), adding::no_wait),
         client: Client::new(),
@@ -39,7 +46,7 @@ pub(crate) fn offline(data: &Path, settings: Rc<SettingsStore>) -> (Operations, 
         pause: adding::no_pause,
     };
     let host = Rc::new(RefCell::new(adding::host()));
-    operations(github, Registrations::new(data), host, settings)
+    operations(github, Registrations::new(data), host, settings, updates)
 }
 
 /// A serving process with a mock as its GitHub.
@@ -49,6 +56,7 @@ pub(crate) struct Machine {
     pub(crate) operations: Operations,
     pub(crate) worker: Cell<Option<(Worker, Reloads)>>,
     pub(crate) log: Rc<RefCell<Console>>,
+    updates: Rc<Updates>,
     /// The registrations and the config file that each reload found.
     reloads: RefCell<Vec<(Vec<String>, String)>>,
 }
@@ -78,14 +86,23 @@ impl Machine {
             pause: adding::no_pause,
         };
         let host = Rc::new(RefCell::new(adding::host()));
-        let store = Registrations::new(&root.path().join("data"));
-        let (operations, worker) = operations(github, store, Rc::clone(&host), Rc::new(settings));
+        let data = root.path().join("data");
+        let settings = Rc::new(settings);
+        let updates = updates(&data, Rc::clone(&settings), trust_client(tls));
+        let (operations, worker) = operations(
+            github,
+            Registrations::new(&data),
+            Rc::clone(&host),
+            settings,
+            Rc::clone(&updates),
+        );
         Self {
             root,
             host,
             operations,
             worker: Cell::new(Some((worker, requests))),
             log: Rc::default(),
+            updates,
             reloads: RefCell::default(),
         }
     }
@@ -167,11 +184,11 @@ fn removal(body: Value) -> Removal {
     serde_json::from_value(body).unwrap()
 }
 
-fn done(id: u64, kind: Kind, registration: &str) -> Operation {
+fn done(id: u64, kind: Kind, name: &str) -> Operation {
     Operation {
         id,
         kind,
-        registration: registration.to_owned(),
+        name: name.to_owned(),
         state: State::Done,
         code: None,
         on_github: None,
@@ -439,7 +456,7 @@ async fn a_registration_that_only_github_has_is_named() {
         json!({
             "id": 1,
             "kind": "add",
-            "registration": NAME,
+            "name": NAME,
             "state": "failed",
             "code": "not_saved",
             "on_github": { "name": NAME, "id": 1 },
@@ -610,4 +627,67 @@ async fn values_that_cannot_be_removed_are_reported() {
     let log = machine.logged();
     assert_eq!(log.len(), 1, "{log:?}");
     assert!(log[0].contains("repo-a"), "{log:?}");
+}
+
+/// A process that loads its new versions from `url`, knows of [`NEW`] and
+/// was started through the link to the returned binary.
+fn updatable(tls: &TlsMock, url: &str) -> (Machine, PathBuf) {
+    let machine = Machine::new(tls, &format!("update_url = \"{url}\"\n"));
+    let old = machine.data().join("versions/0.0.1/openrunner");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, "old").unwrap();
+    symlink(&old, machine.data().join("link")).unwrap();
+    find(&machine.updates, NEW);
+    (machine, old)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_update_installs_the_version_that_was_found() {
+    let tls = TlsMock::start().await;
+    let binary = mount_here(&tls, "v999.0.0", &sample_signer()).await;
+    let (machine, _) = updatable(&tls, &tls.url("/releases"));
+    let started = machine.operations.update();
+    let ended = machine.carried_out(started).await;
+    assert_eq!(ended, done(1, Kind::Update, NEW));
+    let installed = machine.data().join("versions/999.0.0/openrunner");
+    assert_eq!(
+        fs::read_link(machine.data().join("link")).unwrap(),
+        installed
+    );
+    assert_eq!(fs::read(&installed).unwrap(), binary);
+    assert_eq!(machine.updates.new_version(), None);
+    assert_eq!(machine.logged(), Vec::<String>::new());
+}
+
+/// The service goes on with the version it has, and the admin can try again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_update_tells_why_and_keeps_the_version() {
+    let other = || TestSigner::new([0x99; 32], [0x33; 8]);
+    for (code, signer) in [
+        ("not_trusted", Some(other())),
+        ("not_installed", Some(sample_signer())),
+        ("bad_release", None),
+        ("release_unreachable", None),
+    ] {
+        let tls = TlsMock::start().await;
+        if let Some(signer) = signer {
+            mount_here(&tls, "v999.0.0", &signer).await;
+        }
+        let url = match code {
+            "release_unreachable" => NOWHERE.to_owned(),
+            _ => tls.url("/releases"),
+        };
+        let (machine, old) = updatable(&tls, &url);
+        if code == "not_installed" {
+            fs::write(machine.data().join("versions/999.0.0"), "a file").unwrap();
+        }
+        let started = machine.operations.update();
+        let ended = machine.carried_out(started).await;
+        assert_eq!((ended.state, ended.code), (State::Failed, Some(code)));
+        assert_eq!(fs::read_link(machine.data().join("link")).unwrap(), old);
+        assert_eq!(machine.updates.new_version().as_deref(), Some(NEW));
+        let log = machine.logged();
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(log[0].contains("version 999.0.0 failed"), "{log:?}");
+    }
 }

@@ -1,7 +1,7 @@
-//! The registrations that the admin of a serving process adds and removes.
-//! Both talk to GitHub for longer than a request may take, so the work runs
-//! beside the serving, one operation at a time, and its state can be read
-//! meanwhile and afterwards.
+//! What the admin of a serving process starts: the registrations it adds and
+//! removes and the version it installs. All of them load for longer than a
+//! request may take, so the work runs beside the serving, one operation at a
+//! time, and its state can be read meanwhile and afterwards.
 
 use std::cell::RefCell;
 use std::fmt::Display;
@@ -17,12 +17,15 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::command::{CommandSettings, PromptError, Terminal, are_labels};
+use crate::command::{CommandSettings, PromptError, Silent, Terminal, are_labels};
 use crate::configure::{Configure, ConfigureError, Host};
 use crate::registrations::{Registrations, StoreError};
 use crate::remove::{Remove, RemoveError};
+use crate::restart::RestartError;
 use crate::serve::one_line;
 use crate::settings::SettingsStore;
+use crate::update::UpdateError;
+use crate::updates::Updates;
 
 /// How long a process that ends waits for the running operation, counted
 /// from the stop. The service manager kills the process after 90 seconds.
@@ -41,6 +44,12 @@ pub enum OperationError {
     Token,
     #[error("a label is too long")]
     Label,
+    #[error("no new version is known")]
+    NoNewVersion,
+    #[error("the service cannot write to the directory of its installed versions or of its link")]
+    CannotInstall,
+    #[error(transparent)]
+    Restart(#[from] RestartError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("the operations have ended")]
@@ -90,6 +99,7 @@ pub struct Removal {
 pub enum Kind {
     Add,
     Remove,
+    Update,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -113,7 +123,8 @@ pub struct Operation {
     /// Tells it from the others of this process.
     pub id: u64,
     pub kind: Kind,
-    pub registration: String,
+    /// The registration, or the version of an update.
+    pub name: String,
     pub state: State,
     /// Why it failed, or what a done one could not do.
     pub code: Option<&'static str>,
@@ -135,23 +146,29 @@ impl Current {
     #[must_use]
     pub fn given_up(&self) -> Option<String> {
         let operation = self.get().filter(|last| last.state == State::Running)?;
+        let name = one_line(&operation.name);
         let work = match operation.kind {
             Kind::Add => "Adding",
             Kind::Remove => "Removing",
+            Kind::Update => {
+                return Some(format!(
+                    "The update to version {name} was given up, because the service ends."
+                ));
+            }
         };
         Some(format!(
-            "{work} the registration {} was given up, because the service ends: check whether \
+            "{work} the registration {name} was given up, because the service ends: check whether \
              GitHub lists it. A directory of it that starts with '.' and ends with '.new' must be \
-             deleted before it is added again.",
-            one_line(&operation.registration)
+             deleted before it is added again."
         ))
     }
 }
 
-/// The work of one operation, as the arguments and flags of a command.
+/// The work of one operation. The one on a registration has the arguments
+/// and flags of a command.
 struct Task {
     kind: Kind,
-    registration: String,
+    name: String,
     /// The kind of the token and the token.
     secret: Option<(&'static str, Secret)>,
     args: Vec<(&'static str, String)>,
@@ -180,27 +197,6 @@ impl Task {
     }
 }
 
-/// Nobody reads what a command tells its user, and nobody answers.
-struct Silent;
-
-impl Terminal for Silent {
-    fn write(&mut self, _: &str) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn write_error(&mut self, _: &str) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn read_line(&mut self) -> io::Result<Option<String>> {
-        Ok(None)
-    }
-
-    fn read_secret(&mut self) -> io::Result<Option<String>> {
-        Ok(None)
-    }
-}
-
 /// How GitHub is reached.
 pub struct GitHub {
     pub api: Api,
@@ -215,6 +211,7 @@ pub struct Operations {
     store: Registrations,
     /// The name of a registration that is given none.
     default_name: String,
+    updates: Rc<Updates>,
     current: Current,
     tasks: mpsc::UnboundedSender<Task>,
 }
@@ -226,25 +223,28 @@ pub struct Worker {
     /// What a new registration tells about this machine now.
     host: Rc<RefCell<Host>>,
     settings: Rc<SettingsStore>,
+    updates: Rc<Updates>,
     current: Current,
     tasks: mpsc::UnboundedReceiver<Task>,
 }
 
 /// The operations on the registrations of `store`, for a machine that
-/// `host` tells about. `settings` holds the values of a registration and
-/// makes the process take a change.
+/// `host` tells about, and the installs of `updates`. `settings` holds the
+/// values of a registration and makes the process take a change.
 #[must_use]
 pub fn operations(
     github: GitHub,
     store: Registrations,
     host: Rc<RefCell<Host>>,
     settings: Rc<SettingsStore>,
+    updates: Rc<Updates>,
 ) -> (Operations, Worker) {
     let (tasks, received) = mpsc::unbounded_channel();
     let current = Current::default();
     let operations = Operations {
         store: store.clone(),
         default_name: host.borrow().default_name.clone(),
+        updates: Rc::clone(&updates),
         current: current.clone(),
         tasks,
     };
@@ -253,6 +253,7 @@ pub fn operations(
         store,
         host,
         settings,
+        updates,
         current,
         tasks: received,
     };
@@ -264,6 +265,12 @@ impl Operations {
     #[must_use]
     pub fn current(&self) -> Option<Operation> {
         self.current.get()
+    }
+
+    /// The new versions of this program.
+    #[must_use]
+    pub fn updates(&self) -> &Updates {
+        &self.updates
     }
 
     /// Starts to add a registration.
@@ -298,7 +305,7 @@ impl Operations {
         ];
         self.start(Task {
             kind: Kind::Add,
-            registration,
+            name: registration,
             secret: Some(secret),
             args: args
                 .into_iter()
@@ -326,10 +333,30 @@ impl Operations {
         };
         self.start(Task {
             kind: Kind::Remove,
-            registration: name.clone(),
+            name: name.clone(),
             secret,
             args: vec![("registration", name)],
             flags: set(&[("unattended", true), ("local", removal.local)]),
+        })
+    }
+
+    /// Starts to install the new version that was found.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another operation runs, no new version is known or it
+    /// cannot be written.
+    pub fn update(&self) -> Result<Operation, OperationError> {
+        if !self.updates.can_install() {
+            return Err(OperationError::CannotInstall);
+        }
+        let version = self.updates.new_version();
+        self.start(Task {
+            kind: Kind::Update,
+            name: version.ok_or(OperationError::NoNewVersion)?,
+            secret: None,
+            args: Vec::new(),
+            flags: Vec::new(),
         })
     }
 
@@ -344,7 +371,7 @@ impl Operations {
         let operation = Operation {
             id: last.map_or(0, |last| last.id) + 1,
             kind: task.kind,
-            registration: task.registration.clone(),
+            name: task.name.clone(),
             state: State::Running,
             code: None,
             on_github: None,
@@ -427,6 +454,7 @@ impl Worker {
             let ended = match task.kind {
                 Kind::Add => Box::pin(self.add(&task)).await,
                 Kind::Remove => Box::pin(self.remove(&task)).await,
+                Kind::Update => Box::pin(self.update(&task)).await,
             };
             if let Some(operation) = self.current.0.borrow_mut().as_mut() {
                 operation.state = ended.state;
@@ -435,10 +463,11 @@ impl Worker {
             }
             if let Some(failure) = ended.failure {
                 let failure = one_line(&task.without_secret(&failure));
-                let name = one_line(&task.registration);
+                let name = one_line(&task.name);
                 terminal.borrow_mut().write_error(&match task.kind {
                     Kind::Add => format!("The registration {name} was not added: {failure}"),
                     Kind::Remove => format!("Removing the registration {name} failed: {failure}"),
+                    Kind::Update => format!("The update to version {name} failed: {failure}"),
                 })?;
             }
         }
@@ -452,7 +481,7 @@ impl Worker {
             client: self.github.client.clone(),
             store: self.store.clone(),
             host: self.host.borrow().clone(),
-            registration: Some(task.registration.clone()),
+            registration: Some(task.name.clone()),
             policy: self.github.policy,
             pause: self.github.pause,
         };
@@ -480,7 +509,7 @@ impl Worker {
         // It takes no new job before it loses its settings, since one of
         // them may refuse jobs.
         self.settings.reload().await;
-        match self.settings.forget(&task.registration) {
+        match self.settings.forget(&task.name) {
             Ok(false) => Ended::DONE,
             Ok(true) => {
                 self.settings.reload().await;
@@ -493,6 +522,13 @@ impl Worker {
                 )),
                 ..Ended::DONE
             },
+        }
+    }
+
+    async fn update(&self, task: &Task) -> Ended {
+        match self.updates.install(&task.name).await {
+            Ok(()) => Ended::DONE,
+            Err(error) => Ended::failed(update_code(&error), &error),
         }
     }
 }
@@ -547,6 +583,31 @@ fn removal_code(error: &RemoveError) -> &'static str {
         RemoveError::Io { .. } => "files_left",
         RemoveError::Store(error) => store_code(error),
         RemoveError::Prompt(_) | RemoveError::NoRegistration(_) | RemoveError::Several(_) => {
+            "internal"
+        }
+    }
+}
+
+fn update_code(error: &UpdateError) -> &'static str {
+    match error {
+        UpdateError::Request { .. } | UpdateError::Http(HttpError::Transport { .. }) => {
+            "release_unreachable"
+        }
+        UpdateError::Http(_)
+        | UpdateError::Json(_)
+        | UpdateError::InvalidVersion(_)
+        | UpdateError::Downgrade { .. }
+        | UpdateError::TagMismatch { .. }
+        | UpdateError::MissingAsset(_)
+        | UpdateError::InvalidAssetUrl(_) => "bad_release",
+        UpdateError::InvalidChecksumLine(_)
+        | UpdateError::MissingChecksum(_)
+        | UpdateError::ChecksumMismatch { .. }
+        | UpdateError::Signature(_)
+        | UpdateError::NotElf
+        | UpdateError::NotMachO => "not_trusted",
+        UpdateError::Io { .. } | UpdateError::LinkIsDirectory(_) => "not_installed",
+        UpdateError::Config(_) | UpdateError::UnsupportedArch(_) | UpdateError::Terminal(_) => {
             "internal"
         }
     }

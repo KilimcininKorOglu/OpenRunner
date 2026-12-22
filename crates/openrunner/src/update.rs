@@ -34,6 +34,11 @@ const ELF_MAGIC: [u8; 4] = *b"\x7fELF";
 const MACHO64_MAGIC: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
 const CHECKSUMS_ASSET: &str = "SHA256SUMS";
 const CHECKSUMS_SIG_ASSET: &str = "SHA256SUMS.minisig";
+/// `<data_dir>/versions`: a directory for each installed version.
+pub const VERSIONS: &str = "versions";
+/// The file name of the binary in the directory of its version, and of the
+/// link beside these directories that the service can replace.
+const BINARY: &str = "openrunner";
 const VERSION_DIR_MODE: u32 = 0o755;
 const BINARY_MODE: u32 = 0o755;
 
@@ -320,6 +325,38 @@ pub async fn run_with_key<T: Terminal>(
     .await
 }
 
+/// The version of the latest release when it is newer than the current one.
+///
+/// # Errors
+///
+/// Fails when the release cannot be read or has no binary for this machine.
+pub async fn newer_version(
+    client: &Client,
+    options: &Options,
+) -> Result<Option<String>, UpdateError> {
+    let asset = asset_name_for(&options.os, &options.arch)?;
+    let current = SemVer::parse(&options.current_version)?;
+    // An older release is no failure, since nothing is installed.
+    let options = Options {
+        force: true,
+        ..options.clone()
+    };
+    let (latest, _) = fetch_and_resolve(client, &options, current, asset).await?;
+    Ok((latest > current).then(|| latest.to_string()))
+}
+
+/// The link that an update of `bin_link` replaces. When `bin_link` points to
+/// the link in the versions directory of `data_dir`, that one is replaced,
+/// because the service can write there. No other link is followed.
+#[must_use]
+pub fn replaced_link(bin_link: &Path, data_dir: &Path) -> PathBuf {
+    let own = data_dir.join(VERSIONS).join(BINARY);
+    match fs::read_link(bin_link) {
+        Ok(target) if target == own => own,
+        _ => bin_link.to_path_buf(),
+    }
+}
+
 async fn fetch_and_resolve(
     client: &Client,
     options: &Options,
@@ -408,8 +445,9 @@ async fn install_verified(
 ) -> Result<(), UpdateError> {
     let (public_key, expected_sha, asset_sig) =
         verify_manifest_and_sig(client, public_key_b64, asset, urls).await?;
-    ensure_link_not_dir(&options.bin_link)?;
-    let version_dir = options.data_dir.join("versions").join(target.to_string());
+    let link = replaced_link(&options.bin_link, &options.data_dir);
+    ensure_link_not_dir(&link)?;
+    let version_dir = options.data_dir.join(VERSIONS).join(target.to_string());
     let mut dir_guard = ensure_version_dir(&version_dir)?;
     let temp_bin = unique_temp_path(&version_dir, ".openrunner.tmp");
     let mut bin_guard = TempPathGuard::new(temp_bin.clone());
@@ -429,13 +467,13 @@ async fn install_verified(
         });
     }
 
-    ensure_link_not_dir(&options.bin_link)?;
-    let dest_bin = version_dir.join("openrunner");
+    ensure_link_not_dir(&link)?;
+    let dest_bin = version_dir.join(BINARY);
     fs::rename(&temp_bin, &dest_bin).map_err(|source| io_err(&dest_bin, source))?;
     bin_guard.disarm();
     dir_guard.remove_if_created = false;
     sync_dir(&version_dir)?;
-    replace_symlink_atomic(&dest_bin, &options.bin_link)
+    replace_symlink_atomic(&dest_bin, &link)
 }
 
 /// Maps `arch` to the Linux release binary asset name.
@@ -641,7 +679,19 @@ async fn write_verified_stream(
     {
         state.push_chunk(&chunk, &mut file, dest, url)?;
     }
-    state.finish(&file, dest)
+    let digest = state.finish()?;
+    sync_file(file, dest).await?;
+    Ok(digest)
+}
+
+/// Waits until `file` is on the disk, beside the runtime: a service goes on
+/// with its jobs meanwhile.
+async fn sync_file(file: File, path: &Path) -> Result<(), UpdateError> {
+    let synced = tokio::task::spawn_blocking(move || file.sync_all()).await;
+    synced
+        .map_err(io::Error::from)
+        .flatten()
+        .map_err(|e| io_err(path, e))
 }
 
 struct StreamState<'a> {
@@ -691,11 +741,10 @@ impl<'a> StreamState<'a> {
         file.write_all(chunk).map_err(|e| io_err(dest, e))
     }
 
-    fn finish(mut self, file: &File, dest: &Path) -> Result<String, UpdateError> {
+    fn finish(mut self) -> Result<String, UpdateError> {
         if self.head != self.format.magic() {
             return Err(self.format.mismatch_error());
         }
-        file.sync_all().map_err(|e| io_err(dest, e))?;
         self.verifier
             .finalize()
             .map_err(|err| UpdateError::Signature(err.to_string()))?;
@@ -798,4 +847,4 @@ fn io_err(path: &Path, source: io::Error) -> UpdateError {
 
 #[cfg(test)]
 #[path = "update_tests.rs"]
-mod tests;
+pub(crate) mod tests;

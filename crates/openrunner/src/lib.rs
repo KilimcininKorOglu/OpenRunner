@@ -47,5 +47,6 @@ pub mod settings;
 pub mod setup;
 pub mod steps;
 pub mod update;
+pub mod updates;
 pub mod web;
 pub mod web_page;

@@ -71,6 +71,28 @@ pub trait Terminal {
     fn read_secret(&mut self) -> io::Result<Option<String>>;
 }
 
+/// The terminal of a command without a user: nobody reads what it writes,
+/// and nobody answers.
+pub struct Silent;
+
+impl Terminal for Silent {
+    fn write(&mut self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn write_error(&mut self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn read_secret(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PromptError {
     #[error("Invalid configuration provided for {0}. Terminating unattended configuration.")]

@@ -84,7 +84,7 @@ openrunner run
 
 ## `openrunner update`
 
-İmzalı bir OpenRunner sürümünü denetler veya `<data_dir>/versions/<sürüm>/openrunner` konumuna kurup `bin_link` symlink'ini atomik değiştirir. Çalışan servis bundan sonra yeni job almaz, çalışan job'ların bitmesini bekler ve kendini yeni sürümde yeniden başlatır. Ayrıntılar: [Güncellemeden Sonra Servisi Yeniden Başlatma](updating-and-troubleshooting.tr.md#guncellemeden-sonra-servisi-yeniden-baslatma).
+İmzalı bir OpenRunner sürümünü denetler veya `<data_dir>/versions/<sürüm>/openrunner` konumuna kurup `bin_link` symlink'ini atomik değiştirir. `bin_link`, `<data_dir>/versions/openrunner` symlink'ini gösteriyorsa bu symlink değiştirilir. Çalışan servis bundan sonra yeni job almaz, çalışan job'ların bitmesini bekler ve kendini yeni sürümde yeniden başlatır. Ayrıntılar: [Güncellemeden Sonra Servisi Yeniden Başlatma](updating-and-troubleshooting.tr.md#guncellemeden-sonra-servisi-yeniden-baslatma).
 
 ```sh
 openrunner update --check

@@ -84,7 +84,7 @@ openrunner run
 
 ## `openrunner update`
 
-Checks for or installs a signed OpenRunner release into `<data_dir>/versions/<version>/openrunner` and atomically replaces `bin_link`. A running service then takes no new job, waits for its running jobs and restarts itself on the new version. See [Restarting the Service After Update](updating-and-troubleshooting.md#restarting-the-service-after-update).
+Checks for or installs a signed OpenRunner release into `<data_dir>/versions/<version>/openrunner` and atomically replaces `bin_link`, or the link `<data_dir>/versions/openrunner` when `bin_link` points to it. A running service then takes no new job, waits for its running jobs and restarts itself on the new version. See [Restarting the Service After Update](updating-and-troubleshooting.md#restarting-the-service-after-update).
 
 ```sh
 openrunner update --check

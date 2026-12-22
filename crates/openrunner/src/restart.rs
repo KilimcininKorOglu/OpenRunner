@@ -234,12 +234,22 @@ impl Restarter {
     /// Fails when the process cannot replace itself or the next one could
     /// not start.
     pub fn restart(&self) -> Result<(), RestartError> {
-        let check = self.check.as_ref().ok_or(RestartError::NoLink)?;
         if !self.is_restarting() {
-            check.on_disk()?;
+            self.check()?;
             self.requested.send_replace(true);
         }
         Ok(())
+    }
+
+    /// Checks that the process can replace itself and the next one could
+    /// start.
+    ///
+    /// # Errors
+    ///
+    /// Fails when one of the two is not so.
+    pub fn check(&self) -> Result<(), RestartError> {
+        let check = self.check.as_ref().ok_or(RestartError::NoLink)?;
+        Ok(check.on_disk()?)
     }
 }
 

@@ -46,14 +46,14 @@ impl Terminal for TestTerminal {
     }
 }
 
-struct TestSigner {
+pub(crate) struct TestSigner {
     pair: Ed25519KeyPair,
     key_id: [u8; 8],
-    pub_b64: String,
+    pub(crate) pub_b64: String,
 }
 
 impl TestSigner {
-    fn new(seed: [u8; 32], key_id: [u8; 8]) -> Self {
+    pub(crate) fn new(seed: [u8; 32], key_id: [u8; 8]) -> Self {
         let Ok(pair) = Ed25519KeyPair::from_seed_unchecked(&seed) else {
             panic!("test ed25519 seed");
         };
@@ -202,7 +202,7 @@ fn blake2b_mix(
     state[ib] = (state[ib] ^ state[ic]).rotate_right(63);
 }
 
-fn sample_signer() -> TestSigner {
+pub(crate) fn sample_signer() -> TestSigner {
     TestSigner::new([0x11; 32], [0x22; 8])
 }
 
@@ -235,7 +235,7 @@ fn release_json(tag: &str, assets: &[(&str, String)]) -> String {
     .to_string()
 }
 
-fn trust_client(tls: &TlsMock) -> Client {
+pub(crate) fn trust_client(tls: &TlsMock) -> Client {
     let Ok(client) = tls.trusting(http::download_builder(MAX_REDIRECTS)).build() else {
         panic!("build trusting download client");
     };
@@ -682,11 +682,16 @@ async fn mount_named_release(
             (&sig_name, tls.url("/m/bin.minisig")),
         ],
     );
-    Mock::given(method("GET"))
-        .and(path("/releases/latest"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(meta))
-        .mount(tls.server())
-        .await;
+    for at in [
+        "/releases/latest".to_owned(),
+        format!("/releases/tags/{tag}"),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_string(meta.clone()))
+            .mount(tls.server())
+            .await;
+    }
     Mock::given(method("GET"))
         .and(path("/m/SHA256SUMS"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(sums))
@@ -707,6 +712,63 @@ async fn mount_named_release(
         .respond_with(ResponseTemplate::new(200).set_body_bytes(bin.to_vec()))
         .mount(tls.server())
         .await;
+}
+
+/// Puts out the release `tag` for the machine of the test and returns its
+/// binary.
+pub(crate) async fn mount_here(tls: &TlsMock, tag: &str, signer: &TestSigner) -> Vec<u8> {
+    let os = std::env::consts::OS;
+    let asset = asset_name_for(os, std::env::consts::ARCH).unwrap();
+    let binary = match os {
+        "macos" => fake_macho(tag.as_bytes()),
+        _ => fake_elf(tag.as_bytes()),
+    };
+    mount_named_release(tls, signer, tag, asset, &binary).await;
+    binary
+}
+
+/// Updates an install whose link points to `through`, another link beside
+/// the data directory or in it. Returns the install and that link.
+async fn updated_through(through: &str) -> (TempLayout, PathBuf) {
+    let signer = sample_signer();
+    let tls = TlsMock::start().await;
+    mount_valid_release(&tls, &signer, "v0.1.1", &fake_elf(b"new")).await;
+    let layout = setup_installed_v010();
+    let through = layout.data_dir.parent().unwrap().join(through);
+    symlink(&layout.old_bin, &through).unwrap();
+    fs::remove_file(&layout.bin_link).unwrap();
+    symlink(&through, &layout.bin_link).unwrap();
+    let options = default_opts(&layout, tls.url("/releases"));
+    let mut terminal = TestTerminal::default();
+    run_with_key(
+        &trust_client(&tls),
+        &options,
+        &signer.pub_b64,
+        &mut terminal,
+    )
+    .await
+    .unwrap();
+    (layout, through)
+}
+
+/// The service can write there, and the link that users call stays.
+#[tokio::test(flavor = "current_thread")]
+async fn the_link_in_the_versions_directory_is_replaced_when_the_given_one_points_to_it() {
+    let (layout, own) = updated_through("data/versions/openrunner").await;
+    let installed = layout.data_dir.join("versions/0.1.1/openrunner");
+    assert_eq!(fs::read_link(&layout.bin_link).unwrap(), own);
+    assert_eq!(fs::read_link(&own).unwrap(), installed);
+}
+
+/// What another link shows may belong to another program.
+#[tokio::test(flavor = "current_thread")]
+async fn no_other_link_is_replaced_instead_of_the_given_one() {
+    for name in ["data/current", "data/versions/other", "bin/other"] {
+        let (layout, other) = updated_through(name).await;
+        let installed = layout.data_dir.join("versions/0.1.1/openrunner");
+        assert_eq!(fs::read_link(&layout.bin_link).unwrap(), installed);
+        assert_eq!(fs::read_link(&other).unwrap(), layout.old_bin, "{name}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

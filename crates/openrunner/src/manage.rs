@@ -38,6 +38,10 @@ pub struct Status {
     /// Whether the process takes no new job and restarts after the running
     /// ones.
     pub restarting: bool,
+    /// The version that is newer than this program, if one is known.
+    pub new_version: Option<String>,
+    /// Whether the process can install a new version and restart on it.
+    pub can_update: bool,
     pub registrations: Vec<RegistrationStatus>,
 }
 
@@ -77,7 +81,7 @@ impl Manager {
         }
     }
 
-    /// The running operation on a registration, or the last one.
+    /// The running operation or the last one.
     #[must_use]
     pub fn operation(&self) -> Option<Operation> {
         self.operations.current()
@@ -103,6 +107,19 @@ impl Manager {
     pub fn remove_registration(&self, removal: Removal) -> Result<Operation, OperationError> {
         self.check_not_restarting()?;
         self.operations.remove(removal)
+    }
+
+    /// Starts to install the new version that was found. The process
+    /// restarts on it by itself after the running jobs.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the process waits for its restart already or could not
+    /// restart, or the operation cannot start.
+    pub fn update(&self) -> Result<Operation, OperationError> {
+        self.check_not_restarting()?;
+        self.restarter.check()?;
+        self.operations.update()
     }
 
     fn check_not_restarting(&self) -> Result<(), OperationError> {
@@ -165,6 +182,8 @@ impl Manager {
             started_at: self.started_at.clone(),
             can_restart: self.restarter.is_possible(),
             restarting: self.restarter.is_restarting(),
+            new_version: self.operations.updates().new_version(),
+            can_update: self.operations.updates().can_install(),
             registrations,
         }
     }

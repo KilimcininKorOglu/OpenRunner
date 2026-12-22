@@ -133,6 +133,15 @@ function registrationList(registrations) {
     : el("ul", { class: "rows" }, ...registrations.map((one) => registrationRow(one)));
 }
 
+/** Tells that there is a new version, and where it can be installed. */
+function updateNotice({ new_version: version, restarting }) {
+  if (!version || restarting) {
+    return null;
+  }
+  const link = el("a", { href: "#/system" }, t("update.open"));
+  return el("p", { class: "notice" }, t("update.available", { version }), " ", link);
+}
+
 export function statusView(root, signal) {
   repeat(signal, WAIT, async () => {
     const [status, page] = await Promise.all([
@@ -143,6 +152,7 @@ export function statusView(root, signal) {
       root,
       el("h1", {}, t("menu.status")),
       status.restarting && el("p", { class: "notice" }, t("restart.waiting")),
+      updateNotice(status),
       serviceFacts(status),
       el("h2", {}, t("status.registrations")),
       registrationList(status.registrations),

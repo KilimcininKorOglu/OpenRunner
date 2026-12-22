@@ -21,6 +21,8 @@ use crate::restart::{Restarter, StartCheck};
 use crate::settings::tests::store;
 use crate::setup::JobSettings;
 use crate::setup::tests::settings as job_settings;
+use crate::updates::Updates;
+use crate::updates::tests::{NEW, find, updates};
 
 const URL: &str = "https://runner.example.com";
 const SESSION: &str = "/api/session";
@@ -29,6 +31,7 @@ const SETTINGS: &str = "/api/settings";
 const OPERATION: &str = "/api/operation";
 const ADD: &str = "/api/registrations/add";
 const REMOVE: &str = "/api/registrations/remove";
+const UPDATE: &str = "/api/update";
 const TOKEN: &str = "registration-value-for-tests";
 const STEP: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
 /// The config file in the directory of the process.
@@ -43,6 +46,7 @@ struct Server {
     /// Whether a restart of the process was requested.
     requested: watch::Receiver<bool>,
     terminal: Rc<RefCell<Console>>,
+    updates: Rc<Updates>,
     /// The directory of the process.
     root: TempDir,
 }
@@ -67,6 +71,10 @@ impl Server {
         let (request, requested) = watch::channel(false);
         let check = StartCheck::new(&root.path().join(CONFIG), false, &config, &[]);
         let restarter = Restarter::new(can_restart.then_some(check), request);
+        let store = Rc::new(store(&root.path().join(CONFIG), &config));
+        let updates = updates(root.path(), Rc::clone(&store), Client::new());
+        // Nobody carries the operations out, so a started one goes on.
+        let (operations, _worker) = offline(root.path(), Rc::clone(&store), Rc::clone(&updates));
         let server = Self {
             address: listener.local_addr().unwrap(),
             client: Client::builder().no_proxy().build().unwrap(),
@@ -74,11 +82,9 @@ impl Server {
             live: Rc::clone(&jobs.live),
             requested,
             terminal: Rc::clone(&terminal),
+            updates,
             root,
         };
-        let store = Rc::new(store(&server.root.path().join(CONFIG), &config));
-        // Nobody carries the operations out, so a started one goes on.
-        let (operations, _worker) = offline(server.root.path(), Rc::clone(&store));
         let now = SystemTime::UNIX_EPOCH;
         let manager = Manager::new(&hosting(jobs), now, restarter, store, operations);
         let access = Rc::new(Access::new(&config));
@@ -173,6 +179,12 @@ impl Server {
         self.post(path)
             .header(header::CONTENT_TYPE, "application/json")
             .body(body.to_string())
+    }
+
+    /// Makes the directory for new versions, and [`NEW`] known.
+    fn make_updatable(&self) {
+        fs::create_dir(self.root.path().join("versions")).unwrap();
+        find(&self.updates, NEW);
     }
 
     /// The operation the admin sees.
@@ -405,6 +417,7 @@ async fn another_method_or_path_is_refused() {
             (Method::POST, OPERATION, "GET"),
             (Method::GET, ADD, "POST"),
             (Method::DELETE, REMOVE, "POST"),
+            (Method::GET, UPDATE, "POST"),
         ] {
             let request = server
                 .request(method, path)
@@ -484,6 +497,7 @@ async fn every_path_that_changes_something_needs_its_own_page() {
     Server::run(async |server| {
         let pair = server.cookie().await;
         let (_job, cancel, told) = server.running_job().await;
+        server.make_updatable();
         let (_, shown) = server.get(SETTINGS, &pair).await;
         let change = json!({ "revision": shown["revision"], "settings": { "label": "x" } });
         for (method, path, body) in [
@@ -496,6 +510,7 @@ async fn every_path_that_changes_something_needs_its_own_page() {
             (Method::POST, PREFERENCES, json!({ "theme": "dark" })),
             (Method::POST, cancel.as_str(), json!({})),
             (Method::POST, RESTART, json!({})),
+            (Method::POST, UPDATE, json!({})),
             (Method::PUT, SETTINGS, change),
             (Method::POST, ADD, addition()),
             (
@@ -553,7 +568,7 @@ async fn only_the_admin_adds_and_removes_a_registration() {
         let running = json!({
             "id": 1,
             "kind": "add",
-            "registration": "repo-a",
+            "name": "repo-a",
             "state": "running",
             "code": null,
             "on_github": null,
@@ -622,15 +637,82 @@ async fn no_operation_starts_before_a_restart() {
         let pair = server.cookie().await;
         let kept = server.root.path().join("registrations/kept");
         fs::create_dir_all(&kept).unwrap();
+        server.make_updatable();
         let restart = server.post(RESTART).header(header::COOKIE, &pair);
         assert_eq!(send(restart).await.0, 200);
         let local = json!({ "registration": "kept", "local": true });
-        for (path, body) in [(ADD, addition()), (REMOVE, local)] {
+        for (path, body) in [(ADD, addition()), (REMOVE, local), (UPDATE, json!({}))] {
             let request = server.ask(path, &body).header(header::COOKIE, &pair);
             let refused = refusal(request).await;
             assert_eq!(refused, refused_with(409, "restarting"), "{path}");
         }
         assert_eq!(server.operation(&pair).await, Value::Null);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_admin_installs_a_new_version_and_only_the_one_that_was_found() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        let known = async || {
+            let (_, status) = server.get("/api/status", &pair).await;
+            (status["new_version"].clone(), status["can_update"].clone())
+        };
+        let hostile = json!({ "version": "0.0.1", "url": "https://attacker.example" });
+        let ask = || server.ask(UPDATE, &hostile).header(header::COOKIE, &pair);
+        assert_eq!(known().await, (Value::Null, json!(false)));
+        let refused = refusal(ask()).await;
+        assert_eq!(refused, refused_with(409, "cannot_install"));
+
+        fs::create_dir(server.root.path().join("versions")).unwrap();
+        assert_eq!(known().await, (Value::Null, json!(true)));
+        let refused = refusal(ask()).await;
+        assert_eq!(refused, refused_with(409, "no_new_version"));
+
+        find(&server.updates, NEW);
+        assert_eq!(known().await, (json!(NEW), json!(true)));
+        let refused = refusal(server.ask(UPDATE, &json!({}))).await;
+        assert_eq!(refused, refused_with(401, "signed_out"));
+        assert_eq!(server.operation(&pair).await, Value::Null);
+
+        let (status, _, answer) = send(ask()).await;
+        let running = json!({
+            "id": 1,
+            "kind": "update",
+            "name": NEW,
+            "state": "running",
+            "code": null,
+            "on_github": null,
+        });
+        assert_eq!((status, &answer["operation"]), (200, &running));
+        let refused = refusal(ask()).await;
+        assert_eq!(refused, refused_with(409, "operation_runs"));
+        assert_eq!(server.operation(&pair).await, running);
+    })
+    .await;
+}
+
+/// The new version would be installed and nothing would run it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_process_that_cannot_start_again_installs_nothing() {
+    Server::run_with(false, async |server| {
+        let pair = server.cookie().await;
+        server.make_updatable();
+        let update = server.post(UPDATE).header(header::COOKIE, &pair);
+        assert_eq!(refusal(update).await, refused_with(409, "no_restart"));
+        assert_eq!(server.operation(&pair).await, Value::Null);
+    })
+    .await;
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        server.make_updatable();
+        fs::write(server.root.path().join(CONFIG), "log_level = \"x\"").unwrap();
+        let update = server.post(UPDATE).header(header::COOKIE, &pair);
+        assert_eq!(refusal(update).await, refused_with(409, "cannot_start"));
+        assert_eq!(server.operation(&pair).await, Value::Null);
+        let reasons = std::mem::take(&mut server.terminal.borrow_mut().errors);
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
     })
     .await;
 }

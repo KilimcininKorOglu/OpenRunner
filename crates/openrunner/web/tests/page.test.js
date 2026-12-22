@@ -5,8 +5,10 @@ import { test } from "node:test";
 
 import { LineReader, styled } from "../log_lines.js";
 import { markdown } from "../markdown.js";
-import { requestOf, told } from "../registrations.js";
+import { latest, told } from "../operation.js";
+import { requestOf } from "../registrations.js";
 import { changeOf, risksOf, stateFor } from "../settings.js";
+import { aboutUpdate } from "../system.js";
 import { TEXTS, clock } from "../texts.js";
 
 const TIME = "2026-01-02T03:04:05.1234567Z ";
@@ -285,11 +287,15 @@ test("each refused change has a text of its own", () => {
   for (const code of [
     "bad_request",
     "broken_file",
+    "cannot_install",
     "cannot_serve",
+    "cannot_start",
     "file_changed",
     "invalid_setting",
     "locked",
     "long_label",
+    "no_new_version",
+    "no_restart",
     "one_token",
     "operation_runs",
     "read_only",
@@ -321,7 +327,7 @@ test("a new registration is sent with one token and without what is empty", () =
 
 /** What the reader is told in English about an operation of the server. */
 function toldInEnglish(more) {
-  const operation = { id: 1, kind: "add", registration: "a", state: "failed", code: null, on_github: null };
+  const operation = { id: 1, kind: "add", name: "a", state: "failed", code: null, on_github: null };
   globalThis.document = { documentElement: { lang: "en" } };
   try {
     return told({ ...operation, ...more });
@@ -332,6 +338,7 @@ function toldInEnglish(more) {
 
 test("the reader is told how each operation goes and why it failed", () => {
   for (const code of [
+    "bad_release",
     "broken_registration",
     "files_left",
     "github_failed",
@@ -341,7 +348,10 @@ test("the reader is told how each operation goes and why it failed", () => {
     "name_taken",
     "no_group",
     "no_labels",
+    "not_installed",
     "not_saved",
+    "not_trusted",
+    "release_unreachable",
     "settings_kept",
     "taken_on_github",
     "token_refused",
@@ -351,7 +361,7 @@ test("the reader is told how each operation goes and why it failed", () => {
     const text = TEXTS.en[`operation.code.${code}`];
     assert.ok(text && toldInEnglish({ code }).endsWith(text), code);
   }
-  for (const kind of ["add", "remove"]) {
+  for (const kind of ["add", "remove", "update"]) {
     for (const state of ["running", "done", "failed"]) {
       const text = TEXTS.en[`operation.${kind}.${state}`].replace("{name}", "a");
       assert.equal(toldInEnglish({ kind, state }), text);
@@ -367,6 +377,28 @@ test("the reader is told what only they can do", () => {
   const refused = (kind) => toldInEnglish({ kind, code: "token_refused" });
   assert.ok(refused("remove").endsWith(TEXTS.en["operation.only_files"]));
   assert.ok(!refused("add").includes(TEXTS.en["operation.only_files"]));
+});
+
+// The page asks again and again, and an answer may be on its way while the
+// reader starts something.
+test("an answer from before the start of an operation is left out", () => {
+  const [first, second] = [{ id: 1, state: "done" }, { id: 2, state: "running" }];
+  assert.equal(latest(second, first), second);
+  assert.equal(latest(second, null), second);
+  assert.equal(latest(first, second), second);
+  const ended = { id: 2, state: "done" };
+  assert.equal(latest(second, ended), ended);
+  assert.equal(latest(null, null), null);
+});
+
+test("a new version is offered only where the service can install it", () => {
+  const found = { new_version: "2.0.0", can_update: true };
+  assert.equal(aboutUpdate({ new_version: null, can_update: true }, null), "update.none");
+  assert.equal(aboutUpdate(found, null), "update.about");
+  assert.equal(aboutUpdate({ ...found, can_update: false }, null), "update.impossible");
+  assert.equal(aboutUpdate(found, { state: "failed" }), "update.about");
+  assert.equal(aboutUpdate(found, { state: "running" }), null);
+  assert.equal(aboutUpdate({ ...found, new_version: null }, { state: "done" }), null);
 });
 
 test("each text is there in both languages with the same values", () => {

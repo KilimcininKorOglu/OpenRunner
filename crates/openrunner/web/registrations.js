@@ -3,6 +3,7 @@
 import { get, post, repeat, report } from "./api.js";
 import { el, refresh, show } from "./dom.js";
 import { registrationRow } from "./jobs.js";
+import { isRunning, latest, showResult } from "./operation.js";
 import { errorText, t } from "./texts.js";
 
 const WAIT = 2000;
@@ -17,22 +18,6 @@ export function requestOf(values) {
   const { kind, token, ...rest } = Object.fromEntries(values);
   const given = Object.entries(rest).filter(([, value]) => value);
   return { ...Object.fromEntries(given), ...(token && { [kind]: token }) };
-}
-
-/** What the reader is told about `operation`. */
-export function told({ kind, registration, state, code, on_github: left }) {
-  const texts = [
-    t(`operation.${kind}.${state}`, { name: registration }),
-    code && t(`operation.code.${code}`),
-    // The one on GitHub may be gone, and then no token is right.
-    kind === "remove" && code === "token_refused" && t("operation.only_files"),
-    left && t("operation.on_github", left),
-  ];
-  return texts.filter(Boolean).join(" ");
-}
-
-function isRunning(operation) {
-  return operation?.state === "running";
 }
 
 /** A control: its element and the functions that read and write its value. */
@@ -247,19 +232,6 @@ function askToRemove({ name, busy }, signal, started) {
   dialog.showModal();
 }
 
-/** The result of the last operation, or that it runs. */
-function showResult(line, operation) {
-  line.hidden = !operation;
-  if (operation) {
-    line.classList.toggle("failed", operation.state === "failed" || Boolean(operation.code));
-    const text = told(operation);
-    // A screen reader reads each new text, also when it is the same.
-    if (line.textContent !== text) {
-      line.textContent = text;
-    }
-  }
-}
-
 /**
  * Shows the registrations and the form with what was typed before, `kept`.
  * Returns the function that gives what is typed and not used, or null.
@@ -310,9 +282,7 @@ export function registrationsView(root, signal, kept = null) {
       get("/api/operation", signal),
     ]);
     registrations = status.registrations;
-    // An answer from before the start of the operation is too old.
-    const isOld = (answer.operation?.id ?? 0) < (operation?.id ?? 0);
-    update(isOld ? operation : answer.operation);
+    update(latest(operation, answer.operation));
     if (!root.contains(list)) {
       show(root, el("h1", {}, t("menu.registrations")), result, list, form.element);
     }

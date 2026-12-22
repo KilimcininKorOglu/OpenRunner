@@ -44,7 +44,7 @@ sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <sürüm> --app
 | `--version VERSION` | Script varsayılanı          | `<data_dir>/versions/` altındaki alt dizin adı (`A-Za-z0-9._-`)                                                                                                 |
 | `--config-dir DIR`  | `/etc/openrunner`           | `config.toml` dizini (`0750`, config dosyası `0600` ile yazılır)                                                                                                |
 | `--data-dir DIR`    | `/var/lib/openrunner`       | `versions/`, `registrations/`, `work/`, `cache/`, `externals/` ve `pages/` dizini                                                                               |
-| `--bin-link PATH`   | `/usr/local/bin/openrunner` | `<data_dir>/versions/<sürüm>/openrunner` dosyasına atomik symlink                                                                                               |
+| `--bin-link PATH`   | `/usr/local/bin/openrunner` | Kurulan sürümü gösteren `<data_dir>/versions/openrunner` symlink'ine symlink                                                                                    |
 | `--unit-dir DIR`    | `/etc/systemd/system`       | `openrunner.service` hedef dizini                                                                                                                               |
 | `--no-user`         | Kapalı                      | `openrunner` kullanıcısı oluşturmayı ve `chown` adımını atlar                                                                                                   |
 | `--no-systemd`      | Kapalı                      | `openrunner.service` kopyalamayı ve `systemctl daemon-reload` adımını atlar                                                                                     |
@@ -59,7 +59,7 @@ sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <sürüm> --app
 4. `<config_dir>`, `<data_dir>`, `<data_dir>/versions` ve `<data_dir>/versions/<sürüm>` dizinlerini `0750` izniyle oluşturur.
 5. Binary'yi `<data_dir>/versions/<sürüm>/openrunner` konumuna atomik olarak (`0755`) kopyalar ve henüz yoksa başlangıç `<config_dir>/config.toml` (`0600`) dosyasını yazar.
 6. SELinux enforcing çalışan makinelerde (`selinuxenabled` başarılıysa) `systemd`'nin sürüm dizinindeki binary'leri çalıştırabilmesi için `<data_dir>/versions` dizinini `bin_t` olarak etiketler. `root` olarak çalışırken `semanage` ve `restorecon` mevcutsa (`policycoreutils-python-utils`) kalıcı context kuralı ekleyip `restorecon -RF` çalıştırır; aksi halde `chcon -R -t bin_t` uygular.
-7. `--bin-link` yolunu kurulan binary'ye atomik olarak bağlar.
+7. `<data_dir>/versions/openrunner` symlink'ini kurulan binary'ye, `--bin-link` yolunu da bu symlink'e atomik olarak bağlar. Servis ilk symlink'i değiştirebilir. Bu sayede güncellemeyi web arayüzünden yükleyebilir. `--bin-link` yolunun doğrudan bir sürümü gösterdiği kurulumlar bu düzene geçer.
 8. `--host-sudo` verildiyse `<sudoers_dir>/openrunner` (`0440`) sudoers kuralını atomik olarak yazar.
 9. `--no-systemd` verilmediyse `deploy/openrunner.service` dosyasını `--unit-dir` dizinine kurar ve `systemd` yapılandırmasını yeniden yükler. `--host-sudo` verildiyse yeniden yüklemeden önce `<unit_dir>/openrunner.service.d/host-sudo.conf` (`0644`) drop-in dosyasını yazar.
 
@@ -94,7 +94,7 @@ Seçenek iki dosya yazar:
 
 Çalışan servis drop-in dosyasını yalnızca `systemctl restart openrunner` komutundan sonra alır. Bundan sonra host modundaki bir kaydın her job'ı her komutu `root` olarak çalıştırabilir. Bu yüzden seçeneği yalnızca güvenilir workflow'lar çalıştıran kayıtlar için kullanın.
 
-`--host-sudo` olmadan yapılan sonraki bir `deploy/install.sh` çalıştırması (örneğin sürüm yükseltme) iki dosyayı korur. `openrunner update` yalnızca binary'yi ve `bin_link` symlink'ini değiştirir. Seçeneği kaldırmak için:
+`--host-sudo` olmadan yapılan sonraki bir `deploy/install.sh` çalıştırması (örneğin sürüm yükseltme) iki dosyayı korur. `openrunner update` yalnızca binary'yi ve onu gösteren symlink'i değiştirir. Seçeneği kaldırmak için:
 
 ```sh
 sudo rm /etc/sudoers.d/openrunner /etc/systemd/system/openrunner.service.d/host-sudo.conf

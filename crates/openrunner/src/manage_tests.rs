@@ -1,4 +1,5 @@
 use openrunner_protocol::job_cancel::kill_after;
+use reqwest::Client;
 use tempfile::TempDir;
 use tokio::sync::watch;
 use tokio::task::LocalSet;
@@ -13,6 +14,7 @@ use crate::operation::tests::offline;
 use crate::settings::tests::store;
 use crate::setup::JobSettings;
 use crate::setup::tests::settings;
+use crate::updates::tests::updates;
 
 /// A job in the history and what it is told.
 async fn job(history: &History) -> (Rc<Recorder>, String, watch::Receiver<Stop>) {
@@ -41,7 +43,8 @@ async fn a_cancelled_job_is_cut_after_45_seconds_and_another_job_goes_on() {
     };
     let restarter = Restarter::new(None, watch::channel(false).0);
     let store = Rc::new(store(&root.path().join("config.toml"), &login(None)));
-    let (operations, _worker) = offline(root.path(), Rc::clone(&store));
+    let updates = updates(root.path(), Rc::clone(&store), Client::new());
+    let (operations, _worker) = offline(root.path(), Rc::clone(&store), updates);
     let now = SystemTime::UNIX_EPOCH;
     let manager = Manager::new(&hosting(jobs), now, restarter, store, operations);
     let (recorder, id, told) = job(&history).await;

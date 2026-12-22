@@ -93,6 +93,9 @@ validate_version() {
     if [[ ! "$val" =~ ^[A-Za-z0-9._-]+$ ]]; then
         die "version may only contain ASCII letters, digits, '.', '_' and '-': $val"
     fi
+    if [[ "$val" == "openrunner" ]]; then
+        die "version must not be the name of the link in the versions directory: $val"
+    fi
 }
 
 parse_args() {
@@ -357,7 +360,11 @@ main() {
 
     install_atomic_file "$BINARY" "$installed_bin" "0755" "1"
     label_selinux_versions "$DATA_DIR/versions"
-    update_symlink_atomic "$installed_bin" "$BIN_LINK"
+    # The service can replace the link in its versions directory, so it can
+    # install a new version itself.
+    local service_link="$DATA_DIR/versions/openrunner"
+    update_symlink_atomic "$installed_bin" "$service_link"
+    update_symlink_atomic "$service_link" "$BIN_LINK"
     install_default_config
 
     install_sudoers_rule

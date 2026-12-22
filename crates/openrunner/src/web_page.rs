@@ -17,7 +17,12 @@ const PAGE: &str = include_str!("../web/index.html");
 
 const SCRIPT: &str = "text/javascript; charset=utf-8";
 
-const ASSETS: [Asset; 15] = [
+const ASSETS: [Asset; 16] = [
+    Asset {
+        path: "/operation.js",
+        kind: SCRIPT,
+        text: include_str!("../web/operation.js"),
+    },
     Asset {
         path: "/registrations.js",
         kind: SCRIPT,

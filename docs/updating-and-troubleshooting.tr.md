@@ -31,11 +31,17 @@ macOS `LaunchAgent` kurulumlarında `update` komutunun kullanıcı `data_dir` ve
 4. Hedef dosyanın `SHA256SUMS` özetini ve `<asset>.minisig` imzasını doğrular.
 5. Çalıştırılabilir dosya başlığını denetler (Linux'ta ELF, Apple Silicon macOS'ta 64-bit Mach-O).
 6. `--force` verilmedikçe aynı veya daha eski sürüme düşürmeyi reddeder.
-7. Binary'yi atomik olarak `<data_dir>/versions/<sürüm>/openrunner` (`0755`) yoluna yazar ve `bin_link` symlink'ini atomik değiştirir.
+7. Binary'yi atomik olarak `<data_dir>/versions/<sürüm>/openrunner` (`0755`) yoluna yazar ve `bin_link` symlink'ini atomik değiştirir. Linux kurulum betiğinin kurduğu gibi `bin_link`, `<data_dir>/versions/openrunner` yolunu gösteriyorsa bu symlink değiştirilir ve `bin_link` olduğu gibi kalır.
+
+### Web Arayüzünden Güncelleme
+
+[Web arayüzü](configuration.tr.md) açıkken servis, başladıktan bir dakika sonra ve ardından günde bir kez `update_url` adresine bakar. Yeni sürüm **Durum** ve **Sistem** sayfalarında görünür. **Sistem** sayfasındaki **Güncellemeyi yükle** düğmesi, `openrunner update` ile aynı denetimleri ve aynı kurulumu yapar. Siz düğmeye basmadan hiçbir sürüm yüklenmez.
+
+Servis normal bir kullanıcıyla çalışır. Bu yüzden bir sürümü ancak `<data_dir>/versions` dizinine ve değiştireceği symlink'in dizinine yazabiliyorsa yükleyebilir. macOS kurulum betiği kurulumu böyle yapar. Linux'ta `deploy/install.sh`, servisin değiştirebileceği bir symlink'i `<data_dir>/versions` dizinine koyar. Bu symlink'ten önceki kurulumlarda yeni betiği bir kez çalıştırın. O zamana kadar sayfa yeni sürümü gösterir, siz de onu `openrunner update` ile kurarsınız.
 
 ### Güncellemeden Sonra Servisi Yeniden Başlatma
 
-Güncellemeden sonra servisi elle yeniden başlatmanız gerekmez. Çalışan servis `bin_link` yolunu 5 saniyede bir denetler. `openrunner update` veya kurulum betiği bu yola başka bir binary kurduğunda servis şu adımları uygular:
+Güncellemeden sonra servisi elle yeniden başlatmanız gerekmez. Çalışan servis `bin_link` yolunu 5 saniyede bir denetler. `openrunner update`, web arayüzü veya kurulum betiği bu yola başka bir binary kurduğunda servis şu adımları uygular:
 
 1. Yeni job almaz. GitHub boştaki kayıtları çevrimdışı gösterir.
 2. Çalışan job'ların bitmesini bekler. Süre sınırı yoktur. Bu sırada bir job'ı GitHub üzerinden iptal edebilirsiniz.

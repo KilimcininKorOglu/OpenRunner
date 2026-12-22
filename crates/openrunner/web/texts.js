@@ -29,7 +29,10 @@ export const TEXTS = {
     "error.not_running": "This job is not running any more.",
     "error.no_restart": "The service cannot restart itself.",
     "error.cannot_start":
-      "The service was not restarted, because it could not start with its config file. Its log has the reason.",
+      "Nothing was done, because the service could not start again with its config file. Its log has the reason.",
+    "error.no_new_version": "No newer version is known any more.",
+    "error.cannot_install":
+      "The service cannot install a version itself. Run openrunner update on the server.",
     "error.bad_request": "The server did not understand the request. Load the page again.",
     "error.broken_file":
       "The config file has an error, so its settings cannot be shown. The log of the service has the reason.",
@@ -42,8 +45,7 @@ export const TEXTS = {
     "error.read_only":
       "The settings cannot be changed here, because the service cannot write to its config file.",
     "error.too_large": "Nothing was saved, because the change is too large.",
-    "error.operation_runs":
-      "Another registration is being added or removed. Try again when that is done.",
+    "error.operation_runs": "Another operation still runs. Try again when it is done.",
     "error.restarting": "The service waits for its restart, so nothing was started.",
     "error.unknown_registration": "This registration is not on this machine any more.",
     "error.one_token": "A token is needed.",
@@ -107,6 +109,17 @@ export const TEXTS = {
       "The service restarts when no job runs any more. It takes no new job until then.",
     "restart.impossible":
       "The service was not started through its installed link, so it cannot restart itself. Restart it on the server.",
+    "update": "Install the update",
+    "update.title": "Update",
+    "update.available": "Version {version} is available.",
+    "update.open": "Open the System page",
+    "update.none": "No newer version is known. The service looks for one once a day.",
+    "update.about":
+      "Version {version} is available. After the installation the service takes no new job, waits for the running jobs and then restarts with the new version. You must sign in again after that.",
+    "update.impossible":
+      "Version {version} is available, but this service cannot install it itself. Run openrunner update on the server. On Linux, one run of the new install.sh there lets this page install later versions.",
+    "update.question":
+      "Install version {version}? The service restarts with it, and that cannot be stopped after the installation.",
     "settings.new_jobs": "Used by jobs that start later",
     "settings.at_once": "Used at once",
     "settings.restart": "These settings are used after a restart: {names}.",
@@ -202,6 +215,11 @@ export const TEXTS = {
     "operation.remove.running": "The registration {name} is being removed…",
     "operation.remove.done": "The registration {name} was removed.",
     "operation.remove.failed": "The registration {name} was not removed.",
+    "operation.update.running": "Version {name} is being installed…",
+    "operation.update.done":
+      "Version {name} was installed. The service restarts with it when no job runs any more.",
+    "operation.update.failed":
+      "Version {name} was not installed. The service goes on with the version it has.",
     "operation.only_files":
       "If GitHub does not have this registration any more, choose to delete only the files.",
     "operation.on_github":
@@ -230,6 +248,13 @@ export const TEXTS = {
       "Not all of its files could be deleted. The log of the service has the details.",
     "operation.code.settings_kept":
       "Its values are still in the config file, because the service could not change that file. The log of the service has the reason.",
+    "operation.code.release_unreachable": "The address that has the new versions could not be reached.",
+    "operation.code.bad_release":
+      "This version cannot be used. The log of the service has the reason.",
+    "operation.code.not_trusted":
+      "The downloaded file is not the signed one, so it was not used. The log of the service has the details.",
+    "operation.code.not_installed":
+      "The files could not be written on this machine. The log of the service has the reason.",
     "operation.code.internal": "The log of the service has the reason.",
     "ask.back": "Go back",
     "log.times": "Show times",
@@ -269,7 +294,10 @@ export const TEXTS = {
     "error.not_running": "Bu iş artık çalışmıyor.",
     "error.no_restart": "Servis kendini yeniden başlatamaz.",
     "error.cannot_start":
-      "Servis yeniden başlatılmadı, çünkü config dosyasıyla başlayamaz. Nedeni servisin log'unda yazar.",
+      "İşlem yapılmadı, çünkü servis config dosyasıyla yeniden başlayamaz. Nedeni servisin log'unda yazar.",
+    "error.no_new_version": "Artık bilinen yeni bir sürüm yok.",
+    "error.cannot_install":
+      "Servis yeni sürümü kendisi yükleyemez. Sunucuda openrunner update komutunu çalıştırın.",
     "error.bad_request": "Sunucu isteği anlamadı. Sayfayı yenileyin.",
     "error.broken_file":
       "Config dosyasında hata olduğu için ayarlar gösterilemiyor. Nedeni servisin log'unda yazar.",
@@ -283,8 +311,7 @@ export const TEXTS = {
     "error.read_only":
       "Ayarlar buradan değiştirilemez, çünkü servis config dosyasına yazamıyor.",
     "error.too_large": "Hiçbir değişiklik kaydedilmedi, çünkü değişiklik çok büyük.",
-    "error.operation_runs":
-      "Şu anda başka bir kayıt ekleniyor veya siliniyor. Bu işlem bitince yeniden deneyin.",
+    "error.operation_runs": "Başka bir işlem sürüyor. Bu işlem bitince yeniden deneyin.",
     "error.restarting": "Servis yeniden başlatılmayı beklediği için işlem başlatılmadı.",
     "error.unknown_registration": "Bu kayıt artık bu makinede yok.",
     "error.one_token": "Token girmeniz gerekir.",
@@ -349,6 +376,17 @@ export const TEXTS = {
       "Çalışan iş kalmayınca servis yeniden başlatılacak. Servis o zamana kadar yeni iş almaz.",
     "restart.impossible":
       "Servis kurulu link üzerinden başlatılmadığı için kendini yeniden başlatamaz. Servisi sunucuda yeniden başlatın.",
+    "update": "Güncellemeyi yükle",
+    "update.title": "Güncelleme",
+    "update.available": "{version} sürümü yayınlandı.",
+    "update.open": "Sistem sayfasını aç",
+    "update.none": "Bilinen yeni bir sürüm yok. Servis günde bir kez yeni sürüm olup olmadığına bakar.",
+    "update.about":
+      "{version} sürümü yayınlandı. Yükleme bitince servis yeni iş almaz, çalışan işlerin bitmesini bekler ve ardından yeni sürümle yeniden başlar. Bundan sonra tekrar giriş yapmanız gerekir.",
+    "update.impossible":
+      "{version} sürümü yayınlandı, ancak bu servis onu kendisi yükleyemez. Sunucuda openrunner update komutunu çalıştırın. Linux'ta yeni install.sh sunucuda bir kez çalıştırılırsa sonraki sürümler bu sayfadan yüklenebilir.",
+    "update.question":
+      "{version} sürümü yüklensin mi? Servis bu sürümle yeniden başlatılır. Yükleme bittikten sonra yeniden başlatma durdurulamaz.",
     "settings.new_jobs": "Sonra başlayan işlerde uygulananlar",
     "settings.at_once": "Hemen uygulananlar",
     "settings.restart": "Şu ayarlar servis yeniden başlatılınca uygulanır: {names}.",
@@ -445,6 +483,10 @@ export const TEXTS = {
     "operation.remove.running": "{name} kaydı siliniyor…",
     "operation.remove.done": "{name} kaydı silindi.",
     "operation.remove.failed": "{name} kaydı silinemedi.",
+    "operation.update.running": "{name} sürümü yükleniyor…",
+    "operation.update.done":
+      "{name} sürümü yüklendi. Çalışan iş kalmayınca servis bu sürümle yeniden başlatılacak.",
+    "operation.update.failed": "{name} sürümü yüklenemedi. Servis şu anki sürümüyle çalışmayı sürdürüyor.",
     "operation.only_files":
       "Bu kayıt GitHub'da artık yoksa yalnızca bu makinedeki dosyaları silmeyi seçin.",
     "operation.on_github":
@@ -473,6 +515,12 @@ export const TEXTS = {
       "Kaydın bütün dosyaları silinemedi. Ayrıntılar servisin log'unda yazar.",
     "operation.code.settings_kept":
       "Kaydın ayarları config dosyasında kaldı, çünkü servis bu dosyayı değiştiremedi. Nedeni servisin log'unda yazar.",
+    "operation.code.release_unreachable": "Yeni sürümlerin bulunduğu adrese ulaşılamadı.",
+    "operation.code.bad_release": "Bu sürüm kullanılamıyor. Nedeni servisin log'unda yazar.",
+    "operation.code.not_trusted":
+      "İndirilen dosya imzalı dosyayla aynı olmadığı için kullanılmadı. Ayrıntılar servisin log'unda yazar.",
+    "operation.code.not_installed":
+      "Dosyalar bu makineye yazılamadı. Nedeni servisin log'unda yazar.",
     "operation.code.internal": "Nedeni servisin log'unda yazar.",
     "ask.back": "Vazgeç",
     "log.times": "Saatleri göster",

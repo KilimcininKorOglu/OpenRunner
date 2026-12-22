@@ -45,6 +45,7 @@ use crate::serve::{Exit, Served, Signals, turned};
 use crate::service_log::ServiceLog;
 use crate::settings::SettingsStore;
 use crate::setup::{CurrentSettings, JobSettings};
+use crate::updates::{Download, Looks, Updates};
 use crate::{jit, job, reload, update, web};
 
 /// The directory under the data directory where each job writes its log
@@ -345,8 +346,7 @@ fn run_update<T: Terminal>(
         std::env::consts::ARCH,
     )?;
     let proxies = proxies(env, &mut terminal)?;
-    let settings = http::Settings::from_env(&|name| lookup(env, name));
-    let client = http::download_client(&proxies, &settings, update::MAX_REDIRECTS)?;
+    let client = download(env, proxies)()?;
     runtime()?.block_on(update::run(&client, &options, &mut terminal))?;
     Ok(0)
 }
@@ -404,13 +404,26 @@ fn run_registrations<T: Terminal + 'static>(
         policy,
         pause: |wait| wait,
     };
-    let (operations, worker) = operations(github, store, machine, Rc::clone(&settings));
+    let updates = Rc::new(Updates::new(
+        installed.as_ref().map(Installed::link),
+        &config.data_dir,
+        Rc::clone(&settings),
+        download(env, proxies),
+    ));
+    let (operations, worker) = operations(
+        github,
+        store,
+        machine,
+        Rc::clone(&settings),
+        Rc::clone(&updates),
+    );
     let watched = Watched {
         installed: installed.as_ref(),
         start_check: installed.as_ref().map(|_| check),
         settings,
         operations,
         worker,
+        updates,
         reloader: followed.map(|followed| {
             Reloader::new(config_path, config_file, config, in_use, followed, requests)
         }),
@@ -418,6 +431,13 @@ fn run_registrations<T: Terminal + 'static>(
     };
     let exit = serve_until_stopped(served, &client, policy, &host, listen, watched, &terminal)?;
     after_serving(installed.as_ref(), exit, &terminal)
+}
+
+/// Makes the client that loads new versions through `proxies` with the
+/// request settings of `env`.
+fn download(env: &[(String, String)], proxies: Proxies) -> Download {
+    let settings = http::Settings::from_env(&|name| lookup(env, name));
+    Box::new(move || http::download_client(&proxies, &settings, update::MAX_REDIRECTS))
 }
 
 /// The settings of a process that serves and the addresses it listens on.
@@ -553,6 +573,7 @@ struct Watched<'a> {
     settings: Rc<SettingsStore>,
     operations: Operations,
     worker: Worker,
+    updates: Rc<Updates>,
     reloader: Option<Reloader>,
     changes: Option<Changes>,
 }
@@ -696,6 +717,8 @@ fn serve_until_stopped<T: Terminal + 'static>(
             watched.settings,
             watched.operations,
         );
+        // Without the web interface nobody sees a new version.
+        let updates = listen.web.map(|_| watched.updates);
         let servers = Servers::bind(listen, &jobs.metrics, manager).await?;
         servers.announce(terminal)?;
         let service = Service {
@@ -716,6 +739,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
                 drain_before_restart(watched.installed, &requested, &start_drain, terminal),
                 follow_settings(watched.reloader, terminal),
                 prune_history(history, jobs.clock, terminal),
+                follow_updates(updates, terminal),
             )
             .map(|_| ())
         });
@@ -790,6 +814,18 @@ async fn follow_settings<T: Terminal>(
 ) -> io::Result<()> {
     match reloader {
         Some(reloader) => reloader.run(terminal).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Looks for new versions while the process serves; without `updates` it
+/// never does.
+async fn follow_updates<T: Terminal>(
+    updates: Option<Rc<Updates>>,
+    terminal: &Rc<RefCell<T>>,
+) -> io::Result<()> {
+    match updates {
+        Some(updates) => updates.follow(Looks::DAILY, terminal).await,
         None => std::future::pending().await,
     }
 }

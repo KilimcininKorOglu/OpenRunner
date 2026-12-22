@@ -166,6 +166,9 @@ impl From<OperationError> for Refusal {
             OperationError::Unknown => UNKNOWN_REGISTRATION,
             OperationError::Token => ONE_TOKEN,
             OperationError::Label => LONG_LABEL,
+            OperationError::NoNewVersion => NO_NEW_VERSION,
+            OperationError::CannotInstall => CANNOT_INSTALL,
+            OperationError::Restart(error) => error.into(),
             error @ (OperationError::Store(_) | OperationError::Ended) => Self::internal(&error),
         }
     }
@@ -191,6 +194,8 @@ const RESTARTING: Refusal = Refusal::new(StatusCode::CONFLICT, "restarting");
 const UNKNOWN_REGISTRATION: Refusal = Refusal::new(StatusCode::NOT_FOUND, "unknown_registration");
 const ONE_TOKEN: Refusal = Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "one_token");
 const LONG_LABEL: Refusal = Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "long_label");
+const NO_NEW_VERSION: Refusal = Refusal::new(StatusCode::CONFLICT, "no_new_version");
+const CANNOT_INSTALL: Refusal = Refusal::new(StatusCode::CONFLICT, "cannot_install");
 const TIMEOUT: Refusal = Refusal::new(StatusCode::REQUEST_TIMEOUT, "timeout");
 const TOO_LARGE: Refusal = Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
 const NOT_JSON: Refusal = Refusal::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_json");
@@ -395,6 +400,7 @@ enum Guarded {
     Operation,
     AddRegistration,
     RemoveRegistration,
+    Update,
 }
 
 impl Target {
@@ -419,7 +425,8 @@ impl Target {
                 Guarded::Cancel(_)
                 | Guarded::Restart
                 | Guarded::AddRegistration
-                | Guarded::RemoveRegistration,
+                | Guarded::RemoveRegistration
+                | Guarded::Update,
             ) => "POST",
             Self::Open(Open::Page | Open::Asset(_))
             | Self::Guarded(
@@ -444,6 +451,7 @@ impl Guarded {
             ["restart"] => Some(Self::Restart),
             ["settings"] => Some(Self::Settings),
             ["operation"] => Some(Self::Operation),
+            ["update"] => Some(Self::Update),
             ["registrations", "add"] => Some(Self::AddRegistration),
             ["registrations", "remove"] => Some(Self::RemoveRegistration),
             ["jobs"] => Some(Self::Jobs),
@@ -524,6 +532,7 @@ async fn carry_out(
         Guarded::RemoveRegistration => {
             operation(Some(&manager.remove_registration(read_as(request).await?)?))
         }
+        Guarded::Update => operation(Some(&manager.update()?)),
         Guarded::Session => Ok(json_answer(&json!({ "user": user }))),
         Guarded::Status => serialized(Ok(manager.status())),
         Guarded::Jobs => {

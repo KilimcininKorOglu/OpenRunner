@@ -309,6 +309,46 @@ fn a_changed_unit_asks_for_a_restart_of_the_service() {
     assert_eq!(read(&unit), shipped);
 }
 
+fn points_to(link: &Path) -> PathBuf {
+    let Ok(target) = fs::read_link(link) else {
+        panic!("{} is no link", link.display());
+    };
+    target
+}
+
+/// The service can replace only what is in its data directory, so the link
+/// that users call points to a link there. An older install links straight
+/// to its version, and a new run changes that.
+#[test]
+fn the_link_leads_through_one_that_the_service_can_replace() {
+    let target = Target::new();
+    let (link, own) = (
+        target.path("links/openrunner"),
+        target.path("data/versions/openrunner"),
+    );
+    let old = target.path("data/versions/0.0.1/openrunner");
+    assert!(fs::create_dir(target.path("links")).is_ok());
+    assert!(std::os::unix::fs::symlink(&old, &link).is_ok());
+    for version in ["0.0.2", "0.0.3"] {
+        let output = target.run(&["--apply", "--version", version], 0);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(points_to(&link), own, "{version}");
+        let installed = target.path(&format!("data/versions/{version}/openrunner"));
+        assert_eq!(points_to(&own), installed);
+        assert_eq!(read(&link), "#!/bin/sh\n");
+    }
+}
+
+/// A version of this name would take the place of that link.
+#[test]
+fn a_version_with_the_name_of_the_link_is_refused_before_any_write() {
+    let target = Target::new();
+    let output = target.run(&["--apply", "--version", "openrunner"], 0);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("version"), "{}", stderr(&output));
+    target.assert_nothing_written();
+}
+
 #[test]
 fn an_install_without_the_option_writes_neither_file() {
     let target = Target::new();

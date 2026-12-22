@@ -44,7 +44,7 @@ sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <version> --app
 | `--version VERSION` | Script default              | Subdirectory name under `<data_dir>/versions/` (`A-Za-z0-9._-`)                                                                    |
 | `--config-dir DIR`  | `/etc/openrunner`           | Directory holding `config.toml` (`0750`, config written with `0600`)                                                               |
 | `--data-dir DIR`    | `/var/lib/openrunner`       | Directory for `versions/`, `registrations/`, `work/`, `cache/`, `externals/`, and `pages/`                                         |
-| `--bin-link PATH`   | `/usr/local/bin/openrunner` | Symlink updated atomically to `<data_dir>/versions/<version>/openrunner`                                                           |
+| `--bin-link PATH`   | `/usr/local/bin/openrunner` | Symlink to `<data_dir>/versions/openrunner`, which points to the installed version                                                 |
 | `--unit-dir DIR`    | `/etc/systemd/system`       | Target directory for `openrunner.service`                                                                                          |
 | `--no-user`         | Off                         | Skip creating the `openrunner` user or running `chown`                                                                             |
 | `--no-systemd`      | Off                         | Skip copying `openrunner.service` and running `systemctl daemon-reload`                                                            |
@@ -59,7 +59,7 @@ sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <version> --app
 4. Creates `<config_dir>`, `<data_dir>`, `<data_dir>/versions`, and `<data_dir>/versions/<version>` with mode `0750`.
 5. Atomically installs the binary at `<data_dir>/versions/<version>/openrunner` (`0755`) and writes a starter `<config_dir>/config.toml` (`0600`) if one does not already exist.
 6. On SELinux-enforcing systems (`selinuxenabled` succeeds), labels `<data_dir>/versions` as `bin_t` so `systemd` can execute versioned binaries. When running as `root` with `semanage` and `restorecon` available (`policycoreutils-python-utils`), it installs a persistent file context rule and runs `restorecon -RF`; otherwise it falls back to `chcon -R -t bin_t`.
-7. Atomically links `--bin-link` to the installed binary.
+7. Atomically links `<data_dir>/versions/openrunner` to the installed binary, and `--bin-link` to that link. The service can replace the first link, so it can install an update from its web interface. An installation where `--bin-link` points straight to a version changes to this layout.
 8. With `--host-sudo`, atomically writes the sudoers rule `<sudoers_dir>/openrunner` (`0440`).
 9. Installs `deploy/openrunner.service` into `--unit-dir` and reloads `systemd` unless `--no-systemd` is passed. With `--host-sudo`, it writes the drop-in `<unit_dir>/openrunner.service.d/host-sudo.conf` (`0644`) before the reload.
 
@@ -94,7 +94,7 @@ The option writes two files:
 
 A running service gets the drop-in only after `systemctl restart openrunner`. Every job of a host-mode registration can then run any command as `root`, so use the option only for registrations that run trusted workflows.
 
-A later `deploy/install.sh` run without `--host-sudo`, such as a version upgrade, keeps both files. `openrunner update` changes only the binary and the `bin_link` symlink. To remove the option:
+A later `deploy/install.sh` run without `--host-sudo`, such as a version upgrade, keeps both files. `openrunner update` changes only the binary and the symlink to it. To remove the option:
 
 ```sh
 sudo rm /etc/sudoers.d/openrunner /etc/systemd/system/openrunner.service.d/host-sudo.conf

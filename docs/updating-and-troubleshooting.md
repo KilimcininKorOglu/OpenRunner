@@ -31,11 +31,17 @@ Before touching `bin_link`, `openrunner update` performs every check below:
 4. Verifies the target asset digest in `SHA256SUMS` and verifies `<asset>.minisig`.
 5. Checks the executable header (ELF magic on Linux; 64-bit Mach-O magic on Apple Silicon macOS).
 6. Refuses downgrades to an equal or older version unless `--force` is passed.
-7. Installs the executable atomically into `<data_dir>/versions/<version>/openrunner` (`0755`) and atomically swaps the `bin_link` symlink.
+7. Installs the executable atomically into `<data_dir>/versions/<version>/openrunner` (`0755`) and atomically swaps the `bin_link` symlink. When `bin_link` points to `<data_dir>/versions/openrunner`, as the Linux install script sets it up, it swaps that symlink and leaves `bin_link` as it is.
+
+### Updating from the Web Interface
+
+While the [web interface](configuration.md) is on, the service looks at `update_url` one minute after its start and then once a day. A newer version appears on the **Status** and **System** pages. **Install the update** on the **System** page then runs the same checks and the same installation as `openrunner update`. Nothing is installed until you press the button.
+
+The service runs as a normal user, so it can install a version only when `<data_dir>/versions` and the directory of the symlink it swaps are writable for it. The macOS install script sets it up that way. On Linux, a run of `deploy/install.sh` puts a symlink that the service can swap into `<data_dir>/versions`. An installation from before that link needs one run of the new script; until then, the page names the version and you install it with `openrunner update`.
 
 ### Restarting the Service After Update
 
-You do not restart the service after an update. A running service checks `bin_link` every 5 seconds. When another binary is installed there, by `openrunner update` or by a new run of the install script, the service does these steps:
+You do not restart the service after an update. A running service checks `bin_link` every 5 seconds. When another binary is installed there, by `openrunner update`, from the web interface or by a new run of the install script, the service does these steps:
 
 1. It takes no new job. GitHub shows the idle registrations as offline.
 2. It waits until the running jobs end. There is no time limit, and you can still cancel a job on GitHub.

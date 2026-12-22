@@ -59,9 +59,9 @@ Bu environment variable'lar tanımlandığında TOML içindeki ilgili kayıt aya
 
 Çalışan servis config dosyasını 5 saniyede bir denetler. Değişen dosyayı, dosya bir saniye boyunca aynı kaldığında okur. Değişikliği hemen uygulamak için [`openrunner reload`](cli.tr.md#openrunner-reload) komutunu çalıştırın.
 
-- **Yeniden başlatmadan uygulananlar**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `cache_max_size`, `log_level` ve bütün `[registrations.<ad>]` bölümleri. Yeniden yüklemeden sonra başlayan job'lar yeni değerleri kullanır. Çalışan job başladığı değerlerle biter. Yalnızca ortak `cache_max_size` sınırı çalışan job'lar için de geçerli olur. Değişen `log_level`, servis log'unun sonraki satırından itibaren geçerlidir.
+- **Yeniden başlatmadan uygulananlar**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `cache_max_size`, `log_level`, `update_url` ve bütün `[registrations.<ad>]` bölümleri. Yeniden yüklemeden sonra başlayan job'lar yeni değerleri kullanır. Çalışan job başladığı değerlerle biter. Yalnızca ortak `cache_max_size` sınırı çalışan job'lar için de geçerli olur. Değişen `log_level`, servis log'unun sonraki satırından itibaren geçerlidir. Değişen `update_url`, sonraki sürüm denetiminde ve sonraki güncellemede kullanılır.
 - **Yeniden başlatınca uygulananlar**: `data_dir`, `bin_link`, `metrics_listen`, `reported_version` ve bütün environment variable'lar. Bu gruptaki bir key değiştiğinde adı servis log'una yazılır.
-- **Yalnızca bir komutun okudukları**: `label` ve `update_url`. Sonraki `openrunner configure` veya `openrunner update` komutu yeni değeri kullanır.
+- **Kayıt eklenirken okunan**: `label`. Sonraki `openrunner configure` komutu veya web arayüzünden eklenen sonraki kayıt yeni değeri kullanır.
 
 Değişen dosyada hata varsa veya dosya silindiyse servis hatayı log'una yazar ve bütün eski ayarları korur.
 

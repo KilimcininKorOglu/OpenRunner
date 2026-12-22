@@ -224,7 +224,7 @@ pub const SETTINGS: [Setting; 18] = [
     ),
     shown(
         "update_url",
-        Applies::NextCommand,
+        Applies::AtOnce,
         Kind::Text,
         |config| json!(config.update_url),
         |old, new| old.update_url != new.update_url,
@@ -406,6 +406,16 @@ impl SettingsStore {
             registrations_locked: locked,
             needs_restart: changed(&self.started, &config, Applies::Restart),
         })
+    }
+
+    /// What the file and the environment set now.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read or holds a wrong value.
+    pub fn current(&self) -> Result<Config, SettingsError> {
+        let text = self.read(&self.file())?;
+        self.parse(&text).map_err(SettingsError::Unusable)
     }
 
     /// Writes `change` to the file and puts it in use.

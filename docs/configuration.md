@@ -59,9 +59,9 @@ Setting either environment variable replaces all matching entries from `config.t
 
 A running service checks its config file every 5 seconds. It reads a changed file as soon as the file stays unchanged for one second. To apply a change at once, run [`openrunner reload`](cli.md#openrunner-reload).
 
-- **Applied without a restart**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `cache_max_size`, `log_level`, and all `[registrations.<name>]` sections. Jobs that start after the reload use the new values. A running job keeps the values it started with, except for the shared `cache_max_size`. A changed `log_level` holds for the next line of the service log.
+- **Applied without a restart**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `cache_max_size`, `log_level`, `update_url`, and all `[registrations.<name>]` sections. Jobs that start after the reload use the new values. A running job keeps the values it started with, except for the shared `cache_max_size`. A changed `log_level` holds for the next line of the service log. A changed `update_url` holds for the next look for a new version and the next update.
 - **Applied after a restart**: `data_dir`, `bin_link`, `metrics_listen`, `reported_version`, and every environment variable. The service log names a changed key of this group.
-- **Read by a command only**: `label` and `update_url`. The next `openrunner configure` or `openrunner update` uses the new value.
+- **Read when a registration is added**: `label`. The next `openrunner configure`, or the next registration added in the web interface, uses the new value.
 
 If the changed file has an error, or if it was deleted, the service writes the error to its log and keeps all old settings.
 
