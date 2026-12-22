@@ -1191,7 +1191,27 @@ async fn the_scrubbed_recorded_cancellation_is_reported_and_leaves_the_running_j
     assert_eq!(lines.count(NOT_APPLIED), 1);
 }
 
-async fn mount_container_job_with_cancel(tls: &TlsMock, cancel_delay: Duration) {
+/// `answer` to the polls that come while `when` holds, at most `times` times.
+async fn mount_poll_when(
+    tls: &TlsMock,
+    when: impl Fn() -> bool + Send + Sync + 'static,
+    answer: ResponseTemplate,
+    times: u64,
+) {
+    Mock::given(method("GET"))
+        .and(path("/message"))
+        .and(move |_: &wiremock::Request| when())
+        .respond_with(answer)
+        .up_to_n_times(times)
+        .mount(tls.server())
+        .await;
+}
+
+/// A container job whose cancellation comes once `ready` holds.
+async fn mount_container_job_with_cancel(
+    tls: &TlsMock,
+    ready: impl Fn() -> bool + Clone + Send + Sync + 'static,
+) {
     use crate::setup::tests::{JOB_BLOB, blobs, job_body};
 
     let mut body = job_body(tls);
@@ -1214,14 +1234,10 @@ async fn mount_container_job_with_cancel(tls: &TlsMock, cancel_delay: Duration) 
     .await;
     let mut cancel = valid_cancellation();
     cancel["jobId"] = json!(basic_job_id(tls));
-    mount(
-        tls,
-        "GET",
-        "/message",
-        cancellation(&cancel.to_string()).set_delay(cancel_delay),
-        1,
-    )
-    .await;
+    let empty = ResponseTemplate::new(202).set_delay(Duration::from_millis(20));
+    let waits = ready.clone();
+    mount_poll_when(tls, move || !waits(), empty, 1000).await;
+    mount_poll_when(tls, ready, cancellation(&cancel.to_string()), 1).await;
     mount(tls, "GET", "/message", held_poll(), 100).await;
     mount(tls, "POST", "/acknowledge", ResponseTemplate::new(200), 100).await;
     mount(tls, "POST", "/run/acquirejob", json_answer(200, &body), 100).await;
@@ -1274,8 +1290,6 @@ async fn a_cancel_timeout_cuts_a_held_stop_containers_step_and_completes_as_canc
     use crate::steps::tests::{Answer, CANCELLED, START, calls, on_fake, recorded};
 
     let tls = TlsMock::start().await;
-    mount_container_job_with_cancel(&tls, Duration::from_millis(300)).await;
-
     let Ok(root) = tempfile::TempDir::new() else {
         panic!("create temp dir");
     };
@@ -1283,6 +1297,9 @@ async fn a_cancel_timeout_cuts_a_held_stop_containers_step_and_completes_as_canc
     answers.push(Answer::Hold);
     let (mut settings, dir) = on_fake(&root, &answers);
     settings.cancel_timeout = |_| Duration::from_millis(80);
+    let fake = dir.clone();
+    let held = move || calls(&fake).len() > START.len();
+    mount_container_job_with_cancel(&tls, held).await;
 
     let registration = registration(&tls, false);
     let lines = Lines::default();
