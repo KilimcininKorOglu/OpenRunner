@@ -76,6 +76,9 @@ impl Service {
             .env("OPENRUNNER_DATA_DIR", self.root.path())
             .env("OPENRUNNER_BIN_LINK", self.path("link"))
             .env("OPENRUNNER_EXECUTION_MODE", "host")
+            // The start repairs the owner of this directory before it writes
+            // a line; the one of the machine can take longer than the limit.
+            .env("RUNNER_TOOL_CACHE", self.path("tools"))
             .env("NEXT_LOG", self.path("next.log"))
             .stderr(output.try_clone()?)
             .stdout(output)
