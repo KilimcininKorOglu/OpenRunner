@@ -96,3 +96,38 @@ runs:
     assert!(!ran.ran.command_failed);
     assert_eq!(bench.seen(), ["next|failure|success"]);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_condition_that_cannot_be_read_ends_a_composite() {
+    let mut bench = Bench::new(&[]);
+    let yaml = r#"name: Probe
+runs:
+  using: composite
+  steps:
+    - uses: ./missing
+      id: missing
+    - run: echo "always|${{ steps.missing.outcome }}" >> "$GITHUB_WORKSPACE/seen"
+      shell: sh
+      if: always()
+    - run: echo "success" >> "$GITHUB_WORKSPACE/seen"
+      shell: sh
+    - run: echo "bad env" >> "$GITHUB_WORKSPACE/seen"
+      id: env
+      shell: sh
+      if: always()
+      env:
+        BAD: ${{ fromJSON('{') }}
+    - run: echo "after|${{ steps.env.conclusion }}" >> "$GITHUB_WORKSPACE/seen"
+      shell: sh
+      if: always()
+    - run: echo "bad condition" >> "$GITHUB_WORKSPACE/seen"
+      shell: sh
+      if: always() && fromJSON('{')
+    - run: echo "too late" >> "$GITHUB_WORKSPACE/seen"
+      shell: sh
+      if: always()
+"#;
+    let lines = run_failing(&mut bench, yaml).await;
+    assert_eq!(bench.seen(), ["always|failure", "bad env", "after|failure"]);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+}

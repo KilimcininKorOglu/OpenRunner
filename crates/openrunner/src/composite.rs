@@ -240,12 +240,10 @@ async fn run_composite_child(
 ) {
     contexts.set_inputs(family.inputs);
     set_child_github(contexts, family, state.status);
-    if let Err(err) = rebuild_child_env(job, contexts, &family.step_env, cstep.env.as_ref()) {
-        log.error(&err);
-        contexts.set_step_result(&cstep.id, StepResult::Failure, StepResult::Failure);
-        state.status = JobStatus::Failure;
-        state.ended = true;
-        return;
+    // A child whose `env` cannot be read runs without it and fails.
+    let env = rebuild_child_env(job, contexts, &family.step_env, cstep.env.as_ref());
+    if let Err(err) = &env {
+        log.error(err);
     }
     match eval_child_if(job, contexts, &cstep.if_condition, state.status) {
         Ok(true) => {}
@@ -262,7 +260,7 @@ async fn run_composite_child(
         }
     }
     let child_guid = format!("{}__{idx}", family.state_id);
-    let outcome = match &cstep.kind {
+    let mut outcome = match &cstep.kind {
         CompositeStepKind::Run { run, shell } => {
             run_composite_script(host, job, contexts, cstep, run, shell, cancel, log).await
         }
@@ -283,8 +281,10 @@ async fn run_composite_child(
             .await
         }
     };
+    if env.is_err() && outcome == Outcome::Succeeded {
+        outcome = Outcome::Reported;
+    }
     finish_composite_child(job, contexts, cstep, &outcome, log, state);
-    state.ended = matches!(outcome, Outcome::Error(_)) && state.status == JobStatus::Failure;
 }
 
 fn rebuild_child_env(
