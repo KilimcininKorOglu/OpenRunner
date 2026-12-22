@@ -189,6 +189,7 @@ async fn a_removed_registration_ends_its_job_first_and_fails_nothing() {
         process.remove("a");
         until_received(&tls, "DELETE", "/a/session", 1).await;
         // The process outlives its only registration.
+        process.until_idle().await;
         process.add(&tls, "b");
         until_polled(&tls, &["b"], 1).await;
         process.shutdown.send_replace(true);
