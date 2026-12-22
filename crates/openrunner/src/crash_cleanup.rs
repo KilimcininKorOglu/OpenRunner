@@ -15,7 +15,7 @@ use openrunner_worker::prepare;
 use openrunner_worker::which;
 
 use crate::command::Terminal;
-use crate::config::ExecutionPolicy;
+use crate::config::{ExecutionPolicy, LogLevel};
 use crate::registrations;
 use crate::serve::Served;
 use crate::setup::JobSettings;
@@ -156,7 +156,7 @@ fn write_warnings<T: Terminal>(
     report
         .warnings
         .iter()
-        .try_for_each(|warning| terminal.write_error(warning))
+        .try_for_each(|warning| terminal.log(LogLevel::Warn, warning))
 }
 
 /// Cleans the stale containers, networks, `_temp` folder and workspaces of

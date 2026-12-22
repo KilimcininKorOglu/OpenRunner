@@ -47,6 +47,7 @@ impl Terminal for Console {
 struct Service {
     dir: TempDir,
     jobs: CurrentSettings,
+    log_level: Rc<Cell<LogLevel>>,
     log: Rc<RefCell<Console>>,
     /// The changes the last started process sent.
     changes: RefCell<Option<Changes>>,
@@ -70,6 +71,7 @@ impl Service {
         let service = Self {
             dir,
             jobs,
+            log_level: Rc::new(Cell::new(LogLevel::Info)),
             log: Rc::default(),
             changes: RefCell::default(),
             asks: RefCell::default(),
@@ -100,18 +102,14 @@ impl Service {
         config.data_dir = self.dir.path().to_path_buf();
         let (followed, changes) = Followed::new(&self.registrations()).unwrap();
         self.changes.replace(Some(changes));
-        let access = Rc::new(Access::new(&config));
+        let in_use = InUse {
+            jobs: self.jobs.clone(),
+            access: Rc::new(Access::new(&config)),
+            log_level: Rc::clone(&self.log_level),
+        };
         let (asks, requests) = mpsc::channel(1);
         self.asks.replace(Some(asks));
-        Reloader::new(
-            &self.config(),
-            seen,
-            config,
-            self.jobs.clone(),
-            access,
-            followed,
-            requests,
-        )
+        Reloader::new(&self.config(), seen, config, in_use, followed, requests)
     }
 
     fn registrations(&self) -> Registrations {
@@ -199,6 +197,24 @@ async fn a_changed_file_gives_later_jobs_its_settings() {
     assert_eq!(running.cache.max_bytes(), 4096);
     assert_eq!(running.image, "ubuntu:24.04");
     assert_eq!(service.logged("Settings reloaded"), 1);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_changed_log_level_holds_without_a_restart() {
+    let service = Service::new(Some(""), &[]);
+    service
+        .while_running(async {
+            service.write("log_level = \"trace\"");
+            sleep(NOTICED).await;
+            assert_eq!(service.log_level.get(), LogLevel::Trace);
+            // A level that does not exist changes nothing.
+            service.write("log_level = \"loud\"");
+            sleep(NOTICED).await;
+        })
+        .await;
+    assert_eq!(service.log_level.get(), LogLevel::Trace);
+    assert_eq!(service.logged("Settings reloaded: log_level."), 1);
+    assert_eq!(service.logged("error: "), 1);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

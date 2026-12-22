@@ -127,9 +127,26 @@ pub(crate) fn hosting(jobs: JobSettings) -> Host {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Lines(Rc<RefCell<Vec<String>>>);
+pub(crate) struct Lines(
+    Rc<RefCell<Vec<String>>>,
+    /// The lines that only a more detailed log holds.
+    Rc<RefCell<Vec<String>>>,
+);
 
 impl Output for Lines {
+    fn log(&mut self, level: LogLevel, text: &str) -> io::Result<()> {
+        match level {
+            LogLevel::Error => return self.error(text),
+            LogLevel::Info => return self.line(text),
+            LogLevel::Warn => self.0.borrow_mut().push(format!("warning: {text}")),
+            LogLevel::Debug | LogLevel::Trace => self
+                .1
+                .borrow_mut()
+                .push(format!("{}: {text}", level.name())),
+        }
+        Ok(())
+    }
+
     fn line(&mut self, text: &str) -> io::Result<()> {
         self.0.borrow_mut().push(text.to_owned());
         Ok(())
@@ -148,6 +165,16 @@ impl Lines {
 
     pub(crate) fn count(&self, part: &str) -> usize {
         self.0
+            .borrow()
+            .iter()
+            .filter(|line| line.contains(part))
+            .count()
+    }
+
+    /// The number of detail lines that contain `part`, each with its level
+    /// in front.
+    pub(crate) fn details(&self, part: &str) -> usize {
+        self.1
             .borrow()
             .iter()
             .filter(|line| line.contains(part))
@@ -344,6 +371,9 @@ async fn a_session_is_opened_and_the_first_message_returned() {
     assert_eq!(session["agent"]["version"], "3.0.0");
     assert_eq!(session["ownerName"], "host (PID: 1)");
     assert!(run.lines.has("Connected to GitHub"));
+    // One of the two polls brought nothing.
+    let empty = "trace: The poll brought no message.";
+    assert_eq!(run.lines.details(empty), 1);
     assert!(run.waits.is_empty(), "{:?}", run.waits);
 }
 
@@ -507,7 +537,10 @@ async fn failing_polls_wait_get_new_tokens_and_stop_on_the_tenth() {
         .filter(|wait| **wait >= Duration::from_secs(15))
         .collect();
     assert_eq!(outer.len(), 9, "{:?}", run.waits);
-    assert_eq!(run.lines.count("Runner connect error"), 1);
+    // The first failure is a warning, the last one ends the listener, and
+    // the eight between them are details.
+    assert_eq!(run.lines.count("warning: Runner connect error"), 1);
+    assert_eq!(run.lines.details("debug: Get next message failed"), 8);
 }
 
 // Session errors.
@@ -542,7 +575,8 @@ async fn a_session_that_opens_after_errors_reports_the_reconnect() {
     .await;
     assert_eq!(session.as_deref(), Some(SESSION_A));
     assert_eq!(run.waits, vec![Duration::from_secs(30); 2]);
-    assert_eq!(run.lines.count("Runner connect error"), 1);
+    assert_eq!(run.lines.count("warning: Runner connect error"), 1);
+    assert_eq!(run.lines.details("debug: Session creation failed"), 1);
     assert!(run.lines.has("Runner reconnected."));
 }
 

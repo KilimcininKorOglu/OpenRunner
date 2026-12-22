@@ -293,7 +293,7 @@ async fn a_failed_acknowledge_does_not_stop_the_acquire() {
     assert_eq!(requests(&tls, "POST", "/acknowledge").await.len(), 1);
     assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 1);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
-    assert!(run.lines.has("error: Best-effort acknowledge failed"));
+    assert!(run.lines.has("warning: Best-effort acknowledge failed"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -413,10 +413,12 @@ async fn a_first_renew_is_tried_six_times_then_the_job_is_abandoned() {
         100,
     )
     .await;
-    handle_all(&tls, &[job_request(&tls)]).await;
+    let (_, run) = handle_all(&tls, &[job_request(&tls)]).await;
     // The first renew gets 5 tries after the first one, each with five
     // request attempts.
     assert_eq!(requests(&tls, "POST", "/job/renewjob").await.len(), 6 * 5);
+    let failed = "debug: The lock of job basic was not renewed: ";
+    assert_eq!(run.lines.details(failed), 6);
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 0);
 }
 
@@ -744,7 +746,7 @@ async fn a_config_refresh_request_goes_to_the_config_updater() {
     );
     assert!(
         run.lines
-            .has("error: Received message 4 with unsupported message type runnerRefreshConfig.")
+            .has("warning: Received message 4 with unsupported message type runnerRefreshConfig.")
     );
 }
 
@@ -758,9 +760,13 @@ async fn an_unknown_message_type_is_reported_and_skipped() {
     assert_eq!(nexts, [Next::Listen, Next::Listen]);
     assert!(
         run.lines
-            .has("error: Received message 9 with unsupported message type Made\\nUp.")
+            .has("warning: Received message 9 with unsupported message type Made\\nUp.")
     );
     assert!(run.lines.has("unsupported message type BrokerMigration."));
+    // Each message is a detail line, whatever its type.
+    let received = "debug: Received message 9 of type Made\\nUp.";
+    assert_eq!(run.lines.details(received), 1);
+    assert_eq!(run.lines.details("of type BrokerMigration."), 1);
 }
 
 /// A run service whose renews answer `renews` in order, each the number of
@@ -860,6 +866,14 @@ async fn a_failed_renew_within_the_lock_is_tried_again_and_the_job_goes_on() {
     // The first renew, one failed renew, and a renew that succeeded.
     assert!(renews(&tls).await > 1 + 5, "{}", renews(&tls).await);
     assert!(run.lines.has("Job basic completed with result: Failed"));
+    let failed = "debug: The lock of job basic was not renewed: ";
+    assert_eq!(run.lines.details(failed), 1);
+    let renewed = "trace: The lock of job basic was renewed.";
+    assert!(run.lines.details(renewed) >= 2);
+    // No level writes a token.
+    for token in [JOB_TOKEN, "token-1"] {
+        assert_eq!((run.lines.count(token), run.lines.details(token)), (0, 0));
+    }
 }
 
 #[test]

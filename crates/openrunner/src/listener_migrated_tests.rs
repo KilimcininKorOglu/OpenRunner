@@ -185,7 +185,7 @@ async fn migrated_settings_that_cannot_be_used_leave_runner() {
     put(dir.path(), ".runner_migrated", "{");
     let (opened, run) = open_with(&tls, ConfigStore::Dir(dir.path().to_path_buf())).await;
     opened.unwrap();
-    assert!(run.lines.has("error: Failed to load migrated settings: "));
+    assert!(run.lines.has("warning: Failed to load migrated settings: "));
     // Without ServerUrlV2 the session cannot be opened.
     let mut no_broker = migrated_runner(&tls);
     no_broker.as_object_mut().unwrap().remove("serverUrlV2");
@@ -196,7 +196,7 @@ async fn migrated_settings_that_cannot_be_used_leave_runner() {
     opened.unwrap();
     assert!(
         run.lines
-            .has("error: Cannot use the migrated settings: ServerUrlV2 is not set")
+            .has("warning: Cannot use the migrated settings: ServerUrlV2 is not set")
     );
     assert_eq!(requests(&tls, "POST", "/session").await.len(), 1);
 }

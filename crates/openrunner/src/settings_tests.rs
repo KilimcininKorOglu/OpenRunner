@@ -117,6 +117,7 @@ async fn each_kind_of_setting_comes_back_as_it_was_written() {
         "history_max_size": "1536MB",
         "fork_pull_requests_disabled": ["a", "b"],
         "execution_mode": "container",
+        "log_level": "debug",
         "web_url": "https://runner.example.com",
     });
     file.change(json!({ "settings": values })).await.unwrap();
@@ -179,7 +180,6 @@ async fn what_the_admin_may_not_change_is_refused() {
         "web_admin_user",
         "web_admin_password_hash",
         "registrations",
-        "log_level",
         "unknown_key",
         "",
     ] {
@@ -212,6 +212,7 @@ async fn a_value_the_service_cannot_use_is_refused() {
         ("cache_max_size", json!("10 potatoes")),
         ("history_max_days", json!(0)),
         ("execution_mode", json!("vm")),
+        ("log_level", json!("loud")),
         ("web_listen", json!("0.0.0.0:8090")),
         ("web_url", json!("javascript:alert(1)")),
         ("fork_pull_requests_disabled", json!(["../a"])),

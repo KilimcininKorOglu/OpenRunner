@@ -64,7 +64,17 @@ Aynı `data_dir` dizinini paylaşan tüm kayıtlar indirilen action'ları (`<dat
 
 ## Loglama ve Tanılama
 
-Log ayrıntısını `log_level` (`error`, `warn`, `info`, `debug`, `trace`; varsayılan `info`) ile belirleyin.
+`log_level`, servisin log'una hangi satırları yazacağını belirler. Her düzey, bu tabloda üstünde duran düzeylerin satırlarını da yazar. Varsayılan düzey `info`'dur.
+
+| Düzey   | Satırlar                                                                                                                                  |
+|---------|-------------------------------------------------------------------------------------------------------------------------------------------|
+| `error` | Servisin vazgeçtiği işlemler, örneğin bir job, bir kayıt veya bir yeniden yükleme                                                         |
+| `warn`  | Başarısız olan, ancak servisin yeniden denediği veya onsuz devam ettiği işlemler. GitHub'a başarısız olan ilk bağlantı bu düzeyde yazılır |
+| `info`  | Her job'ın başlangıcı ve sonucu, GitHub bağlantısı, değişen ayarlar ve kayıtlar                                                           |
+| `debug` | GitHub'dan gelen her mesajın numarası ve türü, sonraki başarısız bağlantı denemeleri ve job kilidinin başarısız yenilemeleri              |
+| `trace` | Mesaj getirmeyen her sorgu ve job kilidinin başarılı yenilemeleri                                                                         |
+
+`error` ve `warn` satırları standard error'a, diğer satırlar standard output'a yazılır. Hiçbir düzey token veya mesaj içeriği yazmaz. Bu ayar job log'larını ve diğer `openrunner` komutlarının çıktısını değiştirmez.
 
 === "Linux (`systemd`)"
 

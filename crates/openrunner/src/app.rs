@@ -1,6 +1,6 @@
 //! The process: the command line, the environment and the command.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::io;
 use std::net::SocketAddr;
@@ -24,7 +24,7 @@ use tokio::task::LocalSet;
 use crate::access::Access;
 use crate::cli::{self, CommandLine, NotText};
 use crate::command::{CommandSettings, Terminal};
-use crate::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError, LogLevel};
 use crate::configure::{Configure, ConfigureError};
 use crate::crash_cleanup;
 use crate::followed::Followed;
@@ -36,11 +36,12 @@ use crate::metrics::{self, Metrics};
 use crate::password::{self, PasswordError};
 use crate::registration::RegistrationError;
 use crate::registrations::{Registrations, StoreError};
-use crate::reload::{FileState, ReloadError, Reloader};
+use crate::reload::{FileState, InUse, ReloadError, Reloader};
 use crate::remove::{Remove, RemoveError};
 use crate::restart::{Installed, Restarter, StartCheck};
 use crate::roster::{Changes, Service, serve_all};
 use crate::serve::{Exit, Served, Signals, turned};
+use crate::service_log::ServiceLog;
 use crate::settings::SettingsStore;
 use crate::setup::{CurrentSettings, JobSettings};
 use crate::{jit, job, reload, update, web};
@@ -270,7 +271,7 @@ fn client<T: Terminal>(
 fn proxies<T: Terminal>(env: &[(String, String)], terminal: &mut T) -> io::Result<Proxies> {
     let (proxies, unusable) = Proxies::from_env(&|name| lookup(env, name));
     for variable in unusable {
-        terminal.write_error(&variable.to_string())?;
+        terminal.log(LogLevel::Warn, &variable.to_string())?;
     }
     Ok(proxies)
 }
@@ -366,11 +367,13 @@ fn run_registrations<T: Terminal + 'static>(
     jit_config: Option<&str>,
     env: &[(String, String)],
     config_path: &Path,
-    mut terminal: T,
+    terminal: T,
 ) -> Result<u8, AppError> {
     // Before the read, so that a change during the start is seen later.
     let config_file = FileState::of(config_path);
     let (config, listen) = serving_config(jit_config, config_path, env)?;
+    let log_level = Rc::new(Cell::new(config.log_level));
+    let mut terminal = ServiceLog::new(terminal, Rc::clone(&log_level));
     let installed = watched_binary(jit_config, &config);
     let store = Registrations::new(&config.data_dir);
     let (followed, changes) = follow(jit_config, &store)?;
@@ -385,8 +388,11 @@ fn run_registrations<T: Terminal + 'static>(
     let (client, policy) = client_with(env, &proxies)?;
     let host = runner_host(&config, env, &proxies, policy, &listen)?;
     let terminal = Rc::new(RefCell::new(terminal));
-    let jobs = host.jobs.clone();
-    let access = Rc::clone(&listen.access);
+    let in_use = InUse {
+        jobs: host.jobs.clone(),
+        access: Rc::clone(&listen.access),
+        log_level,
+    };
     let check = StartCheck::new(config_path, config_file.is_some(), &config, env);
     let (reload, requests) = mpsc::channel(1);
     let settings = SettingsStore::new(
@@ -402,15 +408,7 @@ fn run_registrations<T: Terminal + 'static>(
         start_check: installed.as_ref().map(|_| check),
         settings,
         reloader: followed.map(|followed| {
-            Reloader::new(
-                config_path,
-                config_file,
-                config,
-                jobs,
-                access,
-                followed,
-                requests,
-            )
+            Reloader::new(config_path, config_file, config, in_use, followed, requests)
         }),
         changes,
     };

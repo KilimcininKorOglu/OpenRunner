@@ -25,6 +25,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use tokio::sync::watch;
 
+use crate::config::LogLevel;
 use crate::config_refresh;
 use crate::dispatch::Dispatcher;
 use crate::history::{JobRecord, Recorder, Verdict};
@@ -253,6 +254,12 @@ where
     P: FnMut(Duration) -> Duration + Copy,
 {
     let name = message.message_type.as_str();
+    let received = format!(
+        "Received message {} of type {}.",
+        message.message_id,
+        printable(name)
+    );
+    listener.output().log(LogLevel::Debug, &received)?;
     match kind_of(name) {
         Kind::JobRequest => return run_job(listener, &message.body, throttle, dispatcher).await,
         Kind::Shutdown => return Ok(Next::Shutdown),
@@ -268,11 +275,14 @@ where
                 return Ok(Next::RestartSession);
             }
         }
-        Kind::Unsupported => listener.output().error(&format!(
-            "Received message {} with unsupported message type {}.",
-            message.message_id,
-            printable(name)
-        ))?,
+        Kind::Unsupported => {
+            let text = format!(
+                "Received message {} with unsupported message type {}.",
+                message.message_id,
+                printable(name)
+            );
+            listener.output().log(LogLevel::Warn, &text)?;
+        }
     }
     Ok(Next::Listen)
 }
@@ -521,10 +531,11 @@ where
     } else {
         "the acknowledge failed"
     };
-    listener.output().error(&format!(
+    let text = format!(
         "Best-effort acknowledge failed ({what}): {}",
         printable(&error.to_string())
-    ))?;
+    );
+    listener.output().log(LogLevel::Warn, &text)?;
     Ok(true)
 }
 
@@ -660,6 +671,7 @@ async fn close<O: Output>(
     let renewal = Renewal {
         client: inputs.client.clone(),
         settings: Rc::clone(&inputs.settings),
+        output: inputs.output.clone(),
         job,
     };
     let locked = tokio::select! {
@@ -837,16 +849,39 @@ fn verdict(stop: Stop, readable: bool, failed: &str) -> (Conclusion, Option<&str
 
 /// What renewing the lock of a job takes, apart from the job's inputs, so
 /// that the renew runs next to the job's work.
-struct Renewal<'a> {
+struct Renewal<'a, O> {
     client: Client,
     settings: Rc<JobSettings>,
+    output: O,
     job: &'a AcquiredJob,
 }
 
-impl Renewal<'_> {
+impl<O: Output> Renewal<'_, O> {
     /// One renew with the job token: `lockedUntil`, `None` when
     /// the answer leaves it out.
     async fn renew(&self) -> Result<Option<SystemTime>, RunServiceError> {
+        let renewed = self.send().await;
+        let name = printable(&self.job.display_name);
+        let (level, text) = match &renewed {
+            Ok(_) => (
+                LogLevel::Trace,
+                format!("The lock of job {name} was renewed."),
+            ),
+            Err(error) => (
+                LogLevel::Debug,
+                format!(
+                    "The lock of job {name} was not renewed: {}",
+                    printable(&error.to_string())
+                ),
+            ),
+        };
+        // An output that is gone fails the line at the end of the job too,
+        // and is reported there.
+        self.output.clone().log(level, &text).ok();
+        renewed
+    }
+
+    async fn send(&self) -> Result<Option<SystemTime>, RunServiceError> {
         let (job, connection) = (self.job, &self.job.connection);
         connection
             .service
@@ -866,7 +901,7 @@ struct Locked(Option<SystemTime>);
 
 /// The first renew: tried again up to [`FIRST_RENEW_RETRIES`] times, but
 /// not after the run service answered that the job is gone.
-async fn first_renew(renewal: &Renewal<'_>) -> Option<Locked> {
+async fn first_renew<O: Output>(renewal: &Renewal<'_, O>) -> Option<Locked> {
     for retry in 0..=FIRST_RENEW_RETRIES {
         if retry > 0 {
             let wait = Duration::from_millis(random_millis(FIRST_RENEW_WAIT_MS));
@@ -887,8 +922,8 @@ async fn first_renew(renewal: &Renewal<'_>) -> Option<Locked> {
 /// true and `stop` gets a cancel, and `work` goes on, as the worker goes on
 /// after its cancel message. `work` is polled
 /// last, so it never reads a `stop` behind `cancel`.
-async fn while_renewing<T>(
-    renewal: &Renewal<'_>,
+async fn while_renewing<O: Output, T>(
+    renewal: &Renewal<'_, O>,
     locked: Locked,
     cancel: &watch::Receiver<Stop>,
     stop: &watch::Sender<Stop>,
@@ -946,7 +981,7 @@ async fn forward_stop(cancel: &watch::Receiver<Stop>, stop: &watch::Sender<Stop>
 /// the run service no longer knows the job, or when a renew failed after
 /// the last `lockedUntil` plus [`LOCK_GRACE`]. A success resets the error
 /// count.
-async fn keep_renewing(renewal: &Renewal<'_>, mut locked: Locked) {
+async fn keep_renewing<O: Output>(renewal: &Renewal<'_, O>, mut locked: Locked) {
     let settings = &renewal.settings;
     let mut errors = 0_u32;
     let mut wait = settings.renew_interval;

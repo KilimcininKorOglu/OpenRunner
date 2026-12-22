@@ -3,7 +3,7 @@
 //! and sends the changed registrations to the roster. `openrunner reload`
 //! asks for a reload at once over a socket in the data directory.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, Permissions};
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::access::Access;
 use crate::app::lookup;
 use crate::command::Terminal;
-use crate::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError, LogLevel};
 use crate::followed::{Followed, States};
 use crate::settings::{Applies, changed};
 use crate::setup::{CurrentSettings, JobSettings};
@@ -114,24 +114,29 @@ pub struct Reloader {
     from_file: bool,
     /// The settings in use.
     config: Config,
-    jobs: CurrentSettings,
-    access: Rc<Access>,
+    in_use: InUse,
     followed: Followed,
     requests: mpsc::Receiver<oneshot::Sender<()>>,
 }
 
+/// Where a serving process holds the settings that a reload changes.
+pub struct InUse {
+    pub jobs: CurrentSettings,
+    pub access: Rc<Access>,
+    pub log_level: Rc<Cell<LogLevel>>,
+}
+
 impl Reloader {
     /// Follows the file at `path`, which was in the state `file` before
-    /// `config` was read from it, and gives its changes to `jobs` and
-    /// `access`; follows the registrations of `followed` too. Each of
-    /// `requests` is a reload the process itself asks for.
+    /// `config` was read from it, and gives its changes to `in_use`; follows
+    /// the registrations of `followed` too. Each of `requests` is a reload
+    /// the process itself asks for.
     #[must_use]
     pub fn new(
         path: &Path,
         file: Option<FileState>,
         config: Config,
-        jobs: CurrentSettings,
-        access: Rc<Access>,
+        in_use: InUse,
         followed: Followed,
         requests: mpsc::Receiver<oneshot::Sender<()>>,
     ) -> Self {
@@ -143,8 +148,7 @@ impl Reloader {
             },
             from_file: file.is_some(),
             config,
-            jobs,
-            access,
+            in_use,
             followed,
             requests,
         }
@@ -160,9 +164,8 @@ impl Reloader {
         let socket = match ControlSocket::bind(&self.config.data_dir).await {
             Ok(socket) => Some(socket),
             Err(error) => {
-                terminal
-                    .borrow_mut()
-                    .write_error(&format!("'openrunner reload' cannot be answered: {error}"))?;
+                let line = format!("'openrunner reload' cannot be answered: {error}");
+                terminal.borrow_mut().log(LogLevel::Warn, &line)?;
                 None
             }
         };
@@ -253,12 +256,12 @@ impl Reloader {
     /// Reads the file and puts the changed settings in use; returns a line
     /// for each kind of change.
     fn reload_settings(&mut self) -> Result<Vec<String>, ConfigError> {
-        let env = self.jobs.get();
+        let env = self.in_use.jobs.get();
         let next = Config::load(&self.path, self.from_file, &|name| lookup(&env.env, name))?;
         next.check_serving()?;
         self.from_file = self.seen.file.is_some();
         let live = changed(&self.config, &next, Applies::NewJobs);
-        let web = changed(&self.config, &next, Applies::AtOnce);
+        let at_once = changed(&self.config, &next, Applies::AtOnce);
         let later = changed(&self.config, &next, Applies::Restart);
         self.apply(next);
         let mut lines = Vec::new();
@@ -268,10 +271,10 @@ impl Reloader {
                 live.join(", ")
             ));
         }
-        if !web.is_empty() {
+        if !at_once.is_empty() {
             lines.push(format!(
-                "Settings of the web interface reloaded: {}.",
-                web.join(", ")
+                "Settings reloaded: {}. They hold from now on.",
+                at_once.join(", ")
             ));
         }
         if !later.is_empty() {
@@ -285,7 +288,7 @@ impl Reloader {
 
     /// Puts `next` in use. What only a start reads stays as it is.
     fn apply(&mut self, next: Config) {
-        let mut jobs = JobSettings::clone(&self.jobs.get());
+        let mut jobs = JobSettings::clone(&self.in_use.jobs.get());
         jobs.image.clone_from(&next.default_image);
         jobs.execution_mode = next.execution_mode;
         jobs.fork_pull_requests_disabled
@@ -298,8 +301,9 @@ impl Reloader {
         // for the running ones too.
         jobs.cache.set_max_bytes(next.cache_max_size);
         jobs.history.set_limits(next.history);
-        self.jobs.replace(jobs);
-        self.access.update(&next);
+        self.in_use.jobs.replace(jobs);
+        self.in_use.access.update(&next);
+        self.in_use.log_level.set(next.log_level);
         let started = &self.config;
         self.config = Config {
             data_dir: started.data_dir.clone(),

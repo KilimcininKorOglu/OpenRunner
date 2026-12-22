@@ -64,7 +64,17 @@ All registrations sharing a `data_dir` reuse downloaded actions (`<data_dir>/cac
 
 ## Logging and Diagnostics
 
-Control log verbosity with `log_level` (`error`, `warn`, `info`, `debug`, `trace`; default `info`).
+`log_level` sets which lines the service writes to its log. Each level also writes the lines of the levels above it in this table. The default is `info`.
+
+| Level   | Lines                                                                                                                                      |
+|---------|--------------------------------------------------------------------------------------------------------------------------------------------|
+| `error` | The service gave up an operation, for example a job, a registration, or a reload                                                           |
+| `warn`  | An operation failed, and the service tries it again or continues without it. The first failed connection to GitHub is a line of this level |
+| `info`  | The start and the result of each job, the connection to GitHub, and changed settings and registrations                                     |
+| `debug` | The number and the type of each message from GitHub, each further failed connection attempt, and each failed renewal of a job lock         |
+| `trace` | Each poll that brought no message and each successful renewal of a job lock                                                                |
+
+`error` and `warn` lines go to standard error, all other lines go to standard output. No level writes tokens or the content of a message. The setting does not change the job logs or the output of the other `openrunner` commands.
 
 === "Linux (`systemd`)"
 

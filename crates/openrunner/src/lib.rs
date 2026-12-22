@@ -40,6 +40,7 @@ pub mod retries;
 pub mod roster;
 pub mod script;
 pub mod serve;
+pub mod service_log;
 pub mod set_up;
 pub mod settings;
 pub mod setup;

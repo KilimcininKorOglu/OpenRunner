@@ -30,6 +30,7 @@ use tokio::sync::watch;
 use crate::auth_migration::{
     AuthMigration, FAILURE_DEFERRAL, claim_mismatch, credentials_for, token_claims,
 };
+use crate::config::LogLevel;
 use crate::config_store::ConfigStore;
 use crate::job::{Canceller, JobInputs};
 use crate::live::Link;
@@ -55,6 +56,21 @@ pub trait Output: Clone {
     ///
     /// Fails when the output cannot be written.
     fn error(&mut self, text: &str) -> io::Result<()>;
+
+    /// Writes `text` as one line of `level`: an error or a warning to
+    /// standard error, any other to standard output. An output without a
+    /// level of its own leaves the details out.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the output cannot be written.
+    fn log(&mut self, level: LogLevel, text: &str) -> io::Result<()> {
+        match level {
+            LogLevel::Error | LogLevel::Warn => self.error(text),
+            LogLevel::Info => self.line(text),
+            LogLevel::Debug | LogLevel::Trace => Ok(()),
+        }
+    }
 }
 
 /// What the listener reports about this registration.
@@ -473,16 +489,16 @@ where
             Ok(Some(settings)) => settings,
             Ok(None) => return Ok(None),
             Err(error) => {
-                self.output
-                    .error(&format!("Failed to load migrated settings: {error}"))?;
+                let text = format!("Failed to load migrated settings: {error}");
+                self.output.log(LogLevel::Warn, &text)?;
                 return Ok(None);
             }
         };
         match Connection::new(&settings, &self.identity) {
             Ok(connection) => Ok(Some(connection)),
             Err(error) => {
-                self.output
-                    .error(&format!("Cannot use the migrated settings: {error}"))?;
+                let text = format!("Cannot use the migrated settings: {error}");
+                self.output.log(LogLevel::Warn, &text)?;
                 Ok(None)
             }
         }
@@ -619,21 +635,22 @@ where
         failing: &mut bool,
     ) -> Result<Step, Ended> {
         let failure = session_failure(&error);
+        let trace = format!("Session creation failed with exception: {error}");
         if self.migrated_retries_spent(failure) {
+            self.output.log(LogLevel::Debug, &trace)?;
             return Ok(Step::FallBack);
         }
         // With the migration allowed no failure stops the attempts; each
         // one defers the migration.
-        let trace = format!("Session creation failed with exception: {error}");
         let error = if self.migration.defer_after_failure(Instant::now(), &trace) {
             error
         } else {
             self.session_stops(error, failure).await?
         };
-        if !*failing {
-            self.output.error(&format!(
-                "Runner connect error: {error}. Retrying until reconnected."
-            ))?;
+        if *failing {
+            self.output.log(LogLevel::Debug, &trace)?;
+        } else {
+            self.output.log(LogLevel::Warn, &connect_error(&error))?;
             *failing = true;
         }
         tokio::time::sleep((self.pause)(SESSION_RETRY_WAIT)).await;
@@ -694,8 +711,8 @@ where
         match failure {
             SessionFailure::Conflict => self
                 .output
-                .error("A session for this runner already exists."),
-            SessionFailure::ClockSkew => self.output.error("The local machine's clock may be out of sync with the server time by more than five minutes. Please sync your clock with your domain or internet time and try again."),
+                .log(LogLevel::Warn, "A session for this runner already exists."),
+            SessionFailure::ClockSkew => self.output.log(LogLevel::Warn, "The local machine's clock may be out of sync with the server time by more than five minutes. Please sync your clock with your domain or internet time and try again."),
             SessionFailure::Fatal | SessionFailure::Other => Ok(()),
         }
     }
@@ -744,6 +761,8 @@ where
                 }
                 Ok(None) => {
                     self.mark_connected(false);
+                    self.output
+                        .log(LogLevel::Trace, "The poll brought no message.")?;
                 }
                 Err(error) => self.poll_failed(error).await?,
             }
@@ -774,9 +793,8 @@ where
             Err(_) => "the report timed out".to_owned(),
         };
         self.migration.report_failed(report);
-        self.output.error(&format!(
-            "Failed to report auth migration telemetry: {error}"
-        ))
+        let text = format!("Failed to report auth migration telemetry: {error}");
+        self.output.log(LogLevel::Warn, &text)
     }
 
     /// Compares the token claims every 100 min with the migration
@@ -796,9 +814,8 @@ where
             Ok(Err(error)) => error,
             Err(_) => "the token requests timed out".to_owned(),
         };
-        self.output.error(&format!(
-            "Failed to fetch and check OAuth token claims: {error}"
-        ))
+        let text = format!("Failed to fetch and check OAuth token claims: {error}");
+        self.output.log(LogLevel::Warn, &text)
     }
 
     /// The mismatch of the two issuers' tokens; none when both credentials
@@ -890,13 +907,13 @@ where
         let PollStep::Wait(wait) = self.poll_retries.failed() else {
             return Err(Ended::PollFailed(error));
         };
+        let trace = format!("Get next message failed with exception: {error}");
         if first {
             self.mark_disconnected(true);
-            self.output.error(&format!(
-                "Runner connect error: {error}. Retrying until reconnected."
-            ))?;
+            self.output.log(LogLevel::Warn, &connect_error(&error))?;
+        } else {
+            self.output.log(LogLevel::Debug, &trace)?;
         }
-        let trace = format!("Get next message failed with exception: {error}");
         self.migration.defer_after_failure(Instant::now(), &trace);
         // The connection is created anew before the next poll.
         self.reload_credentials().map_err(Ended::Files)?;
@@ -1098,6 +1115,11 @@ where
     pub fn output(&mut self) -> &mut O {
         &mut self.output
     }
+}
+
+/// The line of the first failure in a row.
+fn connect_error(error: &CallError) -> String {
+    format!("Runner connect error: {error}. Retrying until reconnected.")
 }
 
 impl<O, P> Drop for Listener<O, P> {

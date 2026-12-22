@@ -110,8 +110,8 @@ const fn hidden(
     }
 }
 
-/// Every setting that has an effect.
-pub const SETTINGS: [Setting; 17] = [
+/// Every setting.
+pub const SETTINGS: [Setting; 18] = [
     shown(
         "default_image",
         Applies::NewJobs,
@@ -158,6 +158,13 @@ pub const SETTINGS: [Setting; 17] = [
         (&old.registration_limits, &old.registration_execution_modes)
             != (&new.registration_limits, &new.registration_execution_modes)
     }),
+    shown(
+        "log_level",
+        Applies::AtOnce,
+        Kind::Text,
+        |config| json!(config.log_level.name()),
+        |old, new| old.log_level != new.log_level,
+    ),
     shown(
         "web_url",
         Applies::AtOnce,

@@ -12,6 +12,7 @@ use openrunner_protocol::broker::Message;
 use tokio::sync::watch;
 
 use crate::command::Terminal;
+use crate::config::LogLevel;
 use crate::config_store::ConfigStore;
 use crate::dispatch::Dispatcher;
 use crate::job::{self, Next, Stop};
@@ -147,13 +148,16 @@ impl<T> Clone for Named<T> {
 
 impl<T: Terminal> Output for Named<T> {
     fn line(&mut self, text: &str) -> io::Result<()> {
-        let line = format!("[{}] {}\n", one_line(&self.name), one_line(text));
-        self.terminal.borrow_mut().write(&line)
+        self.log(LogLevel::Info, text)
     }
 
     fn error(&mut self, text: &str) -> io::Result<()> {
+        self.log(LogLevel::Error, text)
+    }
+
+    fn log(&mut self, level: LogLevel, text: &str) -> io::Result<()> {
         let line = format!("[{}] {}", one_line(&self.name), one_line(text));
-        self.terminal.borrow_mut().write_error(&line)
+        self.terminal.borrow_mut().log(level, &line)
     }
 }
 

@@ -70,13 +70,34 @@ impl ConfigError {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How much a line of the service log matters; a later one is written only
+/// when more of the log is wanted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LogLevel {
+    /// Something was given up: the process, a registration, a job or a
+    /// request.
     Error,
+    /// Something failed and is tried again or done another way.
     Warn,
     Info,
+    /// A failure after the first in a row, and each message.
     Debug,
+    /// What happens again and again while all is well.
     Trace,
+}
+
+impl LogLevel {
+    /// The value of the setting.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
 }
 
 impl FromStr for LogLevel {
@@ -946,8 +967,6 @@ mod tests {
             .keys()
             .map(String::as_str)
             .collect();
-        // It has no effect.
-        keys.retain(|key| *key != "log_level");
         let mut table: Vec<&str> = SETTINGS.iter().map(|setting| setting.key).collect();
         keys.sort_unstable();
         table.sort_unstable();

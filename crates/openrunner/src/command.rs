@@ -8,6 +8,8 @@ use std::io;
 
 use openrunner_expr::ordinal_upper;
 
+use crate::config::LogLevel;
+
 /// The prefix of the environment variables that carry arguments.
 pub const ENV_PREFIX: &str = "ACTIONS_RUNNER_INPUT_";
 
@@ -38,6 +40,21 @@ pub trait Terminal {
     ///
     /// Fails when the output cannot be written.
     fn write_error(&mut self, line: &str) -> io::Result<()>;
+
+    /// Writes `line` as one of `level`: an error or a warning to standard
+    /// error, any other to standard output. A terminal without a level of
+    /// its own leaves the details out.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the output cannot be written.
+    fn log(&mut self, level: LogLevel, line: &str) -> io::Result<()> {
+        match level {
+            LogLevel::Error | LogLevel::Warn => self.write_error(line),
+            LogLevel::Info => self.write(&format!("{line}\n")),
+            LogLevel::Debug | LogLevel::Trace => Ok(()),
+        }
+    }
 
     /// One line without its line end; `None` at the end of input.
     ///

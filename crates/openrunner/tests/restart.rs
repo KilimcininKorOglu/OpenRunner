@@ -393,6 +393,38 @@ fn a_change_from_the_web_interface_is_in_use_when_its_answer_comes() {
     );
 }
 
+/// The level holds for the log of the running process, in both directions.
+#[test]
+fn a_changed_log_level_picks_the_lines_of_the_running_process() {
+    let password = "correct horse battery staple";
+    let service = Service::new().unwrap();
+    let hash = service.password_line(password).unwrap();
+    service.write_web_settings(&hash).unwrap();
+    let _running = service.start(&service.path("link")).unwrap();
+    service.wait_until_serving().unwrap();
+    let address = service.web_address().unwrap();
+    let cookie = login(&address, password).unwrap().unwrap();
+    let head = format!("GET /api/settings HTTP/1.1\r\nCookie: {cookie}");
+    for setting in [
+        "\"log_level\":\"error\"",
+        "\"default_image\":\"example/next:1\"",
+        "\"log_level\":\"info\"",
+    ] {
+        let shown = ask(&address, &head, "").unwrap();
+        let seen = revision(&shown).unwrap();
+        let body = format!("{{\"revision\":\"{seen}\",\"settings\":{{{setting}}}}}");
+        let changed = change_settings(&address, &cookie, &body).unwrap();
+        assert!(changed.starts_with("HTTP/1.1 200 "), "{changed}");
+    }
+    let log = fs::read_to_string(service.path("out.log")).unwrap();
+    let reloads: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("Settings reloaded"))
+        .collect();
+    assert_eq!(reloads.len(), 1, "{log}");
+    assert!(reloads[0].contains("log_level"), "{log}");
+}
+
 #[test]
 fn a_web_interface_without_a_password_stops_the_start() {
     let service = Service::new().unwrap();
