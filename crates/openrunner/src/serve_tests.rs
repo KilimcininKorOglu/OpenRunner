@@ -9,6 +9,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
+use crate::history::{History, Limits, Verdict};
 use crate::job::tests::{RESULTS_ENDPOINT, job_message, job_request, renew_gone, renewed};
 use crate::listener::Host;
 use crate::listener::tests::{
@@ -1782,6 +1783,43 @@ async fn a_cancellation_during_a_drain_still_cancels_the_job() {
     assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 0);
     assert!(lines.has("Running job: basic"));
     assert_eq!(requests(&tls, "DELETE", "/session").await.len(), 1);
+}
+
+/// A cancellation that no message brings: the server learns of it from the
+/// completion of the job. It works during a drain too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_cancelled_in_the_history_completes_as_canceled() {
+    let tls = TlsMock::start().await;
+    job_with_results(&tls, Duration::from_millis(500)).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    let root = tempfile::TempDir::new().unwrap();
+    let history = History::new(root.path().join("history"), Limits::default(), true);
+    let jobs = hosting(JobSettings {
+        history: history.clone(),
+        ..no_results()
+    });
+    let registration = registration(&tls, false);
+    let registered = (&registration, no_files());
+    let lines = Lines::default();
+    let output = lines.clone();
+    let exit = serve_signalled(&tls, registered, jobs, output, async |shutdown, drain| {
+        until_received(&tls, "POST", STEPS_UPDATE, 1).await;
+        drain.send_replace(true);
+        let running = history.running();
+        let (id, _) = running.first_key_value().unwrap();
+        assert!(history.cancel(id, Duration::ZERO));
+        never_stop(shutdown).await;
+    })
+    .await;
+    assert_eq!(exit, DRAINED);
+    let sent = completion(&tls).await;
+    assert_eq!(sent["conclusion"], "canceled");
+    assert_eq!(sent["annotations"], json!([]));
+    assert!(lines.has("Job basic completed with result: Canceled"));
+    let page = history.page(1).await.unwrap();
+    let record = page.jobs[0].record.as_ref().unwrap();
+    assert_eq!(record.conclusion, Some(Verdict::Cancelled));
+    assert!(!history.cancel(&page.jobs[0].id, Duration::ZERO));
 }
 
 #[tokio::test(flavor = "current_thread")]

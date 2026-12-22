@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::crash_cleanup::remove_entry;
 use crate::files::{self, FileError};
 use crate::history_reader::{self as reader, Cursor, JobDetail, JobPage, LogPart, ReadError};
+use crate::job::Canceller;
 use crate::setup::github_field;
 
 /// The record of a job in its directory.
@@ -190,11 +191,17 @@ impl Default for Limits {
     }
 }
 
-/// The names of the directories whose jobs run, each with the registration
-/// that runs the job.
-pub(crate) type RunningJobs = Arc<Mutex<BTreeMap<String, String>>>;
+/// A job that runs.
+#[derive(Clone)]
+pub(crate) struct RunningJob {
+    pub registration: String,
+    pub canceller: Canceller,
+}
 
-pub(crate) fn locked(running: &RunningJobs) -> MutexGuard<'_, BTreeMap<String, String>> {
+/// The running jobs by the names of their directories.
+pub(crate) type RunningJobs = Arc<Mutex<BTreeMap<String, RunningJob>>>;
+
+pub(crate) fn locked(running: &RunningJobs) -> MutexGuard<'_, BTreeMap<String, RunningJob>> {
     running.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -231,17 +238,26 @@ impl History {
         self.0.limits.set(limits);
     }
 
-    /// Makes the directory of a job and writes `record` to it.
+    /// Makes the directory of a job, which `canceller` stops, and writes
+    /// `record` to it.
     ///
     /// # Errors
     ///
     /// Fails when the directory or the record cannot be written; the job is
     /// not in the history then.
-    pub async fn start(&self, record: JobRecord) -> Result<Rc<Recorder>, HistoryError> {
+    pub async fn start(
+        &self,
+        record: JobRecord,
+        canceller: Canceller,
+    ) -> Result<Rc<Recorder>, HistoryError> {
         let name = new_guid()?;
         let dir = self.0.dir.join(&name);
+        let job = RunningJob {
+            registration: record.registration.clone(),
+            canceller,
+        };
         // Before the directory exists, so that no prune takes it.
-        locked(&self.0.running).insert(name.clone(), record.registration.clone());
+        locked(&self.0.running).insert(name.clone(), job);
         let recorder = Recorder {
             name,
             dir: dir.clone(),
@@ -271,7 +287,22 @@ impl History {
     /// The running jobs, each with its registration.
     #[must_use]
     pub fn running(&self) -> BTreeMap<String, String> {
-        locked(&self.0.running).clone()
+        locked(&self.0.running)
+            .iter()
+            .map(|(id, job)| (id.clone(), job.registration.clone()))
+            .collect()
+    }
+
+    /// Cancels the job `id` with `timeout`; returns false when it does not
+    /// run.
+    #[must_use]
+    pub fn cancel(&self, id: &str, timeout: Duration) -> bool {
+        let running = locked(&self.0.running);
+        let Some(job) = running.get(id) else {
+            return false;
+        };
+        job.canceller.cancel(timeout);
+        true
     }
 
     /// The jobs of page `page`, counted from 1.

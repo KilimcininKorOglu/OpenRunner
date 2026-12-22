@@ -32,6 +32,12 @@ fn recording(root: &Path) -> JobSettings {
     }
 }
 
+/// Starts a job in `history` that nothing cancels.
+pub(crate) async fn started(history: &History, record: JobRecord) -> Rc<Recorder> {
+    let canceller = Canceller::new(|timeout| timeout);
+    history.start(record, canceller).await.unwrap()
+}
+
 /// The directory of the only job in the history of `root`.
 fn only_job(root: &Path) -> PathBuf {
     let jobs = entries(&root.join("history")).unwrap();
@@ -378,7 +384,7 @@ impl Sender for Taking {
 async fn the_record_of_a_running_job_follows_its_steps() {
     let root = TempDir::new().unwrap();
     let history = History::new(root.path().join("history"), Limits::default(), true);
-    let recorder = history.start(empty_record()).await.unwrap();
+    let recorder = started(&history, empty_record()).await;
     let sender = Recorded {
         inner: Taking,
         recorder: Some(Rc::clone(&recorder)),
@@ -408,7 +414,7 @@ async fn the_record_of_a_running_job_follows_its_steps() {
 async fn a_step_summary_stays_and_a_diagnostic_archive_does_not() {
     let root = TempDir::new().unwrap();
     let history = History::new(root.path().join("history"), Limits::default(), true);
-    let recorder = history.start(empty_record()).await.unwrap();
+    let recorder = started(&history, empty_record()).await;
     let sender = Recorded {
         inner: Taking,
         recorder: Some(Rc::clone(&recorder)),
@@ -490,7 +496,7 @@ async fn the_oldest_jobs_go_until_the_rest_fits() {
 async fn a_running_job_is_over_no_limit_until_it_ends() {
     let root = TempDir::new().unwrap();
     let history = History::new(root.path().to_owned(), limits(0, 0), true);
-    let recorder = history.start(empty_record()).await.unwrap();
+    let recorder = started(&history, empty_record()).await;
     let later = SystemTime::now() + DAY;
     assert_eq!(history.prune(later).await, Vec::<String>::new());
     assert!(recorder.dir().join(RECORD).exists());

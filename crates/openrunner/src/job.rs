@@ -106,7 +106,7 @@ pub fn tell(sender: &watch::Sender<Stop>, stop: Stop) {
     let _ = try_tell(sender, stop);
 }
 
-pub(crate) fn try_tell(sender: &watch::Sender<Stop>, stop: Stop) -> bool {
+fn try_tell(sender: &watch::Sender<Stop>, stop: Stop) -> bool {
     sender.send_if_modified(|now| {
         let first = *now == Stop::Run;
         if first {
@@ -118,7 +118,7 @@ pub(crate) fn try_tell(sender: &watch::Sender<Stop>, stop: Stop) -> bool {
 
 /// Escalates a cancelled job to [`Stop::CancelTimeout`] when the deadline
 /// expires.
-pub fn escalate_cancel(sender: &watch::Sender<Stop>) {
+fn escalate_cancel(sender: &watch::Sender<Stop>) {
     sender.send_if_modified(|now| {
         let escalate = *now == Stop::Cancel;
         if escalate {
@@ -126,6 +126,56 @@ pub fn escalate_cancel(sender: &watch::Sender<Stop>) {
         }
         escalate
     });
+}
+
+/// Tells one job to stop. A clone is for the same job.
+#[derive(Clone)]
+pub struct Canceller {
+    stop: watch::Sender<Stop>,
+    /// The time from a cancellation to its deadline, from the timeout of
+    /// the cancellation.
+    deadline: fn(Duration) -> Duration,
+}
+
+impl Canceller {
+    #[must_use]
+    pub fn new(deadline: fn(Duration) -> Duration) -> Self {
+        Self {
+            stop: watch::Sender::new(Stop::Run),
+            deadline,
+        }
+    }
+
+    /// What the job is told. The deadline of a cancellation counts only
+    /// while a receiver is there, so the job needs one before it starts.
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<Stop> {
+        self.stop.subscribe()
+    }
+
+    /// Tells the job to stop as `stop`; only the first stop counts.
+    pub fn tell(&self, stop: Stop) {
+        tell(&self.stop, stop);
+    }
+
+    /// Cancels the job, and cuts it off when it still runs at the deadline
+    /// for `timeout`. A job that was told to stop before keeps that stop and
+    /// its deadline.
+    pub fn cancel(&self, timeout: Duration) {
+        if !try_tell(&self.stop, Stop::Cancel) {
+            return;
+        }
+        let stop = self.stop.clone();
+        let delay = (self.deadline)(timeout);
+        // On the runtime, because the job may outlive the `LocalSet` of the
+        // caller.
+        tokio::spawn(async move {
+            tokio::select! {
+                () = stop.closed() => {}
+                () = tokio::time::sleep(delay) => escalate_cancel(&stop),
+            }
+        });
+    }
 }
 
 /// How the job ended.
@@ -176,6 +226,8 @@ pub struct JobInputs<O> {
     /// The instance label of `.runner`, read for each job, or why the file
     /// could not be read.
     pub label: Result<String, String>,
+    /// Stops this job, whoever asks for it.
+    pub canceller: Canceller,
 }
 
 /// `text` with control characters, quotes and backslashes escaped.
@@ -554,7 +606,8 @@ async fn start_history<O: Output>(
         return (None, Ok(()));
     }
     let record = JobRecord::new(&inputs.work_name, job, (settings.clock)());
-    match settings.history.start(record).await {
+    let canceller = inputs.canceller.clone();
+    match settings.history.start(record, canceller).await {
         Ok(recorder) => (Some(recorder), Ok(())),
         Err(error) => (None, history_error(&mut inputs.output, &error.to_string())),
     }

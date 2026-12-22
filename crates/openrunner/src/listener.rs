@@ -31,7 +31,7 @@ use crate::auth_migration::{
     AuthMigration, FAILURE_DEFERRAL, claim_mismatch, credentials_for, token_claims,
 };
 use crate::config_store::ConfigStore;
-use crate::job::JobInputs;
+use crate::job::{Canceller, JobInputs};
 use crate::live::Link;
 use crate::registration::{OAuthCredentials, Registration, RegistrationError, RunnerSettings};
 use crate::retries::{
@@ -1073,10 +1073,12 @@ where
             .original_text(ConfigType::Runner)
             .map(|text| instance_label(&text))
             .map_err(|_| UNREADABLE_RUNNER.to_owned());
+        let settings = self.jobs.get();
         JobInputs {
             output: self.output.clone(),
             client: self.client.clone(),
-            settings: self.jobs.get(),
+            canceller: Canceller::new(settings.cancel_timeout),
+            settings,
             version: self.identity.version.clone(),
             agent_name: self.agent_name.clone(),
             os: self.identity.os.clone(),

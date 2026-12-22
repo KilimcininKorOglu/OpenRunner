@@ -2,7 +2,7 @@
 //! interface calls it and adds only the HTTP side.
 
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use openrunner_protocol::timestamp::millisecond_utc;
 use serde::Serialize;
@@ -122,4 +122,15 @@ impl Manager {
     pub async fn summary(&self, id: String, step: String) -> Result<String, ReadError> {
         self.history.summary(id, step).await
     }
+
+    /// Asks the job `id` to stop as cancelled; returns false when it does
+    /// not run. The job gets the shortest time a cancelled job may take.
+    #[must_use]
+    pub fn cancel(&self, id: &str) -> bool {
+        self.history.cancel(id, Duration::ZERO)
+    }
 }
+
+#[cfg(test)]
+#[path = "manage_tests.rs"]
+mod tests;

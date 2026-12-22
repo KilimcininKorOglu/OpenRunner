@@ -190,9 +190,38 @@ input:not([type="checkbox"]) {
   font-weight: 600;
 }
 
+.button.danger {
+  border-color: var(--bad);
+  color: var(--bad);
+  font-weight: 600;
+}
+
 .button:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+/* A question before an action */
+
+.ask {
+  width: min(420px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.ask::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
+
+.ask-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
 }
 
 /* The frame */
@@ -424,6 +453,25 @@ input:not([type="checkbox"]) {
 }
 
 /* A job */
+
+.job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.job-info {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+
+.cancel {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  max-width: 300px;
+}
 
 .errors ul {
   margin: 0;

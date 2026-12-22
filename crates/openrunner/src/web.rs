@@ -120,6 +120,7 @@ const SIGNED_OUT: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "signed_out")
 const UNKNOWN_HOST: Refusal = Refusal::new(StatusCode::FORBIDDEN, "unknown_host");
 const WRONG_ORIGIN: Refusal = Refusal::new(StatusCode::FORBIDDEN, "wrong_origin");
 const NOT_FOUND: Refusal = Refusal::new(StatusCode::NOT_FOUND, "not_found");
+const NOT_RUNNING: Refusal = Refusal::new(StatusCode::CONFLICT, "not_running");
 const TIMEOUT: Refusal = Refusal::new(StatusCode::REQUEST_TIMEOUT, "timeout");
 const TOO_LARGE: Refusal = Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
 const NOT_JSON: Refusal = Refusal::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_json");
@@ -315,6 +316,7 @@ enum Guarded {
     Job(String),
     Log(String, String),
     Summary(String, String),
+    Cancel(String),
 }
 
 impl Target {
@@ -332,7 +334,8 @@ impl Target {
 
     fn method(&self) -> &'static str {
         match self {
-            Self::Open(Open::Login | Open::Logout | Open::Preferences) => "POST",
+            Self::Open(Open::Login | Open::Logout | Open::Preferences)
+            | Self::Guarded(Guarded::Cancel(_)) => "POST",
             Self::Open(Open::Page | Open::Asset(_)) | Self::Guarded(_) => "GET",
         }
     }
@@ -346,6 +349,7 @@ impl Guarded {
             ["status"] => Some(Self::Status),
             ["jobs"] => Some(Self::Jobs),
             ["jobs", id] => Some(Self::Job(id.to_owned())),
+            ["jobs", id, "cancel"] => Some(Self::Cancel(id.to_owned())),
             ["jobs", id, "logs", step] => Some(Self::Log(id.to_owned(), step.to_owned())),
             ["jobs", id, "summaries", step] => Some(Self::Summary(id.to_owned(), step.to_owned())),
             _ => None,
@@ -390,12 +394,12 @@ async fn answer_guarded(
     let token = cookie(request.headers(), COOKIE).ok_or(SIGNED_OUT)?;
     let user = site.access.user(token).ok_or(SIGNED_OUT)?;
     let query = request.uri().query().unwrap_or_default();
-    let mut answer = read(guarded, query, &user, &site.manager).await?;
+    let mut answer = carry_out(guarded, query, &user, &site.manager).await?;
     set_cookie(&mut answer, COOKIE, token, SESSION_LIFE)?;
     Ok(answer)
 }
 
-async fn read(
+async fn carry_out(
     guarded: Guarded,
     query: &str,
     user: &str,
@@ -414,6 +418,16 @@ async fn read(
             let summary = manager.summary(id, step).await;
             serialized(summary.map(|text| json!({ "text": text })))
         }
+        Guarded::Cancel(id) => cancel(&id, manager),
+    }
+}
+
+/// The answer says that the job was asked to stop; its steps end after it.
+fn cancel(id: &str, manager: &Manager) -> Result<Answer, Refusal> {
+    if manager.cancel(id) {
+        Ok(json_answer(&json!({})))
+    } else {
+        Err(NOT_RUNNING)
     }
 }
 

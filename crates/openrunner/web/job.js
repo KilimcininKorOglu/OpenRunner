@@ -1,11 +1,12 @@
 /** One job: what it is, its steps with their logs, and their summaries. */
 
-import { get, repeat } from "./api.js";
+import { get, post, repeat } from "./api.js";
+import { ask } from "./ask.js";
 import { build, el, icon, refresh, show } from "./dom.js";
 import { facts, stateIcon, stateOf, took } from "./jobs.js";
 import { showLog } from "./log.js";
 import { markdown } from "./markdown.js";
-import { dateTime, t } from "./texts.js";
+import { dateTime, errorText, t } from "./texts.js";
 
 const WAIT = 2000;
 
@@ -168,6 +169,46 @@ function head(job) {
   ];
 }
 
+/** Cancels the job `id`; it is there while the job runs. */
+class Cancel {
+  #address;
+  #signal;
+  #button = el("button", { type: "button", class: "button danger", on: { click: () => this.#ask() } });
+  #failure = el("p", { class: "failure", role: "alert", hidden: true });
+
+  constructor(id, signal) {
+    this.#address = `/api/jobs/${id}/cancel`;
+    this.#signal = signal;
+    this.#asked(false);
+    this.element = el("div", { class: "cancel", hidden: true }, this.#button, this.#failure);
+  }
+
+  update(job) {
+    this.element.hidden = !job.running;
+  }
+
+  /** Whether the job was asked to stop, which takes it some time. */
+  #asked(asked) {
+    this.#button.disabled = asked;
+    this.#button.textContent = t(asked ? "job.cancelling" : "job.cancel");
+  }
+
+  async #ask() {
+    if (!(await ask(t("job.cancel.question"), t("job.cancel"), this.#signal))) {
+      return;
+    }
+    this.#failure.hidden = true;
+    this.#asked(true);
+    try {
+      await post(this.#address, {});
+    } catch (error) {
+      this.#asked(false);
+      this.#failure.textContent = errorText(error.code);
+      this.#failure.hidden = false;
+    }
+  }
+}
+
 /** The job `id`; null when the history does not have it. */
 async function read(id, signal) {
   try {
@@ -212,7 +253,10 @@ class Steps {
 }
 
 export function jobView(root, signal, id) {
-  const top = el("header", { class: "job-head" });
+  const info = el("div", { class: "job-info" });
+  // Beside the information, which is drawn again while the job runs.
+  const cancel = new Cancel(id, signal);
+  const top = el("header", { class: "job-head" }, info, cancel.element);
   const list = el("ol", { class: "steps" });
   const times = el("input", {
     type: "checkbox",
@@ -234,7 +278,8 @@ export function jobView(root, signal, id) {
     if (!root.contains(top)) {
       show(root, top, bar, list);
     }
-    refresh(top, ...head(job));
+    refresh(info, ...head(job));
+    cancel.update(job);
     steps.update(job);
     return job.running;
   });

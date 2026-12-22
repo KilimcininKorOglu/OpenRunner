@@ -10,8 +10,9 @@ use tokio::task::LocalSet;
 
 use super::*;
 use crate::access::tests::{PASSWORD, USER, settings};
-use crate::history::tests::empty_record;
-use crate::history::{History, Limits, Verdict};
+use crate::history::tests::{empty_record, started};
+use crate::history::{History, Limits, Recorder, Verdict};
+use crate::job::{Canceller, Stop};
 use crate::listener::tests::hosting;
 use crate::live::{Link, Live};
 use crate::password::tests::Console;
@@ -109,13 +110,23 @@ impl Server {
     /// Puts an ended job in the history whose step [`STEP`] has a log and a
     /// summary, and returns its id.
     async fn ended_job(&self) -> String {
-        let recorder = self.history.start(empty_record()).await.unwrap();
+        let recorder = started(&self.history, empty_record()).await;
         let ended = recorder.finish(Verdict::Success, SystemTime::now()).await;
         assert!(ended.is_none(), "{ended:?}");
         let dir = recorder.dir();
         fs::write(dir.join(format!("{STEP}.1")), "one\n").unwrap();
         fs::write(dir.join(format!("{STEP}.summary")), "<b>two</b>").unwrap();
         dir.file_name().unwrap().to_str().unwrap().to_owned()
+    }
+
+    /// A running job, the path that cancels it, and what the job is told.
+    async fn running_job(&self) -> (Rc<Recorder>, String, watch::Receiver<Stop>) {
+        let canceller = Canceller::new(|_| Duration::from_secs(60));
+        let told = canceller.subscribe();
+        let recorder = self.history.start(empty_record(), canceller).await.unwrap();
+        let id = recorder.dir().file_name().unwrap().to_str().unwrap();
+        let path = format!("/api/jobs/{id}/cancel");
+        (recorder, path, told)
     }
 
     fn prefer(&self, body: &str) -> RequestBuilder {
@@ -413,10 +424,12 @@ async fn every_path_with_data_needs_an_open_session() {
 async fn every_path_that_changes_something_needs_its_own_page() {
     Server::run(async |server| {
         let pair = server.cookie().await;
+        let (_job, cancel, told) = server.running_job().await;
         for (path, body) in [
             (LOGIN, json!({ "user": USER, "password": PASSWORD })),
             (LOGOUT, json!({})),
             (PREFERENCES, json!({ "theme": "dark" })),
+            (cancel.as_str(), json!({})),
         ] {
             for origin in [None, Some("https://attacker.example")] {
                 let mut request = server
@@ -434,6 +447,36 @@ async fn every_path_that_changes_something_needs_its_own_page() {
             }
         }
         assert_eq!(server.session(&pair).await.0, 200);
+        assert_eq!(*told.borrow(), Stop::Run);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_admin_cancels_a_job_and_only_the_named_one() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        let (_job, path, told) = server.running_job().await;
+        let (_other, _, other_told) = server.running_job().await;
+        assert_eq!(
+            refusal(server.post(&path)).await,
+            refused_with(401, "signed_out")
+        );
+        assert_eq!(server.get(&path, &pair).await.0, 405);
+        assert_eq!(*told.borrow(), Stop::Run);
+
+        let cancel = |path: &str| server.post(path).header(header::COOKIE, &pair);
+        // A second click changes nothing.
+        for _ in 0..2 {
+            assert_eq!(send(cancel(&path)).await.0, 200);
+            assert_eq!(*told.borrow(), Stop::Cancel);
+        }
+        let ended = server.ended_job().await;
+        for id in [ended.as_str(), STEP, "..%2f..", ""] {
+            let refused = refusal(cancel(&format!("/api/jobs/{id}/cancel"))).await;
+            assert_eq!(refused, refused_with(409, "not_running"), "{id}");
+        }
+        assert_eq!(*other_told.borrow(), Stop::Run);
     })
     .await;
 }
@@ -519,7 +562,7 @@ async fn the_status_names_the_registrations_and_the_job_that_runs() {
         server.live.enter("b");
         let mut record = empty_record();
         record.registration = "a".to_owned();
-        let recorder = server.history.start(record).await.unwrap();
+        let recorder = started(&server.history, record).await;
         let job = recorder.dir().file_name().unwrap().to_str().unwrap();
         let pair = server.cookie().await;
         let (_, status) = server.get("/api/status", &pair).await;

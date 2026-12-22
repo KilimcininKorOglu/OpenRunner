@@ -13,7 +13,7 @@ use openrunner_protocol::run_service::AcquiredJob;
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 
-use crate::job::{self, JobInputs, Stop};
+use crate::job::{self, Canceller, JobInputs, Stop};
 use crate::listener::{Ended, Output};
 
 /// The job of one registration.
@@ -31,8 +31,7 @@ pub struct Dispatcher {
 struct Running {
     /// The job id in the lower-case `D` form.
     job_id: String,
-    cancel: watch::Sender<Stop>,
-    cancel_timeout: fn(Duration) -> Duration,
+    canceller: Canceller,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -74,20 +73,19 @@ impl Dispatcher {
     /// still running is cancelled, and the new one waits for it first.
     pub fn start<O: Output + 'static>(&mut self, inputs: JobInputs<O>, job: AcquiredJob) {
         let previous = self.running.take();
-        let (cancel, cancelled) = watch::channel(Stop::Run);
-        let cancel_timeout = inputs.settings.cancel_timeout;
+        let canceller = inputs.canceller.clone();
+        let told = canceller.subscribe();
         let job_id = job.job_id.clone();
         let task = tokio::task::spawn_local(async move {
             if let Some(previous) = previous {
-                job::tell(&previous.cancel, Stop::Cancel);
+                previous.canceller.tell(Stop::Cancel);
                 finished(previous.task.await)?;
             }
-            job::run(inputs, job, cancelled).await
+            job::run(inputs, job, told).await
         });
         self.running = Some(Running {
             job_id,
-            cancel,
-            cancel_timeout,
+            canceller,
             task,
         });
         self.started = true;
@@ -128,25 +126,13 @@ impl Dispatcher {
     }
 
     /// Cancels the running job when it is `job_id`, in the lower-case
-    /// hyphenated form, and ignores any other id. Schedules escalation to
-    /// `Stop::CancelTimeout` after the kill deadline derived from `timeout`.
+    /// hyphenated form, and ignores any other id. `timeout` sets the deadline
+    /// of the job.
     pub fn cancel(&self, job_id: &str, timeout: Duration) {
-        if let Some(running) = self
-            .running
-            .as_ref()
-            .filter(|running| running.job_id == job_id)
-            && job::try_tell(&running.cancel, Stop::Cancel)
+        if let Some(running) = &self.running
+            && running.job_id == job_id
         {
-            let sender = running.cancel.clone();
-            let delay = (running.cancel_timeout)(timeout);
-            tokio::task::spawn_local(async move {
-                tokio::select! {
-                    () = sender.closed() => {}
-                    () = tokio::time::sleep(delay) => {
-                        job::escalate_cancel(&sender);
-                    }
-                }
-            });
+            running.canceller.cancel(timeout);
         }
     }
 
@@ -160,7 +146,7 @@ impl Dispatcher {
         let Some(running) = &self.running else {
             return Ok(());
         };
-        job::tell(&running.cancel, stop);
+        running.canceller.tell(stop);
         self.ended().await
     }
 }
@@ -182,7 +168,8 @@ mod tests {
             .run_until(async {
                 let (busy, _) = watch::channel(false);
                 let mut dispatcher = Dispatcher::new(Rc::new(busy));
-                let (cancel_tx, mut cancel_rx) = watch::channel(Stop::Run);
+                let canceller = Canceller::new(kill_after);
+                let mut cancel_rx = canceller.subscribe();
                 let job_id = "daa65814-b50f-49c4-8761-88e4b459003f";
                 let handle = tokio::task::spawn_local(async move {
                     assert!(cancel_rx.changed().await.is_ok());
@@ -193,8 +180,7 @@ mod tests {
                 });
                 dispatcher.running = Some(Running {
                     job_id: job_id.to_owned(),
-                    cancel: cancel_tx,
-                    cancel_timeout: kill_after,
+                    canceller,
                     task: tokio::task::spawn_local(async { Ok(()) }),
                 });
                 dispatcher.cancel(job_id, Duration::from_secs(300));

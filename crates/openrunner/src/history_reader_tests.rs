@@ -6,7 +6,8 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::history::tests::empty_record;
-use crate::history::{Progress, StepRecord, Verdict};
+use crate::history::{Progress, RunningJob, StepRecord, Verdict};
+use crate::job::Canceller;
 
 const JOB: &str = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f";
 const STEP: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
@@ -53,7 +54,11 @@ impl Disk {
     }
 
     fn runs(&self, id: &str) {
-        locked(&self.running).insert(id.to_owned(), "registration".to_owned());
+        let job = RunningJob {
+            registration: "registration".to_owned(),
+            canceller: Canceller::new(|timeout| timeout),
+        };
+        locked(&self.running).insert(id.to_owned(), job);
     }
 
     fn page(&self, number: usize) -> JobPage {
