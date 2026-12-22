@@ -33,20 +33,10 @@ pub enum ExecutionMode {
 impl ExecutionMode {
     /// Selects the initial execution mode from `policy`.
     #[must_use]
-    pub const fn for_os_and_policy(_os: &str, policy: ExecutionPolicy) -> Self {
+    pub const fn for_policy(policy: ExecutionPolicy) -> Self {
         match policy {
             ExecutionPolicy::Container => Self::Container,
             ExecutionPolicy::Auto | ExecutionPolicy::Host => Self::Host,
-        }
-    }
-
-    /// Selects `Host` for macOS runners and `Container` for Linux runners.
-    #[must_use]
-    pub fn for_os(os: &str) -> Self {
-        if os.eq_ignore_ascii_case("macOS") {
-            Self::Host
-        } else {
-            Self::Container
         }
     }
 }
@@ -104,7 +94,7 @@ pub fn prepare_for_os(
     os: &str,
 ) -> Result<Prepared, String> {
     let policy = settings.execution_policy(registered.work_name);
-    let mode = ExecutionMode::for_os_and_policy(os, policy);
+    let mode = ExecutionMode::for_policy(policy);
     let is_macos = os.eq_ignore_ascii_case("macOS");
     let allow_docker_actions = mode == ExecutionMode::Container || policy != ExecutionPolicy::Host;
     registrations::check_name(registered.work_name).map_err(|_| WORK_NAME.to_owned())?;
