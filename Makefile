@@ -31,7 +31,7 @@ clippy: icu
 lint: fmt-check clippy
 
 complexity:
-	lizard -C 10 -w -l rust -l python $(LIZARD_EXCLUDE) crates tools/capture
+	lizard -C 10 -w -l rust -l python -l javascript $(LIZARD_EXCLUDE) crates tools/capture
 
 capture-check:
 	cd tools/capture && uv run ruff format --check . && uv run ruff check . && uv run python -m unittest discover -s tests -t .

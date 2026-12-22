@@ -27,6 +27,9 @@ for file in "${files[@]}"; do
         code+=("$file")
         python+=("$file")
         ;;
+    *.js)
+        code+=("$file")
+        ;;
     esac
 done
 
