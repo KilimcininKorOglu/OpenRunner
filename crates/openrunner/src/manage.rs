@@ -1,5 +1,5 @@
 //! What can be seen and done with the process from outside. The web
-//! interface calls it and adds only the HTTP side.
+//! interface and the MCP server call it and add only their own side.
 
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
@@ -206,13 +206,20 @@ impl Manager {
         self.history.job(id).await
     }
 
-    /// The log of the step `step` of the job `id` from `from` on.
+    /// The log of the step `step` of the job `id` from `from` on, at most
+    /// `limit` bytes of it.
     ///
     /// # Errors
     ///
     /// Fails when the history has no such job or cannot be read.
-    pub async fn log(&self, id: String, step: String, from: Cursor) -> Result<LogPart, ReadError> {
-        self.history.log(id, step, from).await
+    pub async fn log(
+        &self,
+        id: String,
+        step: String,
+        from: Cursor,
+        limit: u64,
+    ) -> Result<LogPart, ReadError> {
+        self.history.log(id, step, from, limit).await
     }
 
     /// The summary of the step `step` of the job `id`, in Markdown.

@@ -1,10 +1,12 @@
-//! The HTTP server of the web interface. It listens on a loopback address;
-//! HTTPS and the address outside of the host come from a proxy in front of
-//! it.
+//! The HTTP server of the web interface and of MCP. It listens on a loopback
+//! address; HTTPS and the address outside of the host come from a proxy in
+//! front of it.
 //!
 //! A request is answered only under a name the server knows, so that a page
 //! whose name was pointed at this host cannot use it, and a request that
-//! changes something must come from a page of the server itself.
+//! changes something must come from a page of the server itself or from an
+//! MCP client with the token. The web interface is there only with a login,
+//! and MCP only with a token.
 
 use std::cell::RefCell;
 use std::convert::Infallible;
@@ -35,6 +37,7 @@ use crate::access::{Access, SESSION_LIFE};
 use crate::command::Terminal;
 use crate::history_reader::{Cursor, ReadError};
 use crate::manage::Manager;
+use crate::mcp;
 use crate::operation::{Operation, OperationError};
 use crate::restart::RestartError;
 use crate::serve::turned;
@@ -57,6 +60,8 @@ const MAX_CONNECTIONS: usize = 64;
 const MAX_BODY: usize = 64 * 1024;
 /// The most a connection keeps of a request that is read, headers included.
 const MAX_BUFFER: usize = 16 * 1024;
+/// The most log bytes of one answer to the page.
+const LOG_PART: u64 = 256 * 1024;
 /// How long a client may take to send the headers of its next request.
 const HEADER_LIMIT: Duration = Duration::from_secs(10);
 /// How long a request may take from its headers to its answer.
@@ -81,16 +86,17 @@ const HEADERS: [(HeaderName, &str); 5] = [
 type Answer = Response<Full<Bytes>>;
 
 /// A request that is not carried out. The code names the reason for the
-/// page, which has the text in the language of the reader.
-struct Refusal {
+/// page, which has the text in the language of the reader, and for an MCP
+/// client.
+pub(crate) struct Refusal {
     status: StatusCode,
     code: &'static str,
     /// The setting the reason is about.
     key: Option<&'static str>,
-    /// The methods the path takes, for a request with another.
-    allow: Option<&'static str>,
+    /// A header that tells how the path is used.
+    header: Option<(HeaderName, &'static str)>,
     /// What failed in the server, for its log and not for the client.
-    failure: Option<String>,
+    pub(crate) failure: Option<String>,
 }
 
 impl Refusal {
@@ -99,15 +105,23 @@ impl Refusal {
             status,
             code,
             key: None,
-            allow: None,
+            header: None,
             failure: None,
         }
     }
 
-    fn internal(failure: &impl fmt::Display) -> Self {
+    pub(crate) fn internal(failure: &impl fmt::Display) -> Self {
         Self {
             failure: Some(failure.to_string()),
             ..Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal")
+        }
+    }
+
+    /// What the client is told.
+    pub(crate) fn shown(&self) -> Value {
+        match self.key {
+            Some(key) => json!({ "error": self.code, "key": key }),
+            None => json!({ "error": self.code }),
         }
     }
 }
@@ -174,13 +188,13 @@ impl From<OperationError> for Refusal {
     }
 }
 
-const BAD_REQUEST: Refusal = Refusal::new(StatusCode::BAD_REQUEST, "bad_request");
+pub(crate) const BAD_REQUEST: Refusal = Refusal::new(StatusCode::BAD_REQUEST, "bad_request");
 const WRONG_LOGIN: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "wrong_login");
 const SIGNED_OUT: Refusal = Refusal::new(StatusCode::UNAUTHORIZED, "signed_out");
 const UNKNOWN_HOST: Refusal = Refusal::new(StatusCode::FORBIDDEN, "unknown_host");
 const WRONG_ORIGIN: Refusal = Refusal::new(StatusCode::FORBIDDEN, "wrong_origin");
 const NOT_FOUND: Refusal = Refusal::new(StatusCode::NOT_FOUND, "not_found");
-const NOT_RUNNING: Refusal = Refusal::new(StatusCode::CONFLICT, "not_running");
+pub(crate) const NOT_RUNNING: Refusal = Refusal::new(StatusCode::CONFLICT, "not_running");
 const NO_RESTART: Refusal = Refusal::new(StatusCode::CONFLICT, "no_restart");
 const CANNOT_START: Refusal = Refusal::new(StatusCode::CONFLICT, "cannot_start");
 const BROKEN_FILE: Refusal = Refusal::new(StatusCode::CONFLICT, "broken_file");
@@ -292,7 +306,7 @@ pub async fn serve<T: Terminal>(
         if let Some(failure) = failure {
             terminal
                 .borrow_mut()
-                .write_error(&format!("The web interface had an error: {failure}"))?;
+                .write_error(&format!("The web server had an error: {failure}"))?;
         }
     }
 }
@@ -341,15 +355,12 @@ async fn answer(request: Request<Incoming>, site: &Site) -> Answer {
 /// The answer to a refused request. It closes the connection, which gives
 /// its place to the next client.
 fn refused(refusal: &Refusal) -> Answer {
-    let mut answer = json_answer(&match refusal.key {
-        Some(key) => json!({ "error": refusal.code, "key": key }),
-        None => json!({ "error": refusal.code }),
-    });
+    let mut answer = json_answer(&refusal.shown());
     *answer.status_mut() = refusal.status;
     let headers = answer.headers_mut();
     headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
-    if let Some(allow) = refusal.allow {
-        headers.insert(header::ALLOW, HeaderValue::from_static(allow));
+    if let Some((name, value)) = &refusal.header {
+        headers.insert(name, HeaderValue::from_static(value));
     }
     answer
 }
@@ -464,8 +475,59 @@ impl Guarded {
     }
 }
 
+/// Refuses a request that does not come from an MCP client with the token. A
+/// client that is no browser has no origin to name. The body is not read
+/// before.
+fn check_client<B>(request: &Request<B>, site: &Site) -> Result<(), Refusal> {
+    let headers = request.headers();
+    check_host(headers, site)?;
+    if headers.contains_key(header::ORIGIN) {
+        check_origin(headers, site)?;
+    }
+    if !site.access.has_mcp_token() {
+        return Err(NOT_FOUND);
+    }
+    check_method(request, "POST")?;
+    if bearer(headers).is_some_and(|token| site.access.is_mcp_token(token)) {
+        return Ok(());
+    }
+    Err(Refusal {
+        header: Some((header::WWW_AUTHENTICATE, "Bearer")),
+        ..Refusal::new(StatusCode::UNAUTHORIZED, "wrong_token")
+    })
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) = only_value(headers, &header::AUTHORIZATION)?.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then_some(token)
+}
+
+/// Answers an MCP client.
+async fn answer_mcp(request: Request<Incoming>, site: &Site) -> Result<Answer, Refusal> {
+    check_client(&request, site)?;
+    let headers = request.headers().clone();
+    let body = read_json(request).await?;
+    let reply = mcp::answer(&headers, &body, &site.manager).await;
+    if let Some(failure) = reply.failure {
+        // The receiver is gone only when the server ends.
+        site.failures.send(failure).ok();
+    }
+    let mut answer = match reply.body {
+        Some(body) => json_answer(&body),
+        None => Response::new(Full::default()),
+    };
+    *answer.status_mut() = reply.status;
+    Ok(answer)
+}
+
 async fn route(request: Request<Incoming>, site: &Site) -> Result<Answer, Refusal> {
+    if request.uri().path() == mcp::PATH {
+        return answer_mcp(request, site).await;
+    }
     check_source(&request, site)?;
+    if !site.access.has_login() {
+        return Err(NOT_FOUND);
+    }
     let target = Target::of(request.uri().path()).ok_or(NOT_FOUND)?;
     check_method(&request, target.methods())?;
     match target {
@@ -540,7 +602,7 @@ async fn carry_out(
             serialized(manager.jobs(page).await)
         }
         Guarded::Job(id) => serialized(manager.job(id).await),
-        Guarded::Log(id, step) => serialized(manager.log(id, step, cursor(query)?).await),
+        Guarded::Log(id, step) => serialized(manager.log(id, step, cursor(query)?, LOG_PART).await),
         Guarded::Summary(id, step) => {
             let summary = manager.summary(id, step).await;
             serialized(summary.map(|text| json!({ "text": text })))
@@ -589,7 +651,7 @@ fn check_method<B>(request: &Request<B>, allow: &'static str) -> Result<(), Refu
         return Ok(());
     }
     Err(Refusal {
-        allow: Some(allow),
+        header: Some((header::ALLOW, allow)),
         ..Refusal::new(StatusCode::METHOD_NOT_ALLOWED, "wrong_method")
     })
 }
@@ -597,21 +659,30 @@ fn check_method<B>(request: &Request<B>, allow: &'static str) -> Result<(), Refu
 /// Refuses a request under another name than the server has, and one that
 /// may change something and was not sent by a page of the server.
 fn check_source<B>(request: &Request<B>, site: &Site) -> Result<(), Refusal> {
-    let headers = request.headers();
-    if !only_value(headers, &header::HOST).is_some_and(|host| site.is_host(host)) {
-        return Err(UNKNOWN_HOST);
-    }
+    check_host(request.headers(), site)?;
     if matches!(*request.method(), Method::GET | Method::HEAD) {
         return Ok(());
     }
-    if !only_value(headers, &header::ORIGIN).is_some_and(|origin| site.is_origin(origin)) {
-        return Err(WRONG_ORIGIN);
-    }
-    Ok(())
+    check_origin(request.headers(), site)
+}
+
+fn check_host(headers: &HeaderMap, site: &Site) -> Result<(), Refusal> {
+    let host = only_value(headers, &header::HOST);
+    host.filter(|host| site.is_host(host))
+        .map(|_| ())
+        .ok_or(UNKNOWN_HOST)
+}
+
+fn check_origin(headers: &HeaderMap, site: &Site) -> Result<(), Refusal> {
+    let origin = only_value(headers, &header::ORIGIN);
+    origin
+        .filter(|origin| site.is_origin(origin))
+        .map(|_| ())
+        .ok_or(WRONG_ORIGIN)
 }
 
 /// The value of a header that is there once.
-fn only_value<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
+pub(crate) fn only_value<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     match (values.next(), values.next()) {
         (Some(value), None) => value.to_str().ok(),

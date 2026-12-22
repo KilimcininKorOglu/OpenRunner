@@ -24,6 +24,10 @@ impl Console {
             ..Self::default()
         }
     }
+
+    pub(crate) fn output(&self) -> &str {
+        &self.output
+    }
 }
 
 impl Terminal for Console {

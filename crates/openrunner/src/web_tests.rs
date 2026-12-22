@@ -10,6 +10,7 @@ use tokio::task::LocalSet;
 
 use super::*;
 use crate::access::tests::{PASSWORD, USER, settings};
+use crate::config::Config;
 use crate::history::tests::{empty_record, started};
 use crate::history::{History, Limits, Recorder, Verdict};
 use crate::job::{Canceller, Stop};
@@ -21,8 +22,13 @@ use crate::restart::{Restarter, StartCheck};
 use crate::settings::tests::store;
 use crate::setup::JobSettings;
 use crate::setup::tests::settings as job_settings;
+use crate::token::TokenHash;
+use crate::token::tests::TOKEN as MCP_TOKEN;
 use crate::updates::Updates;
 use crate::updates::tests::{NEW, find, updates};
+
+#[path = "web_tests_mcp.rs"]
+mod mcp;
 
 const URL: &str = "https://runner.example.com";
 const SESSION: &str = "/api/session";
@@ -37,7 +43,16 @@ const STEP: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
 /// The config file in the directory of the process.
 const CONFIG: &str = "config.toml";
 
-/// A served web interface with [`URL`] as its address outside of the host.
+/// The settings of a web interface with an MCP server and [`URL`] as its
+/// address outside of the host.
+fn config() -> Config {
+    Config {
+        mcp_token_hash: Some(TokenHash::of(MCP_TOKEN)),
+        ..settings(Some(URL))
+    }
+}
+
+/// A served web interface with the settings of [`config`].
 struct Server {
     address: SocketAddr,
     client: Client,
@@ -60,6 +75,11 @@ impl Server {
 
     /// As [`Self::run`], for a process that restarts only if `can_restart`.
     async fn run_with<T>(can_restart: bool, work: impl AsyncFnOnce(Self) -> T) -> T {
+        Self::run_as(&config(), can_restart, work).await
+    }
+
+    /// As [`Self::run_with`], for a process with `config`.
+    async fn run_as<T>(config: &Config, can_restart: bool, work: impl AsyncFnOnce(Self) -> T) -> T {
         let terminal = Rc::new(RefCell::new(Console::default()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = TempDir::new().unwrap();
@@ -67,11 +87,10 @@ impl Server {
             history: History::new(root.path().join("history"), Limits::default(), true),
             ..job_settings(root.path())
         };
-        let config = settings(Some(URL));
         let (request, requested) = watch::channel(false);
-        let check = StartCheck::new(&root.path().join(CONFIG), false, &config, &[]);
+        let check = StartCheck::new(&root.path().join(CONFIG), false, config, &[]);
         let restarter = Restarter::new(can_restart.then_some(check), request);
-        let store = Rc::new(store(&root.path().join(CONFIG), &config));
+        let store = Rc::new(store(&root.path().join(CONFIG), config));
         let updates = updates(root.path(), Rc::clone(&store), Client::new());
         // Nobody carries the operations out, so a started one goes on.
         let (operations, _worker) = offline(root.path(), Rc::clone(&store), Rc::clone(&updates));
@@ -87,7 +106,7 @@ impl Server {
         };
         let now = SystemTime::UNIX_EPOCH;
         let manager = Manager::new(&hosting(jobs), now, restarter, store, operations);
-        let access = Rc::new(Access::new(&config));
+        let access = Rc::new(Access::new(config));
         let (_stop, shutdown) = watch::channel(false);
         let local = LocalSet::new();
         let done = local

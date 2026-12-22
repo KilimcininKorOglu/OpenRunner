@@ -113,7 +113,7 @@ const fn hidden(
 }
 
 /// Every setting.
-pub const SETTINGS: [Setting; 18] = [
+pub const SETTINGS: [Setting; 19] = [
     shown(
         "default_image",
         Applies::NewJobs,
@@ -179,6 +179,9 @@ pub const SETTINGS: [Setting; 18] = [
     }),
     hidden("web_admin_password_hash", Applies::AtOnce, |old, new| {
         old.web_admin_password_hash != new.web_admin_password_hash
+    }),
+    hidden("mcp_token_hash", Applies::AtOnce, |old, new| {
+        old.mcp_token_hash != new.mcp_token_hash
     }),
     shown(
         "data_dir",

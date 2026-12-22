@@ -11,6 +11,8 @@ use crate::job::Canceller;
 
 const JOB: &str = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f";
 const STEP: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
+/// The most bytes of one part of a log.
+const LIMIT: u64 = 64;
 
 /// A history directory with a file beside it that no read may reach.
 struct Disk {
@@ -66,7 +68,7 @@ impl Disk {
     }
 
     fn log(&self, from: Cursor) -> LogPart {
-        log(&self.dir(), JOB, STEP, from).unwrap()
+        log(&self.dir(), JOB, STEP, from, LIMIT).unwrap()
     }
 }
 
@@ -210,7 +212,7 @@ fn what_is_no_job_is_not_listed_and_no_link_is_followed() {
     assert_eq!(ids(&disk.page(1)), Vec::<String>::new());
 
     let linked = numbered(2);
-    let read = log(&disk.dir(), &linked, STEP, Cursor::START);
+    let read = log(&disk.dir(), &linked, STEP, Cursor::START, LIMIT);
     assert!(matches!(read, Err(ReadError::NotFound)), "{read:?}");
     let shown = job(&disk.dir(), &disk.running, &linked);
     assert!(matches!(shown, Err(ReadError::NotFound)), "{shown:?}");
@@ -241,11 +243,11 @@ fn a_name_that_is_no_guid_reads_nothing() {
     for id in ["", ".", "..", "../outside", upper.as_str(), dotted.as_str()] {
         let shown = job(&disk.dir(), &disk.running, id);
         assert!(matches!(shown, Err(ReadError::NotFound)), "{id}: {shown:?}");
-        let read = log(&disk.dir(), id, STEP, Cursor::START);
+        let read = log(&disk.dir(), id, STEP, Cursor::START, LIMIT);
         assert!(matches!(read, Err(ReadError::NotFound)), "{id}: {read:?}");
     }
     for step in ["", "secret", "../../outside/x", "/etc/passwd"] {
-        let read = log(&disk.dir(), JOB, step, Cursor::START);
+        let read = log(&disk.dir(), JOB, step, Cursor::START, LIMIT);
         assert!(matches!(read, Err(ReadError::NotFound)), "{step}: {read:?}");
         let read = summary(&disk.dir(), JOB, step);
         assert!(matches!(read, Err(ReadError::NotFound)), "{step}: {read:?}");
@@ -286,11 +288,10 @@ fn a_log_is_read_on_over_its_blocks_while_it_grows() {
 fn a_long_log_comes_in_parts_that_cut_no_character() {
     let disk = Disk::new();
     disk.record(JOB, &empty_record(), Duration::ZERO);
-    let limit = 256 * 1024;
-    let text = format!("{}ğ\n", "x".repeat(limit - 1));
-    disk.write(JOB, &format!("{STEP}.1"), &text);
+    let before = "x".repeat(63);
+    disk.write(JOB, &format!("{STEP}.1"), format!("{before}ğ\n"));
     let first = disk.log(Cursor::START);
-    assert_eq!(first.text.len(), limit - 1);
+    assert_eq!(first.text, before);
     assert!(first.more);
     let second = disk.log(first.next);
     assert_eq!((second.text.as_str(), second.more), ("ğ\n", false));

@@ -46,7 +46,7 @@ use crate::service_log::ServiceLog;
 use crate::settings::SettingsStore;
 use crate::setup::{CurrentSettings, JobSettings};
 use crate::updates::{Download, Looks, Updates};
-use crate::{jit, job, reload, update, web};
+use crate::{jit, job, mcp, reload, token, update, web};
 
 /// The directory under the data directory where each job writes its log
 /// blocks until they are uploaded.
@@ -186,8 +186,18 @@ fn dispatch<T: Terminal + 'static>(
     if line.has_command(cli::RELOAD) {
         return request_reload(&env, config_path, terminal);
     }
+    make_secret(&line, terminal)
+}
+
+/// Runs the commands that make a line of the config file; writes the usage
+/// when `line` names none.
+fn make_secret<T: Terminal>(line: &CommandLine, mut terminal: T) -> Result<u8, AppError> {
     if line.has_command(cli::WEB_PASSWORD) {
         password::ask(&mut terminal)?;
+        return Ok(0);
+    }
+    if line.has_command(cli::MCP_TOKEN) {
+        token::make(&mut terminal)?;
         return Ok(0);
     }
     terminal.write(cli::USAGE)?;
@@ -496,16 +506,22 @@ impl Servers {
         })
     }
 
-    /// Tells where the web interface is, since the port may be a free one
-    /// the system chose.
+    /// Tells where the web interface and the MCP server are, since the port
+    /// may be a free one the system chose.
     fn announce<T: Terminal>(&self, terminal: &Rc<RefCell<T>>) -> io::Result<()> {
-        let Some((listener, ..)) = &self.web else {
+        let Some((listener, access, _)) = &self.web else {
             return Ok(());
         };
         let address = listener.local_addr()?;
-        terminal
-            .borrow_mut()
-            .write(&format!("The web interface is at http://{address}/\n"))
+        let mut terminal = terminal.borrow_mut();
+        if access.has_login() {
+            terminal.write(&format!("The web interface is at http://{address}/\n"))?;
+        }
+        if access.has_mcp_token() {
+            let path = mcp::PATH;
+            terminal.write(&format!("The MCP server is at http://{address}{path}\n"))?;
+        }
+        Ok(())
     }
 
     /// Serves until `shutdown` turns true.

@@ -20,9 +20,6 @@ pub const PAGE_SIZE: usize = 25;
 /// A larger record is not read: a job on the host can write to the history.
 const MAX_RECORD: u64 = 4 * 1024 * 1024;
 
-/// The most log bytes of one answer.
-const LOG_PART: u64 = 256 * 1024;
-
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
     #[error("the history has no such entry")]
@@ -209,9 +206,16 @@ pub(crate) fn job(dir: &Path, running: &RunningJobs, id: &str) -> Result<JobDeta
     })
 }
 
-/// The log of `step` from `from` on. A step that has written nothing yet has
-/// an empty log.
-pub(crate) fn log(dir: &Path, id: &str, step: &str, from: Cursor) -> Result<LogPart, ReadError> {
+/// The log of `step` from `from` on, at most `limit` bytes of it, which must
+/// hold more than one character. A step that has written nothing yet has an
+/// empty log.
+pub(crate) fn log(
+    dir: &Path,
+    id: &str,
+    step: &str,
+    from: Cursor,
+    limit: u64,
+) -> Result<LogPart, ReadError> {
     let job = job_dir(dir, id)?;
     if !is_guid(step) {
         return Err(ReadError::NotFound);
@@ -221,12 +225,12 @@ pub(crate) fn log(dir: &Path, id: &str, step: &str, from: Cursor) -> Result<LogP
     // Looked up before the read: a block has its last line once the next
     // one exists.
     let closed = fs::symlink_metadata(block(following)).is_ok();
-    let bytes = match read_part(&block(from.block), from.offset, LOG_PART) {
+    let bytes = match read_part(&block(from.block), from.offset, limit) {
         Err(ReadError::NotFound) => Vec::new(),
         bytes => bytes?,
     };
     let whole = whole_characters(&bytes);
-    let at_end = (bytes.len() as u64) < LOG_PART;
+    let at_end = (bytes.len() as u64) < limit;
     let next = if at_end && closed {
         Cursor {
             block: following,

@@ -16,6 +16,7 @@ use crate::files::{self, Access, FileError};
 use crate::history::Limits;
 use crate::password::PasswordHash;
 use crate::registrations;
+use crate::token::TokenHash;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/openrunner/config.toml";
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/openrunner";
@@ -53,7 +54,7 @@ pub enum ConfigError {
         reason: String,
     },
     #[error(
-        "web_listen needs web_admin_user and web_admin_password_hash; 'openrunner web-password' makes the hash"
+        "web_listen needs web_admin_user and web_admin_password_hash, or mcp_token_hash; 'openrunner web-password' and 'openrunner mcp-token' make the hashes"
     )]
     NoLogin,
 }
@@ -195,12 +196,14 @@ pub struct Config {
     pub registration_execution_modes: BTreeMap<String, ExecutionPolicy>,
     /// Optional TCP socket address for Prometheus `/metrics`.
     pub metrics_listen: Option<SocketAddr>,
-    /// The loopback address of the web interface, which is off without one.
+    /// The loopback address of the web interface and of MCP, which are off
+    /// without one.
     pub web_listen: Option<SocketAddr>,
-    /// The origin (`https://host`) the web interface has behind a proxy.
+    /// The origin (`https://host`) that address has behind a proxy.
     pub web_url: Option<String>,
     pub web_admin_user: Option<String>,
     pub web_admin_password_hash: Option<PasswordHash>,
+    pub mcp_token_hash: Option<TokenHash>,
     /// Base URL for release metadata queries during `update`.
     pub update_url: String,
     /// Symlink path replaced atomically by `update`.
@@ -236,6 +239,7 @@ struct FileValues {
     web_url: Option<String>,
     web_admin_user: Option<String>,
     web_admin_password_hash: Option<String>,
+    mcp_token_hash: Option<String>,
     update_url: Option<String>,
     bin_link: Option<String>,
 }
@@ -324,6 +328,7 @@ impl Config {
             web_url: servers.web_url,
             web_admin_user: servers.web_admin_user,
             web_admin_password_hash: servers.web_admin_password_hash,
+            mcp_token_hash: servers.mcp_token_hash,
             update_url,
             bin_link,
         })
@@ -338,14 +343,16 @@ impl Config {
     }
 
     /// Checks what a process that serves needs beside valid values. The
-    /// other commands go on without it, the one that makes the password hash
-    /// among them.
+    /// other commands go on without it, the ones that make the hashes among
+    /// them.
     ///
     /// # Errors
     ///
-    /// Fails when the web interface is on and has no login.
+    /// Fails when `web_listen` is set and there is neither a login for the
+    /// web interface nor a token for MCP.
     pub fn check_serving(&self) -> Result<(), ConfigError> {
-        if self.web_listen.is_some() && self.credentials().is_none() {
+        let has_secret = self.credentials().is_some() || self.mcp_token_hash.is_some();
+        if self.web_listen.is_some() && !has_secret {
             return Err(ConfigError::NoLogin);
         }
         Ok(())
@@ -386,6 +393,7 @@ struct ServerSettings {
     web_url: Option<String>,
     web_admin_user: Option<String>,
     web_admin_password_hash: Option<PasswordHash>,
+    mcp_token_hash: Option<TokenHash>,
 }
 
 fn parse_server_settings(
@@ -409,6 +417,9 @@ fn parse_server_settings(
             setting("web_admin_password_hash", &file.web_admin_password_hash),
             |hash| hash.parse().map_err(str::to_owned),
         )?,
+        mcp_token_hash: parse_optional(setting("mcp_token_hash", &file.mcp_token_hash), |hash| {
+            hash.parse().map_err(str::to_owned)
+        })?,
     })
 }
 
@@ -1009,6 +1020,7 @@ mod tests {
                 web_url: None,
                 web_admin_user: None,
                 web_admin_password_hash: None,
+                mcp_token_hash: None,
                 update_url: DEFAULT_UPDATE_URL.to_owned(),
                 bin_link: PathBuf::from(DEFAULT_BIN_LINK),
             }
@@ -1431,6 +1443,8 @@ mod tests {
     /// Computed with the PBKDF2 of the Python standard library.
     const HASH: &str = "pbkdf2-sha256:600000:AAECAwQFBgcICQoLDA0ODw==:7xdxRO7JQgy8EJPSqLNEqSvFBtDU7JwCjdGfgyTYweY=";
 
+    const TOKEN_HASH: &str = "sha256:mZ9kKANZb0mFgvcd4q50/9IzoPTEwkJm0PwjrJn8l/c=";
+
     #[test]
     fn the_web_settings_come_from_the_file_or_the_environment() {
         let (_dir, path) = config_file(&format!(
@@ -1480,6 +1494,9 @@ mod tests {
             ("OPENRUNNER_WEB_URL", "https://user@runner.example.com"),
             ("OPENRUNNER_WEB_ADMIN_USER", "ad\nmin"),
             ("OPENRUNNER_WEB_ADMIN_PASSWORD_HASH", "a plain password"),
+            ("OPENRUNNER_WEB_ADMIN_PASSWORD_HASH", TOKEN_HASH),
+            ("OPENRUNNER_MCP_TOKEN_HASH", "a plain password"),
+            ("OPENRUNNER_MCP_TOKEN_HASH", HASH),
         ] {
             let env = env_of(&[(name, value)]);
             let error = Config::load(&dir.path().join("config.toml"), false, &env).unwrap_err();
@@ -1488,10 +1505,20 @@ mod tests {
         }
     }
 
-    /// The hash is made by a command that reads no settings, but the others
-    /// must not stop either while the hash is still missing.
     #[test]
-    fn a_web_interface_without_a_login_stops_only_a_process_that_serves() {
+    fn the_hash_of_the_mcp_token_comes_from_the_file_or_the_environment() {
+        let (_dir, path) = config_file(&format!("mcp_token_hash = \"{TOKEN_HASH}\"\n"));
+        let config = Config::load(&path, true, &no_env).unwrap();
+        assert_eq!(config.mcp_token_hash.unwrap().to_string(), TOKEN_HASH);
+        let env = env_of(&[("OPENRUNNER_MCP_TOKEN_HASH", "")]);
+        let config = Config::load(&path, true, &env).unwrap();
+        assert_eq!(config.mcp_token_hash, None);
+    }
+
+    /// The hashes are made by commands that read no settings, but the others
+    /// must not stop either while a hash is still missing.
+    #[test]
+    fn an_address_without_a_login_and_a_token_stops_only_a_process_that_serves() {
         let dir = tempfile::tempdir().unwrap();
         let load = |pairs: &[(&str, &str)]| {
             Config::load(&dir.path().join("config.toml"), false, &env_of(pairs)).unwrap()
@@ -1503,7 +1530,15 @@ mod tests {
             let error = load(&incomplete).check_serving().unwrap_err();
             assert!(matches!(error, ConfigError::NoLogin), "{incomplete:?}");
         }
-        for complete in [vec![], vec![user], vec![hash], vec![listen, user, hash]] {
+        let token = ("OPENRUNNER_MCP_TOKEN_HASH", TOKEN_HASH);
+        for complete in [
+            vec![],
+            vec![user],
+            vec![hash],
+            vec![listen, user, hash],
+            vec![listen, token],
+            vec![listen, user, token],
+        ] {
             load(&complete).check_serving().unwrap();
         }
     }

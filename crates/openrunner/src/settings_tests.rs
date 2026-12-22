@@ -197,6 +197,7 @@ async fn what_the_admin_may_not_change_is_refused() {
     for key in [
         "web_admin_user",
         "web_admin_password_hash",
+        "mcp_token_hash",
         "registrations",
         "unknown_key",
         "",

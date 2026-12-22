@@ -325,13 +325,20 @@ impl History {
             .await
     }
 
-    /// The log of the step `step` of the job `id` from `from` on.
+    /// The log of the step `step` of the job `id` from `from` on, at most
+    /// `limit` bytes of it.
     ///
     /// # Errors
     ///
     /// Fails when there is no such job or it cannot be read.
-    pub async fn log(&self, id: String, step: String, from: Cursor) -> Result<LogPart, ReadError> {
-        self.read(move |dir, _| reader::log(dir, &id, &step, from))
+    pub async fn log(
+        &self,
+        id: String,
+        step: String,
+        from: Cursor,
+        limit: u64,
+    ) -> Result<LogPart, ReadError> {
+        self.read(move |dir, _| reader::log(dir, &id, &step, from, limit))
             .await
     }
 

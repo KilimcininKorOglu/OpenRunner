@@ -109,6 +109,18 @@ impl Service {
         Ok(String::from_utf8(output.stdout)?)
     }
 
+    /// A new token of `mcp-token` and the line it writes for the config file.
+    fn mcp_token(&self) -> Result<(String, String), Box<dyn Error>> {
+        let made = Command::new(self.path("link"))
+            .arg("mcp-token")
+            .env("OPENRUNNER_CONFIG", self.path("config.toml"))
+            .output()?;
+        assert!(made.status.success(), "{made:?}");
+        let told = String::from_utf8(made.stderr)?;
+        let token = told.lines().nth(1).ok_or("no token")?.to_owned();
+        Ok((token, String::from_utf8(made.stdout)?))
+    }
+
     /// Turns the web interface on, with `password_line` in the config file.
     fn write_web_settings(&self, password_line: &str) -> io::Result<()> {
         fs::write(
@@ -288,6 +300,51 @@ fn a_new_password_signs_the_web_interface_out_and_a_missing_one_changes_nothing(
     let refused = service.reload().unwrap();
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     assert_eq!(session(&address, &cookie).unwrap(), "HTTP/1.1 200 OK");
+}
+
+/// The status line of the answer to an MCP client with `token`.
+fn discover(address: &str, token: &str) -> io::Result<String> {
+    let head = format!(
+        "POST /mcp HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n\
+         MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: server/discover"
+    );
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{\
+                \"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\
+                \"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+    let answer = ask(address, &head, body)?;
+    Ok(answer.lines().next().unwrap_or_default().to_owned())
+}
+
+/// MCP needs no login for the web interface, and a token that was given away
+/// must be of no use after a reload.
+#[test]
+fn a_new_token_takes_the_place_of_the_old_one_and_the_web_interface_stays_off() {
+    let service = Service::new().unwrap();
+    let write = |line: &str| {
+        let text = format!("web_listen = \"127.0.0.1:0\"\n{line}");
+        fs::write(service.path("config.toml"), text).unwrap();
+    };
+    let (old, line) = service.mcp_token().unwrap();
+    write(&line);
+    let _running = service.start(&service.path("link")).unwrap();
+    service.wait_until_shown("/mcp\n", 1).unwrap();
+    let log = fs::read_to_string(service.path("out.log")).unwrap();
+    assert!(!log.contains("web interface"), "{log}");
+    let (_, rest) = log.split_once("MCP server is at http://").unwrap();
+    let (address, _) = rest.split_once('/').unwrap();
+    assert_eq!(discover(address, &old).unwrap(), "HTTP/1.1 200 OK");
+    let page = ask(address, "GET / HTTP/1.1", "").unwrap();
+    assert!(page.starts_with("HTTP/1.1 404 Not Found"), "{page}");
+
+    let (new, line) = service.mcp_token().unwrap();
+    write(&line);
+    let reloaded = service.reload().unwrap();
+    assert_eq!(reloaded.status.code(), Some(0), "{reloaded:?}");
+    assert_eq!(
+        discover(address, &old).unwrap(),
+        "HTTP/1.1 401 Unauthorized"
+    );
+    assert_eq!(discover(address, &new).unwrap(), "HTTP/1.1 200 OK");
 }
 
 /// The status line of the answer to a restart that the session of `cookie`
