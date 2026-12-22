@@ -333,14 +333,28 @@ runs:
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_children_of_a_nested_composite_see_the_action_of_the_workflow_step() {
-    let bench = run_nested(&[]).await;
+    for variables in [&[][..], &[("actions_fix_embedded_github_context", "false")]] {
+        let bench = run_nested(variables).await;
+        assert_nested(&bench, "owner/probe@probe-sha");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_children_of_a_nested_composite_see_that_action_when_the_job_asks_for_it() {
+    let bench = run_nested(&[("actions_fix_embedded_github_context", "true")]).await;
+    assert_nested(&bench, "owner/nested@nested-sha");
+}
+
+/// Checks what [`run_nested`] left, where the child of the nested composite
+/// starts with the action `inner`.
+fn assert_nested(bench: &Bench, inner: &str) {
     let probe = bench.action_dir("owner/probe", "probe-sha");
     let nested = bench.action_dir("owner/nested", "nested-sha");
     let (probe, nested) = (probe.display(), nested.display());
     assert_eq!(
         bench.seen(),
         [
-            format!("inner|owner/probe@probe-sha|[]|@|outer|{nested}"),
+            format!("inner|{inner}|[]|@|outer|{nested}"),
             format!("after|owner/probe@probe-sha|[]|@|outer|{probe}"),
         ]
     );

@@ -8,12 +8,16 @@ use openrunner_worker::process::Cancel;
 
 use crate::action_exec::{self, ActionHost, Nesting, Stage, StepIds, set_action_reference};
 use crate::actions::{self, ActionStore, LoadedAction, resolve_composite_uses};
-use crate::contexts::{EnvScope, JobContexts, StepResult};
+use crate::contexts::{self, EnvScope, JobContexts, StepResult};
 use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink};
 use crate::steps::CONTINUE_ON_ERROR_MSG;
 
 /// The `github` values that each child gets from its composite action.
 const CHILD_GITHUB_KEYS: &[&str] = &["action_path", "action_status"];
+
+/// The job variable that lets the children of a nested composite action start
+/// with the repository of that action, not with the one of the workflow step.
+const OWN_GITHUB: &str = "actions_fix_embedded_github_context";
 
 /// The contexts of the composite action itself, which its children replace.
 struct SavedScope {
@@ -105,6 +109,7 @@ pub(crate) async fn run_composite_stage(
     let saved = enter_composite_scope(contexts, inputs);
     let mut progress = CompRunState::new();
     let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
+    let own_github = contexts::variable(job.body, OWN_GITHUB).is_some_and(contexts::is_true);
     let family = Family {
         loaded,
         stage,
@@ -112,7 +117,10 @@ pub(crate) async fn run_composite_stage(
         inputs,
         step_env: step_env(contexts),
         workspace: &workspace,
-        origin: nesting.root.unwrap_or(&step.reference),
+        origin: nesting
+            .root
+            .filter(|_| !own_github)
+            .unwrap_or(&step.reference),
         nesting: nesting.inside(step),
     };
     for child in children {
