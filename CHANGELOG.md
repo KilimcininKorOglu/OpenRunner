@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.0] - 2026-12-22
+
+### Added
+- MCP server for AI clients such as Claude Code. Its 13 tools do what the web interface does: show registrations, jobs, logs and summaries, cancel a job, change settings, add and remove registrations, install a new version, and restart the service. It is off by default. To turn it on, set `web_listen` and `mcp_token_hash`.
+- `openrunner mcp-token` makes the token for the MCP server and prints the line for the config file. The token is shown once, and the config file holds only its hash.
+- The web interface can add and remove registrations. You type the GitHub token each time, and the service does not save it. A removal also deletes the values of that registration in the config file.
+- The web interface can install a new version. While `web_listen` is set, the service looks for a new version once a day. It installs one only when you ask for it, and restarts after the running jobs.
+
+### Changed
+- The web interface, the MCP server and `/metrics` answer from the start of the service, while it still cleans up after an earlier run. The log names the clean-up, and each registration shows as starting. Jobs wait until the clean-up ends.
+- `deploy/install.sh` now points `/usr/local/bin/openrunner` at a link in the data directory, so that the service can install a new version itself. An existing Linux install gets this after one run of the new script. `openrunner update` does not change it.
+- `web_listen` needs a login, an MCP token, or both. The part without its secret is not served.
+- The documentation site moved to https://openrunner.keremgok.tr/. The old address redirects to it.
+
+### Fixed
+- The service no longer ends when every registration has failed. It tries each failed registration again every minute, so you can still remove a broken one in the web interface.
+
 ## [1.1.0] - 2026-12-22
 
 ### Added
