@@ -179,6 +179,49 @@ async fn js_actions_run_pre_main_and_lifo_post_in_order() {
     assert_js_action_exec_calls_and_env(&tls, &fake_dir);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_main_stage_of_an_action_gives_outputs_to_the_steps_after_it() {
+    let tls = TlsMock::start().await;
+    let (mut body, plan_id, job_id) = js_actions_job_body(&tls);
+    // B runs after "Pre Action A" and A, and "Post Action A" after the post of B.
+    for (reader, writer) in [(1, "Action A"), (0, "Action B")] {
+        let expr = format!(
+            "format('[{{0}}{{1}}{{2}}]', steps['{writer}'].outputs.pre, steps['{writer}'].outputs.main, steps['{writer}'].outputs.post)"
+        );
+        body["steps"][reader]["inputs"]["map"][0]["Value"] = json!({ "type": 3, "expr": expr });
+    }
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let root = TempDir::new().unwrap();
+    mount_js_action_mocks(&tls, root.path(), &plan_id, &job_id).await;
+    let execs = [
+        "::set-output name=pre::pre\n",
+        "::set-output name=pre::pre\n",
+        "::set-output name=main::main\n",
+        "::set-output name=main::main\n",
+        "::set-output name=post::post\n",
+        "",
+    ]
+    .map(|out| ExecSpec {
+        out,
+        code: 0,
+        hold: false,
+        late: false,
+    });
+    let (settings, fake_dir) = on_workflow_fake(&root, &execs);
+    prepare_js_fake_env(root.path(), &fake_dir);
+    run_job(&tls, hosting(settings)).await;
+
+    let seen: Vec<String> = logged(&fake_dir, "action_env")
+        .iter()
+        .map(|line| line.split('|').take(2).collect::<Vec<_>>().join("|"))
+        .collect();
+    assert_eq!(
+        seen,
+        ["1|[]", "2|[]", "3|[]", "4|[main]", "5|[main]", "6|[main]"]
+    );
+}
+
 fn assert_js_action_exec_calls_and_env(tls: &TlsMock, fake_dir: &Path) {
     let exec_calls = logged(fake_dir, "exec_calls");
     assert_eq!(exec_calls.len(), 6, "{exec_calls:?}");

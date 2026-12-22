@@ -537,7 +537,7 @@ async fn execute_composite_main(
             *register_post = Some(PostStepPlan {
                 record_id,
                 parent_step_id: step.id.clone(),
-                step: step.clone(),
+                step: without_outputs(step),
                 display_name: format!("Post {}", ids.base_display_name),
                 condition: "always()".to_owned(),
             });
@@ -1118,6 +1118,15 @@ fn post_condition_for(loaded: &LoadedAction) -> Option<String> {
     }
 }
 
+/// `step` for its stage before or after the main one, whose outputs do not
+/// reach the `steps` context.
+pub(crate) fn without_outputs(step: &Step) -> Step {
+    Step {
+        context_name: None,
+        ..step.clone()
+    }
+}
+
 fn build_post_plan(
     step: &Step,
     loaded: &LoadedAction,
@@ -1131,7 +1140,7 @@ fn build_post_plan(
     Some(PostStepPlan {
         record_id,
         parent_step_id: step.id.clone(),
-        step: step.clone(),
+        step: without_outputs(step),
         display_name: format!("Post {trimmed}"),
         condition,
     })

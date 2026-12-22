@@ -22,7 +22,7 @@ use openrunner_worker::queue::Sender;
 use openrunner_worker::timeline::{StepRun, Timeline};
 use reqwest::Client;
 
-use crate::action_exec::PostStepPlan;
+use crate::action_exec::{PostStepPlan, without_outputs};
 use crate::contexts;
 use crate::display_name::StepDisplayName;
 use crate::script::{self, Sink as ScriptSink};
@@ -454,7 +454,7 @@ fn maybe_push_pre_step(
     let record_id = new_guid().map_err(|e| PrepareActionError::Step(e.to_string()))?;
     pre_steps.push(PreStepSpec {
         record_id,
-        step: item.step.clone(),
+        step: without_outputs(&item.step),
         display_name: pre_display,
         condition: pre_cond,
     });
