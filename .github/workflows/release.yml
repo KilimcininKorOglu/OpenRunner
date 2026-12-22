@@ -96,6 +96,9 @@ jobs:
     needs: [build, build-macos]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
@@ -130,6 +133,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          notes=$(mktemp)
+          awk -v v="${GITHUB_REF_NAME#v}" '$0 ~ "^## \\["v"\\]"{f=1;next} f&&/^## \[/{exit} f{print}' CHANGELOG.md > "$notes"
+          test -s "$notes"
           gh release create "$GITHUB_REF_NAME" \
             -R "$GITHUB_REPOSITORY" \
             dist/openrunner-linux-x64 \
@@ -141,4 +147,4 @@ jobs:
             dist/SHA256SUMS \
             dist/SHA256SUMS.minisig \
             --title "$GITHUB_REF_NAME" \
-            --generate-notes
+            --notes-file "$notes"
