@@ -591,7 +591,7 @@ fn evaluate_outputs(
         Ok(pairs) => pairs,
         Err(err) => {
             log.error(&err.to_string());
-            state.merge(StepResult::Failure);
+            state.status = JobStatus::Failure;
             Vec::new()
         }
     }

@@ -34,6 +34,8 @@ pub(super) struct Bench {
     contexts: JobContexts,
     env: Vec<(String, String)>,
     states: HashMap<String, Vec<(String, String)>>,
+    /// Whether the job is cancelled from the start.
+    pub(super) cancelled: bool,
 }
 
 impl Bench {
@@ -58,6 +60,7 @@ impl Bench {
             contexts,
             env: Vec::new(),
             states: HashMap::new(),
+            cancelled: false,
         };
         bench.install_node();
         bench
@@ -100,8 +103,13 @@ impl Bench {
         let mut job = new_script_job(&self.body);
         job.env = std::mem::take(&mut self.env);
         job.step_states = std::mem::take(&mut self.states);
-        let never = pin!(std::future::pending::<()>());
-        let mut cancel = Cancel::new(never);
+        let cancelled = self.cancelled;
+        let signal = pin!(async move {
+            if !cancelled {
+                std::future::pending::<()>().await;
+            }
+        });
+        let mut cancel = Cancel::new(signal);
         let mut sink = CaptureSink::default();
         let ran = run_action(
             &host,
