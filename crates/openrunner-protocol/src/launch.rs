@@ -505,6 +505,12 @@ pub async fn download_tarball(
     })
 }
 
+/// The Base64 credentials that a download sends for `token`.
+#[must_use]
+pub fn basic_credentials(token: &Secret) -> String {
+    BASE64.encode(format!("x-access-token:{}", token.expose()))
+}
+
 fn codeload_auth_header(
     url: &Url,
     auth: DownloadAuth<'_>,
@@ -516,8 +522,7 @@ fn codeload_auth_header(
     let raw = if use_bearer {
         format!("Bearer {}", token.expose())
     } else {
-        let encoded = BASE64.encode(format!("x-access-token:{}", token.expose()));
-        format!("Basic {encoded}")
+        format!("Basic {}", basic_credentials(token))
     };
     let mut header = HeaderValue::from_str(&raw).map_err(|_| LaunchError::Invalid {
         url: url.to_string(),

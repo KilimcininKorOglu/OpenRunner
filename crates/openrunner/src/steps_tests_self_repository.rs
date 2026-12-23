@@ -215,6 +215,33 @@ async fn an_action_without_a_token_of_its_own_is_downloaded_with_the_one_of_the_
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn the_token_of_an_action_does_not_reach_the_log() {
+    // `x-access-token:pack-token`, as the download sends it.
+    let sent = "eC1hY2Nlc3MtdG9rZW46cGFjay10b2tlbg==";
+    let outer = composite(&[
+        uses("other/pack@v1"),
+        writes(&format!("[pack-token] [{sent}]")),
+    ]);
+    let set_up = step(1, "selfRepository", "outer");
+    let after_checkout = step(1, "self", "./local");
+    for step in [set_up, after_checkout] {
+        let tls = TlsMock::start().await;
+        let root = TempDir::new().unwrap();
+        let body = body(&tls, std::slice::from_ref(&step));
+        serve(&tls, root.path(), &body, &[("outer/action.yml", &outer)]).await;
+        let local = root.path().join(WORKSPACE).join("local");
+        fs::create_dir_all(&local).unwrap();
+        fs::write(local.join("action.yml"), composite(&[uses("$/outer")])).unwrap();
+        run(&tls, root.path()).await;
+
+        let log = job_log(&tls).await;
+        assert_eq!(ran(&log), ["pack-leaf", "[***] [***]"], "{log:#?}");
+        let shown = |line: &&String| line.contains("pack-token") || line.contains(sent);
+        assert_eq!(log.iter().find(shown), None, "{step}");
+    }
+}
+
 /// The job fails in "Set up job" with `expected`, and no step of it runs.
 async fn refused(change: impl FnOnce(&mut Value), path: &str, action: &str, expected: &str) {
     let tls = TlsMock::start().await;

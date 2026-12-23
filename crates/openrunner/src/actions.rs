@@ -8,7 +8,7 @@ use openrunner_protocol::github::Secret;
 use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference};
 use openrunner_protocol::launch::{
-    ActionDownloadInfo, ActionReference, DownloadAuth, LaunchService,
+    ActionDownloadInfo, ActionReference, DownloadAuth, LaunchService, basic_credentials,
 };
 use openrunner_protocol::run_service::AcquiredJob;
 use openrunner_template::{
@@ -18,6 +18,7 @@ use openrunner_worker::archive::{DEFAULT_MAX_EXTRACT_BYTES, extract_tar_gz};
 use openrunner_worker::cache::{ActionCacheKey, CacheLease, materialize_action};
 use openrunner_worker::container::Directories;
 use openrunner_worker::log::LogError;
+use openrunner_worker::mask;
 use openrunner_worker::queue::Sender;
 use openrunner_worker::timeline::{StepRun, Timeline};
 use reqwest::Client;
@@ -467,6 +468,24 @@ struct ArchiveAccess {
 trait PrepLogger {
     fn output(&mut self, msg: &str) -> Result<(), PrepareActionError>;
     fn debug(&mut self, msg: &str) -> Result<(), PrepareActionError>;
+    /// Hides `secret` in every line of the job from now on.
+    fn hide(&mut self, secret: &str) -> Result<(), PrepareActionError>;
+}
+
+/// Hides the token of an action, and the form of it that a download sends.
+fn hide_token(out: &mut dyn PrepLogger, token: Option<&Secret>) -> Result<(), PrepareActionError> {
+    let Some(token) = token else {
+        return Ok(());
+    };
+    out.hide(token.expose())?;
+    out.hide(&basic_credentials(token))
+}
+
+/// The error of a secret that the log cannot hide.
+fn not_hidden(hidden: Result<bool, mask::Error>) -> Result<(), PrepareActionError> {
+    hidden
+        .map(|_| ())
+        .map_err(|error| PrepareActionError::Step(error.to_string()))
 }
 
 struct TimelinePrepLogger<'a, 'q, S: Sender> {
@@ -487,6 +506,10 @@ impl<S: Sender> PrepLogger for TimelinePrepLogger<'_, '_, S> {
             .debug(self.run, msg)
             .map_err(PrepareActionError::Log)
     }
+
+    fn hide(&mut self, secret: &str) -> Result<(), PrepareActionError> {
+        not_hidden(self.timeline.add_mask(secret))
+    }
 }
 
 struct SinkPrepLogger<'a> {
@@ -502,6 +525,10 @@ impl PrepLogger for SinkPrepLogger<'_> {
     fn debug(&mut self, msg: &str) -> Result<(), PrepareActionError> {
         self.sink.debug(msg);
         Ok(())
+    }
+
+    fn hide(&mut self, secret: &str) -> Result<(), PrepareActionError> {
+        not_hidden(self.sink.add_mask(secret))
     }
 }
 
@@ -591,6 +618,7 @@ async fn resolve_batch(
         .await
         .map_err(|e| PrepareActionError::Step(e.to_string()))?;
     for (k, info) in resolved {
+        hide_token(out, info.token.as_ref())?;
         resolved_cache.insert(k.to_ascii_lowercase(), info);
     }
     Ok(())
