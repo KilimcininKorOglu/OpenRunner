@@ -829,7 +829,7 @@ async fn setup_job_logs_proxies_debug_boundaries_and_bad_permissions() {
         panic!("create temp dir");
     };
     let (proxies, unusable) = openrunner_protocol::proxy::Proxies::from_env(&|name| match name {
-        "http_proxy" => Some("http://user:pw@127.0.0.1:8080".to_owned()),
+        "http_proxy" => Some("http://user:hidden-word@127.0.0.1:8080".to_owned()),
         "https_proxy" => Some("https://127.0.0.1:8443".to_owned()),
         _ => None,
     });
@@ -860,7 +860,12 @@ async fn setup_job_logs_proxies_debug_boundaries_and_bad_permissions() {
             "{needle}: {log:?}"
         );
     }
-    assert!(!log.iter().any(|seen| seen.contains("pw")), "{log:?}");
+    // The log also holds the random name of the temporary directory, which can
+    // hold any short text.
+    assert!(
+        !log.iter().any(|seen| seen.contains("hidden-word")),
+        "{log:?}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
