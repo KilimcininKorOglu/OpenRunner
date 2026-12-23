@@ -163,7 +163,7 @@ impl Doctor<'_> {
             Ok(config) => config,
             Err(error) => {
                 return vec![
-                    Finding::new(Level::Error, CONFIG, first_and_last(&error.to_string())),
+                    Finding::new(Level::Error, CONFIG, error.to_string()),
                     Finding::new(Level::Skipped, "other checks", "they need the settings"),
                 ];
             }
@@ -345,17 +345,6 @@ async fn ended(
         findings.push(Finding::of(check, Level::Error, outcome));
     }
     findings
-}
-
-/// The first and the last line of `text`. The lines between them repeat the
-/// wrong part of the config file, which may be a secret.
-fn first_and_last(text: &str) -> String {
-    let mut lines = text.lines();
-    let first = lines.next().unwrap_or_default();
-    match lines.next_back() {
-        Some(last) => format!("{first}: {last}"),
-        None => first.to_owned(),
-    }
 }
 
 fn data_dir(path: &Path) -> Finding {

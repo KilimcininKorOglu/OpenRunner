@@ -42,11 +42,8 @@ const ENV_PREFIX: &str = "OPENRUNNER_";
 pub enum ConfigError {
     #[error(transparent)]
     File(#[from] FileError),
-    #[error("{path}: {source}")]
-    Toml {
-        path: PathBuf,
-        source: toml::de::Error,
-    },
+    #[error("{path}: {reason}")]
+    Toml { path: PathBuf, reason: String },
     #[error("{origin}: {key}: {reason}")]
     Invalid {
         origin: String,
@@ -281,6 +278,24 @@ struct FileValues {
     bin_link: Option<String>,
 }
 
+/// The line, the reason and the key of an error in `text`, on one line. It
+/// repeats neither the line nor the value, because both may be a secret.
+fn without_content(mut error: toml::de::Error, text: &str) -> String {
+    let place = error.span().map_or_else(String::new, |span| {
+        let before = text.bytes().take(span.start);
+        let line = before.filter(|byte| *byte == b'\n').count() + 1;
+        format!(" at line {line}")
+    });
+    error.set_input(None);
+    let told = error.to_string();
+    let reason = told
+        .strip_prefix("invalid ")
+        .and_then(|found| found.rsplit_once(", expected "))
+        .map_or_else(|| told.clone(), |(_, wanted)| format!("expected {wanted}"));
+    let reason: Vec<_> = reason.lines().collect();
+    format!("TOML parse error{place}: {}", reason.join(" "))
+}
+
 /// One setting as read, with where it came from for error messages.
 struct Raw {
     value: Option<String>,
@@ -314,9 +329,9 @@ impl Config {
         path: &Path,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
-        let file = toml::from_str(text).map_err(|source| ConfigError::Toml {
+        let file = toml::from_str(text).map_err(|error| ConfigError::Toml {
             path: path.to_path_buf(),
-            source,
+            reason: without_content(error, text),
         })?;
         Self::from_file(file, &path.display().to_string(), env)
     }
@@ -1220,6 +1235,31 @@ mod tests {
             let error = Config::load(&path, true, &env).unwrap_err();
             assert_eq!(error.key(), Some("log_format"), "{bad:?}");
         }
+    }
+
+    /// The log and a collector get this error; the wrong line may hold the
+    /// hash of a password.
+    #[test]
+    fn an_error_in_the_file_tells_the_place_and_not_the_content() {
+        for wrong in [
+            "web_admin_password_hash = hash-value",
+            "web_admin_password_hash = \"hash-value",
+            "web_admin_password_hash = \"hash-value\" x",
+            "web_admin_password_hash = [\"hash-value\"]",
+            "history_max_days = \"hash-value\"",
+        ] {
+            let (_dir, path) = config_file(&format!("label = \"a\"\n{wrong}\n"));
+            let error = Config::load(&path, true, &no_env).unwrap_err().to_string();
+            assert!(error.contains("config.toml"), "{error}");
+            assert!(error.contains("line 2"), "{error}");
+            assert!(!error.contains("hash-value"), "{error}");
+            assert_eq!(error.lines().count(), 1, "{error}");
+        }
+        // A password in place of its hash; the key alone tells what is wrong.
+        let (_dir, path) = config_file("web_admin_password_hash = 73915\n");
+        let error = Config::load(&path, true, &no_env).unwrap_err().to_string();
+        assert!(error.contains("web_admin_password_hash"), "{error}");
+        assert!(!error.contains("73915"), "{error}");
     }
 
     #[test]
