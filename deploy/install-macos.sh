@@ -254,7 +254,7 @@ write_launchagent_plist() {
   <key>KeepAlive</key>
   <true/>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>${x_out}</string>
   <key>StandardErrorPath</key>

@@ -1,5 +1,6 @@
 //! Runs `deploy/install.sh` in temporary directories, with fake `systemctl`
-//! and `visudo` programs first on `PATH`.
+//! and `visudo` programs first on `PATH`, and `deploy/install-macos.sh`
+//! without loading its agent.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -347,6 +348,44 @@ fn a_version_with_the_name_of_the_link_is_refused_before_any_write() {
     assert!(!output.status.success());
     assert!(stderr(&output).contains("version"), "{}", stderr(&output));
     target.assert_nothing_written();
+}
+
+/// The system throttles the processor and the disk of a background agent, and
+/// the jobs inherit that. An interactive agent has no such limit.
+#[test]
+fn the_macos_agent_and_its_jobs_are_not_throttled() {
+    let target = Target::new();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/install-macos.sh");
+    let output = Command::new("bash")
+        .arg(script)
+        .args(["--apply", "--no-launchctl", "--label", "agent"])
+        .arg("--binary")
+        .arg(target.path("openrunner-bin"))
+        .arg("--config-dir")
+        .arg(target.path("etc"))
+        .arg("--data-dir")
+        .arg(target.path("data"))
+        .arg("--bin-link")
+        .arg(target.path("links/openrunner"))
+        .arg("--agent-dir")
+        .arg(target.path("agents"))
+        .arg("--log-dir")
+        .arg(target.path("logs"))
+        .output();
+    let Ok(output) = output else {
+        panic!("run install-macos.sh");
+    };
+    assert!(output.status.success(), "{}", stderr(&output));
+    let plist = read(&target.path("agents/agent.plist"));
+    let Some((_, value)) = plist.split_once("<key>ProcessType</key>") else {
+        panic!("no process type: {plist}");
+    };
+    assert!(
+        value
+            .trim_start()
+            .starts_with("<string>Interactive</string>"),
+        "{value}"
+    );
 }
 
 #[test]
