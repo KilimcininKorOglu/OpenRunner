@@ -106,6 +106,7 @@ impl Server {
         };
         let now = SystemTime::UNIX_EPOCH;
         let manager = Manager::new(&hosting(jobs), now, restarter, store, operations);
+        let manager = Rc::new(manager);
         let access = Rc::new(Access::new(config));
         let (_stop, shutdown) = watch::channel(false);
         let local = LocalSet::new();

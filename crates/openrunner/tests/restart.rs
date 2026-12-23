@@ -110,8 +110,13 @@ impl Service {
 
     /// Runs `reload` with the config file and data directory of the process.
     fn reload(&self) -> io::Result<Output> {
+        self.ask("reload")
+    }
+
+    /// Runs `command` with the config file and data directory of the process.
+    fn ask(&self, command: &str) -> io::Result<Output> {
         Command::new(self.path("link"))
-            .arg("reload")
+            .arg(command)
             .env("OPENRUNNER_CONFIG", self.path("config.toml"))
             .env("OPENRUNNER_DATA_DIR", self.root.path())
             .output()
@@ -290,6 +295,24 @@ fn the_reload_command_gives_the_running_process_the_changed_settings() {
     // The process writes the same line to its own log.
     let log = fs::read_to_string(service.path("out.log")).unwrap();
     assert!(log.contains(shown.trim_end()), "{log}");
+}
+
+/// The web interface is off here, so the command is the only way to ask.
+#[test]
+fn the_status_command_shows_the_registrations_of_the_running_process() {
+    let service = Service::new().unwrap();
+    let without_process = service.ask("status").unwrap();
+    assert_eq!(without_process.status.code(), Some(1));
+    assert_eq!(without_process.stdout, b"");
+    let _running = service.start(&service.path("link")).unwrap();
+    service.wait_until_serving().unwrap();
+    let asked = service.ask("status").unwrap();
+    assert_eq!(asked.status.code(), Some(0), "{asked:?}");
+    let shown = String::from_utf8(asked.stdout).unwrap();
+    assert!(shown.contains(env!("CARGO_PKG_VERSION")), "{shown}");
+    let line = shown.lines().find(|line| line.starts_with("example "));
+    let words: Vec<_> = line.unwrap_or_default().split_whitespace().collect();
+    assert_eq!(words, ["example", "disconnected"], "{shown}");
 }
 
 #[test]

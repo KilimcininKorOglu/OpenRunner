@@ -23,6 +23,21 @@ pub enum Link {
     Failed,
 }
 
+impl Link {
+    /// Its name in the output of a command.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Disconnected => "disconnected",
+            Self::Connected => "connected",
+            Self::Reconnecting => "reconnecting",
+            Self::Ended => "ended",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 #[derive(Default)]
 struct Entry {
     link: Link,

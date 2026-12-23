@@ -223,7 +223,7 @@ struct Login {
 /// What each connection needs of the server.
 struct Site {
     access: Rc<Access>,
-    manager: Manager,
+    manager: Rc<Manager>,
     /// The `host:port` names of the listener.
     names: [String; 2],
     failures: mpsc::UnboundedSender<String>,
@@ -272,7 +272,7 @@ fn local_names(address: SocketAddr) -> [String; 2] {
 pub async fn serve<T: Terminal>(
     listener: TcpListener,
     access: Rc<Access>,
-    manager: Manager,
+    manager: Rc<Manager>,
     mut shutdown: watch::Receiver<bool>,
     terminal: &Rc<RefCell<T>>,
 ) -> io::Result<()> {

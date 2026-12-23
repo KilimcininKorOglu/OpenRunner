@@ -38,7 +38,7 @@ use crate::operation::{END_LIMIT, GitHub, Operations, Worker, operations};
 use crate::password::{self, PasswordError};
 use crate::registration::{self, RegistrationError};
 use crate::registrations::{Registrations, StoreError};
-use crate::reload::{FileState, InUse, ReloadError, Reloader};
+use crate::reload::{FileState, InUse, Reloader, Request, RequestError};
 use crate::remove::{Remove, RemoveError};
 use crate::restart::{Installed, Restarter, StartCheck};
 use crate::roster::{self, Changes, Service, serve_all};
@@ -114,7 +114,7 @@ pub enum AppError {
     #[error(transparent)]
     Update(#[from] update::UpdateError),
     #[error(transparent)]
-    Reload(#[from] ReloadError),
+    Request(#[from] RequestError),
     #[error(transparent)]
     List(#[from] ListError),
     #[error(transparent)]
@@ -198,7 +198,10 @@ fn inspect<T: Terminal>(
     mut terminal: T,
 ) -> Result<u8, AppError> {
     if line.has_command(cli::RELOAD) {
-        return request_reload(env, config_path, terminal);
+        return ask_service(Request::Reload, env, config_path, terminal);
+    }
+    if line.has_command(cli::STATUS) {
+        return ask_service(Request::Status, env, config_path, terminal);
     }
     if line.has_command(cli::LIST) {
         let config = load_config(config_path, env)?;
@@ -235,16 +238,17 @@ fn report_unknown<T: Terminal>(line: &CommandLine, terminal: &mut T) -> io::Resu
     terminal.write_error(&cli::unknown_message(line, &unknown))
 }
 
-/// `reload`: asks the process that serves the data directory; the exit code
-/// tells whether the settings were reloaded.
-fn request_reload<T: Terminal>(
+/// Sends `request` to the process that serves the data directory; the exit
+/// code tells whether it did what was asked.
+fn ask_service<T: Terminal>(
+    request: Request,
     env: &[(String, String)],
     config_path: &Path,
     mut terminal: T,
 ) -> Result<u8, AppError> {
     let config = load_config(config_path, env)?;
-    let request = reload::request(&config.data_dir, &mut terminal);
-    Ok(exit_code(runtime()?.block_on(request)?))
+    let answered = reload::ask(&config.data_dir, request, &mut terminal);
+    Ok(exit_code(runtime()?.block_on(answered)?))
 }
 
 /// The UTF-8 environment. A value `OpenRunner` reads that is not text is
@@ -509,7 +513,7 @@ impl Listen {
 #[derive(Default)]
 struct Servers {
     metrics: Option<(TcpListener, Rc<Metrics>)>,
-    web: Option<(TcpListener, Rc<Access>, Manager)>,
+    web: Option<(TcpListener, Rc<Access>, Rc<Manager>)>,
 }
 
 impl Servers {
@@ -518,7 +522,7 @@ impl Servers {
     async fn bind(
         listen: Listen,
         metrics: &Rc<Metrics>,
-        manager: Manager,
+        manager: Rc<Manager>,
     ) -> Result<Self, AppError> {
         let for_metrics = bind("metrics_listen", listen.metrics).await?;
         let for_web = bind("web_listen", listen.web).await?;
@@ -749,13 +753,17 @@ fn serve_until_stopped<T: Terminal + 'static>(
         let (start_drain, drain) = watch::channel(false);
         let (requested, _) = watch::channel(false);
         let restarter = Restarter::new(watched.start_check, requested.clone());
-        let manager = Manager::new(
+        let manager = Rc::new(Manager::new(
             host,
             (jobs.clock)(),
             restarter,
             watched.settings,
             watched.operations,
-        );
+        ));
+        // The operations end when the last owner of the manager is gone, so
+        // this one goes with the watching.
+        let asked = Rc::clone(&manager);
+        let status = move || asked.status().text();
         // Without the web interface nobody sees a new version.
         let updates = listen.web.map(|_| watched.updates);
         let servers = Servers::bind(listen, &jobs.metrics, manager).await?;
@@ -781,7 +789,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
         let watching = Box::pin(async {
             tokio::try_join!(
                 drain_before_restart(watched.installed, &requested, &start_drain, terminal),
-                follow_settings(watched.reloader, terminal),
+                follow_settings(watched.reloader, status, terminal),
                 prune_history(history, jobs.clock, terminal),
                 follow_updates(updates, terminal),
             )
@@ -853,14 +861,15 @@ async fn drain_before_restart<T: Terminal>(
     Ok(())
 }
 
-/// Reloads the settings and the registrations while the process serves;
-/// without `reloader` it never does.
+/// Reloads the settings and the registrations while the process serves, and
+/// tells `status` to a command; without `reloader` it does neither.
 async fn follow_settings<T: Terminal>(
     reloader: Option<Reloader>,
+    status: impl Fn() -> String,
     terminal: &Rc<RefCell<T>>,
 ) -> io::Result<()> {
     match reloader {
-        Some(reloader) => reloader.run(terminal).await,
+        Some(reloader) => reloader.run(status, terminal).await,
         None => std::future::pending().await,
     }
 }

@@ -14,6 +14,9 @@ use crate::roster::{Change, Changes};
 /// Longer than one look at the file and the time it has to stay the same.
 const NOTICED: Duration = Duration::from_secs(12);
 
+/// What the process tells the one who asks for its status.
+const STATUS: &str = "first line\nerror\n";
+
 /// Records each written text and error; the input is closed.
 #[derive(Default)]
 struct Console(Vec<String>);
@@ -137,7 +140,9 @@ impl Service {
     /// Runs `work` while the process follows its file.
     async fn while_running<T>(&self, work: impl Future<Output = T>) -> T {
         tokio::select! {
-            ended = self.reloader().run(&self.log) => panic!("the reloader ended: {ended:?}"),
+            ended = self.reloader().run(|| STATUS.to_owned(), &self.log) => {
+                panic!("the reloader ended: {ended:?}")
+            }
             done = work => done,
         }
     }
@@ -151,11 +156,48 @@ impl Service {
     }
 
     /// The outcome of `openrunner reload` and what it wrote.
-    async fn request(&self) -> (Result<bool, ReloadError>, String) {
+    async fn request(&self) -> (Result<bool, RequestError>, String) {
+        self.ask(Request::Reload).await
+    }
+
+    /// The outcome of the command that sends `request` and what it wrote.
+    async fn ask(&self, request: Request) -> (Result<bool, RequestError>, String) {
         let mut console = Console::default();
-        let result = request(self.dir.path(), &mut console).await;
+        let result = ask(self.dir.path(), request, &mut console).await;
         (result, console.0.concat())
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_status_request_is_answered_and_reloads_nothing() {
+    let service = Service::new(Some(""), &[]);
+    service
+        .while_running(async {
+            sleep(Duration::from_millis(50)).await;
+            service.write("default_image = \"example/next:1\"");
+            let (result, shown) = service.ask(Request::Status).await;
+            assert!(result.unwrap());
+            assert_eq!(shown, STATUS);
+            assert_eq!(service.image(), "ubuntu:24.04");
+        })
+        .await;
+    assert_eq!(service.log.borrow().0, Vec::<String>::new());
+}
+
+/// A service goes on with its old version until it restarts. One from before
+/// the status request reads seven bytes and closes the connection.
+#[tokio::test(flavor = "current_thread")]
+async fn a_process_that_does_not_know_the_request_is_called_an_older_version() {
+    let service = Service::new(Some(""), &[]);
+    let listener = UnixListener::bind(service.socket()).unwrap();
+    let older = async {
+        let (mut client, _) = listener.accept().await.unwrap();
+        client.read_exact(&mut [0; 7]).await.unwrap();
+    };
+    let ((), (result, shown)) = tokio::join!(older, service.ask(Request::Status));
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("older version"), "{error}");
+    assert_eq!(shown, "");
 }
 
 /// A change through the web interface is in use when its answer comes.
@@ -502,7 +544,7 @@ async fn a_client_that_sends_something_else_or_nothing_is_refused() {
             let mut client = UnixStream::connect(service.socket()).await.unwrap();
             client.write_all(&[b'x'; 4096]).await.unwrap();
             sleep(Duration::from_millis(100)).await;
-            assert_eq!(service.logged("error: A reload request failed"), 1);
+            assert_eq!(service.logged("error: The request of a command failed"), 1);
             assert_eq!(service.image(), "ubuntu:24.04");
             // This one stays connected and silent while the next one asks.
             let silent = UnixStream::connect(service.socket()).await.unwrap();
@@ -512,7 +554,7 @@ async fn a_client_that_sends_something_else_or_nothing_is_refused() {
         })
         .await;
     assert_eq!(service.image(), "example/next:1");
-    assert_eq!(service.logged("error: A reload request failed"), 2);
+    assert_eq!(service.logged("error: The request of a command failed"), 2);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -528,7 +570,7 @@ async fn only_the_owner_reaches_the_socket_and_it_goes_with_the_process() {
     assert!(!service.socket().exists());
     let (result, _) = service.request().await;
     assert!(
-        matches!(result, Err(ReloadError::NoProcess { .. })),
+        matches!(result, Err(RequestError::NoProcess { .. })),
         "{result:?}"
     );
 }

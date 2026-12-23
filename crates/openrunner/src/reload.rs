@@ -1,7 +1,8 @@
 //! The reload of a serving process: it follows its config file and its
 //! registrations, gives the changed settings to the jobs that start later
-//! and sends the changed registrations to the roster. `openrunner reload`
-//! asks for a reload at once over a socket in the data directory.
+//! and sends the changed registrations to the roster. Over a socket in the
+//! data directory, `openrunner reload` asks for a reload at once and
+//! `openrunner status` for what the process does.
 
 use std::cell::{Cell, RefCell};
 use std::fs::{self, Permissions};
@@ -37,8 +38,23 @@ const NOTHING: &str = "No setting and no registration of the running service cha
 /// The socket in the data directory of a serving process.
 pub const SOCKET: &str = "control.sock";
 
-/// The one request the socket takes.
-const REQUEST: &[u8] = b"reload\n";
+/// What a command asks the process for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    Reload,
+    Status,
+}
+
+impl Request {
+    /// What the command sends. Every request is as long as the first one,
+    /// since a process of another version reads that many bytes.
+    const fn bytes(self) -> [u8; 7] {
+        match self {
+            Self::Reload => *b"reload\n",
+            Self::Status => *b"status\n",
+        }
+    }
+}
 
 /// The first line of an answer.
 const DONE: &str = "ok";
@@ -55,11 +71,15 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 const MAX_ANSWER: u64 = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
-pub enum ReloadError {
+pub enum RequestError {
     #[error("no running openrunner process answers at {path}: {source}")]
     NoProcess { path: PathBuf, source: io::Error },
-    #[error("the openrunner process did not answer the reload: {0}")]
+    #[error("the openrunner process did not answer: {0}")]
     NoAnswer(io::Error),
+    #[error(
+        "the openrunner process gave no answer; an older version that still runs does not know this command, and a restart of the service ends it"
+    )]
+    NotKnown,
     #[error(transparent)]
     Terminal(io::Error),
 }
@@ -158,16 +178,23 @@ impl Reloader {
     }
 
     /// Reloads after each change and on each request, for as long as the
-    /// process serves. Without the socket the files are still followed.
+    /// process serves, and tells `status` to the one who asks for it.
+    /// Without the socket the files are still followed.
     ///
     /// # Errors
     ///
     /// Fails when a line cannot be written to `terminal`.
-    pub async fn run<T: Terminal>(mut self, terminal: &Rc<RefCell<T>>) -> io::Result<()> {
+    pub async fn run<T: Terminal>(
+        mut self,
+        status: impl Fn() -> String,
+        terminal: &Rc<RefCell<T>>,
+    ) -> io::Result<()> {
         let socket = match ControlSocket::bind(&self.config.data_dir).await {
             Ok(socket) => Some(socket),
             Err(error) => {
-                let line = format!("'openrunner reload' cannot be answered: {error}");
+                let line = format!(
+                    "'openrunner reload' and 'openrunner status' cannot be answered: {error}"
+                );
                 terminal.borrow_mut().log(LogLevel::Warn, &line)?;
                 None
             }
@@ -175,7 +202,7 @@ impl Reloader {
         loop {
             match self.cause(socket.as_ref()).await {
                 Cause::Change => write_report(&self.reload(), terminal)?,
-                Cause::Client(client) => self.serve(client, terminal).await?,
+                Cause::Client(client) => self.serve(client, &status, terminal).await?,
                 Cause::Process(done) => {
                     self.reload_now(terminal).await?;
                     // The one who asked may have gone.
@@ -199,17 +226,22 @@ impl Reloader {
     }
 
     /// Answers one client. A client that fails costs a line and no more.
-    /// The answer tells what was started: a registration may still end.
+    /// The answer to a reload tells what was started: a registration may
+    /// still end.
     async fn serve<T: Terminal>(
         &mut self,
         client: io::Result<UnixStream>,
+        status: impl Fn() -> String,
         terminal: &Rc<RefCell<T>>,
     ) -> io::Result<()> {
-        let mut client = match read_request(client).await {
-            Ok(client) => client,
+        let (request, mut client) = match read_request(client).await {
+            Ok(read) => read,
             Err(error) => return write_client_error(&error, terminal),
         };
-        let answer = answer(&self.reload_now(terminal).await?);
+        let answer = match request {
+            Request::Reload => answer(&self.reload_now(terminal).await?),
+            Request::Status => format!("{DONE}\n{}", status()),
+        };
         match within(CLIENT_LIMIT, client.write_all(answer.as_bytes())).await {
             Ok(()) => Ok(()),
             Err(error) => write_client_error(&error, terminal),
@@ -361,7 +393,7 @@ fn write_report<T: Terminal>(report: &Report, terminal: &Rc<RefCell<T>>) -> io::
 fn write_client_error<T: Terminal>(error: &io::Error, terminal: &Rc<RefCell<T>>) -> io::Result<()> {
     terminal
         .borrow_mut()
-        .write_error(&format!("A reload request failed: {error}"))
+        .write_error(&format!("The request of a command failed: {error}"))
 }
 
 /// The outcome in the first line, then every line of the report.
@@ -383,18 +415,16 @@ async fn within<R>(limit: Duration, work: impl Future<Output = io::Result<R>>) -
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }
 
-/// The client once it has sent the request, and nothing else.
-async fn read_request(client: io::Result<UnixStream>) -> io::Result<UnixStream> {
+/// The client and what it asks for, once it has sent that.
+async fn read_request(client: io::Result<UnixStream>) -> io::Result<(Request, UnixStream)> {
     let mut client = client?;
-    let mut request = [0; REQUEST.len()];
-    within(CLIENT_LIMIT, client.read_exact(&mut request)).await?;
-    if request != REQUEST {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "the request is not known",
-        ));
-    }
-    Ok(client)
+    let mut sent = Request::Reload.bytes();
+    within(CLIENT_LIMIT, client.read_exact(&mut sent)).await?;
+    [Request::Reload, Request::Status]
+        .into_iter()
+        .find(|request| request.bytes() == sent)
+        .map(|request| (request, client))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the request is not known"))
 }
 
 /// The next client; without a socket there is never one. An accept that
@@ -456,34 +486,39 @@ fn in_use(path: &Path, reason: &str) -> io::Error {
     )
 }
 
-/// Asks the process that serves `data_dir` for a reload and writes its
+/// Sends `request` to the process that serves `data_dir` and writes its
 /// answer; returns whether nothing failed.
 ///
 /// # Errors
 ///
 /// Fails when no process answers or the answer cannot be written.
-pub async fn request<T: Terminal>(data_dir: &Path, terminal: &mut T) -> Result<bool, ReloadError> {
+pub async fn ask<T: Terminal>(
+    data_dir: &Path,
+    request: Request,
+    terminal: &mut T,
+) -> Result<bool, RequestError> {
     let path = data_dir.join(SOCKET);
     let stream = match UnixStream::connect(&path).await {
         Ok(stream) => stream,
-        Err(source) => return Err(ReloadError::NoProcess { path, source }),
+        Err(source) => return Err(RequestError::NoProcess { path, source }),
     };
-    let answer = within(ANSWER_LIMIT, exchange(stream))
+    let answer = within(ANSWER_LIMIT, exchange(stream, request))
         .await
-        .map_err(ReloadError::NoAnswer)?;
+        .map_err(RequestError::NoAnswer)?;
     let written = match answer.split_once('\n') {
         Some((DONE, lines)) => terminal.write(lines).map(|()| true),
         Some((REFUSED, error)) => terminal.write_error(error.trim_end()).map(|()| false),
+        _ if answer.is_empty() => return Err(RequestError::NotKnown),
         _ => {
             let error = io::Error::new(io::ErrorKind::InvalidData, "the answer is not known");
-            return Err(ReloadError::NoAnswer(error));
+            return Err(RequestError::NoAnswer(error));
         }
     };
-    written.map_err(ReloadError::Terminal)
+    written.map_err(RequestError::Terminal)
 }
 
-async fn exchange(mut stream: UnixStream) -> io::Result<String> {
-    stream.write_all(REQUEST).await?;
+async fn exchange(mut stream: UnixStream, request: Request) -> io::Result<String> {
+    stream.write_all(&request.bytes()).await?;
     let mut answer = String::new();
     stream.take(MAX_ANSWER).read_to_string(&mut answer).await?;
     Ok(answer)

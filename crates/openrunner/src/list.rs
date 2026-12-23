@@ -9,8 +9,8 @@ use crate::registration::RegistrationDir;
 use crate::registrations::{Registrations, StoreError};
 use crate::serve::one_line;
 
-/// The whole output without a registration.
-const NONE: &str = "No registration. 'openrunner configure' adds one.\n";
+/// Shown in place of the registrations when there is none.
+pub const NONE: &str = "No registration. 'openrunner configure' adds one.\n";
 
 /// Shown for a registration whose settings hold no GitHub address.
 const NO_ADDRESS: &str = "-";

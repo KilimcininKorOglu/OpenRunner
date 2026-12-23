@@ -9,10 +9,12 @@ use serde::Serialize;
 
 use crate::history::History;
 use crate::history_reader::{Cursor, JobDetail, JobPage, LogPart, ReadError, SummaryPart};
+use crate::list::{NONE, columns};
 use crate::listener::Host;
 use crate::live::{Link, Live};
 use crate::operation::{Addition, Operation, OperationError, Operations, Removal};
 use crate::restart::{RestartError, Restarter};
+use crate::serve::one_line;
 use crate::settings::{SettingsChange, SettingsError, SettingsStore, SettingsView};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -43,6 +45,43 @@ pub struct Status {
     /// Whether the process can install a new version and restart on it.
     pub can_update: bool,
     pub registrations: Vec<RegistrationStatus>,
+}
+
+impl Status {
+    /// The status as lines for a terminal.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut text = format!(
+            "OpenRunner {} serves since {}.\n",
+            self.version, self.started_at
+        );
+        if self.restarting {
+            text.push_str("No new job is taken; the restart waits for the running jobs.\n");
+        }
+        if let Some(version) = &self.new_version {
+            text.push_str(&["Version ", &one_line(version), " is available.\n"].concat());
+        }
+        if self.registrations.is_empty() {
+            text.push_str(NONE);
+        }
+        let rows: Vec<_> = self.registrations.iter().map(row).collect();
+        text.push_str(&columns(&rows));
+        text
+    }
+}
+
+/// The name, the link and, where it can run jobs, whether one runs.
+fn row(registration: &RegistrationStatus) -> Vec<String> {
+    let mut row = vec![
+        registration.name.clone(),
+        registration.link.name().to_owned(),
+    ];
+    if registration.busy {
+        row.push("busy".to_owned());
+    } else if registration.link == Link::Connected {
+        row.push("idle".to_owned());
+    }
+    row
 }
 
 pub struct Manager {
