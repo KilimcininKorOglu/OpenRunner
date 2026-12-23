@@ -1,6 +1,6 @@
 //! Runs `deploy/install.sh` in temporary directories, with fake `systemctl`
-//! and `visudo` programs first on `PATH`, and `deploy/install-macos.sh`
-//! without loading its agent.
+//! and `visudo` programs first on `PATH`, and `deploy/install-macos.sh` with
+//! a fake `launchctl`.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -21,6 +21,10 @@ const SYSTEMCTL: &str = "#!/bin/sh\nif [ -f \"$FAKE_DROPIN\" ]; then state=prese
 /// Logs each call, keeps the text it checks and exits with the given code.
 const VISUDO: &str = "#!/bin/sh\nprintf 'visudo %s\\n' \"$*\" >> \"$FAKE_LOG\"\ncat > \"$FAKE_VISUDO_INPUT\"\nexit \"$FAKE_VISUDO_CODE\"\n";
 
+/// Logs each call. A removed agent is still there for the next two looks at
+/// it, and until it is gone the same agent cannot be loaded.
+const LAUNCHCTL: &str = "#!/bin/sh\nprintf 'launchctl %s\\n' \"$1\" >> \"$FAKE_LOG\"\nleft=$(cat \"$FAKE_AGENT\" 2>/dev/null || echo 0)\ncase \"$1\" in\nbootout) echo 2 > \"$FAKE_AGENT\" ;;\nprint) [ \"$left\" -gt 0 ] || exit 113; echo $((left - 1)) > \"$FAKE_AGENT\" ;;\nbootstrap) [ \"$left\" -eq 0 ] || exit 5 ;;\nesac\n";
+
 /// One install target: every directory the script writes, the fake programs
 /// and their call log under one temporary root.
 struct Target {
@@ -38,6 +42,7 @@ impl Target {
         assert!(fs::write(target.path("calls.log"), "").is_ok());
         target.program("fake/systemctl", SYSTEMCTL);
         target.program("fake/visudo", VISUDO);
+        target.program("fake/launchctl", LAUNCHCTL);
         target.program("openrunner-bin", "#!/bin/sh\n");
         target
     }
@@ -100,6 +105,37 @@ impl Target {
             .output();
         let Ok(output) = output else {
             panic!("run install.sh");
+        };
+        output
+    }
+
+    /// Installs the macOS agent `agent` with the paths of this target.
+    fn run_macos(&self) -> Output {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/install-macos.sh");
+        let Ok(search) = std::env::var("PATH") else {
+            panic!("PATH is not set");
+        };
+        let output = Command::new("bash")
+            .arg(script)
+            .args(["--apply", "--label", "agent"])
+            .arg("--binary")
+            .arg(self.path("openrunner-bin"))
+            .arg("--config-dir")
+            .arg(self.path("etc"))
+            .arg("--data-dir")
+            .arg(self.path("data"))
+            .arg("--bin-link")
+            .arg(self.path("links/openrunner"))
+            .arg("--agent-dir")
+            .arg(self.path("agents"))
+            .arg("--log-dir")
+            .arg(self.path("logs"))
+            .env("PATH", format!("{}:{search}", self.path("fake").display()))
+            .env("FAKE_LOG", self.path("calls.log"))
+            .env("FAKE_AGENT", self.path("agent.left"))
+            .output();
+        let Ok(output) = output else {
+            panic!("run install-macos.sh");
         };
         output
     }
@@ -350,31 +386,31 @@ fn a_version_with_the_name_of_the_link_is_refused_before_any_write() {
     target.assert_nothing_written();
 }
 
+/// The removal of an agent returns while its process still ends, and a load
+/// of the same agent fails until then.
+#[test]
+fn a_new_macos_agent_waits_for_the_end_of_the_old_one() {
+    let target = Target::new();
+    let output = target.run_macos();
+    assert!(
+        output.status.success(),
+        "{} {}",
+        target.calls(),
+        stderr(&output)
+    );
+    assert!(
+        target.calls().ends_with("launchctl bootstrap\n"),
+        "{}",
+        target.calls()
+    );
+}
+
 /// The system throttles the processor and the disk of a background agent, and
 /// the jobs inherit that. An interactive agent has no such limit.
 #[test]
 fn the_macos_agent_and_its_jobs_are_not_throttled() {
     let target = Target::new();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/install-macos.sh");
-    let output = Command::new("bash")
-        .arg(script)
-        .args(["--apply", "--no-launchctl", "--label", "agent"])
-        .arg("--binary")
-        .arg(target.path("openrunner-bin"))
-        .arg("--config-dir")
-        .arg(target.path("etc"))
-        .arg("--data-dir")
-        .arg(target.path("data"))
-        .arg("--bin-link")
-        .arg(target.path("links/openrunner"))
-        .arg("--agent-dir")
-        .arg(target.path("agents"))
-        .arg("--log-dir")
-        .arg(target.path("logs"))
-        .output();
-    let Ok(output) = output else {
-        panic!("run install-macos.sh");
-    };
+    let output = target.run_macos();
     assert!(output.status.success(), "{}", stderr(&output));
     let plist = read(&target.path("agents/agent.plist"));
     let Some((_, value)) = plist.split_once("<key>ProcessType</key>") else {

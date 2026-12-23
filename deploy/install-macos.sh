@@ -282,6 +282,14 @@ reload_launchagent() {
         return 0
     fi
     launchctl bootout "${domain}/${LABEL}" 2>/dev/null || true
+    # bootout returns while the old process still ends, and bootstrap fails
+    # until it is gone.
+    local waited=0
+    while launchctl print "${domain}/${LABEL}" >/dev/null 2>&1; do
+        [[ "$waited" -lt 60 ]] || die "the old agent did not end within 60 seconds: ${domain}/${LABEL}"
+        sleep 1
+        waited=$((waited + 1))
+    done
     launchctl bootstrap "$domain" "$plist_path"
 }
 
