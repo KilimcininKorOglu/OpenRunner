@@ -37,6 +37,7 @@ use crate::list::{self, ListError};
 use crate::listener::{Host, Identity};
 use crate::manage::Manager;
 use crate::metrics::{self, Metrics};
+use crate::open_files;
 use crate::operation::{END_LIMIT, GitHub, Operations, Worker, operations};
 use crate::password::{self, PasswordError};
 use crate::registration::{self, RegistrationError};
@@ -471,6 +472,10 @@ fn run_registrations<T: Terminal + 'static>(
         Rc::clone(&log_format),
         SystemTime::now,
     )));
+    if let Err(error) = open_files::raise_limit() {
+        let line = format!("The limit of open files stays as it is: {error}");
+        terminal.borrow_mut().log(LogLevel::Warn, &line)?;
+    }
     let settings = Read {
         config_file,
         config,

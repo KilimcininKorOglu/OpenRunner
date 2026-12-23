@@ -35,6 +35,10 @@ If Docker is not installed on the host:
 
 Host jobs run as the `openrunner` user. Under the shipped `systemd` unit, `sudo` fails and system paths such as `/usr` are read-only, so steps that install packages on the host fail. Install with `deploy/install.sh --host-sudo` to allow `sudo` (see [Host Jobs with `sudo`](installation.md#host-jobs-with-sudo)), or run such jobs in a container.
 
+## Open Files Limit in Host Jobs
+
+`systemd` and `launchd` start a service with a low soft limit for open files (1024 and 256). At the start, OpenRunner raises its own soft limit to the hard limit, on macOS to at most 10240. Host jobs inherit this value. To give them fewer or more files on Linux, set `LimitNOFILE=` in a drop-in of the unit. The limits of a container come from the Docker daemon.
+
 ## Tool Cache Owner
 
 Container jobs mount the shared tool cache at `/__t`. Images such as `ubuntu:24.04` run as `root`, so actions such as `actions/setup-go` write `root`-owned entries into the cache. On Linux, when the service does not run as `root`, `Stop containers` gives these entries back to the service user before it removes the job container. It prints `Restore tool cache owner: /__t` and runs `find "$1" ! -user "$2" -exec chown -h "$2:$3" {} +` as `root` in the job container. A non-zero exit code is a warning and does not fail the job. Startup crash cleanup repairs entries that a stopped service left behind (see [Startup Crash Cleanup](observability-and-maintenance.md#startup-crash-cleanup)).

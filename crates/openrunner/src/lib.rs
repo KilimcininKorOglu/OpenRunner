@@ -38,6 +38,7 @@ pub mod manage;
 mod mcp;
 mod mcp_tools;
 pub mod metrics;
+mod open_files;
 pub mod operation;
 pub mod password;
 pub mod registration;

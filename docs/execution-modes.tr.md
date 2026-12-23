@@ -35,6 +35,10 @@ Host üzerinde Docker kurulu değilse:
 
 Host job'ları `openrunner` kullanıcısıyla çalışır. Kurulan `systemd` unit'i altında `sudo` başarısız olur ve `/usr` gibi sistem yolları salt okunurdur. Bu yüzden host üzerinde paket kuran adımlar başarısız olur. `sudo` izni için kurulumu `deploy/install.sh --host-sudo` ile yapın ([Host Job'larında `sudo`](installation.tr.md#host-joblarnda-sudo) bölümüne bakın) veya bu job'ları container içinde çalıştırın.
 
+## Host Job'larında Açık Dosya Sınırı
+
+`systemd` ve `launchd` servisleri düşük bir soft limit ile başlatır (açık dosya için 1024 ve 256). OpenRunner açılışta kendi soft limit değerini hard limit değerine yükseltir. macOS'ta bu değer en çok 10240 olur. Host job'ları bu değeri devralır. Linux'ta job'lara daha az veya daha çok dosya vermek için unit'in bir drop-in dosyasında `LimitNOFILE=` ayarlayın. Container'ların sınırları Docker daemon'dan gelir.
+
 ## Tool Cache Sahipliği
 
 Container job'ları ortak tool cache dizinini `/__t` olarak mount eder. `ubuntu:24.04` gibi image'lar `root` olarak çalışır. Bu yüzden `actions/setup-go` gibi action'lar cache içine sahibi `root` olan girdiler yazar. Linux üzerinde servis `root` olarak çalışmıyorsa `Stop containers` adımı job container'ını silmeden önce bu girdileri servis kullanıcısına geri verir. Adım `Restore tool cache owner: /__t` satırını yazar ve job container'ında `root` olarak `find "$1" ! -user "$2" -exec chown -h "$2:$3" {} +` komutunu çalıştırır. Sıfırdan farklı exit code bir uyarıdır ve job'ı başarısız yapmaz. Durmuş bir servisin bıraktığı girdileri açılıştaki crash cleanup onarır ([Açılışta Crash Cleanup](observability-and-maintenance.tr.md#aclsta-crash-cleanup) bölümüne bakın).

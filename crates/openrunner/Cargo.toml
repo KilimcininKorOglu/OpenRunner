@@ -21,7 +21,7 @@ openrunner-template = { path = "../openrunner-template" }
 openrunner-worker = { path = "../openrunner-worker" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 rpassword = "7.5"
-rustix = { version = "1.1", default-features = false, features = ["fs", "std", "system"] }
+rustix = { version = "1.1", default-features = false, features = ["fs", "process", "std", "system"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

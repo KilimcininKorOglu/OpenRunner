@@ -276,6 +276,32 @@ fn an_idle_process_runs_the_newly_installed_binary_with_the_same_process_id() {
     assert_eq!(service.next_log(LIMIT).unwrap(), Some(expected));
 }
 
+/// A service manager starts the process with a low soft limit of open files.
+/// The next version stands for every program that the process starts.
+#[test]
+fn a_started_program_may_open_as_many_files_as_the_hard_limit_allows() {
+    let service = Service::new().unwrap();
+    let scripts = [
+        (
+            "limited",
+            "#!/bin/sh\nulimit -Sn 256 && ulimit -Hn 4096 && exec \"$OPENRUNNER_BIN_LINK\" \"$@\"\n",
+        ),
+        (
+            "next",
+            "#!/bin/sh\nulimit -Sn > \"$NEXT_LOG.tmp\"\nmv \"$NEXT_LOG.tmp\" \"$NEXT_LOG\"\n",
+        ),
+    ];
+    for (name, script) in scripts {
+        fs::write(service.path(name), script).unwrap();
+        fs::set_permissions(service.path(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _running = service.start(&service.path("limited")).unwrap();
+    service.wait_until_serving().unwrap();
+    service.install_next().unwrap();
+    let limit = service.next_log(LIMIT).unwrap();
+    assert_eq!(limit.as_deref(), Some("4096\n"));
+}
+
 #[test]
 fn the_reload_command_gives_the_running_process_the_changed_settings() {
     let service = Service::new().unwrap();
