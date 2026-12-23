@@ -131,7 +131,7 @@ Okunamayan kayıt da listede kalır ve satırında nedeni yazar. Bu durumda çı
 sudo -u openrunner openrunner status
 ```
 
-Servis yeniden başlamak için çalışan job'ların bitmesini bekliyorsa bu da yazılır. Yeni sürüm bilgisi yalnızca [web arayüzü veya MCP server](web-interface.tr.md) açıkken görünür, çünkü servis yeni sürümü yalnızca o zaman denetler.
+Servis yeniden başlamak için çalışan job'ların bitmesini bekliyorsa bu da yazılır. Yeni sürüm bilgisi yalnızca [web arayüzü, MCP server](web-interface.tr.md) veya [`auto_update`](updating-and-troubleshooting.tr.md#otomatik-guncelleme) açıkken görünür, çünkü servis yeni sürümü yalnızca o zaman denetler.
 
 Servis yanıt verirse çıkış kodu `0`, hiçbir servis yanıt vermezse `1` olur. Bu yüzden komutu izleme script'lerinde kullanabilirsiniz. Komut `reload` gibi `<data_dir>/control.sock` socket'ini kullanır. Bu socket'i yalnızca servis kullanıcısı ve `root` açabilir.
 

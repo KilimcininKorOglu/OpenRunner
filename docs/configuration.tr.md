@@ -33,6 +33,7 @@ Her TOML key'i `OPENRUNNER_<KEY>` biçimindeki büyük harfli environment variab
 | `history_max_days`            | `OPENRUNNER_HISTORY_MAX_DAYS`            | `90`                                                                 | Biten bir işin [iş geçmişinde](observability-and-maintenance.tr.md#is-gecmisi) kalacağı gün sayısı, `1` ile `36500` arası                                                                                        |
 | `history_max_size`            | `OPENRUNNER_HISTORY_MAX_SIZE`            | `5 GiB`                                                              | İş geçmişinin boyut sınırı, `cache_max_size` ile aynı biçimde                                                                                                                                                    |
 | `reported_version`            | `OPENRUNNER_REPORTED_VERSION`            | `"3.0.0"`                                                            | Protokol kayıt isteklerinde bildirilen `MAJOR.MINOR.PATCH` sürüm değeri                                                                                                                                          |
+| `auto_update`                 | `OPENRUNNER_AUTO_UPDATE`                 | `false`                                                              | `true` veya `false`; `true` [yeni sürümleri otomatik yükler](updating-and-troubleshooting.tr.md#otomatik-guncelleme)                                                                                             |
 | `update_url`                  | `OPENRUNNER_UPDATE_URL`                  | `https://api.github.com/repos/KilimcininKorOglu/OpenRunner/releases` | Query veya fragment içermeyen temel `https://` URL'si                                                                                                                                                            |
 | `bin_link`                    | `OPENRUNNER_BIN_LINK`                    | `/usr/local/bin/openrunner`                                          | `openrunner update` komutunun değiştirdiği kök olmayan mutlak symlink yolu (`deploy/install-macos.sh` `$HOME/.local/bin/openrunner` ayarlar)                                                                     |
 
@@ -67,7 +68,7 @@ Bu environment variable'lar tanımlandığında TOML içindeki ilgili kayıt aya
 
 Çalışan servis config dosyasını 5 saniyede bir denetler. Değişen dosyayı, dosya bir saniye boyunca aynı kaldığında okur. Değişikliği hemen uygulamak için [`openrunner reload`](cli.tr.md#openrunner-reload) komutunu çalıştırın.
 
-- **Yeniden başlatmadan uygulananlar**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `cache_max_size`, `history_max_days`, `history_max_size`, `log_level`, `log_format`, `update_url`, `web_url`, `web_admin_user`, `web_admin_password_hash`, `mcp_token_hash` ve bütün `[registrations.<ad>]` bölümleri. Yeniden yüklemeden sonra başlayan job'lar yeni değerleri kullanır. Çalışan job başladığı değerlerle biter. Yalnızca ortak `cache_max_size` sınırı çalışan job'lar için de geçerli olur. Değişen `log_level` veya `log_format`, servis log'unun sonraki satırından itibaren geçerlidir. Değişen `update_url`, sonraki sürüm denetiminde ve sonraki güncellemede kullanılır. Kullanıcı adı veya şifre değişince web arayüzünün bütün oturumları kapanır.
+- **Yeniden başlatmadan uygulananlar**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `cache_max_size`, `history_max_days`, `history_max_size`, `log_level`, `log_format`, `auto_update`, `update_url`, `web_url`, `web_admin_user`, `web_admin_password_hash`, `mcp_token_hash` ve bütün `[registrations.<ad>]` bölümleri. Yeniden yüklemeden sonra başlayan job'lar yeni değerleri kullanır. Çalışan job başladığı değerlerle biter. Yalnızca ortak `cache_max_size` sınırı çalışan job'lar için de geçerli olur. Değişen `log_level` veya `log_format`, servis log'unun sonraki satırından itibaren geçerlidir. `auto_update` açılınca servis yeni sürüm olup olmadığına hemen bakar. Değişen `update_url`, sonraki sürüm denetiminde ve sonraki güncellemede kullanılır. Kullanıcı adı veya şifre değişince web arayüzünün bütün oturumları kapanır.
 - **Yeniden başlatınca uygulananlar**: `data_dir`, `bin_link`, `metrics_listen`, `web_listen`, `reported_version` ve bütün environment variable'lar. Bu gruptaki bir key değiştiğinde adı servis log'una yazılır.
 - **Kayıt eklenirken okunan**: `label`. Sonraki `openrunner configure` komutu veya web arayüzünden eklenen sonraki kayıt yeni değeri kullanır.
 
@@ -94,6 +95,7 @@ default_image = "ubuntu:24.04"
 label = "openrunner"
 log_level = "info"
 log_format = "text"
+auto_update = false
 cache_max_size = "10GB"
 fork_pull_requests_disabled = ["public-repo"]
 metrics_listen = "127.0.0.1:9090"

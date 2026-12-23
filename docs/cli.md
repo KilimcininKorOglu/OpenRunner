@@ -131,7 +131,7 @@ Asks the running service what it does. The answer shows the version, the start t
 sudo -u openrunner openrunner status
 ```
 
-The answer also tells when the service waits for its running jobs before a restart. It names a newer version only while the [web interface or the MCP server](web-interface.md) is on, because the service looks for one only then.
+The answer also tells when the service waits for its running jobs before a restart. It names a newer version only while the [web interface or the MCP server](web-interface.md) or [`auto_update`](updating-and-troubleshooting.md#automatic-updates) is on, because the service looks for one only then.
 
 The exit code is `0` when the service answered and `1` when no service answers, so a monitoring script can use the command. Like `reload`, it uses the socket `<data_dir>/control.sock`, which only the service user and `root` can open.
 

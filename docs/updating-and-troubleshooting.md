@@ -35,13 +35,29 @@ Before touching `bin_link`, `openrunner update` performs every check below:
 
 ### Updating from the Web Interface
 
-While the [web interface or the MCP server](web-interface.md) is on, the service looks at `update_url` one minute after its start and then once a day. A newer version appears on the **Status** and **System** pages. **Install the update** on the **System** page then runs the same checks and the same installation as `openrunner update`. Nothing is installed until you press the button or an MCP client uses the tool `install_update`.
+While the [web interface or the MCP server](web-interface.md) is on, the service looks at `update_url` one minute after its start and then once a day. A newer version appears on the **Status** and **System** pages. **Install the update** on the **System** page then runs the same checks and the same installation as `openrunner update`. While `auto_update` is off, nothing is installed until you press the button or an MCP client uses the tool `install_update`.
 
 The service runs as a normal user, so it can install a version only when `<data_dir>/versions` and the directory of the symlink it swaps are writable for it. The macOS install script sets it up that way. On Linux, a run of `deploy/install.sh` puts a symlink that the service can swap into `<data_dir>/versions`. An installation from before that link needs one run of the new script; until then, the page names the version and you install it with `openrunner update`.
 
+### Automatic Updates
+
+The service can install new versions without a request from you. This is off by default. To turn it on, set `auto_update` in `config.toml` or on the **Settings** page:
+
+```toml
+auto_update = true
+```
+
+The service then looks for a new version at once, one minute after each start, and once a day. It also does this while the web interface is off. It installs a new version as soon as it finds one, with the same checks as `openrunner update`, and restarts itself as the next section describes.
+
+- **Time of the installation**: You cannot set an hour. From the installation until the restart, idle registrations take no new job. This lasts until the longest running job ends.
+- **Web interface**: The restart ends every open session. You sign in again after it.
+- **Failure**: The service writes the reason to its log, keeps the installed version, and tries again at the next look.
+- **Requirements**: The service must be able to write the version, as [the section above](#updating-from-the-web-interface) describes, and it must have been started through `bin_link`. The install scripts set up both.
+- **Older version**: Turn `auto_update` off before you install an older version with `--force`. The service installs the newest version again otherwise.
+
 ### Restarting the Service After Update
 
-You do not restart the service after an update. A running service checks `bin_link` every 5 seconds. When another binary is installed there, by `openrunner update`, from the web interface or by a new run of the install script, the service does these steps:
+You do not restart the service after an update. A running service checks `bin_link` every 5 seconds. When another binary is installed there, by `openrunner update`, from the web interface, by `auto_update` or by a new run of the install script, the service does these steps:
 
 1. It takes no new job. GitHub shows the idle registrations as offline.
 2. It waits until the running jobs end. There is no time limit, and you can still cancel a job on GitHub.

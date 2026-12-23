@@ -35,13 +35,29 @@ macOS `LaunchAgent` kurulumlarında `update` komutunun kullanıcı `data_dir` ve
 
 ### Web Arayüzünden Güncelleme
 
-[Web arayüzü veya MCP server](web-interface.tr.md) açıkken servis, başladıktan bir dakika sonra ve ardından günde bir kez `update_url` adresine bakar. Yeni sürüm **Durum** ve **Sistem** sayfalarında görünür. **Sistem** sayfasındaki **Güncellemeyi yükle** düğmesi, `openrunner update` ile aynı denetimleri ve aynı kurulumu yapar. Siz düğmeye basmadan veya bir MCP istemcisi `install_update` tool'unu kullanmadan hiçbir sürüm yüklenmez.
+[Web arayüzü veya MCP server](web-interface.tr.md) açıkken servis, başladıktan bir dakika sonra ve ardından günde bir kez `update_url` adresine bakar. Yeni sürüm **Durum** ve **Sistem** sayfalarında görünür. **Sistem** sayfasındaki **Güncellemeyi yükle** düğmesi, `openrunner update` ile aynı denetimleri ve aynı kurulumu yapar. `auto_update` kapalıyken siz düğmeye basmadan veya bir MCP istemcisi `install_update` tool'unu kullanmadan hiçbir sürüm yüklenmez.
 
 Servis normal bir kullanıcıyla çalışır. Bu yüzden bir sürümü ancak `<data_dir>/versions` dizinine ve değiştireceği symlink'in dizinine yazabiliyorsa yükleyebilir. macOS kurulum betiği kurulumu böyle yapar. Linux'ta `deploy/install.sh`, servisin değiştirebileceği bir symlink'i `<data_dir>/versions` dizinine koyar. Bu symlink'ten önceki kurulumlarda yeni betiği bir kez çalıştırın. O zamana kadar sayfa yeni sürümü gösterir, siz de onu `openrunner update` ile kurarsınız.
 
+### Otomatik Güncelleme
+
+Servis yeni sürümleri size sormadan yükleyebilir. Bu özellik varsayılan olarak kapalıdır. Açmak için `auto_update` ayarını `config.toml` dosyasında veya **Ayarlar** sayfasında değiştirin:
+
+```toml
+auto_update = true
+```
+
+Servis bundan sonra yeni sürüm olup olmadığına hemen, her başlangıçtan bir dakika sonra ve günde bir kez bakar. Web arayüzü kapalıyken de bunu yapar. Yeni sürümü bulur bulmaz `openrunner update` ile aynı denetimleri yaparak yükler. Ardından sonraki bölümde anlatıldığı gibi kendini yeniden başlatır.
+
+- **Yükleme zamanı**: Yükleme için saat seçemezsiniz. Yüklemeden yeniden başlatmaya kadar boştaki kayıtlar yeni job almaz. Bu süre, en uzun süren job bitince sona erer.
+- **Web arayüzü**: Yeniden başlatma bütün açık oturumları kapatır. Ardından yeniden giriş yaparsınız.
+- **Hata**: Servis nedeni log'una yazar, kurulu sürümle çalışmaya devam eder ve sonraki denetimde yeniden dener.
+- **Gerekenler**: Servis, [yukarıdaki bölümde](#web-arayuzunden-guncelleme) anlatıldığı gibi yeni sürümü yazabilmelidir. Ayrıca `bin_link` üzerinden başlatılmış olmalıdır. Kurulum betikleri ikisini de sağlar.
+- **Eski sürüm**: `--force` ile eski bir sürüm kurmadan önce `auto_update` ayarını kapatın. Kapatmazsanız servis en yeni sürümü yeniden yükler.
+
 ### Güncellemeden Sonra Servisi Yeniden Başlatma
 
-Güncellemeden sonra servisi elle yeniden başlatmanız gerekmez. Çalışan servis `bin_link` yolunu 5 saniyede bir denetler. `openrunner update`, web arayüzü veya kurulum betiği bu yola başka bir binary kurduğunda servis şu adımları uygular:
+Güncellemeden sonra servisi elle yeniden başlatmanız gerekmez. Çalışan servis `bin_link` yolunu 5 saniyede bir denetler. `openrunner update`, web arayüzü, `auto_update` veya kurulum betiği bu yola başka bir binary kurduğunda servis şu adımları uygular:
 
 1. Yeni job almaz. GitHub boştaki kayıtları çevrimdışı gösterir.
 2. Çalışan job'ların bitmesini bekler. Süre sınırı yoktur. Bu sırada bir job'ı GitHub üzerinden iptal edebilirsiniz.
