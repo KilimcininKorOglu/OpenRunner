@@ -237,6 +237,8 @@ pub struct Config {
     pub web_admin_user: Option<String>,
     pub web_admin_password_hash: Option<PasswordHash>,
     pub mcp_token_hash: Option<TokenHash>,
+    /// Whether a serving process installs a new version without a request.
+    pub auto_update: bool,
     /// Base URL for release metadata queries during `update`.
     pub update_url: String,
     /// Symlink path replaced atomically by `update`.
@@ -274,6 +276,7 @@ struct FileValues {
     web_admin_user: Option<String>,
     web_admin_password_hash: Option<String>,
     mcp_token_hash: Option<String>,
+    auto_update: Option<bool>,
     update_url: Option<String>,
     bin_link: Option<String>,
 }
@@ -342,7 +345,7 @@ impl Config {
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
         let core = parse_core_settings(&file, origin, env)?;
-        let (update_url, bin_link) = parse_update_settings(&file, origin, env)?;
+        let update = parse_update_settings(&file, origin, env)?;
         let servers = parse_server_settings(&file, origin, env)?;
         let execution_mode = parse_name(
             pick("execution_mode", file.execution_mode.clone(), origin, env),
@@ -379,8 +382,9 @@ impl Config {
             web_admin_user: servers.web_admin_user,
             web_admin_password_hash: servers.web_admin_password_hash,
             mcp_token_hash: servers.mcp_token_hash,
-            update_url,
-            bin_link,
+            auto_update: update.auto_update,
+            update_url: update.update_url,
+            bin_link: update.bin_link,
         })
     }
 
@@ -445,15 +449,32 @@ fn parse_core_settings(
     })
 }
 
+/// How new versions come to this machine.
+struct UpdateSettings {
+    auto_update: bool,
+    update_url: String,
+    bin_link: PathBuf,
+}
+
 fn parse_update_settings(
     file: &FileValues,
     origin: &str,
     env: &dyn Fn(&str) -> Option<String>,
-) -> Result<(String, PathBuf), ConfigError> {
-    Ok((
-        parse_update_url(pick("update_url", file.update_url.clone(), origin, env))?,
-        parse_bin_link(pick("bin_link", file.bin_link.clone(), origin, env))?,
-    ))
+) -> Result<UpdateSettings, ConfigError> {
+    let auto_update = file.auto_update.map(|is_on| is_on.to_string());
+    Ok(UpdateSettings {
+        auto_update: parse_switch(pick("auto_update", auto_update, origin, env))?,
+        update_url: parse_update_url(pick("update_url", file.update_url.clone(), origin, env))?,
+        bin_link: parse_bin_link(pick("bin_link", file.bin_link.clone(), origin, env))?,
+    })
+}
+
+/// A setting that is off when it is missing.
+fn parse_switch((key, raw): (&'static str, Raw)) -> Result<bool, ConfigError> {
+    let value = raw.value.as_deref().unwrap_or("false");
+    value
+        .parse()
+        .map_err(|_| invalid(key, &raw, "must be true or false"))
 }
 
 /// The settings of the HTTP servers, each off or unset when it is empty.
@@ -1087,6 +1108,7 @@ mod tests {
                 web_admin_user: None,
                 web_admin_password_hash: None,
                 mcp_token_hash: None,
+                auto_update: false,
                 update_url: DEFAULT_UPDATE_URL.to_owned(),
                 bin_link: PathBuf::from(DEFAULT_BIN_LINK),
             }
@@ -1234,6 +1256,28 @@ mod tests {
             let env = env_of(&[("OPENRUNNER_LOG_FORMAT", bad)]);
             let error = Config::load(&path, true, &env).unwrap_err();
             assert_eq!(error.key(), Some("log_format"), "{bad:?}");
+        }
+    }
+
+    /// A text that only looks like a yes must not turn it on or off unseen.
+    #[test]
+    fn auto_update_is_true_or_false_and_nothing_else() {
+        let (_dir, path) = config_file("auto_update = true\n");
+        assert!(Config::load(&path, true, &no_env).unwrap().auto_update);
+        for (value, is_on) in [("false", false), ("true", true)] {
+            let env = env_of(&[("OPENRUNNER_AUTO_UPDATE", value)]);
+            let config = Config::load(&path, true, &env).unwrap();
+            assert_eq!(config.auto_update, is_on);
+        }
+        for bad in ["", "1", "yes", "True", "true "] {
+            let env = env_of(&[("OPENRUNNER_AUTO_UPDATE", bad)]);
+            let error = Config::load(&path, true, &env).unwrap_err();
+            assert_eq!(error.key(), Some("auto_update"), "{bad:?}");
+        }
+        for bad in ["\"true\"", "1", "[true]"] {
+            let (_dir, path) = config_file(&format!("auto_update = {bad}\n"));
+            let error = Config::load(&path, true, &no_env).unwrap_err();
+            assert!(error.to_string().contains("auto_update"), "{error}");
         }
     }
 

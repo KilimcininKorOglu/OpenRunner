@@ -167,6 +167,8 @@ export const TEXTS = {
       "The address of this page on the server. Example: 127.0.0.1:8090. Empty: the web interface is off.",
     "settings.about.reported_version": "The version that GitHub is told.",
     "settings.about.label": "The label that a new registration gets.",
+    "settings.about.auto_update":
+      "Installs a new version without asking you. The service looks for one once a day and restarts with it after the running jobs.",
     "settings.about.update_url": "The address that has the new versions.",
     "registrations.none": "There is no registration. Add one with the form below.",
     "registrations.add": "Add a registration",
@@ -439,6 +441,8 @@ export const TEXTS = {
       "Bu sayfanın sunucudaki adresi. Örnek: 127.0.0.1:8090. Boşsa web arayüzü kapalıdır.",
     "settings.about.reported_version": "GitHub'a bildirilen sürüm.",
     "settings.about.label": "Yeni kayıtlara eklenen label.",
+    "settings.about.auto_update":
+      "Yeni sürümü size sormadan otomatik yükler. Servis günde bir kez yeni sürüm olup olmadığına bakar ve çalışan işler bitince yeni sürümle yeniden başlar.",
     "settings.about.update_url": "Yeni sürümlerin bulunduğu adres.",
     "registrations.none": "Hiç kayıt yok. Aşağıdaki formla kayıt ekleyin.",
     "registrations.add": "Kayıt ekle",

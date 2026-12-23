@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::access::Access;
 use crate::app::lookup;
@@ -146,6 +146,8 @@ pub struct InUse {
     pub access: Rc<Access>,
     pub log_level: Rc<Cell<LogLevel>>,
     pub log_format: Rc<Cell<LogFormat>>,
+    /// Told only of a change.
+    pub auto_update: watch::Sender<bool>,
     /// What the registrations that this process adds tell about the machine.
     pub host: Rc<RefCell<Host>>,
 }
@@ -341,6 +343,10 @@ impl Reloader {
         self.in_use.access.update(&next);
         self.in_use.log_level.set(next.log_level);
         self.in_use.log_format.set(next.log_format);
+        self.in_use.auto_update.send_if_modified(|is_on| {
+            let was_on = std::mem::replace(is_on, next.auto_update);
+            was_on != next.auto_update
+        });
         self.in_use.host.borrow_mut().label.clone_from(&next.label);
         let started = &self.config;
         self.config = Config {

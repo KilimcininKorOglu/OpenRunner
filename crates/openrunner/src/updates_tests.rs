@@ -9,7 +9,6 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::config::Config;
-use crate::password::tests::Console;
 use crate::settings::tests::store;
 use crate::update::tests::{mount_here, sample_signer, trust_client};
 
@@ -64,37 +63,12 @@ async fn a_look_finds_only_a_version_that_is_newer() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_failed_look_is_told_and_a_later_one_finds_what_came_out() {
+async fn a_failed_look_keeps_what_an_earlier_one_found() {
     let tls = TlsMock::start().await;
     let (_root, updates) = following(&tls);
     find(&updates, "998.0.0");
-    let log = Rc::new(RefCell::new(Console::default()));
-    let looks = Looks {
-        first: Duration::from_millis(1),
-        interval: Duration::from_millis(5),
-    };
-    let pause = || tokio::time::sleep(Duration::from_millis(5));
-    let seen = async {
-        while log.borrow().errors.is_empty() {
-            pause().await;
-        }
-        assert_eq!(updates.new_version().as_deref(), Some("998.0.0"));
-        mount_here(&tls, "v999.0.0", &sample_signer()).await;
-        while updates.new_version().as_deref() != Some(NEW) {
-            pause().await;
-        }
-    };
-    let seen = tokio::time::timeout(Duration::from_secs(10), seen);
-    tokio::select! {
-        ended = updates.follow(looks, &log) => panic!("the looks ended: {ended:?}"),
-        seen = seen => seen.expect("no look found the new version"),
-    }
-    let log = log.borrow();
-    let line = &log.errors[0];
-    assert!(
-        line.starts_with("The look for a new version failed: "),
-        "{line}"
-    );
+    assert!(updates.look().await.is_err());
+    assert_eq!(updates.new_version().as_deref(), Some("998.0.0"));
 }
 
 /// The service can write to its own directory and not to the one of the

@@ -307,6 +307,7 @@ const VIEW = {
     { key: "history_max_days", kind: "days", value: 90, locked: false },
     { key: "fork_pull_requests_disabled", kind: "names", value: ["b", "a"], locked: false },
     { key: "log_level", kind: { choice: ["info", "debug"] }, value: "info", locked: true },
+    { key: "auto_update", kind: "switch", value: false, locked: false },
   ],
   registrations: [
     { name: "a", execution_mode: "host", cpus: "2", memory: null },
@@ -326,6 +327,7 @@ function held(settings = {}, registrations = {}) {
         history_max_days: "90",
         fork_pull_requests_disabled: ["a", "b"],
         log_level: "info",
+        auto_update: false,
         ...settings,
       }),
     ),
@@ -344,6 +346,10 @@ test("only what the reader changed goes to the server", () => {
   assert.equal(
     sent({ label: "team", history_max_days: "30", fork_pull_requests_disabled: [] }),
     '{"revision":"r1","settings":{"label":"team","history_max_days":30,"fork_pull_requests_disabled":[]},"registrations":{}}',
+  );
+  assert.equal(
+    sent({ auto_update: true }),
+    '{"revision":"r1","settings":{"auto_update":true},"registrations":{}}',
   );
   assert.equal(
     sent({ history_max_days: "", log_level: "debug" }),

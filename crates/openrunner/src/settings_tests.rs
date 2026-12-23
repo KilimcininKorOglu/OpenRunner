@@ -116,6 +116,7 @@ async fn each_kind_of_setting_comes_back_as_it_was_written() {
         "history_max_days": 30,
         "history_max_size": "1536MB",
         "fork_pull_requests_disabled": ["a", "b"],
+        "auto_update": true,
         "execution_mode": "container",
         "log_level": "debug",
         "web_url": "https://runner.example.com",
@@ -223,6 +224,8 @@ async fn a_value_the_service_cannot_use_is_refused() {
         ("cache_max_size", json!(1024)),
         ("history_max_days", json!("30")),
         ("history_max_days", json!(1.5)),
+        ("auto_update", json!("true")),
+        ("auto_update", json!(1)),
         ("fork_pull_requests_disabled", json!(["a", 1])),
     ] {
         let error = file.refused(json!({ "settings": { key: value } })).await;

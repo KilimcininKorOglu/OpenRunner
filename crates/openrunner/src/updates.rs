@@ -1,9 +1,7 @@
-//! The new versions of a serving process: it looks for one from time to time,
-//! and its admin has it installed. The process sees the installed one by
-//! itself and restarts on it.
+//! The new versions of a serving process: how it finds one and how it installs
+//! it. The process sees the installed one by itself and restarts on it.
 
 use std::cell::RefCell;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,9 +10,7 @@ use openrunner_protocol::http::HttpError;
 use reqwest::Client;
 use rustix::fs::{Access, access};
 
-use crate::command::{Silent, Terminal};
-use crate::config::LogLevel;
-use crate::serve::one_line;
+use crate::command::Silent;
 use crate::settings::SettingsStore;
 use crate::update::{self, Options, RELEASE_PUBLIC_KEY, UpdateError};
 
@@ -91,29 +87,20 @@ impl Updates {
         is_writable(&versions) && link.parent().is_some_and(is_writable)
     }
 
-    /// Looks for a new version now and then as `looks` tells. A look that
-    /// fails is written, and what an earlier one found stays.
+    /// Whether the link leads to `version` already.
+    #[must_use]
+    pub fn is_installed(&self, version: &str) -> bool {
+        let link = self.link.as_deref();
+        link.is_some_and(|link| update::leads_to(link, &self.data_dir, version))
+    }
+
+    /// Looks for a version that is newer than this program.
     ///
     /// # Errors
     ///
-    /// Fails when a line cannot be written to `terminal`.
-    pub async fn follow<T: Terminal>(
-        &self,
-        looks: Looks,
-        terminal: &Rc<RefCell<T>>,
-    ) -> io::Result<()> {
-        tokio::time::sleep(looks.first).await;
-        loop {
-            if let Err(error) = self.look().await {
-                let error = one_line(&error.to_string());
-                let line = format!("The look for a new version failed: {error}");
-                terminal.borrow_mut().log(LogLevel::Warn, &line)?;
-            }
-            tokio::time::sleep(looks.interval).await;
-        }
-    }
-
-    async fn look(&self) -> Result<(), UpdateError> {
+    /// Fails when the config file or the latest release cannot be read; what
+    /// an earlier look found stays then.
+    pub async fn look(&self) -> Result<(), UpdateError> {
         let options = self.options(None)?;
         let found = update::newer_version(&(self.download)()?, &options).await?;
         self.found.replace(found);

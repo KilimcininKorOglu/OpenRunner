@@ -52,6 +52,8 @@ pub enum Kind {
     Size,
     /// A whole number of days.
     Days,
+    /// On or off.
+    Switch,
     /// Names of registrations.
     Names,
 }
@@ -62,6 +64,7 @@ impl Kind {
         match self {
             Self::Text | Self::Choice(_) | Self::Size => value.as_str().map(Value::from),
             Self::Days => value.as_i64().map(Value::from),
+            Self::Switch => value.as_bool().map(Value::from),
             Self::Names => {
                 let names = value.as_array()?.iter().map(Json::as_str);
                 names.collect::<Option<Array>>().map(Value::from)
@@ -115,7 +118,7 @@ const fn hidden(
 }
 
 /// Every setting.
-pub const SETTINGS: [Setting; 20] = [
+pub const SETTINGS: [Setting; 21] = [
     shown(
         "default_image",
         Applies::NewJobs,
@@ -233,6 +236,13 @@ pub const SETTINGS: [Setting; 20] = [
         Kind::Text,
         |config| json!(config.label),
         |old, new| old.label != new.label,
+    ),
+    shown(
+        "auto_update",
+        Applies::AtOnce,
+        Kind::Switch,
+        |config| json!(config.auto_update),
+        |old, new| old.auto_update != new.auto_update,
     ),
     shown(
         "update_url",

@@ -357,6 +357,14 @@ pub fn replaced_link(bin_link: &Path, data_dir: &Path) -> PathBuf {
     }
 }
 
+/// Whether the link that an update of `bin_link` replaces points to the
+/// binary of `version` in `data_dir`.
+#[must_use]
+pub fn leads_to(bin_link: &Path, data_dir: &Path, version: &str) -> bool {
+    let binary = data_dir.join(VERSIONS).join(version).join(BINARY);
+    fs::read_link(replaced_link(bin_link, data_dir)).is_ok_and(|target| target == binary)
+}
+
 async fn fetch_and_resolve(
     client: &Client,
     options: &Options,

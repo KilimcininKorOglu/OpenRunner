@@ -53,6 +53,7 @@ struct Service {
     jobs: CurrentSettings,
     log_level: Rc<Cell<LogLevel>>,
     log_format: Rc<Cell<LogFormat>>,
+    auto_update: watch::Sender<bool>,
     host: Rc<RefCell<Host>>,
     log: Rc<RefCell<Console>>,
     /// The changes the last started process sent.
@@ -79,6 +80,7 @@ impl Service {
             jobs,
             log_level: Rc::new(Cell::new(LogLevel::Info)),
             log_format: Rc::new(Cell::new(LogFormat::Text)),
+            auto_update: watch::Sender::new(false),
             host: Rc::new(RefCell::new(host())),
             log: Rc::default(),
             changes: RefCell::default(),
@@ -115,6 +117,7 @@ impl Service {
             access: Rc::new(Access::new(&config)),
             log_level: Rc::clone(&self.log_level),
             log_format: Rc::clone(&self.log_format),
+            auto_update: self.auto_update.clone(),
             host: Rc::clone(&self.host),
         };
         let (asks, requests) = mpsc::channel(1);
@@ -280,6 +283,28 @@ async fn a_changed_log_level_holds_without_a_restart() {
     assert_eq!(service.log_level.get(), LogLevel::Trace);
     assert_eq!(service.logged("Settings reloaded: log_level."), 1);
     assert_eq!(service.logged("error: "), 1);
+}
+
+/// Each time it is told of the setting, the service asks for a new version.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_changed_auto_update_is_told_once_without_a_restart() {
+    let service = Service::new(Some(""), &[]);
+    let mut told = service.auto_update.subscribe();
+    service
+        .while_running(async {
+            service.write("auto_update = true");
+            sleep(NOTICED).await;
+            assert!(told.has_changed().unwrap());
+            assert!(*told.borrow_and_update());
+            service.write("auto_update = true\nlog_level = \"debug\"");
+            sleep(NOTICED).await;
+            assert!(!told.has_changed().unwrap());
+            service.write("");
+            sleep(NOTICED).await;
+            assert!(!*told.borrow_and_update());
+        })
+        .await;
+    assert_eq!(service.logged("Settings reloaded: auto_update."), 1);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

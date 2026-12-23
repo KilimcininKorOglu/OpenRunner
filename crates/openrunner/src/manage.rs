@@ -161,8 +161,15 @@ impl Manager {
         self.operations.update()
     }
 
+    /// Whether the process takes no new job and restarts after the running
+    /// ones.
+    #[must_use]
+    pub fn is_restarting(&self) -> bool {
+        self.restarter.is_restarting()
+    }
+
     fn check_not_restarting(&self) -> Result<(), OperationError> {
-        if self.restarter.is_restarting() {
+        if self.is_restarting() {
             return Err(OperationError::Restarting);
         }
         Ok(())
@@ -220,7 +227,7 @@ impl Manager {
             architecture: self.architecture.clone(),
             started_at: self.started_at.clone(),
             can_restart: self.restarter.is_possible(),
-            restarting: self.restarter.is_restarting(),
+            restarting: self.is_restarting(),
             new_version: self.operations.updates().new_version(),
             can_update: self.operations.updates().can_install(),
             registrations,

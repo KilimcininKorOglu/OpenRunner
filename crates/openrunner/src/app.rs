@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::LocalSet;
 
 use crate::access::Access;
+use crate::auto_update::AutoUpdate;
 use crate::cli::{self, CommandLine, NotText};
 use crate::command::{CommandSettings, Terminal};
 use crate::config::{Config, ConfigError, LogFormat, LogLevel};
@@ -500,11 +501,13 @@ fn start_serving<T: Terminal + 'static>(
     let (proxies, client, policy) = client(env, &mut *terminal.borrow_mut())?;
     let host = runner_host(&config, env, &proxies, policy, &listen)?;
     let machine = Rc::new(RefCell::new(host::detect(&config)?));
+    let (auto_update, updates_itself) = watch::channel(may_update(jit_config, &config));
     let in_use = InUse {
         jobs: host.jobs.clone(),
         access: Rc::clone(&listen.access),
         log_level,
         log_format,
+        auto_update,
         host: Rc::clone(&machine),
     };
     let check = StartCheck::new(config_path, config_file.is_some(), &config, env);
@@ -543,6 +546,7 @@ fn start_serving<T: Terminal + 'static>(
         operations,
         worker,
         updates,
+        updates_itself,
         reloader: followed.map(|followed| {
             Reloader::new(config_path, config_file, config, in_use, followed, requests)
         }),
@@ -550,6 +554,12 @@ fn start_serving<T: Terminal + 'static>(
     };
     let exit = serve_until_stopped(served, &client, policy, &host, listen, watched, terminal)?;
     after_serving(installed.as_ref(), exit, terminal)
+}
+
+/// Whether the process starts with `auto_update` on. The process of a JIT
+/// config serves once and never restarts, so it installs nothing.
+fn may_update(jit_config: Option<&str>, config: &Config) -> bool {
+    jit_config.is_none() && config.auto_update
 }
 
 /// Makes the client that loads new versions through `proxies` with the
@@ -688,6 +698,8 @@ struct Watched<'a> {
     operations: Operations,
     worker: Worker,
     updates: Rc<Updates>,
+    /// Whether the process installs a new version without a request.
+    updates_itself: watch::Receiver<bool>,
     reloader: Option<Reloader>,
     changes: Option<Changes>,
 }
@@ -833,11 +845,15 @@ fn serve_until_stopped<T: Terminal + 'static>(
             watched.operations,
         ));
         // The operations end when the last owner of the manager is gone, so
-        // this one goes with the watching.
+        // these two go with the watching.
         let asked = Rc::clone(&manager);
         let status = move || asked.status().text();
-        // Without the web interface nobody sees a new version.
-        let updates = listen.web.map(|_| watched.updates);
+        let auto_update = AutoUpdate {
+            manager: Rc::clone(&manager),
+            updates: watched.updates,
+            is_on: watched.updates_itself,
+            is_shown: listen.web.is_some(),
+        };
         let servers = Servers::bind(listen, &jobs.metrics, manager).await?;
         servers.announce(terminal)?;
         let service = Service {
@@ -863,7 +879,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
                 drain_before_restart(watched.installed, &requested, &start_drain, terminal),
                 follow_settings(watched.reloader, status, terminal),
                 prune_history(history, jobs.clock, terminal),
-                follow_updates(updates, terminal),
+                auto_update.follow(Looks::DAILY, terminal),
             )
             .map(|_| ())
         });
@@ -942,18 +958,6 @@ async fn follow_settings<T: Terminal>(
 ) -> io::Result<()> {
     match reloader {
         Some(reloader) => reloader.run(status, terminal).await,
-        None => std::future::pending().await,
-    }
-}
-
-/// Looks for new versions while the process serves; without `updates` it
-/// never does.
-async fn follow_updates<T: Terminal>(
-    updates: Option<Rc<Updates>>,
-    terminal: &Rc<RefCell<T>>,
-) -> io::Result<()> {
-    match updates {
-        Some(updates) => updates.follow(Looks::DAILY, terminal).await,
         None => std::future::pending().await,
     }
 }

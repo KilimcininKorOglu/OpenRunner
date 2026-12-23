@@ -108,6 +108,14 @@ function choice(id, value, options, disabled) {
   return control(el("select", { id, disabled }, ...items));
 }
 
+function onOrOff(id, value, disabled) {
+  const element = el("input", { id, type: "checkbox", checked: value, disabled });
+  const write = (isOn) => {
+    element.checked = isOn;
+  };
+  return { element, read: () => element.checked, write };
+}
+
 /** A box for each registration of which `chosen` can hold the name. */
 function names(id, chosen, registrations, disabled) {
   const boxes = registrations.map(({ name }) =>
@@ -135,6 +143,9 @@ function settingControl(id, { kind, value, locked }, registrations) {
   }
   if (kind === "names") {
     return names(id, value, registrations, locked);
+  }
+  if (kind === "switch") {
+    return onOrOff(id, value, locked);
   }
   const type = kind === "days" ? "number" : "text";
   return control(el("input", { id, type, value, disabled: locked, spellcheck: "false" }));
