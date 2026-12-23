@@ -19,7 +19,8 @@ pub(crate) const USE_CONTAINER_PATH_FOR_TEMPLATE: &str =
 
 /// The variables that hold the job token; `secrets` leaves them out.
 const TOKEN_VARIABLES: [&str; 2] = ["system.accessToken", "system.github.token"];
-const GITHUB_TOKEN: &str = "system.github.token";
+/// The variable with the token of the job.
+pub(crate) const GITHUB_TOKEN: &str = "system.github.token";
 const GITHUB_JOB: &str = "system.github.job";
 const RUNNER_ENVIRONMENT: &str = "system.runnerEnvironment";
 const HOST_WORKSPACE: &str = "host-workspace";

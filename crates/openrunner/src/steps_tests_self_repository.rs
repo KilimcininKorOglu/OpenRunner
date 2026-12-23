@@ -71,7 +71,7 @@ fn body(tls: &TlsMock, steps: &[Value]) -> Value {
 }
 
 /// Serves `body`, `octo/flow` at the commit of the workflow and
-/// `other/pack@v1`, each with its files.
+/// `other/pack@v1`, each with its files; only the second has a token.
 async fn serve(tls: &TlsMock, root: &Path, body: &Value, flow: &[(&str, &str)]) {
     serving(tls, body).await;
     blobs(tls, 201).await;
@@ -82,13 +82,14 @@ async fn serve(tls: &TlsMock, root: &Path, body: &Value, flow: &[(&str, &str)]) 
         ("lib/leaf/action.yml", &leaf),
     ];
     let mut actions = json!({});
-    for (name, git_ref, sha, files) in [
-        ("octo/flow", FLOW_SHA, FLOW_SHA, flow),
+    for (name, git_ref, sha, files, token) in [
+        ("octo/flow", FLOW_SHA, FLOW_SHA, flow, None),
         (
             "other/pack",
             "v1",
             "ffffffffffffffffffffffffffffffffffffffff",
             &pack,
+            Some("pack-token"),
         ),
     ] {
         let tarball = build_action_tarball(root, files);
@@ -100,6 +101,7 @@ async fn serve(tls: &TlsMock, root: &Path, body: &Value, flow: &[(&str, &str)]) 
             "version": git_ref,
             "tar_url": tls.url(&at),
             "zip_url": null,
+            "authentication": token.map(|token| json!({ "token": token })),
         });
         let answer = ResponseTemplate::new(200).set_body_bytes(tarball);
         mount(tls, "GET", &at, answer, 10).await;
@@ -170,6 +172,47 @@ async fn a_self_reference_names_the_repository_of_the_file_it_is_in() {
         format!("##[debug]Resolving $/actions/outer → octo/flow/actions/outer@{FLOW_SHA}")
     );
     at("##[debug]Resolving $/lib/leaf → other/pack/lib/leaf@v1");
+}
+
+/// The `Authorization` headers of the downloads of `name`, none as empty.
+async fn sent_for(tls: &TlsMock, name: &str) -> Vec<String> {
+    let downloads = requests(tls, "GET", &format!("/tar/{name}.tgz")).await;
+    let header = |request: &wiremock::Request| {
+        let value = request.headers.get("authorization");
+        value.map_or_default(|value| value.to_str().unwrap().to_owned())
+    };
+    downloads.iter().map(header).collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_action_without_a_token_of_its_own_is_downloaded_with_the_one_of_the_job() {
+    // `x-access-token:job-github-token` and `x-access-token:pack-token`.
+    let of_job = "Basic eC1hY2Nlc3MtdG9rZW46am9iLWdpdGh1Yi10b2tlbg==";
+    let of_pack = "Basic eC1hY2Nlc3MtdG9rZW46cGFjay10b2tlbg==";
+    let set_up = step(1, "selfRepository", "outer");
+    let after_checkout = step(1, "self", "./local");
+    let cases = [
+        (&set_up, "job-github-token", of_job),
+        (&after_checkout, "job-github-token", of_job),
+        (&set_up, "", ""),
+    ];
+    for (step, token, expected) in cases {
+        let tls = TlsMock::start().await;
+        let root = TempDir::new().unwrap();
+        let mut body = body(&tls, std::slice::from_ref(step));
+        body["variables"]["system.github.token"] = json!({ "value": token, "isSecret": true });
+        let outer = composite(&[uses("other/pack@v1")]);
+        serve(&tls, root.path(), &body, &[("outer/action.yml", &outer)]).await;
+        let local = root.path().join(WORKSPACE).join("local");
+        fs::create_dir_all(&local).unwrap();
+        fs::write(local.join("action.yml"), composite(&[uses("$/outer")])).unwrap();
+        run(&tls, root.path()).await;
+
+        let log = job_log(&tls).await;
+        assert_eq!(ran(&log), ["pack-leaf"], "{log:#?}");
+        assert_eq!(sent_for(&tls, "octo/flow").await, [expected], "{step}");
+        assert_eq!(sent_for(&tls, "other/pack").await, [of_pack], "{step}");
+    }
 }
 
 /// The job fails in "Set up job" with `expected`, and no step of it runs.

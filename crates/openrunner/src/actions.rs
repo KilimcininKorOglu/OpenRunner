@@ -331,7 +331,7 @@ pub async fn prepare_actions<S: Sender>(
         });
     }
 
-    let (launch, use_bearer) = launch_config(body, settings)?;
+    let (launch, access) = launch_config(body, settings)?;
     let mut out = TimelinePrepLogger {
         timeline,
         run: step_log,
@@ -345,7 +345,7 @@ pub async fn prepare_actions<S: Sender>(
         (&job.plan_id, &job.job_id),
         &body.actions_dependencies,
         &launch,
-        use_bearer,
+        &access,
         top_level.clone(),
         0,
         &mut resolved_cache,
@@ -407,7 +407,7 @@ pub(crate) async fn prepare_jit_uses(
     if pending.is_empty() {
         return Ok(());
     }
-    let (launch, use_bearer) = launch_config(body, settings).map_err(step_msg)?;
+    let (launch, access) = launch_config(body, settings).map_err(step_msg)?;
     let mut out = SinkPrepLogger { sink: log };
     let mut resolved_cache: HashMap<String, ActionDownloadInfo> = HashMap::new();
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
@@ -418,7 +418,7 @@ pub(crate) async fn prepare_jit_uses(
         (plan_id, job_id),
         &body.actions_dependencies,
         &launch,
-        use_bearer,
+        &access,
         pending,
         0,
         &mut resolved_cache,
@@ -439,7 +439,7 @@ fn step_msg(err: PrepareActionError) -> String {
 fn launch_config(
     body: &JobBody,
     settings: &JobSettings,
-) -> Result<(LaunchService, bool), PrepareActionError> {
+) -> Result<(LaunchService, ArchiveAccess), PrepareActionError> {
     let launch_url = contexts::variable(body, LAUNCH_ENDPOINT_VAR)
         .filter(|v| !v.is_empty())
         .ok_or_else(|| {
@@ -448,9 +448,20 @@ fn launch_config(
     let token = launch_access_token(body)?;
     let launch = LaunchService::new(launch_url, token, settings.policy, settings.pause)
         .map_err(|e| PrepareActionError::Step(e.to_string()))?;
-    let use_bearer =
-        contexts::variable(body, USE_BEARER_CODELOAD_VAR).is_some_and(contexts::is_true);
-    Ok((launch, use_bearer))
+    let access = ArchiveAccess {
+        token: contexts::variable(body, contexts::GITHUB_TOKEN)
+            .map(|token| Secret::new(token.to_owned())),
+        use_bearer: contexts::variable(body, USE_BEARER_CODELOAD_VAR)
+            .is_some_and(contexts::is_true),
+    };
+    Ok((launch, access))
+}
+
+/// How the archives of the actions of a job are downloaded.
+struct ArchiveAccess {
+    /// The token of the job, for an action that comes without one.
+    token: Option<Secret>,
+    use_bearer: bool,
 }
 
 trait PrepLogger {
@@ -505,7 +516,7 @@ async fn prepare_level(
     (plan_id, job_id): (&str, &str),
     deps: &[String],
     launch: &LaunchService,
-    use_bearer: bool,
+    access: &ArchiveAccess,
     pending: Vec<PendingRepoRef>,
     depth: usize,
     resolved_cache: &mut HashMap<String, ActionDownloadInfo>,
@@ -535,7 +546,7 @@ async fn prepare_level(
                 out,
                 client,
                 settings,
-                use_bearer,
+                access,
                 &item,
                 cur_depth,
                 resolved_cache,
@@ -593,7 +604,7 @@ async fn download_and_inspect(
     out: &mut dyn PrepLogger,
     client: &Client,
     settings: &JobSettings,
-    use_bearer: bool,
+    access: &ArchiveAccess,
     item: &PendingRepoRef,
     depth: usize,
     resolved_cache: &HashMap<String, ActionDownloadInfo>,
@@ -611,10 +622,7 @@ async fn download_and_inspect(
         &item.reference.git_ref,
     )
     .map_err(PrepareActionError::Step)?;
-    ensure_materialized(
-        out, client, settings, use_bearer, item, info, &repo_dest, store,
-    )
-    .await?;
+    ensure_materialized(out, client, settings, access, item, info, &repo_dest, store).await?;
 
     let action_dir = match item.reference.path.as_deref().filter(|p| !p.is_empty()) {
         Some(rel) => join_safe_rel(&repo_dest, rel).map_err(PrepareActionError::Step)?,
@@ -660,7 +668,7 @@ async fn ensure_materialized(
     out: &mut dyn PrepLogger,
     client: &Client,
     settings: &JobSettings,
-    use_bearer: bool,
+    access: &ArchiveAccess,
     item: &PendingRepoRef,
     info: &ActionDownloadInfo,
     repo_dest: &Path,
@@ -687,7 +695,7 @@ async fn ensure_materialized(
             download_into_cache(
                 client,
                 settings,
-                use_bearer,
+                access,
                 info,
                 &cache_key,
                 &store.actions_dir,
@@ -718,7 +726,7 @@ fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
 async fn download_into_cache(
     client: &Client,
     settings: &JobSettings,
-    use_bearer: bool,
+    access: &ArchiveAccess,
     info: &ActionDownloadInfo,
     cache_key: &ActionCacheKey,
     actions_dir: &Path,
@@ -731,7 +739,7 @@ async fn download_into_cache(
     let res = download_and_extract(
         client,
         settings,
-        use_bearer,
+        access,
         info,
         cache_key,
         &tar_path,
@@ -746,15 +754,15 @@ async fn download_into_cache(
 async fn download_and_extract(
     client: &Client,
     settings: &JobSettings,
-    use_bearer: bool,
+    access: &ArchiveAccess,
     info: &ActionDownloadInfo,
     cache_key: &ActionCacheKey,
     tar_path: &Path,
     extract_dir: &Path,
 ) -> Result<PathBuf, PrepareActionError> {
     let auth = DownloadAuth {
-        token: info.token.as_ref(),
-        use_bearer_for_codeload: use_bearer,
+        token: info.token.as_ref().or(access.token.as_ref()),
+        use_bearer_for_codeload: access.use_bearer,
     };
     openrunner_protocol::launch::download_tarball(
         client,
