@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use openrunner_protocol::job_message::{Step, Token};
 use openrunner_worker::log::is_guid;
 
-use super::scope_tests::{Bench, expression, mapping, outer, text};
+use super::scope_tests::{Bench, expression, local_outer, mapping, outer, text};
 use super::tests::CaptureSink;
 use crate::action_exec::{Stage, without_outputs};
 use crate::script::Outcome;
@@ -456,6 +456,26 @@ runs:
     bench.run_main(&step).await;
     let name = id.replace('-', "");
     assert_eq!(bench.seen(), [name.as_str(); 3]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_local_composite_says_that_it_prepares_its_actions() {
+    let mut bench = Bench::new(&[]);
+    let composite =
+        |child: &str| format!("name: Probe\nruns:\n  using: composite\n  steps:\n    - {child}\n");
+    let script = composite("run: exit 0\n      shell: sh");
+    bench.put_local_action("inner", &[("action.yml", &script)]);
+    bench.put_local_action("local", &[("action.yml", &composite("uses: ./inner"))]);
+    bench.put_action("owner/remote", "v1", &[("action.yml", &script)]);
+    let line = "Prepare all required actions";
+    let written = |sink: &CaptureSink| sink.outputs.iter().filter(|text| *text == line).count();
+
+    let (_, sink) = bench.run(&local_outer("./local"), Stage::Main).await;
+    assert_eq!(sink.outputs[0], line);
+    assert_eq!(written(&sink), 2);
+    let remote = outer("owner/remote", "v1", None, None);
+    let (_, sink) = bench.run(&remote, Stage::Main).await;
+    assert_eq!(written(&sink), 0);
 }
 
 #[tokio::test(flavor = "current_thread")]

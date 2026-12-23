@@ -1392,8 +1392,10 @@ async fn completejob_payload_carries_empty_outputs_step_results_and_telemetry_om
         Some("complete_job"),
     );
     let log = job_log(&tls).await;
+    // The job uses no action.
+    let line = |text: &str| log.iter().position(|line| line == text).unwrap();
+    assert!(line("Prepare all required actions") < line("Complete job name: basic"));
     for expected in [
-        "Complete job name: basic",
         "##[debug]Starting: Complete job",
         "##[debug]Finishing: Complete job",
     ] {

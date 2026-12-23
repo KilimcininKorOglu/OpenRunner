@@ -1124,11 +1124,13 @@ fn set_ignore_case(pairs: &mut Vec<(String, String)>, key: String, value: String
     }
 }
 
+/// Starts the preparation of the actions in the log and names each step.
 fn evaluate_display_names<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     step_log: &mut StepRun,
     body: &JobBody,
 ) -> Result<Vec<StepDisplayName>, PrepareStepError> {
+    timeline.output(step_log, actions::PREPARE_ACTIONS)?;
     let contexts = Contexts::new(
         body.context_data
             .iter()

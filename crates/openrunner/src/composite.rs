@@ -246,6 +246,7 @@ pub(crate) async fn prepare_local_jit_uses(
     if !loaded.is_local {
         return Ok(());
     }
+    log.output(actions::PREPARE_ACTIONS);
     let mut refs = Vec::new();
     for cstep in &comp.steps {
         if let CompositeStepKind::Uses { uses, .. } = &cstep.kind

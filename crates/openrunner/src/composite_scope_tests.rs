@@ -226,6 +226,20 @@ pub(super) fn outer(
     }
 }
 
+/// The workflow step `outer` that uses the action in the directory `path` of
+/// the workspace.
+pub(super) fn local_outer(path: &str) -> Step {
+    Step {
+        reference: StepReference::Repository {
+            name: None,
+            git_ref: None,
+            repository_type: Some("self".to_owned()),
+            path: Some(path.to_owned()),
+        },
+        ..outer("", "", None, None)
+    }
+}
+
 /// A Node.js action whose scripts write their name, their input, and the
 /// variables that name the action.
 const JS_ACTION: [(&str, &str); 2] = [

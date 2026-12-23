@@ -30,6 +30,9 @@ use crate::setup::JobSettings;
 
 /// Subdirectory under a registration's work directory containing materialized actions.
 pub const ACTIONS_DIR: &str = "_actions";
+/// The line before the actions of the job, or of a local composite action,
+/// are looked up; it does not depend on whether there are any.
+pub(crate) const PREPARE_ACTIONS: &str = "Prepare all required actions";
 const LAUNCH_ENDPOINT_VAR: &str = "system.github.launch_endpoint";
 const USE_BEARER_CODELOAD_VAR: &str = "actions_use_bearer_token_for_codeload";
 const MAX_ACTION_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
