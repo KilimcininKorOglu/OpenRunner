@@ -21,6 +21,7 @@ Every TOML key can be overridden by an uppercase environment variable named `OPE
 | `default_image`               | `OPENRUNNER_DEFAULT_IMAGE`               | `ubuntu:24.04`                                                       | Image for `container`-mode or service-only jobs with no `container:` key; non-empty, no spaces, tabs, double quotes, or leading `-`                                                                       |
 | `label`                       | `OPENRUNNER_LABEL`                       | `openrunner`                                                         | Non-empty system label added to registrations; max 256 UTF-16 code units, no commas or surrounding spaces                                                                                                 |
 | `log_level`                   | `OPENRUNNER_LOG_LEVEL`                   | `info`                                                               | `error`, `warn`, `info`, `debug`, or `trace`                                                                                                                                                              |
+| `log_format`                  | `OPENRUNNER_LOG_FORMAT`                  | `text`                                                               | `text`, or `json` for [one JSON object per line](observability-and-maintenance.md#json-format)                                                                                                            |
 | `cache_max_size`              | `OPENRUNNER_CACHE_MAX_SIZE`              | `10 GiB`                                                             | Non-negative integer byte count or size string (`B`, `KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`)                                                                                                      |
 | `fork_pull_requests_disabled` | `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED` | `[]`                                                                 | Array of registration names in TOML, or comma-separated names in env (empty env clears the list)                                                                                                          |
 | `metrics_listen`              | `OPENRUNNER_METRICS_LISTEN`              | Disabled                                                             | `ip:port` socket address (for example `127.0.0.1:9090` or `[::1]:9100`); empty disables `/metrics`                                                                                                        |
@@ -66,7 +67,7 @@ Setting either environment variable replaces all matching entries from `config.t
 
 A running service checks its config file every 5 seconds. It reads a changed file as soon as the file stays unchanged for one second. To apply a change at once, run [`openrunner reload`](cli.md#openrunner-reload).
 
-- **Applied without a restart**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `cache_max_size`, `history_max_days`, `history_max_size`, `log_level`, `update_url`, `web_url`, `web_admin_user`, `web_admin_password_hash`, `mcp_token_hash`, and all `[registrations.<name>]` sections. Jobs that start after the reload use the new values. A running job keeps the values it started with, except for the shared `cache_max_size`. A changed `log_level` holds for the next line of the service log. A changed `update_url` holds for the next look for a new version and the next update. A changed username or password ends every open session of the web interface.
+- **Applied without a restart**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `cache_max_size`, `history_max_days`, `history_max_size`, `log_level`, `log_format`, `update_url`, `web_url`, `web_admin_user`, `web_admin_password_hash`, `mcp_token_hash`, and all `[registrations.<name>]` sections. Jobs that start after the reload use the new values. A running job keeps the values it started with, except for the shared `cache_max_size`. A changed `log_level` or `log_format` holds for the next line of the service log. A changed `update_url` holds for the next look for a new version and the next update. A changed username or password ends every open session of the web interface.
 - **Applied after a restart**: `data_dir`, `bin_link`, `metrics_listen`, `web_listen`, `reported_version`, and every environment variable. The service log names a changed key of this group.
 - **Read when a registration is added**: `label`. The next `openrunner configure`, or the next registration added in the web interface, uses the new value.
 
@@ -92,6 +93,7 @@ execution_mode = "auto"
 default_image = "ubuntu:24.04"
 label = "openrunner"
 log_level = "info"
+log_format = "text"
 cache_max_size = "10GB"
 fork_pull_requests_disabled = ["public-repo"]
 metrics_listen = "127.0.0.1:9090"

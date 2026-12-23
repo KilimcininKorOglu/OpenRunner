@@ -99,6 +99,34 @@ While `web_listen` is set, the service keeps the step logs, the step summaries, 
     tail -f "$HOME/Library/Logs/openrunner/openrunner.out.log" "$HOME/Library/Logs/openrunner/openrunner.err.log"
     ```
 
+### JSON Format
+
+`log_format = "json"` writes each line of the service log as one JSON object, for log collectors such as Loki, Vector, and Elasticsearch. The default is `text`. A change holds for the next line, without a restart.
+
+```json
+{"timestamp":"2026-01-15T10:30:00.123Z","level":"info","registration":"repo-a","job":"build","message":"Running job: build"}
+{"timestamp":"2026-01-15T10:31:42.456Z","level":"info","registration":"repo-a","job":"build","result":"Succeeded","message":"Job build completed with result: Succeeded"}
+```
+
+| Field          | Value                                                                                                                                                     |
+|----------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `timestamp`    | The time of the line in UTC, with milliseconds                                                                                                            |
+| `level`        | `error`, `warn`, `info`, `debug`, or `trace`                                                                                                              |
+| `registration` | The name of the registration. A line about the whole service does not have this field                                                                     |
+| `job`          | The name of the job. Only the line about its start and the line about its result have this field                                                          |
+| `result`       | The result of the job: `Succeeded`, `SucceededWithIssues`, `Failed`, `Canceled`, `Skipped`, or `Abandoned`. Only the line about the result has this field |
+| `message`      | The text of the line, the same as in the `text` format but without the registration name in front                                                         |
+
+A job that is canceled before its steps start has no line about a result.
+
+The service can use the format only after it has read its settings. If it cannot read the config file or a value in it is not valid, it writes that error as plain text and stops.
+
+With `systemd`, the `-o cat` option of `journalctl` shows the JSON objects without the prefix of the journal:
+
+```sh
+sudo journalctl -u openrunner -o cat -f
+```
+
 ### Runner Diagnostic Uploads
 
 When `ACTIONS_RUNNER_DEBUG` is enabled in a workflow or repository variables (`true`), OpenRunner writes worker debug diagnostics and uploads a diagnostic log zip archive in the `Complete runner` step, outputting `Uploading runner diagnostic logs` and `Completed runner diagnostic log upload`.

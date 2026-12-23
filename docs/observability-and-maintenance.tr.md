@@ -99,6 +99,34 @@ Aynı `data_dir` dizinini paylaşan tüm kayıtlar indirilen action'ları (`<dat
     tail -f "$HOME/Library/Logs/openrunner/openrunner.out.log" "$HOME/Library/Logs/openrunner/openrunner.err.log"
     ```
 
+### JSON Biçimi
+
+`log_format = "json"`, servis log'unun her satırını bir JSON nesnesi olarak yazar. Bu biçim Loki, Vector ve Elasticsearch gibi log toplayıcılar içindir. Varsayılan biçim `text`'tir. Değişiklik, yeniden başlatmadan sonraki satırda geçerli olur.
+
+```json
+{"timestamp":"2026-01-15T10:30:00.123Z","level":"info","registration":"repo-a","job":"build","message":"Running job: build"}
+{"timestamp":"2026-01-15T10:31:42.456Z","level":"info","registration":"repo-a","job":"build","result":"Succeeded","message":"Job build completed with result: Succeeded"}
+```
+
+| Alan           | Değer                                                                                                                                         |
+|----------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
+| `timestamp`    | Satırın milisaniyeli UTC zamanı                                                                                                               |
+| `level`        | `error`, `warn`, `info`, `debug` veya `trace`                                                                                                 |
+| `registration` | Kaydın adı. Servisin tamamıyla ilgili satırlarda bu alan yoktur                                                                               |
+| `job`          | Job'ın adı. Bu alan yalnızca job'ın başlangıç ve sonuç satırlarında bulunur                                                                   |
+| `result`       | Job'ın sonucu: `Succeeded`, `SucceededWithIssues`, `Failed`, `Canceled`, `Skipped` veya `Abandoned`. Bu alan yalnızca sonuç satırında bulunur |
+| `message`      | Satırın metni. `text` biçimindeki metinle aynıdır, ancak başında kaydın adı yoktur                                                            |
+
+Adımları başlamadan iptal edilen job için sonuç satırı yazılmaz.
+
+Servis bu biçimi ancak ayarlarını okuduktan sonra kullanabilir. Config dosyası okunamazsa veya içinde geçersiz bir değer varsa servis bu hatayı düz metin olarak yazar ve durur.
+
+`systemd` kullanılan sistemlerde `journalctl` komutunun `-o cat` seçeneği, JSON nesnelerini journal'ın ön eki olmadan gösterir:
+
+```sh
+sudo journalctl -u openrunner -o cat -f
+```
+
 ### Runner Tanılama Yüklemeleri
 
 Bir workflow veya repository değişkeninde `ACTIONS_RUNNER_DEBUG` (`true`) açıldığında OpenRunner worker hata ayıklama günlüklerini toplar ve `Complete runner` adımında `Uploading runner diagnostic logs` ile `Completed runner diagnostic log upload` çıktıları eşliğinde bir zip arşivi yükler.
