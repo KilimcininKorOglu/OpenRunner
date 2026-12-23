@@ -71,6 +71,18 @@ impl Kind {
             }
         }
     }
+
+    /// The value that `text` stands for on a command line; names have a
+    /// comma between them. None for a text of another type.
+    fn of_text(self, text: &str) -> Option<Json> {
+        match self {
+            Self::Text | Self::Choice(_) | Self::Size => Some(json!(text)),
+            Self::Days => text.parse::<i64>().ok().map(Json::from),
+            Self::Switch => text.parse::<bool>().ok().map(Json::from),
+            Self::Names if text.is_empty() => Some(json!([])),
+            Self::Names => Some(text.split(',').collect()),
+        }
+    }
 }
 
 /// How the admin sees a setting.
@@ -304,7 +316,7 @@ pub enum SettingsError {
     Unusable(ConfigError),
     #[error("the config file changed in between")]
     Changed,
-    #[error("the service cannot write to the directory of its config file")]
+    #[error("the directory of the config file cannot be written to")]
     ReadOnly,
     #[error("no such setting")]
     Unknown,
@@ -369,7 +381,7 @@ pub struct SettingsChange {
     registrations: BTreeMap<String, BTreeMap<String, Option<String>>>,
 }
 
-/// The config file of a serving process.
+/// The config file of a serving process, or of a command.
 pub struct SettingsStore {
     path: PathBuf,
     /// Whether the process started with the file. Its loss is an error then,
@@ -380,9 +392,24 @@ pub struct SettingsStore {
     started: Config,
     check: StartCheck,
     reload: mpsc::Sender<oneshot::Sender<()>>,
+    save: fn(&Path, &[u8]) -> Result<(), FileError>,
 }
 
 impl SettingsStore {
+    /// The file at `path` for a command that read `config` from it and from
+    /// `env`. The file keeps its owner, since root may run the command.
+    #[must_use]
+    pub fn for_command(path: &Path, env: &[(String, String)], config: &Config) -> Self {
+        let from_file = path.exists();
+        let check = StartCheck::new(path, from_file, config, env);
+        // The process that serves is another one.
+        let (reload, _) = mpsc::channel(1);
+        Self {
+            save: files::write_private_for_owner,
+            ..Self::new(path, from_file, env, config.clone(), check, reload)
+        }
+    }
+
     /// The file at `path` for the process that started with `started`, which
     /// it read from the file when `from_file` is true, and `env`. A change
     /// must pass `check`, and `reload` puts it in use.
@@ -402,6 +429,7 @@ impl SettingsStore {
             started,
             check,
             reload,
+            save: files::write_private,
         }
     }
 
@@ -438,6 +466,36 @@ impl SettingsStore {
     pub fn current(&self) -> Result<Config, SettingsError> {
         let text = self.read(&self.file())?;
         self.parse(&text).map_err(SettingsError::Unusable)
+    }
+
+    /// Sets `key` to the value that `text` stands for, for the registration
+    /// named or else for the process, and writes the file. An empty text
+    /// removes the own value of a registration.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`SettingsStore::change`] does.
+    pub fn set(
+        &self,
+        key: &str,
+        text: &str,
+        registration: Option<&str>,
+    ) -> Result<(), SettingsError> {
+        let mut change = SettingsChange {
+            revision: revision(&self.read(&self.file())?),
+            settings: BTreeMap::new(),
+            registrations: BTreeMap::new(),
+        };
+        if let Some(name) = registration {
+            let value = Some(text.to_owned()).filter(|text| !text.is_empty());
+            let values = BTreeMap::from([(key.to_owned(), value)]);
+            change.registrations.insert(name.to_owned(), values);
+        } else {
+            let (key, _, form) = shown_setting(key)?;
+            let value = form.kind.of_text(text).ok_or(SettingsError::Type(key))?;
+            change.settings.insert(key.to_owned(), value);
+        }
+        self.write(&change)
     }
 
     /// Writes `change` to the file and puts it in use.
@@ -488,7 +546,7 @@ impl SettingsStore {
         if !is_writable(&path) {
             return Err(SettingsError::ReadOnly);
         }
-        files::write_private(&path, document.to_string().as_bytes())?;
+        (self.save)(&path, document.to_string().as_bytes())?;
         Ok(true)
     }
 
@@ -509,7 +567,7 @@ impl SettingsStore {
         }
         let config = self.parse(&next).map_err(SettingsError::Invalid)?;
         self.check.settings(&config)?;
-        Ok(files::write_private(&path, next.as_bytes())?)
+        Ok((self.save)(&path, next.as_bytes())?)
     }
 
     /// The file itself, so that a write does not replace a link to it. A
@@ -563,10 +621,7 @@ impl SettingsStore {
 
     /// The setting `key` and its new value for the file.
     fn checked(&self, key: &str, value: &Json) -> Result<(&'static str, Value), SettingsError> {
-        let setting = SETTINGS.iter().find(|setting| setting.key == key);
-        let (key, form) = setting
-            .and_then(|setting| Some((setting.key, setting.form.as_ref()?)))
-            .ok_or(SettingsError::Unknown)?;
+        let (key, _, form) = shown_setting(key)?;
         if self.is_locked(key) {
             return Err(SettingsError::Locked(key));
         }
@@ -582,6 +637,14 @@ impl SettingsStore {
         }
         Ok(())
     }
+}
+
+/// The setting `key` that the admin sees.
+fn shown_setting(key: &str) -> Result<(&'static str, Applies, &'static Form), SettingsError> {
+    let setting = SETTINGS.iter().find(|setting| setting.key == key);
+    setting
+        .and_then(|setting| Some((setting.key, setting.applies, setting.form.as_ref()?)))
+        .ok_or(SettingsError::Unknown)
 }
 
 /// `text`, which was read as settings before, for an edit.

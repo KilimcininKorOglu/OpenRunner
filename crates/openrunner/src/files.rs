@@ -2,7 +2,7 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -158,6 +158,38 @@ pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
 /// contents; a failure to sync the directory after the rename leaves the new
 /// contents in place, possibly not yet durable.
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), FileError> {
+    write_atomic(path, contents, |_| Ok(()))
+}
+
+/// [`write_private`] for a file that belongs to another user: written by
+/// root, it goes to the owner of the file it replaces, or of the directory
+/// when there is none. Without that the owner could not read it any more.
+///
+/// # Errors
+///
+/// Fails as [`write_private`] does, and when the owner cannot be set.
+pub fn write_private_for_owner(path: &Path, contents: &[u8]) -> Result<(), FileError> {
+    write_atomic(path, contents, |file| {
+        // Only root can give a file away.
+        if file.metadata()?.uid() != 0 {
+            return Ok(());
+        }
+        let owner = match fs::metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::metadata(path.parent().unwrap_or(path))?
+            }
+            found => found?,
+        };
+        fchown(file, Some(owner.uid()), Some(owner.gid()))
+    })
+}
+
+/// Writes the new file, lets `prepare` change it and puts it at `path`.
+fn write_atomic(
+    path: &Path,
+    contents: &[u8],
+    prepare: impl FnOnce(&File) -> io::Result<()>,
+) -> Result<(), FileError> {
     let dir = path.parent().ok_or_else(|| {
         io_error(
             path,
@@ -165,7 +197,7 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), FileError> {
         )
     })?;
     let temp = temp_path(path);
-    let result = write_new(&temp, contents).and_then(|()| {
+    let result = write_new(&temp, contents, prepare).and_then(|()| {
         fs::rename(&temp, path).map_err(|e| io_error(path, e))?;
         File::open(dir)
             .and_then(|d| d.sync_all())
@@ -186,7 +218,11 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), FileError> {
     }
 }
 
-fn write_new(temp: &Path, contents: &[u8]) -> Result<(), FileError> {
+fn write_new(
+    temp: &Path,
+    contents: &[u8],
+    prepare: impl FnOnce(&File) -> io::Result<()>,
+) -> Result<(), FileError> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -194,6 +230,7 @@ fn write_new(temp: &Path, contents: &[u8]) -> Result<(), FileError> {
         .open(temp)
         .map_err(|e| io_error(temp, e))?;
     file.write_all(contents).map_err(|e| io_error(temp, e))?;
+    prepare(&file).map_err(|e| io_error(temp, e))?;
     file.sync_all().map_err(|e| io_error(temp, e))
 }
 
@@ -223,6 +260,34 @@ mod tests {
         let err = read_text(&path, Access::Private).unwrap_err();
         assert!(matches!(err, FileError::Shared { mode: 0o644, .. }));
         assert!(err.to_string().contains("chmod 600"));
+    }
+
+    /// Root changes the file of a service that runs as another user, which
+    /// must still read it. Only root can set this up; for any other user the
+    /// owner cannot change.
+    #[test]
+    fn a_file_that_root_writes_stays_with_its_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "old").unwrap();
+        let own = fs::metadata(&path).unwrap();
+        let owner = if own.uid() == 0 {
+            (4321, 8765)
+        } else {
+            (own.uid(), own.gid())
+        };
+        std::os::unix::fs::chown(&path, Some(owner.0), Some(owner.1)).unwrap();
+        write_private_for_owner(&path, b"new").unwrap();
+        let written = fs::metadata(&path).unwrap();
+        assert_eq!((written.uid(), written.gid()), owner);
+        assert_eq!(written.mode() & 0o777, 0o600);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        // A new file goes to the owner of its directory.
+        std::os::unix::fs::chown(dir.path(), Some(owner.0), Some(owner.1)).unwrap();
+        let new = dir.path().join("new.toml");
+        write_private_for_owner(&new, b"new").unwrap();
+        let written = fs::metadata(&new).unwrap();
+        assert_eq!((written.uid(), written.gid()), owner);
     }
 
     #[test]

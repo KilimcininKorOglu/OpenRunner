@@ -52,6 +52,7 @@ pub mod serve;
 pub mod service_log;
 pub mod set_up;
 pub mod settings;
+pub mod settings_command;
 pub mod setup;
 mod step_cancel;
 pub mod steps;

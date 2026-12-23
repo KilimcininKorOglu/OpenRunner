@@ -47,6 +47,7 @@ use crate::roster::{self, Changes, Service, serve_all};
 use crate::serve::{Exit, Served, Signals, turned};
 use crate::service_log::ServiceLog;
 use crate::settings::SettingsStore;
+use crate::settings_command::{self, SetError};
 use crate::setup::{CurrentSettings, JobSettings};
 use crate::updates::{Download, Looks, Updates};
 use crate::{jit, job, mcp, reload, token, update, web};
@@ -122,6 +123,8 @@ pub enum AppError {
     Request(#[from] RequestError),
     #[error(transparent)]
     List(#[from] ListError),
+    #[error(transparent)]
+    Set(#[from] SetError),
     #[error(transparent)]
     Password(#[from] PasswordError),
     #[error("cannot listen on {address} of {key}: {source}")]
@@ -215,7 +218,27 @@ fn inspect<T: Terminal>(
     if line.has_command(cli::DOCTOR) {
         return diagnose(env, config_path, terminal);
     }
+    if line.has_command(cli::SETTINGS) || line.has_command(cli::SET) {
+        return use_settings(line, env, config_path, terminal);
+    }
     make_secret(line, terminal)
+}
+
+/// `settings` and `set`.
+fn use_settings<T: Terminal>(
+    line: &CommandLine,
+    env: &[(String, String)],
+    config_path: &Path,
+    mut terminal: T,
+) -> Result<u8, AppError> {
+    let config = load_config(config_path, env)?;
+    let store = SettingsStore::for_command(config_path, env, &config);
+    if line.has_command(cli::SETTINGS) {
+        settings_command::show(&store, &mut terminal)?;
+        return Ok(0);
+    }
+    let set = settings_command::set(&store, &config, line, &mut terminal);
+    Ok(exit_code(runtime()?.block_on(set)?))
 }
 
 /// `doctor`: the exit code tells whether no check found an error.

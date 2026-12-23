@@ -4,7 +4,8 @@
 //! argument and a `--name` that no value follows is a flag; names match
 //! without regard to case, the first value of an argument wins, and a word
 //! that starts with a single `-` is ignored. An unknown option does not stop
-//! the process: it is reported and the command goes on.
+//! the process: it is reported and the command goes on. The words after the
+//! command `set` are its values and no commands.
 
 use std::ffi::OsString;
 
@@ -16,6 +17,8 @@ pub const RELOAD: &str = "reload";
 pub const LIST: &str = "list";
 pub const STATUS: &str = "status";
 pub const DOCTOR: &str = "doctor";
+pub const SETTINGS: &str = "settings";
+pub const SET: &str = "set";
 pub const WEB_PASSWORD: &str = "web-password";
 pub const MCP_TOKEN: &str = "mcp-token";
 
@@ -60,8 +63,11 @@ const RUN_OPTIONS: [&str; 2] = ["jitconfig", "startuptype"];
 
 const UPDATE_OPTIONS: [&str; 4] = ["check", "version", "bin-link", "force"];
 
+/// The option of `set`.
+pub const REGISTRATION: &str = "registration";
+
 /// The commands and their options, in the order they are tested.
-const COMMANDS: [(&str, &[&str]); 10] = [
+const COMMANDS: [(&str, &[&str]); 12] = [
     (CONFIGURE, &CONFIGURE_OPTIONS),
     (REMOVE, &REMOVE_OPTIONS),
     (RUN, &RUN_OPTIONS),
@@ -70,6 +76,8 @@ const COMMANDS: [(&str, &[&str]); 10] = [
     (LIST, &[]),
     (STATUS, &[]),
     (DOCTOR, &[]),
+    (SETTINGS, &[]),
+    (SET, &[REGISTRATION]),
     (WEB_PASSWORD, &[]),
     (MCP_TOKEN, &[]),
 ];
@@ -85,6 +93,8 @@ Commands:
  openrunner list          Lists the registrations on this machine
  openrunner status        Shows what the running service does
  openrunner doctor        Looks for what keeps this machine from running jobs
+ openrunner settings      Lists the settings of the config file
+ openrunner set           Changes a setting in the config file and in the running service
  openrunner web-password  Asks for a password and prints its config line for the web interface
  openrunner mcp-token     Makes a token for MCP clients and prints its config line
 
@@ -121,6 +131,9 @@ Examples:
   openrunner configure --unattended --url <url> --token <token> --replace [--name <name>]
  Configure a runner non-interactively with three extra labels:
   openrunner configure --unattended --url <url> --token <token> --labels L1,L2,L3
+ Change a setting for every registration, or for one of them:
+  openrunner set <setting> <value>
+  openrunner set <setting> <value> --registration <name>
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -134,6 +147,8 @@ pub struct NotText {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct CommandLine {
     pub commands: Vec<String>,
+    /// The words after the command `set`, as they were given.
+    pub values: Vec<String>,
     pub flags: Vec<String>,
     pub args: Vec<(String, String)>,
 }
@@ -163,6 +178,15 @@ impl CommandLine {
         self.args
             .iter()
             .any(|(arg, _)| arg.eq_ignore_ascii_case(name))
+    }
+
+    /// The value of the argument `name`.
+    #[must_use]
+    pub fn arg(&self, name: &str) -> Option<&str> {
+        self.args
+            .iter()
+            .find(|(arg, _)| arg.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
     }
 
     /// The command word `name` was given.
@@ -258,6 +282,8 @@ pub fn parse(words: impl IntoIterator<Item = OsString>) -> Result<CommandLine, N
         has_args = has_args || word.starts_with("--");
         if word == "/?" {
             line.add_flag("help");
+        } else if !has_args && line.has_command(SET) {
+            line.values.push(word);
         } else if !has_args {
             line.commands.push(word.trim().to_owned());
         } else {

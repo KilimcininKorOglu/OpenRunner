@@ -217,6 +217,20 @@ fn reload_is_a_command_without_options() {
     assert_eq!(parsed.unknown(), owned(&["force"]));
 }
 
+/// A value may be a word that names a command.
+#[test]
+fn the_words_after_set_are_values_and_no_commands() {
+    let parsed = line(&["Set", "label", " run ", "--registration", "remove"]);
+    assert_eq!(parsed.commands, owned(&["Set"]));
+    assert_eq!(parsed.values, owned(&["label", " run "]));
+    assert_eq!(parsed.command_name(), Some("set"));
+    assert_eq!(parsed.arg("registration"), Some("remove"));
+    assert_eq!(parsed.unknown(), Vec::<String>::new());
+    let parsed = line(&["set", "history_max_days", "-1", "--force"]);
+    assert_eq!(parsed.values, owned(&["history_max_days", "-1"]));
+    assert_eq!(parsed.unknown(), owned(&["force"]));
+}
+
 #[test]
 fn update_accepts_its_options_and_rejects_others() {
     let parsed = line(&[
