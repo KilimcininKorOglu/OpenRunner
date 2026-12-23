@@ -251,6 +251,27 @@ async fn a_shutdown_stops_every_child() {
         );
         assert_eq!(ended.errors(CANCELED), 1, "{stop:?}: {:#?}", ended.log);
         assert_eq!(ended.step, json!(CANCELLED), "{stop:?}");
+        assert_eq!(ended.job, "canceled", "{stop:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_shutdown_cancels_the_job_only_when_a_child_is_left() {
+    let sleeps = "    - shell: sh
+      run: touch \"$GITHUB_WORKSPACE/started\"; sleep 30
+";
+    let nested = "    - uses: ./nested\n";
+    let both = |first: &str| format!("{first}{NONE}");
+    for (children, inside, expected) in [
+        (sleeps.to_owned(), NONE.to_owned(), "failed"),
+        (both(sleeps), NONE.to_owned(), "canceled"),
+        (nested.to_owned(), sleeps.to_owned(), "failed"),
+        (both(nested), sleeps.to_owned(), "canceled"),
+        (nested.to_owned(), both(sleeps), "canceled"),
+    ] {
+        let ended = run(&children, &inside, End::Stop(Stop::Shutdown)).await;
+        assert_eq!(ended.step, json!(CANCELLED), "{children}{inside}");
+        assert_eq!(ended.job, expected, "{children}{inside}");
     }
 }
 

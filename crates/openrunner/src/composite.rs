@@ -342,7 +342,7 @@ async fn run_composite_child(
         name = Cow::Owned(shown);
         started
     });
-    let stop = see_stop(host, contexts);
+    let stop = see_stop_before_child(host, contexts);
     let status = state.for_condition(family.stage, contexts.job_status());
     let runs = match stop {
         Stop::Run | Stop::Cancel => eval_child_if(job, contexts, &child.condition, status),
@@ -389,6 +389,16 @@ async fn run_composite_child(
 fn see_stop(host: &ActionHost<'_>, contexts: &mut JobContexts) -> Stop {
     let stop = *host.stop.borrow();
     if matches!(stop, Stop::Cancel | Stop::CancelTimeout) {
+        contexts.set_job_status(JobStatus::Cancelled);
+    }
+    stop
+}
+
+/// The stop of the job before a child. A job that shuts down while a child is
+/// left is a cancelled one.
+fn see_stop_before_child(host: &ActionHost<'_>, contexts: &mut JobContexts) -> Stop {
+    let stop = see_stop(host, contexts);
+    if stop == Stop::Shutdown {
         contexts.set_job_status(JobStatus::Cancelled);
     }
     stop

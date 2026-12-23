@@ -811,12 +811,13 @@ fn completed_verdict(
     acted: Stop,
     result: openrunner_worker::queue::TaskResult,
 ) -> (Conclusion, Option<String>) {
-    let conclusion = if matches!(acted, Stop::Cancel | Stop::CancelTimeout) {
-        Conclusion::Canceled
-    } else if acted == Stop::Shutdown {
-        Conclusion::Failed
-    } else {
-        conclusion_of(result)
+    use openrunner_worker::queue::TaskResult;
+    let conclusion = match (acted, result) {
+        (Stop::Cancel | Stop::CancelTimeout, _) | (Stop::Shutdown, TaskResult::Canceled) => {
+            Conclusion::Canceled
+        }
+        (Stop::Shutdown, _) => Conclusion::Failed,
+        (Stop::Run, result) => conclusion_of(result),
     };
     (conclusion, None)
 }

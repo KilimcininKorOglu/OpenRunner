@@ -1610,7 +1610,9 @@ fn record_stop<S: Sender>(
         log_shutdown(timeline, logged)?;
     }
     if *job_result != Some(TaskResult::Canceled) {
-        let coming = if stop == Stop::Shutdown {
+        // A composite action that had a child left at a shutdown marked the
+        // job as cancelled.
+        let coming = if stop == Stop::Shutdown && contexts.job_status() != JobStatus::Cancelled {
             TaskResult::Failed
         } else {
             TaskResult::Canceled
