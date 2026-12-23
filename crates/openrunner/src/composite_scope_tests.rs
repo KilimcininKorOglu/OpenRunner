@@ -112,7 +112,7 @@ impl Bench {
 
     /// Runs `stage` of `step` as a step of the workflow.
     pub(super) async fn run(&mut self, step: &Step, stage: Stage) -> (ActionRan, CaptureSink) {
-        prepare_step_context(step, &self.body, &self.env, &mut self.contexts).unwrap();
+        prepare_step_context(step, &self.body, &self.env, &mut self.contexts, None).unwrap();
         let loaded = load_action(&mut self.store, &step.reference, &self.fix.ws).unwrap();
         let client = reqwest::Client::new();
         let mut host = make_host(&self.fix, &client);

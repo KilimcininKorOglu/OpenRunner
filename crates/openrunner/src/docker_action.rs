@@ -15,6 +15,7 @@ use openrunner_worker::which;
 use crate::action_exec::{ActionHost, Stage, StepIds, resolve_action_file_path};
 use crate::actions::{ActionStore, LoadedAction};
 use crate::contexts::JobContexts;
+use crate::expression_log::ExpressionLog;
 use crate::script::{
     DockerProcessSpec, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink, error,
     github_text, run_docker_output_process, set,
@@ -70,7 +71,7 @@ pub(crate) async fn run_docker_stage(
     };
 
     let (args_text, env_eval_outcome) =
-        evaluate_docker_args_and_env(job, contexts, docker_runs, inputs, action_env);
+        evaluate_docker_args_and_env(job, contexts, docker_runs, inputs, action_env, log);
     if let Err(outcome) = env_eval_outcome {
         return outcome;
     }
@@ -222,9 +223,10 @@ fn evaluate_docker_args_and_env(
     docker_runs: &DockerRuns,
     inputs: &[(String, String)],
     action_env: &mut Vec<(String, String)>,
+    log: &mut dyn ScriptSink,
 ) -> (Option<String>, Result<(), Outcome>) {
     let saved_inputs = contexts.set_inputs(inputs);
-    let res = evaluate_docker_templates(job, contexts, docker_runs, inputs, action_env);
+    let res = evaluate_docker_templates(job, contexts, docker_runs, inputs, action_env, log);
     contexts.swap_context("inputs", saved_inputs);
     match res {
         Ok(args) => (args, Ok(())),
@@ -238,9 +240,12 @@ fn evaluate_docker_templates(
     docker_runs: &DockerRuns,
     inputs: &[(String, String)],
     action_env: &mut Vec<(String, String)>,
+    log: &mut dyn ScriptSink,
 ) -> Result<Option<String>, Outcome> {
     let values = contexts.contexts();
-    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
+    let log = ExpressionLog::new(log);
+    let templates =
+        Templates::new(&job.body.file_table, &values, Functions::Step).with_trace(log.trace());
     let args = if let Some(token) = &docker_runs.args {
         let items = templates
             .container_args(Some(token))

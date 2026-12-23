@@ -61,6 +61,10 @@ impl ScriptSink for CaptureSink {
         self.debugs.push(text.to_owned());
     }
 
+    fn writes_debug(&self) -> bool {
+        true
+    }
+
     fn issue(&mut self, _issue: Issue) {}
 
     fn mask(&self, text: &str) -> String {

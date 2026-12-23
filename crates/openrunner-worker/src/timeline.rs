@@ -186,6 +186,12 @@ impl<'q, S: Sender> Timeline<'q, S> {
         self.write_debug = enabled;
     }
 
+    /// Whether `##[debug]` lines are written.
+    #[must_use]
+    pub fn writes_debug(&self) -> bool {
+        self.write_debug
+    }
+
     /// Lets a reader follow the log files of the steps made from now on:
     /// each line is in its file at once.
     pub fn set_live(&mut self, live: bool) {

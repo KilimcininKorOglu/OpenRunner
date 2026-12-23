@@ -298,25 +298,6 @@ impl<'t> Templates<'t> {
         )
     }
 
-    /// Evaluated scalar field such as composite `run`, `shell`, or `working-directory`.
-    ///
-    /// # Errors
-    ///
-    /// The errors of the template or of its value.
-    pub fn step_scalar(
-        &self,
-        token: Option<&Token>,
-        reading: &str,
-    ) -> Result<Option<String>, TemplateError> {
-        let Some(token) = given(token) else {
-            return Ok(None);
-        };
-        self.evaluate(token, Def::String, None, |value| {
-            convert::string(value, reading)
-        })
-        .map(Some)
-    }
-
     /// Evaluates `step.timeoutInMinutes`; missing or null defaults to `0`.
     ///
     /// # Errors

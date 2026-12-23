@@ -2220,6 +2220,8 @@ mod action_tests;
 mod composite_cancel_tests;
 #[path = "steps_tests_containers.rs"]
 mod container_tests;
+#[path = "steps_tests_expressions.rs"]
+mod expression_tests;
 #[path = "steps_tests_markers.rs"]
 mod marker_tests;
 #[path = "steps_tests_resilience.rs"]

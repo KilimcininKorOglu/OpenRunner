@@ -37,6 +37,7 @@ use openrunner_worker::workflow_commands::{
 
 use crate::action_exec::apply_node_extra_lib_env;
 use crate::contexts::{self, JobContexts};
+use crate::expression_log::ExpressionLog;
 use crate::steps::CANCELED;
 
 /// The directory of the file command files, under `_temp`.
@@ -365,6 +366,8 @@ pub trait Sink {
     fn error(&mut self, text: &str);
     fn warning(&mut self, text: &str);
     fn debug(&mut self, text: &str);
+    /// Whether [`Sink::debug`] keeps its lines.
+    fn writes_debug(&self) -> bool;
     fn issue(&mut self, issue: Issue);
     fn mask(&self, text: &str) -> String;
     /// Adds `value` to the runtime secret masker.
@@ -578,7 +581,7 @@ impl Run<'_, '_, '_, '_> {
     /// The step inputs, evaluated against the contexts, translating `github`
     /// and `runner` paths when `DistributedTask.UseContainerPathForTemplate`
     /// is enabled.
-    fn inputs(&self, step: &Step) -> Result<Vec<(String, String)>, Outcome> {
+    fn inputs(&mut self, step: &Step) -> Result<Vec<(String, String)>, Outcome> {
         let use_container =
             contexts::variable(self.job.body, contexts::USE_CONTAINER_PATH_FOR_TEMPLATE)
                 .is_some_and(contexts::is_true);
@@ -588,10 +591,11 @@ impl Run<'_, '_, '_, '_> {
                     .resolved_for_container(&|path| container.resolve(path))
             })
         });
-        let contexts = translated.as_ref().unwrap_or(self.contexts);
+        let contexts = translated.as_ref().unwrap_or(&*self.contexts);
         let values = contexts.contexts();
-        let templates = Templates::new(&self.job.body.file_table, &values, Functions::Step);
-        templates
+        let log = ExpressionLog::new(&mut *self.log);
+        Templates::new(&self.job.body.file_table, &values, Functions::Step)
+            .with_trace(log.trace())
             .step_inputs(step.inputs.as_ref())
             .map_err(|failure| error(&failure))
     }

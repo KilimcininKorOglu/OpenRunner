@@ -6,12 +6,16 @@ use std::fmt;
 
 use openrunner_expr::format_number;
 use openrunner_protocol::job_message::{Step, StepReference, Token, TokenValue};
-use openrunner_template::{Templates, scalar_display_string_with, trim_display};
+use openrunner_template::{
+    Contexts, Functions, Templates, Trace, scalar_display_string_with, trim_display,
+};
 use openrunner_worker::format::composite;
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::SecretMasker;
 use openrunner_worker::queue::Sender;
 use openrunner_worker::timeline::{StepRun, Timeline};
+
+use crate::expression_log::traced;
 
 /// Prefix added when the display name comes from a script, repository or
 /// container step reference.
@@ -158,19 +162,24 @@ impl StepDisplayName {
     /// Best-effort display name evaluation before a step condition is read;
     /// renames the timeline record when evaluation succeeds with an update,
     /// writes any debug line to `timeline`, and returns whether the step has a
-    /// non-empty display name.
+    /// non-empty display name. A template position names one of `files`.
     ///
     /// # Errors
     ///
-    /// [`LogError`] when the timeline debug line cannot be written.
+    /// [`LogError`] when a debug line cannot be written.
     pub fn try_update<S: Sender>(
         &mut self,
         step: &Step,
-        templates: &Templates<'_>,
+        files: &[String],
+        contexts: &Contexts<'_>,
         timeline: &mut Timeline<'_, S>,
         run: &mut StepRun,
     ) -> Result<bool, LogError> {
-        let updated = self.evaluate(step, templates, timeline.masker());
+        let updated = traced(timeline, run, |log| {
+            let templates =
+                Templates::new(files, contexts, Functions::Step).with_trace(log.trace());
+            self.evaluate_with(step, &templates, |name| log.mask(name))
+        })?;
         if let Some(line) = self.take_debug() {
             timeline.debug(run, &line)?;
         }
@@ -586,13 +595,19 @@ mod tests {
                 timeline.set_debug(true);
                 let mut run = timeline.step(STEP_ID, "Node ${{ matrix.node }}")?;
                 timeline.start(&mut run);
-                assert!(state.try_update(&step, &templates, &mut timeline, &mut run)?);
+                assert!(state.try_update(&step, &[], &contexts, &mut timeline, &mut run)?);
                 assert!(
                     broken_state
                         .evaluate(&broken, &templates, timeline.masker())
                         .is_err()
                 );
-                assert!(broken_state.try_update(&broken, &templates, &mut timeline, &mut run)?);
+                assert!(broken_state.try_update(
+                    &broken,
+                    &[],
+                    &contexts,
+                    &mut timeline,
+                    &mut run
+                )?);
                 let record = timeline.complete(run, TaskResult::Succeeded)?;
                 assert_eq!(record.name, "Node 20");
                 timeline.end()

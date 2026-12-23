@@ -14,6 +14,7 @@ use crate::actions::{self, ActionStore, LoadedAction};
 use crate::composite_markers::{self, Started};
 use crate::contexts::{self, EnvScope, JobContexts, StepResult};
 use crate::display_name::FALLBACK;
+use crate::expression_log::ExpressionLog;
 use crate::job::Stop;
 use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink};
 use crate::self_repository;
@@ -330,7 +331,7 @@ async fn run_composite_child(
     contexts.set_inputs(family.inputs);
     set_child_github(contexts, family, state.status);
     // A child whose `env` cannot be read runs without it and fails.
-    let env = rebuild_child_env(job, contexts, &family.step_env, cstep.env.as_ref());
+    let env = rebuild_child_env(job, contexts, &family.step_env, cstep.env.as_ref(), log);
     if let Err(err) = &env {
         log.error(err);
     }
@@ -346,7 +347,7 @@ async fn run_composite_child(
     let status = state.for_condition(family.stage, contexts.job_status());
     log.debug(&format!("Evaluating condition for step: '{name}'"));
     let runs = match stop {
-        Stop::Run | Stop::Cancel => eval_child_if(job, contexts, &child.condition, status),
+        Stop::Run | Stop::Cancel => eval_child_if(job, contexts, &child.condition, status, log),
         Stop::Shutdown => {
             log.debug("Skip evaluate condition on runner shutdown.");
             Ok(false)
@@ -511,6 +512,7 @@ fn rebuild_child_env(
     contexts: &mut JobContexts,
     parent_env: &[(String, String)],
     step_env: Option<&Token>,
+    log: &mut dyn ScriptSink,
 ) -> Result<(), String> {
     contexts.clear_env();
     for (k, v) in &job.env {
@@ -520,8 +522,9 @@ fn rebuild_child_env(
         contexts.set_step_env(k, v);
     }
     let values = contexts.contexts();
-    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
-    let pairs = templates
+    let log = ExpressionLog::new(log);
+    let pairs = Templates::new(&job.body.file_table, &values, Functions::Step)
+        .with_trace(log.trace())
         .step_env(step_env)
         .map_err(|err| err.to_string())?;
     for (k, v) in pairs {
@@ -535,10 +538,12 @@ fn eval_child_if(
     contexts: &JobContexts,
     condition: &Token,
     status: StepStatus,
+    log: &mut dyn ScriptSink,
 ) -> Result<bool, String> {
     let values = contexts.contexts();
-    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
-    templates
+    let log = ExpressionLog::new(log);
+    Templates::new(&job.body.file_table, &values, Functions::Step)
+        .with_trace(log.trace())
         .step_if(Some(condition), status)
         .map_err(|err| err.to_string())
 }
@@ -555,10 +560,7 @@ async fn run_composite_script(
     log: &mut dyn ScriptSink,
 ) -> Outcome {
     set_action_reference(contexts, &StepReference::Script);
-    let step = match build_script_step(host, job, contexts, cstep, id, tokens) {
-        Ok(step) => step,
-        Err(msg) => return Outcome::Error(msg),
-    };
+    let step = script_step(cstep, id, tokens);
     let script_host = ScriptHost {
         docker: host.docker,
         directories: host.directories,
@@ -573,56 +575,19 @@ async fn run_composite_script(
     ran.merged()
 }
 
-fn build_script_step(
-    host: &ActionHost<'_>,
-    job: &ScriptJob<'_>,
-    contexts: &JobContexts,
-    cstep: &CompositeStep,
-    id: &str,
-    (run_token, shell_token): (&Token, &Token),
-) -> Result<Step, String> {
-    let use_container =
-        crate::contexts::variable(job.body, crate::contexts::USE_CONTAINER_PATH_FOR_TEMPLATE)
-            .is_some_and(crate::contexts::is_true);
-    let translated = host
-        .container
-        .and_then(|c| use_container.then(|| contexts.resolved_for_container(&|p| c.resolve(p))));
-    let active = translated.as_ref().unwrap_or(contexts);
-    let values = active.contexts();
-    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
-    let script_text = templates
-        .step_scalar(Some(run_token), "composite run")
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    let shell_text = templates
-        .step_scalar(Some(shell_token), "composite shell")
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    let workdir = templates
-        .step_scalar(
-            cstep.working_directory.as_ref(),
-            "composite working-directory",
-        )
-        .map_err(|e| e.to_string())?;
-
-    let mut map = vec![
-        (
-            Token::new(TokenValue::String("script".to_owned())),
-            Token::new(TokenValue::String(script_text)),
-        ),
-        (
-            Token::new(TokenValue::String("shell".to_owned())),
-            Token::new(TokenValue::String(shell_text)),
-        ),
+/// The `run` child `cstep` as a script step, whose inputs are evaluated when
+/// it runs.
+fn script_step(cstep: &CompositeStep, id: &str, (run, shell): (&Token, &Token)) -> Step {
+    let given = [
+        ("script", Some(run)),
+        ("workingDirectory", cstep.working_directory.as_ref()),
+        ("shell", Some(shell)),
     ];
-    if let Some(dir) = workdir.filter(|d| !d.is_empty()) {
-        map.push((
-            Token::new(TokenValue::String("workingDirectory".to_owned())),
-            Token::new(TokenValue::String(dir)),
-        ));
-    }
-
-    Ok(Step {
+    let inputs = given.into_iter().filter_map(|(key, value)| {
+        let key = Token::new(TokenValue::String(key.to_owned()));
+        value.map(|value| (key, value.clone()))
+    });
+    Step {
         id: id.to_owned(),
         name: (!cstep.id.is_empty()).then(|| cstep.id.clone()),
         context_name: (!cstep.id.is_empty()).then(|| cstep.id.clone()),
@@ -633,9 +598,9 @@ fn build_script_step(
         timeout_in_minutes: None,
         reference: StepReference::Script,
         environment: None,
-        inputs: Some(Token::new(TokenValue::Mapping(map))),
+        inputs: Some(Token::new(TokenValue::Mapping(inputs.collect()))),
         background: false,
-    })
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "composite uses step runner")]
@@ -715,8 +680,13 @@ fn finish_composite_child(
         && let Some(token) = &cstep.continue_on_error
     {
         let values = contexts.contexts();
-        let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
-        match templates.step_continue_on_error(Some(token)) {
+        let evaluated = {
+            let log = ExpressionLog::new(log);
+            Templates::new(&job.body.file_table, &values, Functions::Step)
+                .with_trace(log.trace())
+                .step_continue_on_error(Some(token))
+        };
+        match evaluated {
             Ok(true) => conclusion = StepResult::Success,
             Ok(false) => {}
             Err(err) => {
@@ -753,8 +723,13 @@ fn evaluate_outputs(
     };
     contexts.set_inputs(inputs);
     let values = contexts.contexts();
-    let templates = Templates::new(&job.body.file_table, &values, Functions::Step);
-    match templates.composite_outputs(Some(token)) {
+    let evaluated = {
+        let log = ExpressionLog::new(log);
+        Templates::new(&job.body.file_table, &values, Functions::Step)
+            .with_trace(log.trace())
+            .composite_outputs(Some(token))
+    };
+    match evaluated {
         Ok(pairs) => pairs,
         Err(err) => {
             log.error(&err.to_string());

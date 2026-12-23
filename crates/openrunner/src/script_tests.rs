@@ -141,6 +141,10 @@ impl Sink for Lines {
 
     fn debug(&mut self, _: &str) {}
 
+    fn writes_debug(&self) -> bool {
+        false
+    }
+
     fn issue(&mut self, issue: openrunner_worker::timeline::Issue) {
         push_issue(&mut self.lines, &mut self.issues, &self.masks, issue);
     }
@@ -188,6 +192,10 @@ impl Sink for DebugLines {
         for line in text.replace("\r\n", "\n").split('\n') {
             self.lines.push(format!("##[debug]{}", self.mask(line)));
         }
+    }
+
+    fn writes_debug(&self) -> bool {
+        true
     }
 
     fn issue(&mut self, issue: openrunner_worker::timeline::Issue) {

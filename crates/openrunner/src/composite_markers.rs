@@ -5,12 +5,15 @@ use std::time::Instant;
 
 use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::job_message::{JobBody, Step, StepReference, Token, TokenValue};
-use openrunner_template::{CompositeStep, CompositeStepKind, Functions, Templates, trim_display};
+use openrunner_template::{
+    CompositeStep, CompositeStepKind, Functions, Templates, Trace, trim_display,
+};
 
 use crate::action_exec::{Nesting, Stage};
 use crate::actions::{ActionStore, LoadedAction};
 use crate::contexts::{self, JobContexts, StepResult};
 use crate::display_name::{DisplayError, StepDisplayName};
+use crate::expression_log::ExpressionLog;
 use crate::script::Sink;
 use crate::setup::{JobSettings, to_boolean};
 
@@ -83,9 +86,13 @@ pub(crate) fn child_name(
         background: false,
     };
     let values = contexts.contexts();
-    let templates = Templates::new(&body.file_table, &values, Functions::Step);
     let mut name = StepDisplayName::new(&step);
-    let evaluated = name.evaluate_with(&step, &templates, |text| log.mask(text));
+    let evaluated = {
+        let log = ExpressionLog::new(log);
+        let templates =
+            Templates::new(&body.file_table, &values, Functions::Step).with_trace(log.trace());
+        name.evaluate_with(&step, &templates, |text| log.mask(text))
+    };
     if let Err(error @ DisplayError::Template { .. }) = evaluated {
         log.warning(&error.to_string());
     }

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference};
-use openrunner_template::{ActionRuns, Functions, NodeRuns, Templates};
+use openrunner_template::{ActionRuns, Contexts, Functions, NodeRuns, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
 use openrunner_worker::node::{
     ContainerLibc, NodeArch, NodeLocks, detect_container_libc, ensure_node, host_bundle_spec,
@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use crate::actions::{ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH, too_deep};
 use crate::composite;
 use crate::contexts::{self, JobContexts};
+use crate::expression_log::ExpressionLog;
 use crate::job::Stop;
 use crate::script::{
     ContainerExecSpec, FileRunner, Host as ScriptHost, Job as ScriptJob, Outcome, Ran as ScriptRan,
@@ -839,13 +840,15 @@ fn resolve_inputs(
     let active = translated.as_ref().unwrap_or(contexts);
     let values = active.contexts();
     let templates = Templates::new(&body.file_table, &values, Functions::Step);
+    let given = ExpressionLog::new(log);
+    let templates = templates.with_trace(given.trace());
     let mut inputs = templates
         .step_inputs(step.inputs.as_ref())
         .map_err(|e| error(&e))?;
 
     let user_keys: Vec<String> = inputs.iter().map(|(k, _)| k.clone()).collect();
     warn_deprecated_inputs(&user_keys, loaded, log);
-    let valid_keys = merge_default_inputs(&templates, loaded, &mut inputs)?;
+    let valid_keys = merge_default_inputs(body, &values, loaded, &mut inputs, log)?;
     warn_unexpected_inputs(&user_keys, &valid_keys, step, log);
     Ok(inputs)
 }
@@ -867,10 +870,15 @@ fn warn_deprecated_inputs(user_keys: &[String], loaded: &LoadedAction, log: &mut
 }
 
 fn merge_default_inputs(
-    templates: &Templates<'_>,
+    body: &JobBody,
+    values: &Contexts<'_>,
     loaded: &LoadedAction,
     inputs: &mut Vec<(String, String)>,
+    log: &mut dyn ScriptSink,
 ) -> Result<Vec<String>, Outcome> {
+    let log = ExpressionLog::new(log);
+    let templates =
+        Templates::new(&body.file_table, values, Functions::Step).with_trace(log.trace());
     let mut valid_keys = Vec::new();
     if matches!(loaded.manifest.runs, ActionRuns::Docker(_)) {
         valid_keys.push("entryPoint".to_owned());

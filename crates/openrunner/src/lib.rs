@@ -20,6 +20,7 @@ pub mod crash_cleanup;
 pub mod dispatch;
 pub mod display_name;
 pub mod docker_action;
+mod expression_log;
 pub mod files;
 pub mod followed;
 pub mod history;

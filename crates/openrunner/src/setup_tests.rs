@@ -725,7 +725,7 @@ fn evaluate_job_env_and_defaults_evaluate_mappings_and_reject_bad_tokens() {
         panic!("valid contexts");
     };
     assert_eq!(
-        evaluate_job_env(&body, &mut contexts),
+        evaluate_job_env(&body, &mut contexts, None),
         Ok(vec![
             ("FIRST".to_owned(), "override".to_owned()),
             ("KEPT".to_owned(), "yes".to_owned()),
@@ -733,7 +733,7 @@ fn evaluate_job_env_and_defaults_evaluate_mappings_and_reject_bad_tokens() {
         ])
     );
     assert_eq!(
-        evaluate_job_defaults(&body, &contexts),
+        evaluate_job_defaults(&body, &contexts, None),
         Ok(Some(vec![
             ("shell".to_owned(), "bash".to_owned()),
             (
@@ -747,13 +747,13 @@ fn evaluate_job_env_and_defaults_evaluate_mappings_and_reject_bad_tokens() {
     bad_env.environment_variables = vec![openrunner_protocol::job_message::Token::new(
         openrunner_protocol::job_message::TokenValue::String("not-a-map".to_owned()),
     )];
-    assert!(evaluate_job_env(&bad_env, &mut contexts).is_err());
+    assert!(evaluate_job_env(&bad_env, &mut contexts, None).is_err());
 
     let mut bad_defaults = body;
     bad_defaults.defaults = vec![openrunner_protocol::job_message::Token::new(
         openrunner_protocol::job_message::TokenValue::String("not-a-map".to_owned()),
     )];
-    assert!(evaluate_job_defaults(&bad_defaults, &contexts).is_err());
+    assert!(evaluate_job_defaults(&bad_defaults, &contexts, None).is_err());
 }
 
 #[tokio::test(flavor = "current_thread")]

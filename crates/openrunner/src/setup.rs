@@ -23,7 +23,9 @@ use openrunner_protocol::run_service::{
     AcquiredJob, Annotation, OutputValue, StepResult, Telemetry,
 };
 use openrunner_protocol::vss;
-use openrunner_template::{ContainerCredentials, Contexts, Functions, JobContainerSpec, Templates};
+use openrunner_template::{
+    ContainerCredentials, Contexts, Functions, JobContainerSpec, Templates, Trace,
+};
 use openrunner_worker::cache::CacheManager;
 use openrunner_worker::container::{
     ContainerOptions, Directories, JobContainer, Names, RegistryCredentials, ServiceSpec,
@@ -44,6 +46,7 @@ use crate::actions::{self, ActionStore, PreStepSpec, PrepareActionError, Prepare
 use crate::config::{ExecutionPolicy, ResourceLimits};
 use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
+use crate::expression_log::{ExpressionLog, traced};
 use crate::files::create_private_dir;
 use crate::history::{History, Recorded, Recorder};
 use crate::job::{JobInputs, Stop, printable};
@@ -790,9 +793,13 @@ async fn prepare_job_state<S: Sender, O>(
         .map_err(PrepareStepError::Step)?;
     let mut contexts = build_job_contexts(timeline, step_log, inputs, body, &prepared)?;
     timeline.debug(step_log, "Evaluating job-level environment variables")?;
-    let job_env = evaluate_job_env(body, &mut contexts).map_err(PrepareStepError::Step)?;
+    let job_env = traced_part(timeline, step_log, |log| {
+        evaluate_job_env(body, &mut contexts, log.trace())
+    })?;
     evaluate_job_containers(timeline, step_log, inputs, body, &contexts, &mut prepared)?;
-    let defaults_run = evaluate_job_defaults(body, &contexts).map_err(PrepareStepError::Step)?;
+    let defaults_run = traced_part(timeline, step_log, |log| {
+        evaluate_job_defaults(body, &contexts, log.trace())
+    })?;
     let display_names = evaluate_display_names(timeline, step_log, body, notes)?;
     let prepared_actions = prepare_job_actions(
         timeline,
@@ -816,6 +823,16 @@ async fn prepare_job_state<S: Sender, O>(
         prepared_actions,
         http_client: inputs.client.clone(),
     })
+}
+
+/// Evaluates one part of the job, with its expressions in the log of the
+/// step; an error of the part fails the step.
+fn traced_part<S: Sender, T>(
+    timeline: &mut Timeline<'_, S>,
+    step_log: &mut StepRun,
+    part: impl FnOnce(&ExpressionLog<'_>) -> Result<T, String>,
+) -> Result<T, PrepareStepError> {
+    traced(timeline, step_log, part)?.map_err(PrepareStepError::Step)
 }
 
 async fn prepare_job_actions<S: Sender, O>(
@@ -884,8 +901,8 @@ fn evaluate_job_containers<S: Sender, O>(
     timeline.debug(step_log, "Evaluating job container")?;
     apply_primary_container(
         timeline,
-        &inputs.settings,
-        &inputs.work_name,
+        step_log,
+        (&inputs.settings, &inputs.work_name),
         body,
         contexts,
         prepared,
@@ -919,14 +936,17 @@ fn ensure_container_allowed(prepared: &Prepared) -> Result<(), PrepareStepError>
 
 fn apply_primary_container<S: Sender>(
     timeline: &mut Timeline<'_, S>,
-    settings: &JobSettings,
-    work_name: &str,
+    step_log: &mut StepRun,
+    (settings, work_name): (&JobSettings, &str),
     body: &JobBody,
     contexts: &JobContexts,
     prepared: &mut Prepared,
     limits: Option<&ResourceLimits>,
 ) -> Result<(), PrepareStepError> {
-    let Some(spec) = evaluate_primary_container_spec(body, contexts)? else {
+    let spec = traced(timeline, step_log, |log| {
+        evaluate_primary_container_spec(body, contexts, log.trace())
+    })??;
+    let Some(spec) = spec else {
         return Ok(());
     };
     mask_credentials(timeline, spec.credentials.as_ref())?;
@@ -948,7 +968,10 @@ fn apply_service_containers<S: Sender>(
 ) -> Result<(), PrepareStepError> {
     let allow_command =
         variable(body, "actions_service_container_command").is_some_and(contexts::is_true);
-    for (alias, maybe_spec) in evaluate_service_specs(body, contexts, allow_command)? {
+    let specs = traced(timeline, step_log, |log| {
+        evaluate_service_specs(body, contexts, allow_command, log.trace())
+    })??;
+    for (alias, maybe_spec) in specs {
         let Some(spec) = maybe_spec else {
             timeline.output(
                 step_log,
@@ -1001,10 +1024,11 @@ fn push_service_container(
 fn evaluate_primary_container_spec(
     body: &JobBody,
     contexts: &JobContexts,
+    trace: Option<&dyn Trace>,
 ) -> Result<Option<JobContainerSpec>, PrepareStepError> {
     let values = contexts.contexts();
-    let templates = Templates::new(&body.file_table, &values, Functions::Job);
-    templates
+    Templates::new(&body.file_table, &values, Functions::Job)
+        .with_trace(trace)
         .job_container(body.job_container.as_ref())
         .map_err(|error| PrepareStepError::Step(error.to_string()))
 }
@@ -1013,10 +1037,11 @@ fn evaluate_service_specs(
     body: &JobBody,
     contexts: &JobContexts,
     allow_command: bool,
+    trace: Option<&dyn Trace>,
 ) -> Result<Vec<(String, Option<JobContainerSpec>)>, PrepareStepError> {
     let values = contexts.contexts();
-    let templates = Templates::new(&body.file_table, &values, Functions::Job);
-    templates
+    Templates::new(&body.file_table, &values, Functions::Job)
+        .with_trace(trace)
         .job_service_containers(body.service_containers.as_ref(), allow_command)
         .map_err(|error| PrepareStepError::Step(error.to_string()))
 }
@@ -1066,12 +1091,13 @@ fn log_complete_job_name<S: Sender>(
 pub(crate) fn evaluate_job_env(
     body: &JobBody,
     contexts: &mut JobContexts,
+    trace: Option<&dyn Trace>,
 ) -> Result<Vec<(String, String)>, String> {
     let mut job_env: Vec<(String, String)> = Vec::new();
     for token in &body.environment_variables {
         let values = contexts.contexts();
-        let templates = Templates::new(&body.file_table, &values, Functions::Job);
-        let pairs = templates
+        let pairs = Templates::new(&body.file_table, &values, Functions::Job)
+            .with_trace(trace)
             .step_env(Some(token))
             .map_err(|error| error.to_string())?;
         for (key, value) in pairs {
@@ -1088,9 +1114,10 @@ pub(crate) fn evaluate_job_env(
 pub(crate) fn evaluate_job_defaults(
     body: &JobBody,
     contexts: &JobContexts,
+    trace: Option<&dyn Trace>,
 ) -> Result<Option<Vec<(String, String)>>, String> {
     let values = contexts.contexts();
-    let templates = Templates::new(&body.file_table, &values, Functions::Job);
+    let templates = Templates::new(&body.file_table, &values, Functions::Job).with_trace(trace);
     let mut run_defaults: Option<Vec<(String, String)>> = None;
     for token in &body.defaults {
         if let Some(run_token) = find_defaults_run(token)?
@@ -1151,11 +1178,14 @@ fn evaluate_display_names<S: Sender>(
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_ref())),
     );
-    let templates = Templates::new(&body.file_table, &contexts, Functions::Job);
     let mut names = Vec::with_capacity(body.steps.len());
     for step in &body.steps {
         let mut display = StepDisplayName::new(step);
-        let result = display.evaluate(step, &templates, timeline.masker());
+        let result = traced(timeline, step_log, |log| {
+            let templates =
+                Templates::new(&body.file_table, &contexts, Functions::Job).with_trace(log.trace());
+            display.evaluate_with(step, &templates, |name| log.mask(name))
+        })?;
         if let Some(line) = display.take_debug() {
             timeline.debug(step_log, &line)?;
         }
