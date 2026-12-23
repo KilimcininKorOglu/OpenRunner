@@ -13,6 +13,7 @@ pub const REMOVE: &str = "remove";
 pub const RUN: &str = "run";
 pub const UPDATE: &str = "update";
 pub const RELOAD: &str = "reload";
+pub const LIST: &str = "list";
 pub const WEB_PASSWORD: &str = "web-password";
 pub const MCP_TOKEN: &str = "mcp-token";
 
@@ -58,12 +59,13 @@ const RUN_OPTIONS: [&str; 2] = ["jitconfig", "startuptype"];
 const UPDATE_OPTIONS: [&str; 4] = ["check", "version", "bin-link", "force"];
 
 /// The commands and their options, in the order they are tested.
-const COMMANDS: [(&str, &[&str]); 7] = [
+const COMMANDS: [(&str, &[&str]); 8] = [
     (CONFIGURE, &CONFIGURE_OPTIONS),
     (REMOVE, &REMOVE_OPTIONS),
     (RUN, &RUN_OPTIONS),
     (UPDATE, &UPDATE_OPTIONS),
     (RELOAD, &[]),
+    (LIST, &[]),
     (WEB_PASSWORD, &[]),
     (MCP_TOKEN, &[]),
 ];
@@ -76,6 +78,7 @@ Commands:
  openrunner run           Runs every registration
  openrunner update        Updates the openrunner binary from a signed release
  openrunner reload        Makes the running service read its config file again now
+ openrunner list          Lists the registrations on this machine
  openrunner web-password  Asks for a password and prints its config line for the web interface
  openrunner mcp-token     Makes a token for MCP clients and prints its config line
 

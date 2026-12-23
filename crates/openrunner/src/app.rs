@@ -30,6 +30,7 @@ use crate::crash_cleanup;
 use crate::followed::Followed;
 use crate::history::History;
 use crate::host::{self, HostError};
+use crate::list::{self, ListError};
 use crate::listener::{Host, Identity};
 use crate::manage::Manager;
 use crate::metrics::{self, Metrics};
@@ -115,6 +116,8 @@ pub enum AppError {
     #[error(transparent)]
     Reload(#[from] ReloadError),
     #[error(transparent)]
+    List(#[from] ListError),
+    #[error(transparent)]
     Password(#[from] PasswordError),
     #[error("cannot listen on {address} of {key}: {source}")]
     Listen {
@@ -184,10 +187,29 @@ fn dispatch<T: Terminal + 'static>(
             command.into_terminal(),
         );
     }
+    inspect(&line, &env, config_path, terminal)
+}
+
+/// Runs the commands that look at this installation or ask its service.
+fn inspect<T: Terminal>(
+    line: &CommandLine,
+    env: &[(String, String)],
+    config_path: &Path,
+    mut terminal: T,
+) -> Result<u8, AppError> {
     if line.has_command(cli::RELOAD) {
-        return request_reload(&env, config_path, terminal);
+        return request_reload(env, config_path, terminal);
     }
-    make_secret(&line, terminal)
+    if line.has_command(cli::LIST) {
+        let config = load_config(config_path, env)?;
+        return Ok(exit_code(list::list(&config, &mut terminal)?));
+    }
+    make_secret(line, terminal)
+}
+
+/// The exit code of a command that tells whether all is `well`.
+fn exit_code(well: bool) -> u8 {
+    if well { 0 } else { TERMINATED_ERROR }
 }
 
 /// Runs the commands that make a line of the config file; writes the usage
@@ -222,8 +244,7 @@ fn request_reload<T: Terminal>(
 ) -> Result<u8, AppError> {
     let config = load_config(config_path, env)?;
     let request = reload::request(&config.data_dir, &mut terminal);
-    let reloaded = runtime()?.block_on(request)?;
-    Ok(if reloaded { 0 } else { TERMINATED_ERROR })
+    Ok(exit_code(runtime()?.block_on(request)?))
 }
 
 /// The UTF-8 environment. A value `OpenRunner` reads that is not text is

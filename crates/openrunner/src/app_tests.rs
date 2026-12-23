@@ -15,6 +15,7 @@ use crate::configure::tests as adding;
 use crate::history::Limits;
 use crate::operation::tests::{Machine, addition};
 use crate::registrations::StoreError;
+use crate::remove::tests::{registration, settings};
 
 /// Records what is written; the input is closed.
 #[derive(Clone, Default)]
@@ -150,6 +151,27 @@ fn a_jit_config_is_served_alone_and_the_store_is_not_read() {
     assert_eq!(served[0].name, "example-runner");
     let registration = served[0].registration.as_ref().unwrap();
     assert!(registration.settings.options.ephemeral);
+}
+
+/// The exit code tells a script about a registration that cannot be read.
+#[test]
+fn list_fails_with_a_registration_that_cannot_be_read() {
+    let (dir, path) = config();
+    let data = dir.path().join("data");
+    registration(&data, "good", &settings(false));
+    let listed = || {
+        let terminal = Recorder::default();
+        let code = run(words(&["list"]), Vec::new(), &path, terminal.clone()).unwrap();
+        (code, terminal.output())
+    };
+    let (code, output) = listed();
+    assert_eq!(code, 0);
+    assert!(output.starts_with("good "), "{output}");
+    let broken = registration(&data, "bad", &settings(false));
+    fs::remove_file(broken.join(".runner")).unwrap();
+    let (code, output) = listed();
+    assert_eq!(code, TERMINATED_ERROR);
+    assert_eq!(output.lines().count(), 2, "{output}");
 }
 
 #[test]

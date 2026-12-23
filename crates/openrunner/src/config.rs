@@ -334,6 +334,15 @@ impl Config {
         })
     }
 
+    /// Where the jobs of the registration `name` run.
+    #[must_use]
+    pub fn execution_policy(&self, name: &str) -> ExecutionPolicy {
+        self.registration_execution_modes
+            .get(name)
+            .copied()
+            .unwrap_or(self.execution_mode)
+    }
+
     /// The login of the web interface; none unless both parts are set.
     #[must_use]
     pub fn credentials(&self) -> Option<Credentials> {
