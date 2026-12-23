@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 
+use openrunner_expr::JobStatus;
 use openrunner_protocol::job_message::{
     ContextData, JobBody, Step, StepReference, Token, TokenValue,
 };
@@ -312,6 +313,45 @@ runs:
     );
     assert_eq!(bench.output("own"), "owner/probe@probe-sha||");
     assert_eq!(bench.output("input"), "owner/probe");
+}
+
+/// Only `cancelled()` asks for the job. The other functions ask for the
+/// composite action, which no child failed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_child_of_a_cancelled_job_sees_that_it_is_cancelled() {
+    let children = ["cancelled()", "success()", "failure()"].map(|condition| {
+        format!("    - if: {condition}\n      shell: sh\n      run: echo \"$DEPTH {condition}\" >> \"$GITHUB_WORKSPACE/seen\"\n")
+    });
+    let children = children.concat();
+    let nested = format!("name: Nested\nruns:\n  using: composite\n  steps:\n{children}")
+        .replace("$DEPTH", "in");
+    let probe = format!(
+        "name: Probe\nruns:\n  using: composite\n  steps:\n{children}    - if: cancelled()\n      uses: owner/nested@v1\n"
+    )
+    .replace("$DEPTH", "out");
+    let cases = [
+        (
+            JobStatus::Cancelled,
+            &[
+                "out cancelled()",
+                "out success()",
+                "in cancelled()",
+                "in success()",
+            ][..],
+        ),
+        (JobStatus::Failure, &["out success()"]),
+        (JobStatus::Success, &["out success()"]),
+    ];
+    for (status, expected) in cases {
+        let mut bench = Bench::new(&[]);
+        bench.put_action("owner/nested", "v1", &[("action.yml", &nested)]);
+        bench.put_action("owner/probe", "v1", &[("action.yml", &probe)]);
+        bench.contexts.set_job_status(status);
+        bench
+            .run_main(&outer("owner/probe", "v1", None, None))
+            .await;
+        assert_eq!(bench.seen(), expected, "{status:?}");
+    }
 }
 
 /// An action that names an old version still runs, and no variable of the

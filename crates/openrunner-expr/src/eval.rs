@@ -11,7 +11,7 @@ use crate::node::{Call, Literal, Node};
 use crate::parser::Expression;
 use crate::value::{self, Data, DataKind, Item, Owned, Value};
 
-/// The job status the status functions read; it is Success when the job has
+/// The status of a job or of a composite action; it is Success when there is
 /// none yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobStatus {
@@ -19,6 +19,23 @@ pub enum JobStatus {
     Failure,
     Cancelled,
     Skipped,
+}
+
+/// The statuses the status functions of a step read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepStatus {
+    /// Of the job or the composite action the step belongs to, for
+    /// `success()` and `failure()`.
+    pub around: JobStatus,
+    /// Of the job, for `cancelled()`.
+    pub job: JobStatus,
+}
+
+impl From<JobStatus> for StepStatus {
+    /// The statuses of a step that belongs to a job with this status.
+    fn from(job: JobStatus) -> Self {
+        Self { around: job, job }
+    }
 }
 
 /// The memory limit when the caller passes 0: 1 MiB.
@@ -45,7 +62,7 @@ pub(crate) fn value_size<D>(value: &Value<'_, D>) -> usize {
 impl Expression {
     /// Evaluates the expression.
     /// `contexts` are the named values (looked up without case); `status`
-    /// is `None` where no job status is given, and then `success()`,
+    /// is `None` outside the condition of a step, and then `success()`,
     /// `failure()` and `cancelled()` fail; `max_memory` 0 is 1 MiB. The
     /// result can borrow from the expression and from the data.
     ///
@@ -55,7 +72,7 @@ impl Expression {
     pub fn evaluate<'v, 'd: 'v, D: Data<'d>>(
         &'v self,
         contexts: &[(&str, D)],
-        status: Option<JobStatus>,
+        status: Option<StepStatus>,
         max_memory: usize,
     ) -> Result<Value<'v, D>, EvalError> {
         let max = if max_memory == 0 {
@@ -114,7 +131,7 @@ impl Counter<'_> {
 pub(crate) struct Evaluator<'v, 'c, D> {
     root: &'v Node,
     pub(crate) contexts: &'c [(&'c str, D)],
-    status: Option<JobStatus>,
+    status: Option<StepStatus>,
     max: usize,
     /// The memory of each depth level, up to the deepest active one.
     levels: Vec<usize>,
@@ -301,9 +318,9 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         let flag = match call {
             Call::Ignored => return Ok(Value::Null),
             Call::Always => true,
-            Call::Success => self.status()? == JobStatus::Success,
-            Call::Failure => self.status()? == JobStatus::Failure,
-            Call::Cancelled => self.status()? == JobStatus::Cancelled,
+            Call::Success => self.status()?.around == JobStatus::Success,
+            Call::Failure => self.status()?.around == JobStatus::Failure,
+            Call::Cancelled => self.status()?.job == JobStatus::Cancelled,
             _ => {
                 for argument in arguments {
                     self.evaluate(argument, level)?;
@@ -314,7 +331,7 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         Ok(Value::Boolean(flag))
     }
 
-    fn status(&self) -> Result<JobStatus, EvalError> {
+    fn status(&self) -> Result<StepStatus, EvalError> {
         self.status.ok_or(EvalError::NoStatus)
     }
 

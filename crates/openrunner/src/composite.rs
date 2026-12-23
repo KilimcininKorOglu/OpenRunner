@@ -1,6 +1,6 @@
 //! Executes `using: composite` actions with isolated `steps` and `inputs` scopes.
 
-use openrunner_expr::JobStatus;
+use openrunner_expr::{JobStatus, StepStatus};
 use openrunner_protocol::job_message::{ContextData, Step, StepReference, Token, TokenValue};
 use openrunner_template::{CompositeRuns, CompositeStep, CompositeStepKind, Functions, Templates};
 use openrunner_worker::node::ContainerLibc;
@@ -72,6 +72,22 @@ impl CompRunState {
             (_, StepResult::Failure) => JobStatus::Failure,
             (status, StepResult::Success | StepResult::Skipped) => status,
         };
+    }
+
+    /// The statuses for the condition of a child in `stage`, which asks for
+    /// the composite action only in the main stage. After a child was stopped,
+    /// the job counts as cancelled too.
+    fn for_condition(&self, stage: Stage, job: JobStatus) -> StepStatus {
+        match stage {
+            Stage::Main => StepStatus {
+                around: self.status,
+                job: match self.status {
+                    JobStatus::Cancelled => JobStatus::Cancelled,
+                    _ => job,
+                },
+            },
+            Stage::Pre | Stage::Post => job.into(),
+        }
     }
 
     /// How the composite action ended; its children wrote their errors.
@@ -285,12 +301,7 @@ async fn run_composite_child(
     state: &mut CompRunState,
 ) {
     let cstep = child.step;
-    // The condition of a child asks for the status of the composite action
-    // only in the main stage.
-    let status = match family.stage {
-        Stage::Main => state.status,
-        Stage::Pre | Stage::Post => contexts.job_status(),
-    };
+    let status = state.for_condition(family.stage, contexts.job_status());
     if family.stage == Stage::Post {
         // What a child writes here does not reach the next one.
         let steps = actions.composite(family.state_id).steps.clone();
@@ -375,7 +386,7 @@ fn eval_child_if(
     job: &ScriptJob<'_>,
     contexts: &JobContexts,
     condition: &Token,
-    status: JobStatus,
+    status: StepStatus,
 ) -> Result<bool, String> {
     let values = contexts.contexts();
     let templates = Templates::new(&job.body.file_table, &values, Functions::Step);

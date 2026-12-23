@@ -261,7 +261,7 @@ fn evaluated<'d, D: Data<'d>>(
     contexts: &[(&str, D)],
     max_memory: usize,
 ) -> Map<String, Json> {
-    match tree.evaluate(contexts, Some(status), max_memory) {
+    match tree.evaluate(contexts, Some(status.into()), max_memory) {
         Err(error) => json_map(json!({
             "error": exception(&error),
             "message": error.to_string(),
@@ -599,13 +599,13 @@ fn debug_output_holds_no_value() {
     let expression = format!("format('{planted}}}', 1)");
     let tree = parse(&expression, &["secrets"], &[]).unwrap().unwrap();
     let error = tree
-        .evaluate(&contexts, Some(JobStatus::Success), 0)
+        .evaluate(&contexts, Some(JobStatus::Success.into()), 0)
         .unwrap_err();
     assert!(error.to_string().contains(planted));
     assert!(!format!("{error:?}").contains(planted), "{error:?}");
     let tree = parse("secrets.a", &["secrets"], &[]).unwrap().unwrap();
     let value = tree
-        .evaluate(&contexts, Some(JobStatus::Success), 0)
+        .evaluate(&contexts, Some(JobStatus::Success.into()), 0)
         .unwrap();
     assert_eq!(value.to_text(), planted);
     assert!(!format!("{value:?}").contains(planted), "{value:?}");
@@ -761,7 +761,7 @@ mod hash_files_tests {
         let Ok(Some(tree)) = parse(expr, &["github"], &[Function::HashFiles]) else {
             panic!("parse {expr}");
         };
-        tree.evaluate(&contexts, Some(JobStatus::Success), 0)
+        tree.evaluate(&contexts, Some(JobStatus::Success.into()), 0)
             .map(|v| v.to_text().into_owned())
             .map_err(|e| e.to_string())
     }
@@ -922,7 +922,7 @@ fn condition_functions_match_all_job_statuses() {
             let Ok(Some(tree)) = parse(expr, &[], &functions) else {
                 panic!("parse {expr}");
             };
-            let Ok(value) = tree.evaluate(&contexts, Some(status), 0) else {
+            let Ok(value) = tree.evaluate(&contexts, Some(status.into()), 0) else {
                 panic!("eval {expr}");
             };
             assert_eq!(value.is_truthy(), expected, "{status:?}: {expr}");

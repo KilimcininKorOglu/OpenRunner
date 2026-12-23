@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use openrunner_expr::{
-    Data, DataKind, Function, Item, JobStatus, Owned, Value, eq_ignore_case, parse,
+    Data, DataKind, Function, Item, Owned, StepStatus, Value, eq_ignore_case, parse,
 };
 use openrunner_protocol::job_message::Position;
 
@@ -64,14 +64,14 @@ pub(crate) struct Expressions<'c> {
     contexts: Vec<(&'c str, ContextValue<'c>)>,
     names: Vec<&'c str>,
     functions: &'static [Function],
-    status: Option<JobStatus>,
+    status: Option<StepStatus>,
 }
 
 impl<'c> Expressions<'c> {
     pub(crate) fn new(
         contexts: &'c Contexts<'_>,
         functions: Functions,
-        status: Option<JobStatus>,
+        status: Option<StepStatus>,
     ) -> Self {
         let contexts = contexts.data();
         let mut names: Vec<&'c str> = contexts.iter().map(|&(name, _)| name).collect();

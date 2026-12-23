@@ -18,7 +18,7 @@ mod yaml;
 
 use std::fmt::{self, Display, Formatter};
 
-use openrunner_expr::JobStatus;
+use openrunner_expr::StepStatus;
 use openrunner_protocol::job_message::{Token, TokenValue};
 
 pub use container::{ContainerCredentials, JobContainerSpec};
@@ -91,7 +91,7 @@ impl<'t> Templates<'t> {
         &self,
         token: &Token,
         def: Def,
-        status: Option<JobStatus>,
+        status: Option<StepStatus>,
         convert: impl FnOnce(&Token) -> Result<T, String>,
     ) -> Result<T, TemplateError> {
         let hook = Expressions::new(self.contexts, self.functions, status);
@@ -169,17 +169,26 @@ impl<'t> Templates<'t> {
         .map(Some)
     }
 
-    /// Whether the step runs, with `status` as the job status.
+    /// Whether the step runs, with `status` for its status functions.
     ///
     /// # Errors
     ///
     /// A missing or null token, or the errors of the template or of its
     /// value.
-    pub fn step_if(&self, token: Option<&Token>, status: JobStatus) -> Result<bool, TemplateError> {
+    pub fn step_if(
+        &self,
+        token: Option<&Token>,
+        status: impl Into<StepStatus>,
+    ) -> Result<bool, TemplateError> {
         let Some(token) = given(token) else {
             return Err(TemplateError::Failed("Step if cannot be null".to_owned()));
         };
-        self.evaluate(token, Def::StepIfResult, Some(status), convert::condition)
+        self.evaluate(
+            token,
+            Def::StepIfResult,
+            Some(status.into()),
+            convert::condition,
+        )
     }
 
     /// The step display name; none without a token.
