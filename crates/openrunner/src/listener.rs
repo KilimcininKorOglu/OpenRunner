@@ -38,6 +38,7 @@ use crate::registration::{OAuthCredentials, Registration, RegistrationError, Run
 use crate::retries::{
     PollRetries, PollStep, SESSION_RETRY_WAIT, SessionFailure, SessionRetries, SessionStep,
 };
+use crate::service_log::JobEvent;
 use crate::setup::{CurrentSettings, to_boolean};
 
 /// The lines a listener writes for the user. A clone writes to
@@ -70,6 +71,15 @@ pub trait Output: Clone {
             LogLevel::Info => self.line(text),
             LogLevel::Debug | LogLevel::Trace => Ok(()),
         }
+    }
+
+    /// Writes `text` as one line of `level` that tells about `job`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the output cannot be written.
+    fn log_job(&mut self, level: LogLevel, _job: JobEvent<'_>, text: &str) -> io::Result<()> {
+        self.log(level, text)
     }
 }
 

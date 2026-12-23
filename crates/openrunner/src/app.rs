@@ -24,7 +24,7 @@ use tokio::task::LocalSet;
 use crate::access::Access;
 use crate::cli::{self, CommandLine, NotText};
 use crate::command::{CommandSettings, Terminal};
-use crate::config::{Config, ConfigError, LogLevel};
+use crate::config::{Config, ConfigError, LogFormat, LogLevel};
 use crate::configure::{Configure, ConfigureError};
 use crate::crash_cleanup;
 use crate::doctor::{self, Doctor};
@@ -437,27 +437,74 @@ fn run_registrations<T: Terminal + 'static>(
 ) -> Result<u8, AppError> {
     // Before the read, so that a change during the start is seen later.
     let config_file = FileState::of(config_path);
-    let (config, listen) = serving_config(jit_config, config_path, env)?;
+    let config = load_config(config_path, env)?;
     let log_level = Rc::new(Cell::new(config.log_level));
-    let mut terminal = ServiceLog::new(terminal, Rc::clone(&log_level));
+    let log_format = Rc::new(Cell::new(config.log_format));
+    let terminal = Rc::new(RefCell::new(ServiceLog::new(
+        terminal,
+        Rc::clone(&log_level),
+        Rc::clone(&log_format),
+        SystemTime::now,
+    )));
+    let settings = Read {
+        config_file,
+        config,
+        log_level,
+        log_format,
+    };
+    match start_serving(jit_config, env, config_path, settings, &terminal) {
+        Ok(code) => Ok(code),
+        // The settings are known, so this line has their format too.
+        Err(error) => {
+            terminal.borrow_mut().write_error(&error.to_string())?;
+            Ok(TERMINATED_ERROR)
+        }
+    }
+}
+
+/// The settings a process starts with.
+struct Read {
+    /// The state of the file before it was read.
+    config_file: Option<FileState>,
+    config: Config,
+    /// What the log of the process follows.
+    log_level: Rc<Cell<LogLevel>>,
+    log_format: Rc<Cell<LogFormat>>,
+}
+
+/// Prepares what the registrations are served with and serves them.
+fn start_serving<T: Terminal + 'static>(
+    jit_config: Option<&str>,
+    env: &[(String, String)],
+    config_path: &Path,
+    settings: Read,
+    terminal: &Rc<RefCell<T>>,
+) -> Result<u8, AppError> {
+    let Read {
+        config_file,
+        config,
+        log_level,
+        log_format,
+    } = settings;
+    let listen = Listen::of(jit_config, &config)?;
     let installed = watched_binary(jit_config, &config);
     let store = Registrations::new(&config.data_dir);
     let (followed, changes) = follow(jit_config, &store)?;
     let served = match to_serve(jit_config, &store)? {
         Ok(served) => served,
         Err(refused) => {
-            terminal.write_error(&refused.to_string())?;
+            terminal.borrow_mut().write_error(&refused.to_string())?;
             return Ok(TERMINATED_ERROR);
         }
     };
-    let (proxies, client, policy) = client(env, &mut terminal)?;
+    let (proxies, client, policy) = client(env, &mut *terminal.borrow_mut())?;
     let host = runner_host(&config, env, &proxies, policy, &listen)?;
     let machine = Rc::new(RefCell::new(host::detect(&config)?));
-    let terminal = Rc::new(RefCell::new(terminal));
     let in_use = InUse {
         jobs: host.jobs.clone(),
         access: Rc::clone(&listen.access),
         log_level,
+        log_format,
         host: Rc::clone(&machine),
     };
     let check = StartCheck::new(config_path, config_file.is_some(), &config, env);
@@ -501,8 +548,8 @@ fn run_registrations<T: Terminal + 'static>(
         }),
         changes,
     };
-    let exit = serve_until_stopped(served, &client, policy, &host, listen, watched, &terminal)?;
-    after_serving(installed.as_ref(), exit, &terminal)
+    let exit = serve_until_stopped(served, &client, policy, &host, listen, watched, terminal)?;
+    after_serving(installed.as_ref(), exit, terminal)
 }
 
 /// Makes the client that loads new versions through `proxies` with the
@@ -510,17 +557,6 @@ fn run_registrations<T: Terminal + 'static>(
 fn download(env: &[(String, String)], proxies: Proxies) -> Download {
     let settings = http::Settings::from_env(&|name| lookup(env, name));
     Box::new(move || http::download_client(&proxies, &settings, update::MAX_REDIRECTS))
-}
-
-/// The settings of a process that serves and the addresses it listens on.
-fn serving_config(
-    jit_config: Option<&str>,
-    config_path: &Path,
-    env: &[(String, String)],
-) -> Result<(Config, Listen), ConfigError> {
-    let config = load_config(config_path, env)?;
-    let listen = Listen::of(jit_config, &config)?;
-    Ok((config, listen))
 }
 
 /// The addresses other clients reach the process at.

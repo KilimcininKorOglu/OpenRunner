@@ -154,6 +154,8 @@ export const TEXTS = {
       "The size limit of the history. The oldest jobs leave it first. Example: 5GB.",
     "settings.about.log_level":
       "How much the service writes to its log: error the least, trace the most.",
+    "settings.about.log_format":
+      "The form of the service log: plain text, or one JSON object per line for a log collector.",
     "settings.about.web_url":
       "The https address of this page behind a reverse proxy. Empty: the page opens only at the own address of the server.",
     "settings.about.data_dir":
@@ -424,6 +426,8 @@ export const TEXTS = {
       "İş geçmişinin boyut sınırı. Önce en eski işler silinir. Örnek: 5GB.",
     "settings.about.log_level":
       "Servisin log'una yazılan satırların miktarı. error en az, trace en çok satırı yazar.",
+    "settings.about.log_format":
+      "Servis log'unun biçimi. text düz metin yazar, json her satırı log toplayıcılar için bir JSON nesnesi olarak yazar.",
     "settings.about.web_url":
       "Bu sayfanın reverse proxy arkasındaki https adresi. Boşsa sayfa yalnızca sunucunun kendi adresinden açılır.",
     "settings.about.data_dir":

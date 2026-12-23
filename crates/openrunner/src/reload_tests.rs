@@ -52,6 +52,7 @@ struct Service {
     dir: TempDir,
     jobs: CurrentSettings,
     log_level: Rc<Cell<LogLevel>>,
+    log_format: Rc<Cell<LogFormat>>,
     host: Rc<RefCell<Host>>,
     log: Rc<RefCell<Console>>,
     /// The changes the last started process sent.
@@ -77,6 +78,7 @@ impl Service {
             dir,
             jobs,
             log_level: Rc::new(Cell::new(LogLevel::Info)),
+            log_format: Rc::new(Cell::new(LogFormat::Text)),
             host: Rc::new(RefCell::new(host())),
             log: Rc::default(),
             changes: RefCell::default(),
@@ -112,6 +114,7 @@ impl Service {
             jobs: self.jobs.clone(),
             access: Rc::new(Access::new(&config)),
             log_level: Rc::clone(&self.log_level),
+            log_format: Rc::clone(&self.log_format),
             host: Rc::clone(&self.host),
         };
         let (asks, requests) = mpsc::channel(1);
@@ -276,6 +279,27 @@ async fn a_changed_log_level_holds_without_a_restart() {
         .await;
     assert_eq!(service.log_level.get(), LogLevel::Trace);
     assert_eq!(service.logged("Settings reloaded: log_level."), 1);
+    assert_eq!(service.logged("error: "), 1);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_changed_log_format_holds_without_a_restart() {
+    let service = Service::new(Some(""), &[]);
+    service
+        .while_running(async {
+            service.write("log_format = \"json\"");
+            sleep(NOTICED).await;
+            assert_eq!(service.log_format.get(), LogFormat::Json);
+            // A format that does not exist changes nothing.
+            service.write("log_format = \"xml\"");
+            sleep(NOTICED).await;
+            assert_eq!(service.log_format.get(), LogFormat::Json);
+            service.write("");
+            sleep(NOTICED).await;
+        })
+        .await;
+    assert_eq!(service.log_format.get(), LogFormat::Text);
+    assert_eq!(service.logged("Settings reloaded: log_format."), 2);
     assert_eq!(service.logged("error: "), 1);
 }
 

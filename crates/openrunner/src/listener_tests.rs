@@ -131,7 +131,11 @@ pub(crate) struct Lines(
     Rc<RefCell<Vec<String>>>,
     /// The lines that only a more detailed log holds.
     Rc<RefCell<Vec<String>>>,
+    /// The name and the result of each line about a job.
+    Rc<RefCell<JobLines>>,
 );
+
+type JobLines = Vec<(String, Option<String>)>;
 
 impl Output for Lines {
     fn log(&mut self, level: LogLevel, text: &str) -> io::Result<()> {
@@ -156,9 +160,22 @@ impl Output for Lines {
         self.0.borrow_mut().push(format!("error: {text}"));
         Ok(())
     }
+
+    fn log_job(&mut self, level: LogLevel, job: JobEvent<'_>, text: &str) -> io::Result<()> {
+        let result = job.result.map(str::to_owned);
+        self.2.borrow_mut().push((job.name.to_owned(), result));
+        self.log(level, text)
+    }
 }
 
 impl Lines {
+    /// The result in each line about the job `name`, in order.
+    pub(crate) fn results(&self, name: &str) -> Vec<Option<String>> {
+        let events = self.2.borrow();
+        let of_job = events.iter().filter(|(job, _)| job == name);
+        of_job.map(|(_, result)| result.clone()).collect()
+    }
+
     pub(crate) fn has(&self, part: &str) -> bool {
         self.0.borrow().iter().any(|line| line.contains(part))
     }

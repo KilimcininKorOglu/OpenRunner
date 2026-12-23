@@ -21,6 +21,7 @@ use crate::registration::{Registration, RegistrationDir, RegistrationError};
 use crate::registrations::Registrations;
 use crate::remove::delete_local_config;
 use crate::retries::AcquireThrottle;
+use crate::service_log::{JobEvent, Source};
 
 /// The exit code of success.
 pub const SUCCESS: u8 = 0;
@@ -137,6 +138,18 @@ impl<T> Named<T> {
     }
 }
 
+impl<T: Terminal> Named<T> {
+    fn put(&self, level: LogLevel, job: Option<JobEvent<'_>>, text: &str) -> io::Result<()> {
+        let source = Source {
+            registration: &one_line(&self.name),
+            job,
+        };
+        self.terminal
+            .borrow_mut()
+            .log_from(level, source, &one_line(text))
+    }
+}
+
 impl<T> Clone for Named<T> {
     fn clone(&self) -> Self {
         Self {
@@ -156,8 +169,12 @@ impl<T: Terminal> Output for Named<T> {
     }
 
     fn log(&mut self, level: LogLevel, text: &str) -> io::Result<()> {
-        let line = format!("[{}] {}", one_line(&self.name), one_line(text));
-        self.terminal.borrow_mut().log(level, &line)
+        self.put(level, None, text)
+    }
+
+    fn log_job(&mut self, level: LogLevel, job: JobEvent<'_>, text: &str) -> io::Result<()> {
+        let name = one_line(job.name);
+        self.put(level, Some(JobEvent { name: &name, ..job }), text)
     }
 }
 

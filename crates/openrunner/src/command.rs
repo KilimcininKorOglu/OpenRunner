@@ -9,6 +9,7 @@ use std::io;
 use openrunner_expr::ordinal_upper;
 
 use crate::config::LogLevel;
+use crate::service_log::Source;
 
 /// The prefix of the environment variables that carry arguments.
 pub const ENV_PREFIX: &str = "ACTIONS_RUNNER_INPUT_";
@@ -54,6 +55,15 @@ pub trait Terminal {
             LogLevel::Info => self.write(&format!("{line}\n")),
             LogLevel::Debug | LogLevel::Trace => Ok(()),
         }
+    }
+
+    /// Writes `text` as one line of `level` about `source`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the output cannot be written.
+    fn log_from(&mut self, level: LogLevel, source: Source<'_>, text: &str) -> io::Result<()> {
+        self.log(level, &source.line(text))
     }
 
     /// One line without its line end; `None` at the end of input.

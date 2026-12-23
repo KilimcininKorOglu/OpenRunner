@@ -32,6 +32,7 @@ use crate::history::{JobRecord, Recorder, Verdict};
 use crate::listener::{CallError, Ended, Listener, Output};
 use crate::metrics::{JobResult, Metrics};
 use crate::retries::AcquireThrottle;
+use crate::service_log::JobEvent;
 use crate::setup::{self, JobSettings, Reached};
 
 // Job failure annotations produced by OpenRunner outside timeline issues.
@@ -388,21 +389,28 @@ pub async fn run<O: Output>(
     mut cancel: watch::Receiver<Stop>,
 ) -> io::Result<()> {
     let name = printable(&acquired.display_name);
-    inputs.output.line(&format!("Running job: {name}"))?;
-    let completed = |conclusion| {
-        format!(
-            "Job {name} completed with result: {}",
-            result_name(conclusion)
-        )
+    let event = |result| JobEvent {
+        name: &acquired.display_name,
+        result,
     };
-    match close(&mut inputs, &acquired, &mut cancel).await? {
-        Outcome::Completed(conclusion) => inputs.output.line(&completed(conclusion)),
-        Outcome::LockLost => inputs.output.line(&completed(Conclusion::Abandoned)),
-        Outcome::Abandoned => inputs.output.error(&format!(
+    let text = format!("Running job: {name}");
+    inputs.output.log_job(LogLevel::Info, event(None), &text)?;
+    let outcome = close(&mut inputs, &acquired, &mut cancel).await?;
+    let (level, conclusion) = match outcome {
+        Outcome::Completed(conclusion) => (LogLevel::Info, conclusion),
+        Outcome::LockLost => (LogLevel::Info, Conclusion::Abandoned),
+        Outcome::Abandoned => (LogLevel::Error, Conclusion::Abandoned),
+        Outcome::Cancelled => return Ok(()),
+    };
+    let result = result_name(conclusion);
+    let text = if outcome == Outcome::Abandoned {
+        format!(
             "Unable to renew job request for job {name} for the first time, stop dispatching job to worker."
-        )),
-        Outcome::Cancelled => Ok(()),
-    }
+        )
+    } else {
+        format!("Job {name} completed with result: {result}")
+    };
+    inputs.output.log_job(level, event(Some(result)), &text)
 }
 
 /// The job request, or `None` after an error line.

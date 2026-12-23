@@ -137,7 +137,12 @@ async fn a_setting_with_fixed_values_names_each_of_them() {
     let file = File::new(None, &[]);
     let modes = json!(["auto", "host", "container"]);
     let levels = json!(["error", "warn", "info", "debug", "trace"]);
-    for (key, values) in [("execution_mode", modes), ("log_level", levels)] {
+    let formats = json!(["text", "json"]);
+    for (key, values) in [
+        ("execution_mode", modes),
+        ("log_level", levels),
+        ("log_format", formats),
+    ] {
         let kind = json!(file.shown(key).kind);
         assert_eq!(kind, json!({ "choice": values }), "{key}");
         for value in values.as_array().unwrap() {
@@ -232,6 +237,7 @@ async fn a_value_the_service_cannot_use_is_refused() {
         ("history_max_days", json!(0)),
         ("execution_mode", json!("vm")),
         ("log_level", json!("loud")),
+        ("log_format", json!("xml")),
         ("web_listen", json!("0.0.0.0:8090")),
         ("web_url", json!("javascript:alert(1)")),
         ("fork_pull_requests_disabled", json!(["../a"])),

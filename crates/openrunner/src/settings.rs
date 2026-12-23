@@ -18,7 +18,9 @@ use tokio::sync::{mpsc, oneshot};
 use toml_edit::{Array, DocumentMut, Item, RawString, Table, TableLike, Value};
 
 use crate::app::lookup;
-use crate::config::{Config, ConfigError, ExecutionPolicy, LogLevel, env_name, read_file};
+use crate::config::{
+    Config, ConfigError, ExecutionPolicy, LogFormat, LogLevel, env_name, read_file,
+};
 use crate::files::{self, FileError, MAX_FILE_BYTES};
 use crate::restart::{StartCheck, StartError};
 
@@ -113,7 +115,7 @@ const fn hidden(
 }
 
 /// Every setting.
-pub const SETTINGS: [Setting; 19] = [
+pub const SETTINGS: [Setting; 20] = [
     shown(
         "default_image",
         Applies::NewJobs,
@@ -166,6 +168,13 @@ pub const SETTINGS: [Setting; 19] = [
         Kind::Choice(&LogLevel::NAMES),
         |config| json!(config.log_level.name()),
         |old, new| old.log_level != new.log_level,
+    ),
+    shown(
+        "log_format",
+        Applies::AtOnce,
+        Kind::Choice(&LogFormat::NAMES),
+        |config| json!(config.log_format.name()),
+        |old, new| old.log_format != new.log_format,
     ),
     shown(
         "web_url",

@@ -125,6 +125,41 @@ impl FromStr for LogLevel {
     }
 }
 
+/// The form of a line of the service log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogFormat {
+    /// The text alone.
+    Text,
+    /// A JSON object with the text and what it is about.
+    Json,
+}
+
+impl LogFormat {
+    /// Every value of the setting.
+    pub const NAMES: [&'static str; 2] = [Self::Text.name(), Self::Json.name()];
+
+    /// The value of the setting.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+        }
+    }
+}
+
+impl FromStr for LogFormat {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            _ => Err("must be text or json".to_owned()),
+        }
+    }
+}
+
 /// Per-registration CPU and memory limits applied when creating job and service containers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResourceLimits {
@@ -178,6 +213,7 @@ pub struct Config {
     /// Sent as `runnerVersion` and `agent.version`.
     pub reported_version: String,
     pub log_level: LogLevel,
+    pub log_format: LogFormat,
     /// The system label added to every registration.
     pub label: String,
     /// The image a job without a container runs in.
@@ -226,6 +262,7 @@ struct FileValues {
     data_dir: Option<String>,
     reported_version: Option<String>,
     log_level: Option<String>,
+    log_format: Option<String>,
     label: Option<String>,
     default_image: Option<String>,
     execution_mode: Option<String>,
@@ -289,24 +326,22 @@ impl Config {
         origin: &str,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
-        let (data_dir, reported_version, log_level, label, default_image) =
-            parse_core_settings(&file, origin, env)?;
+        let core = parse_core_settings(&file, origin, env)?;
         let (update_url, bin_link) = parse_update_settings(&file, origin, env)?;
         let servers = parse_server_settings(&file, origin, env)?;
-        let execution_mode = parse_execution_mode(pick(
-            "execution_mode",
-            file.execution_mode.clone(),
-            origin,
-            env,
-        ))?;
+        let execution_mode = parse_name(
+            pick("execution_mode", file.execution_mode.clone(), origin, env),
+            ExecutionPolicy::Auto,
+        )?;
         let registration_execution_modes =
             parse_registration_execution_modes(file.registrations.as_ref(), origin, env)?;
         Ok(Self {
-            data_dir,
-            reported_version,
-            log_level,
-            label,
-            default_image,
+            data_dir: core.data_dir,
+            reported_version: core.reported_version,
+            log_level: core.log_level,
+            log_format: core.log_format,
+            label: core.label,
+            default_image: core.default_image,
             execution_mode,
             fork_pull_requests_disabled: parse_fork_disabled(
                 file.fork_pull_requests_disabled,
@@ -368,20 +403,31 @@ impl Config {
     }
 }
 
+/// The settings that every process has a value for.
+struct CoreSettings {
+    data_dir: PathBuf,
+    reported_version: String,
+    log_level: LogLevel,
+    log_format: LogFormat,
+    label: String,
+    default_image: String,
+}
+
 fn parse_core_settings(
     file: &FileValues,
     origin: &str,
     env: &dyn Fn(&str) -> Option<String>,
-) -> Result<(PathBuf, String, LogLevel, String, String), ConfigError> {
+) -> Result<CoreSettings, ConfigError> {
     let setting =
-        |key: &'static str, file_value: Option<String>| pick(key, file_value, origin, env);
-    Ok((
-        parse_data_dir(setting("data_dir", file.data_dir.clone()))?,
-        parse_version(setting("reported_version", file.reported_version.clone()))?,
-        parse_log_level(setting("log_level", file.log_level.clone()))?,
-        parse_label(setting("label", file.label.clone()))?,
-        parse_image(setting("default_image", file.default_image.clone()))?,
-    ))
+        |key: &'static str, file_value: &Option<String>| pick(key, file_value.clone(), origin, env);
+    Ok(CoreSettings {
+        data_dir: parse_data_dir(setting("data_dir", &file.data_dir))?,
+        reported_version: parse_version(setting("reported_version", &file.reported_version))?,
+        log_level: parse_name(setting("log_level", &file.log_level), LogLevel::Info)?,
+        log_format: parse_name(setting("log_format", &file.log_format), LogFormat::Text)?,
+        label: parse_label(setting("label", &file.label))?,
+        default_image: parse_image(setting("default_image", &file.default_image))?,
+    })
 }
 
 fn parse_update_settings(
@@ -478,15 +524,6 @@ fn parse_registration_limits(
         }
     }
     Ok(out)
-}
-
-fn parse_execution_mode((key, raw): (&'static str, Raw)) -> Result<ExecutionPolicy, ConfigError> {
-    match &raw.value {
-        None => Ok(ExecutionPolicy::Auto),
-        Some(value) => value
-            .parse()
-            .map_err(|reason: String| invalid(key, &raw, reason)),
-    }
 }
 
 fn parse_registration_execution_modes(
@@ -874,9 +911,13 @@ fn parse_version((key, raw): (&'static str, Raw)) -> Result<String, ConfigError>
     Ok(value.clone())
 }
 
-fn parse_log_level((key, raw): (&'static str, Raw)) -> Result<LogLevel, ConfigError> {
+/// One of a fixed set of names; `default` without a value.
+fn parse_name<T: FromStr<Err = String>>(
+    (key, raw): (&'static str, Raw),
+    default: T,
+) -> Result<T, ConfigError> {
     match &raw.value {
-        None => Ok(LogLevel::Info),
+        None => Ok(default),
         Some(value) => value
             .parse()
             .map_err(|reason: String| invalid(key, &raw, reason)),
@@ -1016,6 +1057,7 @@ mod tests {
                 data_dir: PathBuf::from("/var/lib/openrunner"),
                 reported_version: "3.0.0".to_owned(),
                 log_level: LogLevel::Info,
+                log_format: LogFormat::Text,
                 label: "openrunner".to_owned(),
                 default_image: "ubuntu:24.04".to_owned(),
                 execution_mode: ExecutionPolicy::Auto,
@@ -1163,6 +1205,21 @@ mod tests {
             err.to_string(),
             "environment variable OPENRUNNER_LOG_LEVEL: log_level: must be error, warn, info, debug or trace"
         );
+    }
+
+    #[test]
+    fn the_log_format_is_text_or_json_and_nothing_else() {
+        let (_dir, path) = config_file("log_format = \"json\"\n");
+        let config = Config::load(&path, true, &no_env).unwrap();
+        assert_eq!(config.log_format, LogFormat::Json);
+        let env = env_of(&[("OPENRUNNER_LOG_FORMAT", "text")]);
+        let config = Config::load(&path, true, &env).unwrap();
+        assert_eq!(config.log_format, LogFormat::Text);
+        for bad in ["", "JSON", "json ", "logfmt"] {
+            let env = env_of(&[("OPENRUNNER_LOG_FORMAT", bad)]);
+            let error = Config::load(&path, true, &env).unwrap_err();
+            assert_eq!(error.key(), Some("log_format"), "{bad:?}");
+        }
     }
 
     #[test]

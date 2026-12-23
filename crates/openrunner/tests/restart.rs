@@ -559,6 +559,68 @@ fn terminate(running: &mut Running, limit: Duration) -> Result<Option<i32>, Box<
     Ok(None)
 }
 
+/// Each line of the log of `service` as JSON.
+fn json_log(service: &Service) -> Result<Vec<serde_json::Value>, Box<dyn Error>> {
+    let log = fs::read_to_string(service.path("out.log"))?;
+    log.lines()
+        .map(|line| serde_json::from_str(line).map_err(|error| format!("{line:?}: {error}").into()))
+        .collect()
+}
+
+/// A log collector reads both streams, so no line may be plain text.
+#[test]
+fn every_line_of_a_json_log_is_json_from_the_start_to_the_end() {
+    let service = Service::new().unwrap();
+    let file = service.path("config.toml");
+    let format = "log_format = \"json\"\n";
+    fs::write(&file, format).unwrap();
+    let mut running = service.start(&service.path("link")).unwrap();
+    service
+        .wait_until_shown("\"registration\":\"example\"", 1)
+        .unwrap();
+    fs::write(&file, format!("{format}default_image = \"next:1\"\n")).unwrap();
+    let reloaded = service.reload().unwrap();
+    assert_eq!(reloaded.status.code(), Some(0), "{reloaded:?}");
+    fs::write(&file, format!("{format}default_image = 1\n")).unwrap();
+    // The process finds this change by itself.
+    service.wait_until_shown("not reloaded", 1).unwrap();
+    assert_eq!(terminate(&mut running, LIMIT).unwrap(), Some(0));
+
+    let log = json_log(&service).unwrap();
+    let find = |part: &str| {
+        let has = |record: &&serde_json::Value| record["message"].to_string().contains(part);
+        let found = log.iter().find(has);
+        found
+            .ok_or_else(|| format!("no {part:?} in {log:?}"))
+            .unwrap()
+    };
+    let reload = find("Settings reloaded: default_image.");
+    assert_eq!(reload["level"], "info");
+    assert!(reload.get("registration").is_none(), "{reload}");
+    assert_eq!(find("not reloaded")["level"], "error");
+}
+
+#[test]
+fn a_start_that_fails_tells_why_in_the_format_of_the_log() {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = held.local_addr().unwrap();
+    let no_login = "web_listen = \"127.0.0.1:0\"\n".to_owned();
+    let held_address = format!("metrics_listen = \"{address}\"\n");
+    let reasons = ["openrunner web-password".to_owned(), address.to_string()];
+    for (setting, reason) in [no_login, held_address].iter().zip(reasons) {
+        let service = Service::new().unwrap();
+        let settings = format!("log_format = \"json\"\n{setting}");
+        fs::write(service.path("config.toml"), settings).unwrap();
+        let mut running = service.start(&service.path("link")).unwrap();
+        assert_eq!(running.0.wait().unwrap().code(), Some(1));
+        let log = json_log(&service).unwrap();
+        let last = log.last().unwrap();
+        assert_eq!(last["level"], "error", "{last}");
+        let message = last["message"].as_str().unwrap();
+        assert!(message.contains(&reason), "{message}");
+    }
+}
+
 /// Whether the process `id` is gone within a few seconds.
 fn is_gone(id: &str) -> io::Result<bool> {
     for _ in 0..100 {

@@ -205,6 +205,8 @@ async fn a_job_request_is_acknowledged_acquired_renewed_and_completed_as_failed(
     assert_eq!(sent(&completes[0]), expected);
     assert!(run.lines.has("Running job: basic"));
     assert!(run.lines.has("Job basic completed with result: Failed"));
+    let results = run.lines.results("basic");
+    assert_eq!(results, [None, Some("Failed".to_owned())]);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -381,6 +383,8 @@ async fn a_first_renew_that_finds_no_job_abandons_it_without_completing() {
             .has("error: Unable to renew job request for job basic")
     );
     assert!(!run.lines.has("completed with result"));
+    let results = run.lines.results("basic");
+    assert_eq!(results, [None, Some("Abandoned".to_owned())]);
 }
 
 #[tokio::test(flavor = "current_thread")]

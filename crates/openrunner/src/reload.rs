@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::access::Access;
 use crate::app::lookup;
 use crate::command::Terminal;
-use crate::config::{Config, ConfigError, LogLevel};
+use crate::config::{Config, ConfigError, LogFormat, LogLevel};
 use crate::configure::Host;
 use crate::followed::{Followed, States};
 use crate::settings::{Applies, changed};
@@ -145,6 +145,7 @@ pub struct InUse {
     pub jobs: CurrentSettings,
     pub access: Rc<Access>,
     pub log_level: Rc<Cell<LogLevel>>,
+    pub log_format: Rc<Cell<LogFormat>>,
     /// What the registrations that this process adds tell about the machine.
     pub host: Rc<RefCell<Host>>,
 }
@@ -339,6 +340,7 @@ impl Reloader {
         self.in_use.jobs.replace(jobs);
         self.in_use.access.update(&next);
         self.in_use.log_level.set(next.log_level);
+        self.in_use.log_format.set(next.log_format);
         self.in_use.host.borrow_mut().label.clone_from(&next.label);
         let started = &self.config;
         self.config = Config {
