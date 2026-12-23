@@ -7,7 +7,6 @@ use openrunner_protocol::job_message::{Position, Token, TokenValue};
 
 use crate::context::{Context, fold};
 use crate::error::Failure;
-use crate::memory::Limits;
 use crate::node::literal_text;
 use crate::reader::{Expand, Reader};
 use crate::schema::{Body, Def, MappingBody, bodies, scalar_matches};
@@ -17,32 +16,32 @@ use crate::schema::{Body, Def, MappingBody, bodies, scalar_matches};
 const EXPAND: bool = true;
 
 /// The value of `token` read against `def`, with the recorded errors.
-///
-/// # Errors
-///
-/// The size failure of the file table, before any evaluation.
 pub(crate) fn run<'a, H: Expand<'a>>(
     token: &'a Token,
     def: Def,
-    files: &[String],
-    limits: Limits,
+    ctx: Context<'_>,
     hook: H,
-) -> Result<(Option<Token>, Vec<String>), Failure> {
-    let ctx = Context::new(files, limits)?;
+) -> (Option<Token>, Vec<String>) {
     let mut reader = Reader::new(ctx, hook);
-    let result = reader
-        .start(token)
+    let placed = reader.start(token);
+    let started = placed.is_ok();
+    let result = placed
         .and_then(|()| evaluate(&mut reader, def))
         .and_then(|value| reader.read_end().map(|()| value));
     let mut ctx = reader.into_context();
     let value = match result {
         Ok(value) => Some(value),
         Err(failure) => {
+            // A template that never started leaves no line in the trace;
+            // a later failure has no place, so its line is empty.
+            if started {
+                ctx.note("");
+            }
             ctx.add(failure.to_string());
             None
         }
     };
-    Ok((value, ctx.into_errors()))
+    (value, ctx.into_errors())
 }
 
 fn evaluate<'a, H: Expand<'a>>(reader: &mut Reader<'a, '_, H>, def: Def) -> Result<Token, Failure> {

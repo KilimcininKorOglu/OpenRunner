@@ -104,7 +104,7 @@ impl<'c> Expressions<'c> {
             .ok_or_else(|| Failure::Expression(EMPTY_EXPRESSION.to_owned()))?;
         let max = usize::try_from(ctx.memory.max_bytes()).unwrap_or(usize::MAX);
         let value = tree
-            .evaluate(&self.contexts, self.status, max)
+            .evaluate_traced(&self.contexts, self.status, max, ctx.trace)
             .map_err(|error| Failure::Expression(error.to_string()))?;
         let made = match want {
             Want::Any => convert(ctx, &value, position)?,

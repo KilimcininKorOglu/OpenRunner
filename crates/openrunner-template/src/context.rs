@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use openrunner_expr::ordinal_upper;
+use openrunner_expr::{Trace, ordinal_upper};
 use openrunner_protocol::job_message::Position;
 
 use crate::error::Failure;
@@ -13,6 +13,7 @@ pub(crate) const MAX_ERRORS: usize = 10;
 
 pub(crate) struct Context<'f> {
     pub memory: Memory,
+    pub trace: Option<&'f dyn Trace>,
     errors: Vec<String>,
     files: Vec<&'f str>,
 }
@@ -32,20 +33,40 @@ impl<'f> Context<'f> {
         }
         Ok(Self {
             memory,
+            trace: None,
             errors: Vec::new(),
             files: kept,
         })
     }
 
-    /// Records `message` after the prefix of `position`.
+    /// The same context, which writes its errors to `trace`.
+    pub(crate) fn traced(self, trace: Option<&'f dyn Trace>) -> Self {
+        Self { trace, ..self }
+    }
+
+    /// Records `message` after the prefix of `position`. The trace gets
+    /// every error, also one past the most that are kept.
     pub(crate) fn error(&mut self, position: &Position, message: &str) -> Result<(), Failure> {
-        let prefix = self.prefix(position)?;
-        if prefix.is_empty() {
-            self.add(message.to_owned());
-        } else {
-            self.add(format!("{prefix} {message}"));
-        }
+        let text = after(&self.prefix(position)?, message);
+        self.note(&text);
+        self.add(text);
         Ok(())
+    }
+
+    /// Records the failure of the expression at `position`. The trace gets
+    /// only its place.
+    pub(crate) fn failed(&mut self, position: &Position, failure: &Failure) -> Result<(), Failure> {
+        let prefix = self.prefix(position)?;
+        self.note(&prefix);
+        self.add(after(&prefix, &failure.to_string()));
+        Ok(())
+    }
+
+    /// Writes `line` when there is a trace.
+    pub(crate) fn note(&self, line: &str) {
+        if let Some(trace) = self.trace {
+            trace.line(line);
+        }
     }
 
     /// Records `message` as it is.
@@ -84,6 +105,14 @@ impl<'f> Context<'f> {
             .and_then(|id| id.checked_sub(1))
             .ok_or(Failure::FileId(id))?;
         Ok(self.files.get(index).copied())
+    }
+}
+
+fn after(prefix: &str, message: &str) -> String {
+    if prefix.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{prefix} {message}")
     }
 }
 

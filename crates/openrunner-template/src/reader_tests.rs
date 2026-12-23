@@ -90,7 +90,8 @@ fn files() -> Vec<String> {
 }
 
 fn errors_of(token: &Token, def: Def, files: &[String], limits: Limits) -> Vec<String> {
-    let (_, errors) = run(token, def, files, limits, NoExpressions).unwrap();
+    let ctx = Context::new(files, limits).unwrap();
+    let (_, errors) = run(token, def, ctx, NoExpressions);
     errors
 }
 
@@ -307,12 +308,11 @@ fn a_file_id_below_one_fails_the_error_it_was_meant_for() {
 #[test]
 fn the_file_table_alone_can_exceed_the_size_before_any_evaluation() {
     let files = vec!["0123456789".to_owned()];
-    let token = Token::new(TokenValue::Null);
     let limits = Limits {
         bytes: 26 + 2 * 10 - 1,
         ..Limits::DEFAULT
     };
-    let result = run(&token, Def::StepIfResult, &files, limits, NoExpressions);
+    let result = Context::new(&files, limits);
     assert!(matches!(result, Err(Failure::Size)));
 }
 

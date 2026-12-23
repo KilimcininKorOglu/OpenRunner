@@ -21,6 +21,8 @@ use std::fmt::{self, Display, Formatter};
 use openrunner_expr::StepStatus;
 use openrunner_protocol::job_message::{Token, TokenValue};
 
+pub use openrunner_expr::Trace;
+
 pub use container::{ContainerCredentials, JobContainerSpec};
 pub use data::Contexts;
 pub use display::{scalar_display_string, scalar_display_string_with, trim_display};
@@ -31,6 +33,7 @@ pub use manifest::{
 };
 pub use yaml::ManifestError;
 
+use context::Context;
 use convert::{DEFAULTS_RUN, ENVIRONMENT, INPUTS, JOB_OUTPUTS, Names};
 use expand::Expressions;
 use memory::Limits;
@@ -65,6 +68,7 @@ pub struct Templates<'t> {
     contexts: &'t Contexts<'t>,
     functions: Functions,
     limits: Limits,
+    trace: Option<&'t dyn Trace>,
 }
 
 impl<'t> Templates<'t> {
@@ -76,7 +80,15 @@ impl<'t> Templates<'t> {
             contexts,
             functions,
             limits: Limits::DEFAULT,
+            trace: None,
         }
+    }
+
+    /// The same templates, which write to `trace` how each expression came
+    /// to its result and which errors were recorded.
+    #[must_use]
+    pub fn with_trace(self, trace: Option<&'t dyn Trace>) -> Self {
+        Self { trace, ..self }
     }
 
     #[cfg(test)]
@@ -94,9 +106,11 @@ impl<'t> Templates<'t> {
         status: Option<StepStatus>,
         convert: impl FnOnce(&Token) -> Result<T, String>,
     ) -> Result<T, TemplateError> {
+        let ctx = Context::new(self.files, self.limits)
+            .map_err(|failure| TemplateError::Failed(failure.to_string()))?
+            .traced(self.trace);
         let hook = Expressions::new(self.contexts, self.functions, status);
-        let (value, errors) = evaluate::run(token, def, self.files, self.limits, hook)
-            .map_err(|failure| TemplateError::Failed(failure.to_string()))?;
+        let (value, errors) = evaluate::run(token, def, ctx, hook);
         match value {
             Some(value) if errors.is_empty() => {
                 convert(&value).map_err(|error| TemplateError::Invalid(vec![error]))

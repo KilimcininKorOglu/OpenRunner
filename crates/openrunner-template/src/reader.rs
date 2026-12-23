@@ -595,7 +595,7 @@ impl<'a, 'f, H: Expand<'a>> Reader<'a, 'f, H> {
         match result {
             Ok(node) => Ok(Some(node)),
             Err(failure) => {
-                self.ctx.error(&position, &failure.to_string())?;
+                self.ctx.failed(&position, &failure)?;
                 Ok(None)
             }
         }

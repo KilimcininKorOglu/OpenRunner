@@ -1,5 +1,6 @@
 //! Every evaluation method against the recorded template results.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use openrunner_expr::JobStatus;
@@ -8,10 +9,11 @@ use serde_json::{Value, json};
 
 use crate::memory::Limits;
 use crate::reader_tests::{WORKFLOW_FILE, dismantle, nested, null_items, rows, string_pairs};
-use crate::{Contexts, Functions, TemplateError, Templates};
+use crate::{Contexts, Functions, TemplateError, Templates, Trace};
 
 const CASES: &str = "template-cases.jsonl";
 const RESULTS: &str = "template-results.jsonl";
+const TRACES: &str = "template-traces.jsonl";
 const STEP_ID: &str = "8f4e3a52-1c7d-4b6e-9a01-2b3c4d5e6f70";
 
 /// Texts written instead of the recorded internal failure of these cases.
@@ -28,6 +30,34 @@ const OWNER_TEXTS: &[(&str, &str)] = &[
     (
         "if-insert",
         "The expression directive 'insert' is not supported in this context",
+    ),
+];
+
+/// The last trace line of the cases whose error text holds a brace.
+const BRACE_LINES: &[(&str, &str)] = &[
+    (
+        "continue-brace-name",
+        ".github/workflows/test.yml (Line: 6, Col: 24): Unexpected value '{x}'",
+    ),
+    (
+        "continue-brace-index",
+        ".github/workflows/test.yml (Line: 6, Col: 24): Unexpected value '{0}'",
+    ),
+    (
+        "continue-double-brace",
+        ".github/workflows/test.yml (Line: 6, Col: 24): Unexpected value '{{x}}'",
+    ),
+    (
+        "env-brace-file",
+        ".github/workflows/{x}.yml (Line: 4, Col: 10):",
+    ),
+    (
+        "if-brace-file-name",
+        ".github/workflows/{x}.yml (Line: 9, Col: 11):",
+    ),
+    (
+        "if-brace-file-index",
+        ".github/workflows/{0}.yml (Line: 9, Col: 11):",
     ),
 ];
 
@@ -94,8 +124,18 @@ impl Run<'_> {
     }
 
     fn outcome(&self, contexts: &Contexts<'_>, token: Option<&Token>) -> Outcome {
-        let templates =
-            Templates::new(&self.files, contexts, self.functions).with_limits(self.limits);
+        self.traced_outcome(contexts, token, None)
+    }
+
+    fn traced_outcome(
+        &self,
+        contexts: &Contexts<'_>,
+        token: Option<&Token>,
+        trace: Option<&dyn Trace>,
+    ) -> Outcome {
+        let templates = Templates::new(&self.files, contexts, self.functions)
+            .with_limits(self.limits)
+            .with_trace(trace);
         match self.evaluate(&templates, token) {
             Ok(value) => Outcome::Value(value),
             Err(TemplateError::Invalid(errors)) => Outcome::Invalid(errors),
@@ -268,6 +308,69 @@ fn every_recorded_case_gives_the_recorded_result() {
         }
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// Keeps the lines of an evaluation.
+struct Lines(RefCell<Vec<String>>);
+
+impl Trace for Lines {
+    fn mask(&self, text: &str) -> String {
+        text.to_owned()
+    }
+
+    fn line(&self, text: &str) {
+        self.0.borrow_mut().push(text.to_owned());
+    }
+}
+
+/// The recorded lines as compared: an error line that holds a brace gives
+/// its text unchanged, where the recorded one read the brace as a format.
+fn compared_lines(name: &str, row: &Value) -> Vec<String> {
+    let mut lines: Vec<String> = row["trace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line.as_str().unwrap().to_owned())
+        .collect();
+    if let Some((_, text)) = BRACE_LINES.iter().find(|(known, _)| *known == name) {
+        let recorded = lines.pop();
+        assert_ne!(recorded.as_deref(), Some(*text), "{name}");
+        lines.push((*text).to_owned());
+    }
+    lines
+}
+
+#[test]
+fn every_recorded_case_writes_the_recorded_trace() {
+    let body = recorded_context();
+    let contexts = contexts_of(&body);
+    let traces = rows(TRACES);
+    let mut differences = Vec::new();
+    let mut compared = 0;
+    for case in rows(CASES).iter().filter(|case| !is_size_search(case)) {
+        let Ok(token) = read_token(&case["token"].to_string()) else {
+            continue;
+        };
+        let name = case["name"].as_str().unwrap();
+        let want = compared_lines(name, result_row(&traces, name));
+        let trace = Lines(RefCell::new(Vec::new()));
+        let run = Run::of(case);
+        let outcome = run.traced_outcome(&contexts, token.as_ref(), Some(&trace));
+        // The trace changes no result.
+        assert_eq!(outcome, run.outcome(&contexts, token.as_ref()), "{name}");
+        let got = trace.0.into_inner();
+        if got != want {
+            differences.push(format!("{name}: got {got:?}, recorded {want:?}"));
+        }
+        compared += 1;
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    let refused = traces.len() - compared;
+    let unread = rows(RESULTS)
+        .iter()
+        .filter(|row| row["error"] == "JsonReaderException")
+        .count();
+    assert!(refused <= unread, "{refused} rows were not compared");
 }
 
 #[test]
