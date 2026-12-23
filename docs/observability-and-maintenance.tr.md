@@ -121,10 +121,10 @@ Adımları başlamadan iptal edilen job için sonuç satırı yazılmaz.
 
 Servis bu biçimi ancak ayarlarını okuduktan sonra kullanabilir. Config dosyası okunamazsa veya içinde geçersiz bir değer varsa servis bu hatayı düz metin olarak yazar ve durur.
 
-`systemd` kullanılan sistemlerde `journalctl` komutunun `-o cat` seçeneği, JSON nesnelerini journal'ın ön eki olmadan gösterir:
+`systemd` kullanılan sistemlerde aşağıdaki komut yalnızca JSON nesnelerini gösterir. `-o cat` seçeneği journal'ın ön ekini yazmaz. `_SYSTEMD_UNIT` filtresi, servis başlarken ve dururken `systemd`'nin yazdığı düz metin satırlarını göstermez. `-u openrunner` bu satırları da gösterir:
 
 ```sh
-sudo journalctl -u openrunner -o cat -f
+sudo journalctl _SYSTEMD_UNIT=openrunner.service -o cat -f
 ```
 
 ### Runner Tanılama Yüklemeleri

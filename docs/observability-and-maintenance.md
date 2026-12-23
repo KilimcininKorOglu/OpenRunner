@@ -121,10 +121,10 @@ A job that is canceled before its steps start has no line about a result.
 
 The service can use the format only after it has read its settings. If it cannot read the config file or a value in it is not valid, it writes that error as plain text and stops.
 
-With `systemd`, the `-o cat` option of `journalctl` shows the JSON objects without the prefix of the journal:
+With `systemd`, this command shows only the JSON objects. `-o cat` leaves out the prefix of the journal. The `_SYSTEMD_UNIT` filter leaves out the plain text lines that `systemd` itself writes when the service starts and stops, which `-u openrunner` would show:
 
 ```sh
-sudo journalctl -u openrunner -o cat -f
+sudo journalctl _SYSTEMD_UNIT=openrunner.service -o cat -f
 ```
 
 ### Runner Diagnostic Uploads
