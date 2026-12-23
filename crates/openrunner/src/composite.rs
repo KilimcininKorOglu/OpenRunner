@@ -120,8 +120,8 @@ pub(crate) async fn run_composite_stage(
         origin: nesting
             .root
             .filter(|_| !own_github)
-            .unwrap_or(&step.reference),
-        nesting: nesting.inside(step),
+            .map_or(&step.reference, |root| root.reference),
+        nesting: nesting.inside(step, ids.record_id),
     };
     for child in children {
         run_composite_child(

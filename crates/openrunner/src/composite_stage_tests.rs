@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use openrunner_protocol::job_message::Token;
+use openrunner_protocol::job_message::{Step, Token};
 use openrunner_worker::log::is_guid;
 
 use super::scope_tests::{Bench, expression, mapping, outer, text};
@@ -429,6 +429,33 @@ runs:
     );
     let different: HashSet<&String> = sink.summaries.iter().collect();
     assert_eq!(different.len(), 4, "{:?}", sink.summaries);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn every_container_of_a_composite_has_the_name_of_the_workflow_step() {
+    let mut bench = Bench::new(&[]);
+    bench.log_container_names();
+    let docker = "name: Docker\nruns:\n  using: docker\n  image: docker://alpine\n";
+    bench.put_action("owner/docker", "v1", &[("action.yml", docker)]);
+    let nested = "name: Nested\nruns:\n  using: composite\n  steps:\n    - uses: owner/docker@v1\n";
+    bench.put_action("owner/nested", "v1", &[("action.yml", nested)]);
+    let probe = "name: Probe
+runs:
+  using: composite
+  steps:
+    - uses: owner/docker@v1
+    - uses: owner/docker@v1
+    - uses: owner/nested@v1
+";
+    bench.put_action("owner/probe", "v1", &[("action.yml", probe)]);
+    let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let step = Step {
+        id: id.to_owned(),
+        ..outer("owner/probe", "v1", None, None)
+    };
+    bench.run_main(&step).await;
+    let name = id.replace('-', "");
+    assert_eq!(bench.seen(), [name.as_str(); 3]);
 }
 
 #[tokio::test(flavor = "current_thread")]

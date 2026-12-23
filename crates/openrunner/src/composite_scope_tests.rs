@@ -27,7 +27,7 @@ use crate::steps::prepare_step_context;
 
 /// A job on the host with the actions it uses on disk.
 pub(super) struct Bench {
-    _root: TempDir,
+    root: TempDir,
     fix: CompFixture,
     store: ActionStore,
     body: JobBody,
@@ -53,7 +53,7 @@ impl Bench {
         let workspace = fix.ws.display().to_string();
         contexts.set_github("workspace", Some(ContextData::String(workspace)));
         let bench = Self {
-            _root: root,
+            root,
             fix,
             store,
             body,
@@ -75,6 +75,16 @@ impl Bench {
         fs::write(&node, "#!/bin/sh\nexec /bin/sh \"$1\"\n").unwrap();
         fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(dir.join(".completed"), spec.marker()).unwrap();
+    }
+
+    /// A `docker` that writes the name of each container it runs to `seen`.
+    pub(super) fn log_container_names(&self) {
+        let seen = self.fix.ws.join("seen");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'run --name' ]; then echo \"$3\" >> '{}'; fi\n",
+            seen.display()
+        );
+        fs::write(self.root.path().join("bin/docker"), script).unwrap();
     }
 
     /// The directory of the action `name` at `git_ref`.

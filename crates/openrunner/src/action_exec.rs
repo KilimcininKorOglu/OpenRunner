@@ -101,9 +101,16 @@ pub struct StepIds<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct Nesting<'a> {
     pub depth: usize,
-    /// The action of the workflow step the composite actions run in; `None`
-    /// for that action itself.
-    pub root: Option<&'a StepReference>,
+    /// The workflow step the composite actions run in; `None` for the action
+    /// of that step itself.
+    pub root: Option<Root<'a>>,
+}
+
+/// The workflow step around composite actions.
+#[derive(Clone, Copy)]
+pub(crate) struct Root<'a> {
+    pub reference: &'a StepReference,
+    pub record_id: &'a str,
 }
 
 impl<'a> Nesting<'a> {
@@ -113,11 +120,15 @@ impl<'a> Nesting<'a> {
         root: None,
     };
 
-    /// The place of the children of the composite action that `step` runs here.
-    pub(crate) fn inside(self, step: &'a Step) -> Self {
+    /// The place of the children of the composite action that `step` runs here
+    /// as `record_id`.
+    pub(crate) fn inside(self, step: &'a Step, record_id: &'a str) -> Self {
         Self {
             depth: self.depth + 1,
-            root: Some(self.root.unwrap_or(&step.reference)),
+            root: Some(self.root.unwrap_or(Root {
+                reference: &step.reference,
+                record_id,
+            })),
         }
     }
 }
@@ -333,6 +344,7 @@ async fn execute_stage(
         container_libc,
         cancel,
         log,
+        nesting,
         telemetry_type,
     )
     .await
@@ -354,6 +366,7 @@ async fn execute_non_composite_stage(
     container_libc: &mut Option<ContainerLibc>,
     cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
+    nesting: Nesting<'_>,
     telemetry_type: &mut Option<String>,
 ) -> Result<(ScriptRan, Option<String>), ScriptRan> {
     let err_ran = |outcome: Outcome, entered_handler: bool, command_failed: bool| ScriptRan {
@@ -413,6 +426,11 @@ async fn execute_non_composite_stage(
         ActionRuns::Composite(_) => Outcome::Succeeded,
         ActionRuns::Docker(docker_runs) => {
             if host.allow_docker_actions {
+                // The container has the name of the workflow step's record.
+                let ids = &StepIds {
+                    record_id: nesting.root.map_or(ids.record_id, |root| root.record_id),
+                    ..*ids
+                };
                 crate::docker_action::run_docker_stage(
                     host,
                     job,
