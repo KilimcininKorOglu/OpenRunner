@@ -13,6 +13,7 @@ mod lexer;
 mod node;
 mod number;
 mod parser;
+mod trace;
 mod value;
 
 pub use casing::{compare_ignore_case, eq_ignore_case, upper as ordinal_upper};
@@ -22,6 +23,7 @@ pub use number::format_number;
 pub use parser::{
     Expression, Function, MAX_DEPTH, MAX_LENGTH, is_well_known_function, parse, parse_syntax,
 };
+pub use trace::Trace;
 pub use value::{Data, DataKind, Item, Owned, Value};
 
 #[cfg(test)]

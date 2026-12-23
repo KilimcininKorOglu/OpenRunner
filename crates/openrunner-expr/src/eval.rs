@@ -9,6 +9,7 @@ use crate::functions::TextMatch;
 use crate::lexer::Op;
 use crate::node::{Call, Literal, Node};
 use crate::parser::Expression;
+use crate::trace::{Trace, Tracer};
 use crate::value::{self, Data, DataKind, Item, Owned, Value};
 
 /// The status of a job or of a composite action; it is Success when there is
@@ -75,6 +76,23 @@ impl Expression {
         status: Option<StepStatus>,
         max_memory: usize,
     ) -> Result<Value<'v, D>, EvalError> {
+        self.evaluate_traced(contexts, status, max_memory, None)
+    }
+
+    /// Evaluates the expression as `evaluate` does and writes to `trace` how
+    /// each part of it came to its result. A failed evaluation leaves the
+    /// lines up to the failure.
+    ///
+    /// # Errors
+    ///
+    /// An `EvalError` when the expression cannot be evaluated.
+    pub fn evaluate_traced<'v, 'd: 'v, D: Data<'d>>(
+        &'v self,
+        contexts: &[(&str, D)],
+        status: Option<StepStatus>,
+        max_memory: usize,
+        trace: Option<&dyn Trace>,
+    ) -> Result<Value<'v, D>, EvalError> {
         let max = if max_memory == 0 {
             DEFAULT_MAX_MEMORY
         } else {
@@ -87,8 +105,16 @@ impl Expression {
             max,
             levels: Vec::new(),
             total: 0,
+            tracer: trace.map(|out| Tracer::new(out, max)),
         };
-        Ok(evaluator.evaluate(&self.root, 0)?.value)
+        if let Some(tracer) = &evaluator.tracer {
+            tracer.start(&self.root);
+        }
+        let value = evaluator.evaluate(&self.root, 0)?.value;
+        if let Some(tracer) = &evaluator.tracer {
+            tracer.finish(&self.root, &value);
+        }
+        Ok(value)
     }
 }
 
@@ -136,6 +162,7 @@ pub(crate) struct Evaluator<'v, 'c, D> {
     /// The memory of each depth level, up to the deepest active one.
     levels: Vec<usize>,
     total: usize,
+    pub(crate) tracer: Option<Tracer<'c>>,
 }
 
 impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
@@ -174,6 +201,9 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         node: &'v Node,
         level: usize,
     ) -> Result<Evaluated<'v, D>, EvalError> {
+        if let Some(tracer) = &self.tracer {
+            tracer.enter(node, level);
+        }
         let core = self.core(node, level)?;
         let trim = !core.raw && core.value.is_primitive();
         let core_bytes = core.bytes.unwrap_or(if core.raw {
@@ -184,6 +214,9 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         self.add_memory(level, core_bytes, trim)?;
         if core.raw {
             self.add_memory(level, value_size(&core.value), false)?;
+        }
+        if let Some(tracer) = &mut self.tracer {
+            tracer.leave(node, level, &core.value);
         }
         Ok(core)
     }

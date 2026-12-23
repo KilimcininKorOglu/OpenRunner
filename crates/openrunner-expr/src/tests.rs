@@ -2,11 +2,11 @@
 //! `tools/expr-probe` evaluated each case and wrote the results in
 //! `tests/fixtures/expressions/`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use serde_json::{Map, Value as Json, json};
 
-use crate::{Data, DataKind, EvalError, Expression, Function, JobStatus, ParseError, parse};
+use crate::{Data, DataKind, EvalError, Expression, Function, JobStatus, ParseError, Trace, parse};
 
 const FIXTURES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -587,6 +587,161 @@ fn a_repeated_key_fails_the_first_lookup_only() {
     );
 }
 
+/// Keeps the lines of an evaluation and masks one secret.
+struct Lines {
+    secret: Option<&'static str>,
+    lines: RefCell<Vec<String>>,
+}
+
+impl Lines {
+    fn new(secret: Option<&'static str>) -> Self {
+        Self {
+            secret,
+            lines: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl Trace for Lines {
+    fn mask(&self, text: &str) -> String {
+        match self.secret {
+            Some(secret) => text.replace(secret, "***"),
+            None => text.to_owned(),
+        }
+    }
+
+    fn line(&self, text: &str) {
+        self.lines.borrow_mut().push(text.to_owned());
+    }
+}
+
+/// The lines of one evaluation; an expression that cannot be read has none.
+fn trace_of<'v, D: Data<'v>>(
+    expression: &str,
+    status: JobStatus,
+    contexts: &[(&str, D)],
+    max_memory: usize,
+) -> Vec<String> {
+    let names: Vec<&str> = contexts.iter().map(|(name, _)| *name).collect();
+    let trace = Lines::new(None);
+    if let Ok(Some(tree)) = parse(expression, &names, FUNCTIONS) {
+        // A failed case is compared too: its lines end at the failure.
+        drop(tree.evaluate_traced(contexts, Some(status.into()), max_memory, Some(&trace)));
+    }
+    trace.lines.into_inner()
+}
+
+/// Every case whose lines differ from the lines the probe recorded.
+fn trace_differences<'v, D: Data<'v>>(
+    cases: &[(JobStatus, String)],
+    recorded: Vec<Map<String, Json>>,
+    contexts: &[(&str, D)],
+    max_memory: usize,
+) -> Vec<String> {
+    assert_eq!(cases.len(), recorded.len());
+    let mut wrong = Vec::new();
+    for ((status, expression), row) in cases.iter().zip(recorded) {
+        assert_eq!(row.get("expression"), Some(&json!(expression)));
+        let lines = trace_of(expression, *status, contexts, max_memory);
+        if row["trace"] != json!(lines) {
+            wrong.push(format!(
+                "{expression}\n  recorded: {}\n  written:  {}",
+                row["trace"],
+                json!(lines)
+            ));
+        }
+    }
+    wrong
+}
+
+fn assert_no_difference(wrong: &[String]) {
+    assert!(
+        wrong.is_empty(),
+        "{} differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn the_trace_of_every_case_matches_the_recorded_lines() {
+    let root = TestJsonParser(&read("context.json")).value();
+    let contexts = contexts(&root);
+    let recorded = results("traces.jsonl");
+    assert_no_difference(&trace_differences(
+        &cases("cases.tsv"),
+        recorded,
+        &contexts,
+        0,
+    ));
+}
+
+#[test]
+fn the_trace_at_100_bytes_matches_the_recorded_lines() {
+    let root = TestJsonParser(&read("context.json")).value();
+    let contexts = contexts(&root);
+    let recorded = results("memory-traces.jsonl");
+    assert_no_difference(&trace_differences(
+        &cases("memory-cases.tsv"),
+        recorded,
+        &contexts,
+        100,
+    ));
+}
+
+#[test]
+fn the_trace_of_a_repeated_key_matches_the_recorded_lines() {
+    let root = typed(&serde_json::from_str(&read("context.typed.json")).unwrap()).unwrap();
+    let Typed::Dictionary { entries, .. } = &root else {
+        panic!("the root is a dictionary");
+    };
+    let contexts: Vec<(&str, TypedData<'_>)> = entries
+        .iter()
+        .map(|(name, value)| (name.as_str(), TypedData(value.as_ref())))
+        .collect();
+    let recorded = results("typed-traces.jsonl");
+    assert_no_difference(&trace_differences(
+        &cases("typed-cases.tsv"),
+        recorded,
+        &contexts,
+        0,
+    ));
+}
+
+/// A doubled quote hides a secret from the masker, so the value is masked
+/// before its quotes are doubled, in the results and in the expanded form.
+#[test]
+fn the_trace_masks_a_value_before_it_doubles_the_quotes() {
+    let root = TestJson::Object(vec![(
+        "secrets".to_owned(),
+        TestJson::Object(vec![(
+            "a".to_owned(),
+            TestJson::String("it's-planted".to_owned()),
+        )]),
+    )]);
+    let trace = Lines::new(Some("it's-planted"));
+    let tree = parse("secrets.a == 'it''s-planted'", &["secrets"], &[])
+        .unwrap()
+        .unwrap();
+    let equal = tree
+        .evaluate_traced(&contexts(&root), None, 0, Some(&trace))
+        .unwrap();
+    assert!(equal.is_truthy());
+    let lines = trace.lines.into_inner();
+    let [first, rest @ ..] = lines.as_slice() else {
+        panic!("no line");
+    };
+    assert_eq!(first, "Evaluating: (secrets.a == 'it''s-planted')");
+    assert!(
+        rest.iter().all(|line| !line.contains("planted")),
+        "{rest:?}"
+    );
+    assert!(
+        rest.contains(&"Expanded: ('***' == '***')".to_owned()),
+        "{rest:?}"
+    );
+}
+
 #[test]
 fn debug_output_holds_no_value() {
     let planted = "planted-secret-value";
@@ -715,8 +870,8 @@ mod hash_files_tests {
 
     use tempfile::TempDir;
 
-    use super::{JsonData, TestJson};
-    use crate::{Function, JobStatus, parse};
+    use super::{JsonData, Lines, TestJson};
+    use crate::{Function, JobStatus, Trace, parse};
 
     fn make_tree() -> TempDir {
         let Ok(dir) = TempDir::new() else {
@@ -736,6 +891,15 @@ mod hash_files_tests {
         workspace: &str,
         host_workspace: Option<&str>,
         expr: &str,
+    ) -> Result<String, String> {
+        eval_hash_traced(workspace, host_workspace, expr, None)
+    }
+
+    fn eval_hash_traced(
+        workspace: &str,
+        host_workspace: Option<&str>,
+        expr: &str,
+        trace: Option<&dyn Trace>,
     ) -> Result<String, String> {
         let mut github_entries = vec![(
             "workspace".to_owned(),
@@ -761,9 +925,64 @@ mod hash_files_tests {
         let Ok(Some(tree)) = parse(expr, &["github"], &[Function::HashFiles]) else {
             panic!("parse {expr}");
         };
-        tree.evaluate(&contexts, Some(JobStatus::Success.into()), 0)
+        tree.evaluate_traced(&contexts, Some(JobStatus::Success.into()), 0, trace)
             .map(|v| v.to_text().into_owned())
             .map_err(|e| e.to_string())
+    }
+
+    /// The lines `hashFiles` writes between those of its arguments and the
+    /// one of its result.
+    fn hash_lines(workspace: &str, expr: &str, arguments: usize) -> Vec<String> {
+        let trace = Lines::new(None);
+        assert!(eval_hash_traced(workspace, None, expr, Some(&trace)).is_ok());
+        let mut lines = trace.lines.into_inner();
+        // The tree, the function, and two lines for each argument.
+        lines.drain(..2 + 2 * arguments);
+        let Some(end) = lines.iter().position(|line| line.starts_with("=> ")) else {
+            panic!("no result line: {lines:?}");
+        };
+        lines.truncate(end);
+        lines
+    }
+
+    // From the function and its script: the root, the patterns, each path
+    // the search finds with what became of it, the count and the hash.
+    #[test]
+    fn the_trace_tells_what_the_search_found() {
+        let dir = make_tree();
+        let outside = make_tree();
+        let ws = dir.path().to_string_lossy();
+        let other = outside.path().join("a.txt");
+        let other = other.to_string_lossy();
+        let hash = eval_hash(&ws, None, "hashFiles('sub/deep')").unwrap();
+        assert_eq!(
+            hash_lines(&ws, "hashFiles('sub/deep', '!none')", 2),
+            [
+                format!("Search root directory: '{ws}'"),
+                "Search pattern: 'sub/deep, !none'".to_owned(),
+                "Match Pattern: sub/deep\n!none".to_owned(),
+                format!("{ws}/sub/deep"),
+                format!("Skip directory '{ws}/sub/deep'."),
+                format!("{ws}/sub/deep/c.txt"),
+                "Found 1 files to hash.".to_owned(),
+                format!("Hash result: '{hash}'"),
+                "undefined".to_owned(),
+            ]
+        );
+        let expr = format!("hashFiles('--follow-symbolic-links', '{other}')");
+        assert_eq!(
+            hash_lines(&ws, &expr, 2),
+            [
+                format!("Search root directory: '{ws}'"),
+                format!("Search pattern: '{other}'"),
+                "Follow symbolic links".to_owned(),
+                format!("Match Pattern: {other}"),
+                other.to_string(),
+                format!("Ignore '{other}' since it is not under GITHUB_WORKSPACE."),
+                "Hash result: ''".to_owned(),
+                "undefined".to_owned(),
+            ]
+        );
     }
 
     #[test]

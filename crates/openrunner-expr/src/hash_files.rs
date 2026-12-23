@@ -12,6 +12,7 @@ use crate::error::EvalError;
 use crate::eval::Evaluator;
 use crate::glob::{GlobOptions, glob_paths};
 use crate::node::Node;
+use crate::trace::{Trace, note};
 use crate::value::{Data, DataKind, Value};
 
 const HASH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -27,7 +28,11 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
     ) -> Result<Value<'v, D>, EvalError> {
         let workspace = self.workspace_root()?;
         let (follow_symlinks, patterns) = self.read_hash_args(arguments, level)?;
-        let digest = hash_workspace(&workspace, follow_symlinks, &patterns)?;
+        let trace = self.tracer.as_ref().map(|tracer| tracer.out);
+        note_search(trace, &workspace, follow_symlinks, &patterns);
+        let digest = hash_workspace(&workspace, follow_symlinks, &patterns, trace)?;
+        note(trace, format_args!("Hash result: '{digest}'"));
+        note(trace, format_args!("undefined"));
         Ok(Value::String(Cow::Owned(digest)))
     }
 
@@ -75,10 +80,28 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
     }
 }
 
+/// The lines before a search: where it looks and for what.
+fn note_search(
+    trace: Option<&dyn Trace>,
+    workspace: &str,
+    follow_symlinks: bool,
+    patterns: &[String],
+) {
+    note(trace, format_args!("Search root directory: '{workspace}'"));
+    let listed = patterns.join(", ");
+    note(trace, format_args!("Search pattern: '{listed}'"));
+    if follow_symlinks {
+        note(trace, format_args!("Follow symbolic links"));
+    }
+    let given = patterns.join("\n");
+    note(trace, format_args!("Match Pattern: {given}"));
+}
+
 fn hash_workspace(
     workspace: &str,
     follow_symlinks: bool,
     patterns: &[String],
+    trace: Option<&dyn Trace>,
 ) -> Result<String, EvalError> {
     let deadline = Instant::now() + HASH_TIMEOUT;
     let options = GlobOptions {
@@ -100,16 +123,22 @@ fn hash_workspace(
         if Instant::now() > deadline {
             return Err(timeout_error(patterns));
         }
+        note(trace, format_args!("{file}"));
         if !file.starts_with(&boundary) {
+            let reason = "since it is not under GITHUB_WORKSPACE.";
+            note(trace, format_args!("Ignore '{file}' {reason}"));
             continue;
         }
         if hash_one_file(&file, &mut buffer, &mut outer, workspace, patterns)? {
             count += 1;
+        } else {
+            note(trace, format_args!("Skip directory '{file}'."));
         }
     }
     if count == 0 {
         return Ok(String::new());
     }
+    note(trace, format_args!("Found {count} files to hash."));
     Ok(hex_lower(outer.finish().as_ref()))
 }
 

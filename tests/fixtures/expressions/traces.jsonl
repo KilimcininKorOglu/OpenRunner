@@ -1,0 +1,591 @@
+{"expression":"1","trace":["Evaluating: 1","Evaluating Number:","=> 1","Result: 1"]}
+{"expression":"-1","trace":["Evaluating: -1","Evaluating Number:","=> -1","Result: -1"]}
+{"expression":"+1","trace":["Evaluating: 1","Evaluating Number:","=> 1","Result: 1"]}
+{"expression":"1.5","trace":["Evaluating: 1.5","Evaluating Number:","=> 1.5","Result: 1.5"]}
+{"expression":".5","trace":["Evaluating: 0.5","Evaluating Number:","=> 0.5","Result: 0.5"]}
+{"expression":"-.5","trace":["Evaluating: -0.5","Evaluating Number:","=> -0.5","Result: -0.5"]}
+{"expression":"1.","trace":["Evaluating: 1","Evaluating Number:","=> 1","Result: 1"]}
+{"expression":"1e3","trace":["Evaluating: 1000","Evaluating Number:","=> 1000","Result: 1000"]}
+{"expression":"1E-3","trace":["Evaluating: 0.001","Evaluating Number:","=> 0.001","Result: 0.001"]}
+{"expression":"1e","trace":[]}
+{"expression":"1e400","trace":["Evaluating: Infinity","Evaluating Number:","=> Infinity","Result: Infinity"]}
+{"expression":"-1e400","trace":["Evaluating: -Infinity","Evaluating Number:","=> -Infinity","Result: -Infinity"]}
+{"expression":"0x10","trace":["Evaluating: 16","Evaluating Number:","=> 16","Result: 16"]}
+{"expression":"0xff","trace":["Evaluating: 255","Evaluating Number:","=> 255","Result: 255"]}
+{"expression":"0X10","trace":[]}
+{"expression":"0x7FFFFFFF","trace":["Evaluating: 2147483647","Evaluating Number:","=> 2147483647","Result: 2147483647"]}
+{"expression":"0x80000000","trace":["Evaluating: -2147483648","Evaluating Number:","=> -2147483648","Result: -2147483648"]}
+{"expression":"0xFFFFFFFF","trace":["Evaluating: -1","Evaluating Number:","=> -1","Result: -1"]}
+{"expression":"0x100000000","trace":[]}
+{"expression":"0x","trace":[]}
+{"expression":"-0x10","trace":[]}
+{"expression":"0o17","trace":["Evaluating: 15","Evaluating Number:","=> 15","Result: 15"]}
+{"expression":"0o8","trace":[]}
+{"expression":"0O17","trace":[]}
+{"expression":"0b1","trace":[]}
+{"expression":"00012","trace":["Evaluating: 12","Evaluating Number:","=> 12","Result: 12"]}
+{"expression":"1_000","trace":[]}
+{"expression":"1..2","trace":[]}
+{"expression":"1.2.3","trace":[]}
+{"expression":"Infinity","trace":["Evaluating: Infinity","Evaluating Number:","=> Infinity","Result: Infinity"]}
+{"expression":"-Infinity","trace":["Evaluating: -Infinity","Evaluating Number:","=> -Infinity","Result: -Infinity"]}
+{"expression":"NaN","trace":["Evaluating: NaN","Evaluating Number:","=> NaN","Result: NaN"]}
+{"expression":"infinity","trace":[]}
+{"expression":"nan","trace":[]}
+{"expression":"inf","trace":[]}
+{"expression":"123456789012345","trace":["Evaluating: 123456789012345","Evaluating Number:","=> 123456789012345","Result: 123456789012345"]}
+{"expression":"1234567890123456","trace":["Evaluating: 1.23456789012346E+15","Evaluating Number:","=> 1.23456789012346E+15","Result: 1.23456789012346E+15"]}
+{"expression":"123456789012345678","trace":["Evaluating: 1.23456789012346E+17","Evaluating Number:","=> 1.23456789012346E+17","Result: 1.23456789012346E+17"]}
+{"expression":"1.23456789012345678","trace":["Evaluating: 1.23456789012346","Evaluating Number:","=> 1.23456789012346","Result: 1.23456789012346"]}
+{"expression":"100000000000000000000","trace":["Evaluating: 1E+20","Evaluating Number:","=> 1E+20","Result: 1E+20"]}
+{"expression":"1e15","trace":["Evaluating: 1E+15","Evaluating Number:","=> 1E+15","Result: 1E+15"]}
+{"expression":"1e14","trace":["Evaluating: 100000000000000","Evaluating Number:","=> 100000000000000","Result: 100000000000000"]}
+{"expression":"0.0001","trace":["Evaluating: 0.0001","Evaluating Number:","=> 0.0001","Result: 0.0001"]}
+{"expression":"0.00001","trace":["Evaluating: 1E-05","Evaluating Number:","=> 1E-05","Result: 1E-05"]}
+{"expression":"0.1","trace":["Evaluating: 0.1","Evaluating Number:","=> 0.1","Result: 0.1"]}
+{"expression":"-0","trace":["Evaluating: -0","Evaluating Number:","=> -0","Result: -0"]}
+{"expression":"1.50","trace":["Evaluating: 1.5","Evaluating Number:","=> 1.5","Result: 1.5"]}
+{"expression":"1-1","trace":[]}
+{"expression":"-github","trace":[]}
+{"expression":"'abc'","trace":["Evaluating: 'abc'","Evaluating String:","=> 'abc'","Result: 'abc'"]}
+{"expression":"''","trace":["Evaluating: ''","Evaluating String:","=> ''","Result: ''"]}
+{"expression":"'it''s'","trace":["Evaluating: 'it''s'","Evaluating String:","=> 'it''s'","Result: 'it''s'"]}
+{"expression":"''''","trace":["Evaluating: ''''","Evaluating String:","=> ''''","Result: ''''"]}
+{"expression":"'a''","trace":[]}
+{"expression":"'unterminated","trace":[]}
+{"expression":"'a' 'b'","trace":[]}
+{"expression":"\"a\"","trace":[]}
+{"expression":"true","trace":["Evaluating: true","Evaluating Boolean:","=> true","Result: true"]}
+{"expression":"false","trace":["Evaluating: false","Evaluating Boolean:","=> false","Result: false"]}
+{"expression":"null","trace":["Evaluating: null","Evaluating Null:","=> null","Result: null"]}
+{"expression":"True","trace":[]}
+{"expression":"TRUE","trace":[]}
+{"expression":"true-1","trace":[]}
+{"expression":"github","trace":["Evaluating: github","Evaluating github:","=> Object","Result: Object"]}
+{"expression":"github.event_name","trace":["Evaluating: github.event_name","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'event_name'","=> 'push'","Result: 'push'"]}
+{"expression":"GITHUB.event_name","trace":["Evaluating: GITHUB.event_name","Evaluating Index:","..Evaluating GITHUB:","..=> Object","..Evaluating String:","..=> 'event_name'","=> 'push'","Result: 'push'"]}
+{"expression":"github.EVENT_NAME","trace":["Evaluating: github.EVENT_NAME","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'EVENT_NAME'","=> 'push'","Result: 'push'"]}
+{"expression":"github['event_name']","trace":["Evaluating: github.event_name","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'event_name'","=> 'push'","Result: 'push'"]}
+{"expression":"github['EVENT_NAME']","trace":["Evaluating: github.EVENT_NAME","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'EVENT_NAME'","=> 'push'","Result: 'push'"]}
+{"expression":"github . event_name","trace":["Evaluating: github.event_name","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'event_name'","=> 'push'","Result: 'push'"]}
+{"expression":"github. event_name","trace":["Evaluating: github.event_name","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'event_name'","=> 'push'","Result: 'push'"]}
+{"expression":"unknown.x","trace":[]}
+{"expression":"github.missing","trace":["Evaluating: github.missing","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'missing'","=> null","Result: null"]}
+{"expression":"github.missing.deeper","trace":["Evaluating: github.missing.deeper","Evaluating Index:","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating String:","....=> 'missing'","..=> null","=> null","Result: null"]}
+{"expression":"github.event_name.length","trace":["Evaluating: github.event_name.length","Evaluating Index:","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating String:","....=> 'event_name'","..=> 'push'","=> null","Result: null"]}
+{"expression":"github.event['pull_request'].head.repo.fork","trace":["Evaluating: github.event.pull_request.head.repo.fork","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating Index:","........Evaluating Index:","..........Evaluating github:","..........=> Object","..........Evaluating String:","..........=> 'event'","........=> Object","........Evaluating String:","........=> 'pull_request'","......=> Object","......Evaluating String:","......=> 'head'","....=> Object","....Evaluating String:","....=> 'repo'","..=> Object","..Evaluating String:","..=> 'fork'","=> true","Result: true"]}
+{"expression":"github.event.*.head.repo.fork","trace":["Evaluating: github.event[*].head.repo.fork","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating Index:","........Evaluating Index:","..........Evaluating github:","..........=> Object","..........Evaluating String:","..........=> 'event'","........=> Object","........Evaluating Wildcard:","........=> '*'","......=> Array","......Evaluating String:","......=> 'head'","....=> Array","....Evaluating String:","....=> 'repo'","..=> Array","..Evaluating String:","..=> 'fork'","=> Array","Result: Array"]}
+{"expression":"github.event-name","trace":["Evaluating: github.event-name","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'event-name'","=> null","Result: null"]}
+{"expression":"github.a-b","trace":["Evaluating: github.a-b","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'a-b'","=> null","Result: null"]}
+{"expression":"github.é","trace":[]}
+{"expression":"github.0","trace":[]}
+{"expression":"github.5x","trace":[]}
+{"expression":"github[0]","trace":["Evaluating: github[0]","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating Number:","..=> 0","=> null","Result: null"]}
+{"expression":"github[true]","trace":["Evaluating: github[true]","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating Boolean:","..=> true","=> null","Result: null"]}
+{"expression":"github[null]","trace":["Evaluating: github[null]","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating Null:","..=> null","=> null","Result: null"]}
+{"expression":"github[1.5]","trace":["Evaluating: github[1.5]","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating Number:","..=> 1.5","=> null","Result: null"]}
+{"expression":"matrix.n","trace":["Evaluating: matrix.n","Evaluating Index:","..Evaluating matrix:","..=> Object","..Evaluating String:","..=> 'n'","=> 3","Result: 3"]}
+{"expression":"matrix.half","trace":["Evaluating: matrix.half","Evaluating Index:","..Evaluating matrix:","..=> Object","..Evaluating String:","..=> 'half'","=> 1.5","Result: 1.5"]}
+{"expression":"matrix.flag","trace":["Evaluating: matrix.flag","Evaluating Index:","..Evaluating matrix:","..=> Object","..Evaluating String:","..=> 'flag'","=> true","Result: true"]}
+{"expression":"matrix","trace":["Evaluating: matrix","Evaluating matrix:","=> Object","Result: Object"]}
+{"expression":"matrix.items","trace":["Evaluating: matrix.items","Evaluating Index:","..Evaluating matrix:","..=> Object","..Evaluating String:","..=> 'items'","=> Array","Result: Array"]}
+{"expression":"matrix.items[0]","trace":["Evaluating: matrix.items[0]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 0","=> 1","Result: 1"]}
+{"expression":"matrix.items[1]","trace":["Evaluating: matrix.items[1]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 1","=> 'two'","Result: 'two'"]}
+{"expression":"matrix.items[1.9]","trace":["Evaluating: matrix.items[1.9]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 1.9","=> 'two'","Result: 'two'"]}
+{"expression":"matrix.items[-1]","trace":["Evaluating: matrix.items[-1]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> -1","=> null","Result: null"]}
+{"expression":"matrix.items[4]","trace":["Evaluating: matrix.items[4]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 4","=> null","Result: null"]}
+{"expression":"matrix.items['1']","trace":["Evaluating: matrix.items['1']","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating String:","..=> '1'","=> 'two'","Result: 'two'"]}
+{"expression":"matrix.items['x']","trace":["Evaluating: matrix.items.x","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating String:","..=> 'x'","=> null","Result: null"]}
+{"expression":"matrix.items[true]","trace":["Evaluating: matrix.items[true]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Boolean:","..=> true","=> 'two'","Result: 'two'"]}
+{"expression":"matrix.items[2]","trace":["Evaluating: matrix.items[2]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 2","=> null","Result: null"]}
+{"expression":"matrix.items[3].a","trace":["Evaluating: matrix.items[3].a","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Number:","....=> 3","..=> Object","..Evaluating String:","..=> 'a'","=> 'b'","Result: 'b'"]}
+{"expression":"matrix.items[3]['A']","trace":["Evaluating: matrix.items[3].A","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Number:","....=> 3","..=> Object","..Evaluating String:","..=> 'A'","=> 'b'","Result: 'b'"]}
+{"expression":"matrix.items[0][0]","trace":["Evaluating: matrix.items[0][0]","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Number:","....=> 0","..=> 1","=> null","Result: null"]}
+{"expression":"matrix.items.*","trace":["Evaluating: matrix.items[*]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Wildcard:","..=> '*'","=> Array","Result: Array"]}
+{"expression":"matrix.items.*.a","trace":["Evaluating: matrix.items[*].a","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating String:","..=> 'a'","=> Array","Result: Array"]}
+{"expression":"matrix.items[*]","trace":["Evaluating: matrix.items[*]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Wildcard:","..=> '*'","=> Array","Result: Array"]}
+{"expression":"matrix.items['*']","trace":["Evaluating: matrix.items['*']","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating String:","..=> '*'","=> null","Result: null"]}
+{"expression":"matrix.*","trace":["Evaluating: matrix[*]","Evaluating Index:","..Evaluating matrix:","..=> Object","..Evaluating Wildcard:","..=> '*'","=> Array","Result: Array"]}
+{"expression":"matrix.n.*","trace":["Evaluating: matrix.n[*]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'n'","..=> 3","=> Array","Result: Array"]}
+{"expression":"matrix.n.x","trace":["Evaluating: matrix.n.x","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'n'","..=> 3","=> null","Result: null"]}
+{"expression":"steps.*.outcome","trace":["Evaluating: steps[*].outcome","Evaluating Index:","..Evaluating Index:","....Evaluating steps:","....=> Object","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating String:","..=> 'outcome'","=> Array","Result: Array"]}
+{"expression":"steps.files.outputs.result","trace":["Evaluating: steps.files.outputs.result","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating steps:","......=> Object","......Evaluating String:","......=> 'files'","....=> Object","....Evaluating String:","....=> 'outputs'","..=> Object","..Evaluating String:","..=> 'result'","=> 'ok'","Result: 'ok'"]}
+{"expression":"env.EMPTY","trace":["Evaluating: env.EMPTY","Evaluating Index:","..Evaluating env:","..=> Object","..Evaluating String:","..=> 'EMPTY'","=> ''","Result: ''"]}
+{"expression":"env.ZERO","trace":["Evaluating: env.ZERO","Evaluating Index:","..Evaluating env:","..=> Object","..Evaluating String:","..=> 'ZERO'","=> '0'","Result: '0'"]}
+{"expression":"env.TEXT","trace":["Evaluating: env.TEXT","Evaluating Index:","..Evaluating env:","..=> Object","..Evaluating String:","..=> 'TEXT'","=> 'abc'","Result: 'abc'"]}
+{"expression":"secrets.CAPTURE_SECRET","trace":["Evaluating: secrets.CAPTURE_SECRET","Evaluating Index:","..Evaluating secrets:","..=> Object","..Evaluating String:","..=> 'CAPTURE_SECRET'","=> 's3cret'","Result: 's3cret'"]}
+{"expression":"1 == 1","trace":["Evaluating: (1 == 1)","Evaluating Equal:","..Evaluating Number:","..=> 1","..Evaluating Number:","..=> 1","=> true","Expanded: (1 == 1)","Result: true"]}
+{"expression":"1 == '1'","trace":["Evaluating: (1 == '1')","Evaluating Equal:","..Evaluating Number:","..=> 1","..Evaluating String:","..=> '1'","=> true","Expanded: (1 == '1')","Result: true"]}
+{"expression":"'a' == 'A'","trace":["Evaluating: ('a' == 'A')","Evaluating Equal:","..Evaluating String:","..=> 'a'","..Evaluating String:","..=> 'A'","=> true","Expanded: ('a' == 'A')","Result: true"]}
+{"expression":"'1' == 1.0","trace":["Evaluating: ('1' == 1)","Evaluating Equal:","..Evaluating String:","..=> '1'","..Evaluating Number:","..=> 1","=> true","Expanded: ('1' == 1)","Result: true"]}
+{"expression":"true == 1","trace":["Evaluating: (true == 1)","Evaluating Equal:","..Evaluating Boolean:","..=> true","..Evaluating Number:","..=> 1","=> true","Expanded: (true == 1)","Result: true"]}
+{"expression":"true == '1'","trace":["Evaluating: (true == '1')","Evaluating Equal:","..Evaluating Boolean:","..=> true","..Evaluating String:","..=> '1'","=> true","Expanded: (true == '1')","Result: true"]}
+{"expression":"true == 'true'","trace":["Evaluating: (true == 'true')","Evaluating Equal:","..Evaluating Boolean:","..=> true","..Evaluating String:","..=> 'true'","=> false","Expanded: (true == 'true')","Result: false"]}
+{"expression":"false == ''","trace":["Evaluating: (false == '')","Evaluating Equal:","..Evaluating Boolean:","..=> false","..Evaluating String:","..=> ''","=> true","Expanded: (false == '')","Result: true"]}
+{"expression":"null == 0","trace":["Evaluating: (null == 0)","Evaluating Equal:","..Evaluating Null:","..=> null","..Evaluating Number:","..=> 0","=> true","Expanded: (null == 0)","Result: true"]}
+{"expression":"null == ''","trace":["Evaluating: (null == '')","Evaluating Equal:","..Evaluating Null:","..=> null","..Evaluating String:","..=> ''","=> true","Expanded: (null == '')","Result: true"]}
+{"expression":"null == false","trace":["Evaluating: (null == false)","Evaluating Equal:","..Evaluating Null:","..=> null","..Evaluating Boolean:","..=> false","=> true","Expanded: (null == false)","Result: true"]}
+{"expression":"null == null","trace":["Evaluating: (null == null)","Evaluating Equal:","..Evaluating Null:","..=> null","..Evaluating Null:","..=> null","=> true","Expanded: (null == null)","Result: true"]}
+{"expression":"null == 'null'","trace":["Evaluating: (null == 'null')","Evaluating Equal:","..Evaluating Null:","..=> null","..Evaluating String:","..=> 'null'","=> false","Expanded: (null == 'null')","Result: false"]}
+{"expression":"'' == 0","trace":["Evaluating: ('' == 0)","Evaluating Equal:","..Evaluating String:","..=> ''","..Evaluating Number:","..=> 0","=> true","Expanded: ('' == 0)","Result: true"]}
+{"expression":"' ' == 0","trace":["Evaluating: (' ' == 0)","Evaluating Equal:","..Evaluating String:","..=> ' '","..Evaluating Number:","..=> 0","=> true","Expanded: (' ' == 0)","Result: true"]}
+{"expression":"'abc' == 0","trace":["Evaluating: ('abc' == 0)","Evaluating Equal:","..Evaluating String:","..=> 'abc'","..Evaluating Number:","..=> 0","=> false","Expanded: ('abc' == 0)","Result: false"]}
+{"expression":"NaN == NaN","trace":["Evaluating: (NaN == NaN)","Evaluating Equal:","..Evaluating Number:","..=> NaN","..Evaluating Number:","..=> NaN","=> false","Expanded: (NaN == NaN)","Result: false"]}
+{"expression":"NaN != NaN","trace":["Evaluating: (NaN != NaN)","Evaluating NotEqual:","..Evaluating Number:","..=> NaN","..Evaluating Number:","..=> NaN","=> true","Expanded: (NaN != NaN)","Result: true"]}
+{"expression":"' 1 ' == 1","trace":["Evaluating: (' 1 ' == 1)","Evaluating Equal:","..Evaluating String:","..=> ' 1 '","..Evaluating Number:","..=> 1","=> true","Expanded: (' 1 ' == 1)","Result: true"]}
+{"expression":"' 0x10 ' == 16","trace":["Evaluating: (' 0x10 ' == 16)","Evaluating Equal:","..Evaluating String:","..=> ' 0x10 '","..Evaluating Number:","..=> 16","=> true","Expanded: (' 0x10 ' == 16)","Result: true"]}
+{"expression":"'+0x10' == 16","trace":["Evaluating: ('+0x10' == 16)","Evaluating Equal:","..Evaluating String:","..=> '+0x10'","..Evaluating Number:","..=> 16","=> false","Expanded: ('+0x10' == 16)","Result: false"]}
+{"expression":"'-0x10' == -16","trace":["Evaluating: ('-0x10' == -16)","Evaluating Equal:","..Evaluating String:","..=> '-0x10'","..Evaluating Number:","..=> -16","=> false","Expanded: ('-0x10' == -16)","Result: false"]}
+{"expression":"'0xFFFFFFFF' == -1","trace":["Evaluating: ('0xFFFFFFFF' == -1)","Evaluating Equal:","..Evaluating String:","..=> '0xFFFFFFFF'","..Evaluating Number:","..=> -1","=> true","Expanded: ('0xFFFFFFFF' == -1)","Result: true"]}
+{"expression":"'0x100000000' == 0","trace":["Evaluating: ('0x100000000' == 0)","Evaluating Equal:","..Evaluating String:","..=> '0x100000000'","..Evaluating Number:","..=> 0","=> false","Expanded: ('0x100000000' == 0)","Result: false"]}
+{"expression":"'0X10' == 16","trace":["Evaluating: ('0X10' == 16)","Evaluating Equal:","..Evaluating String:","..=> '0X10'","..Evaluating Number:","..=> 16","=> false","Expanded: ('0X10' == 16)","Result: false"]}
+{"expression":"'0o17' == 15","trace":["Evaluating: ('0o17' == 15)","Evaluating Equal:","..Evaluating String:","..=> '0o17'","..Evaluating Number:","..=> 15","=> true","Expanded: ('0o17' == 15)","Result: true"]}
+{"expression":"'0O17' == 15","trace":["Evaluating: ('0O17' == 15)","Evaluating Equal:","..Evaluating String:","..=> '0O17'","..Evaluating Number:","..=> 15","=> false","Expanded: ('0O17' == 15)","Result: false"]}
+{"expression":"'0b1' == 1","trace":["Evaluating: ('0b1' == 1)","Evaluating Equal:","..Evaluating String:","..=> '0b1'","..Evaluating Number:","..=> 1","=> false","Expanded: ('0b1' == 1)","Result: false"]}
+{"expression":"'1e3' == 1000","trace":["Evaluating: ('1e3' == 1000)","Evaluating Equal:","..Evaluating String:","..=> '1e3'","..Evaluating Number:","..=> 1000","=> true","Expanded: ('1e3' == 1000)","Result: true"]}
+{"expression":"'1e' == 1","trace":["Evaluating: ('1e' == 1)","Evaluating Equal:","..Evaluating String:","..=> '1e'","..Evaluating Number:","..=> 1","=> false","Expanded: ('1e' == 1)","Result: false"]}
+{"expression":"'.5' == 0.5","trace":["Evaluating: ('.5' == 0.5)","Evaluating Equal:","..Evaluating String:","..=> '.5'","..Evaluating Number:","..=> 0.5","=> true","Expanded: ('.5' == 0.5)","Result: true"]}
+{"expression":"'5.' == 5","trace":["Evaluating: ('5.' == 5)","Evaluating Equal:","..Evaluating String:","..=> '5.'","..Evaluating Number:","..=> 5","=> true","Expanded: ('5.' == 5)","Result: true"]}
+{"expression":"'1,000' == 1000","trace":["Evaluating: ('1,000' == 1000)","Evaluating Equal:","..Evaluating String:","..=> '1,000'","..Evaluating Number:","..=> 1000","=> false","Expanded: ('1,000' == 1000)","Result: false"]}
+{"expression":"'1_0' == 10","trace":["Evaluating: ('1_0' == 10)","Evaluating Equal:","..Evaluating String:","..=> '1_0'","..Evaluating Number:","..=> 10","=> false","Expanded: ('1_0' == 10)","Result: false"]}
+{"expression":"'$1' == 1","trace":["Evaluating: ('$1' == 1)","Evaluating Equal:","..Evaluating String:","..=> '$1'","..Evaluating Number:","..=> 1","=> false","Expanded: ('$1' == 1)","Result: false"]}
+{"expression":"'Infinity' == Infinity","trace":["Evaluating: ('Infinity' == Infinity)","Evaluating Equal:","..Evaluating String:","..=> 'Infinity'","..Evaluating Number:","..=> Infinity","=> true","Expanded: ('Infinity' == Infinity)","Result: true"]}
+{"expression":"'infinity' == Infinity","trace":["Evaluating: ('infinity' == Infinity)","Evaluating Equal:","..Evaluating String:","..=> 'infinity'","..Evaluating Number:","..=> Infinity","=> true","Expanded: ('infinity' == Infinity)","Result: true"]}
+{"expression":"'-Infinity' == -Infinity","trace":["Evaluating: ('-Infinity' == -Infinity)","Evaluating Equal:","..Evaluating String:","..=> '-Infinity'","..Evaluating Number:","..=> -Infinity","=> true","Expanded: ('-Infinity' == -Infinity)","Result: true"]}
+{"expression":"'+Infinity' == Infinity","trace":["Evaluating: ('+Infinity' == Infinity)","Evaluating Equal:","..Evaluating String:","..=> '+Infinity'","..Evaluating Number:","..=> Infinity","=> true","Expanded: ('+Infinity' == Infinity)","Result: true"]}
+{"expression":"'INF' == Infinity","trace":["Evaluating: ('INF' == Infinity)","Evaluating Equal:","..Evaluating String:","..=> 'INF'","..Evaluating Number:","..=> Infinity","=> false","Expanded: ('INF' == Infinity)","Result: false"]}
+{"expression":"'NaN' == NaN","trace":["Evaluating: ('NaN' == NaN)","Evaluating Equal:","..Evaluating String:","..=> 'NaN'","..Evaluating Number:","..=> NaN","=> false","Expanded: ('NaN' == NaN)","Result: false"]}
+{"expression":"'nan' != 0","trace":["Evaluating: ('nan' != 0)","Evaluating NotEqual:","..Evaluating String:","..=> 'nan'","..Evaluating Number:","..=> 0","=> true","Expanded: ('nan' != 0)","Result: true"]}
+{"expression":"'١' == 1","trace":["Evaluating: ('١' == 1)","Evaluating Equal:","..Evaluating String:","..=> '١'","..Evaluating Number:","..=> 1","=> false","Expanded: ('١' == 1)","Result: false"]}
+{"expression":"' \t1\n' == 1","trace":["Evaluating: (' \t1\n' == 1)","Evaluating Equal:","..Evaluating String:","..=> ' \t1\n'","..Evaluating Number:","..=> 1","=> true","Expanded: (' \t1\n' == 1)","Result: true"]}
+{"expression":"'0x10' == '16'","trace":["Evaluating: ('0x10' == '16')","Evaluating Equal:","..Evaluating String:","..=> '0x10'","..Evaluating String:","..=> '16'","=> false","Expanded: ('0x10' == '16')","Result: false"]}
+{"expression":"1 < 2","trace":["Evaluating: (1 < 2)","Evaluating LessThan:","..Evaluating Number:","..=> 1","..Evaluating Number:","..=> 2","=> true","Expanded: (1 < 2)","Result: true"]}
+{"expression":"'a' < 'B'","trace":["Evaluating: ('a' < 'B')","Evaluating LessThan:","..Evaluating String:","..=> 'a'","..Evaluating String:","..=> 'B'","=> true","Expanded: ('a' < 'B')","Result: true"]}
+{"expression":"'b' > 'A'","trace":["Evaluating: ('b' > 'A')","Evaluating GreaterThan:","..Evaluating String:","..=> 'b'","..Evaluating String:","..=> 'A'","=> true","Expanded: ('b' > 'A')","Result: true"]}
+{"expression":"'Z' < 'a'","trace":["Evaluating: ('Z' < 'a')","Evaluating LessThan:","..Evaluating String:","..=> 'Z'","..Evaluating String:","..=> 'a'","=> false","Expanded: ('Z' < 'a')","Result: false"]}
+{"expression":"'_' < 'a'","trace":["Evaluating: ('_' < 'a')","Evaluating LessThan:","..Evaluating String:","..=> '_'","..Evaluating String:","..=> 'a'","=> false","Expanded: ('_' < 'a')","Result: false"]}
+{"expression":"'[' < 'a'","trace":["Evaluating: ('[' < 'a')","Evaluating LessThan:","..Evaluating String:","..=> '['","..Evaluating String:","..=> 'a'","=> false","Expanded: ('[' < 'a')","Result: false"]}
+{"expression":"'10' > '9'","trace":["Evaluating: ('10' > '9')","Evaluating GreaterThan:","..Evaluating String:","..=> '10'","..Evaluating String:","..=> '9'","=> false","Expanded: ('10' > '9')","Result: false"]}
+{"expression":"'10' > 9","trace":["Evaluating: ('10' > 9)","Evaluating GreaterThan:","..Evaluating String:","..=> '10'","..Evaluating Number:","..=> 9","=> true","Expanded: ('10' > 9)","Result: true"]}
+{"expression":"true > false","trace":["Evaluating: (true > false)","Evaluating GreaterThan:","..Evaluating Boolean:","..=> true","..Evaluating Boolean:","..=> false","=> true","Expanded: (true > false)","Result: true"]}
+{"expression":"null < 1","trace":["Evaluating: (null < 1)","Evaluating LessThan:","..Evaluating Null:","..=> null","..Evaluating Number:","..=> 1","=> true","Expanded: (null < 1)","Result: true"]}
+{"expression":"'abc' >= 'ABC'","trace":["Evaluating: ('abc' >= 'ABC')","Evaluating GreaterThanOrEqual:","..Evaluating String:","..=> 'abc'","..Evaluating String:","..=> 'ABC'","=> true","Expanded: ('abc' >= 'ABC')","Result: true"]}
+{"expression":"'abc' <= 'ABC'","trace":["Evaluating: ('abc' <= 'ABC')","Evaluating LessThanOrEqual:","..Evaluating String:","..=> 'abc'","..Evaluating String:","..=> 'ABC'","=> true","Expanded: ('abc' <= 'ABC')","Result: true"]}
+{"expression":"1 <= NaN","trace":["Evaluating: (1 <= NaN)","Evaluating LessThanOrEqual:","..Evaluating Number:","..=> 1","..Evaluating Number:","..=> NaN","=> false","Expanded: (1 <= NaN)","Result: false"]}
+{"expression":"NaN >= NaN","trace":["Evaluating: (NaN >= NaN)","Evaluating GreaterThanOrEqual:","..Evaluating Number:","..=> NaN","..Evaluating Number:","..=> NaN","=> false","Expanded: (NaN >= NaN)","Result: false"]}
+{"expression":"'É' == 'é'","trace":["Evaluating: ('É' == 'é')","Evaluating Equal:","..Evaluating String:","..=> 'É'","..Evaluating String:","..=> 'é'","=> true","Expanded: ('É' == 'é')","Result: true"]}
+{"expression":"'ß' == 'SS'","trace":["Evaluating: ('ß' == 'SS')","Evaluating Equal:","..Evaluating String:","..=> 'ß'","..Evaluating String:","..=> 'SS'","=> false","Expanded: ('ß' == 'SS')","Result: false"]}
+{"expression":"'ı' == 'I'","trace":["Evaluating: ('ı' == 'I')","Evaluating Equal:","..Evaluating String:","..=> 'ı'","..Evaluating String:","..=> 'I'","=> false","Expanded: ('ı' == 'I')","Result: false"]}
+{"expression":"'i' == 'I'","trace":["Evaluating: ('i' == 'I')","Evaluating Equal:","..Evaluating String:","..=> 'i'","..Evaluating String:","..=> 'I'","=> true","Expanded: ('i' == 'I')","Result: true"]}
+{"expression":"'ǅ' == 'ǆ'","trace":["Evaluating: ('ǅ' == 'ǆ')","Evaluating Equal:","..Evaluating String:","..=> 'ǅ'","..Evaluating String:","..=> 'ǆ'","=> true","Expanded: ('ǅ' == 'ǆ')","Result: true"]}
+{"expression":"'ä' < 'Ä'","trace":["Evaluating: ('ä' < 'Ä')","Evaluating LessThan:","..Evaluating String:","..=> 'ä'","..Evaluating String:","..=> 'Ä'","=> false","Expanded: ('ä' < 'Ä')","Result: false"]}
+{"expression":"matrix == matrix","trace":["Evaluating: (matrix == matrix)","Evaluating Equal:","..Evaluating matrix:","..=> Object","..Evaluating matrix:","..=> Object","=> true","Expanded: (Object == Object)","Result: true"]}
+{"expression":"matrix != matrix","trace":["Evaluating: (matrix != matrix)","Evaluating NotEqual:","..Evaluating matrix:","..=> Object","..Evaluating matrix:","..=> Object","=> false","Expanded: (Object != Object)","Result: false"]}
+{"expression":"matrix.items == matrix.items","trace":["Evaluating: (matrix.items == matrix.items)","Evaluating Equal:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","=> true","Expanded: (Array == Array)","Result: true"]}
+{"expression":"github.event == github.event","trace":["Evaluating: (github.event == github.event)","Evaluating Equal:","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating String:","....=> 'event'","..=> Object","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating String:","....=> 'event'","..=> Object","=> true","Expanded: (Object == Object)","Result: true"]}
+{"expression":"matrix.items.* == matrix.items.*","trace":["Evaluating: (matrix.items[*] == matrix.items[*])","Evaluating Equal:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","=> false","Expanded: (Array == Array)","Result: false"]}
+{"expression":"matrix == 'Object'","trace":["Evaluating: (matrix == 'Object')","Evaluating Equal:","..Evaluating matrix:","..=> Object","..Evaluating String:","..=> 'Object'","=> false","Expanded: (Object == 'Object')","Result: false"]}
+{"expression":"matrix < 1","trace":["Evaluating: (matrix < 1)","Evaluating LessThan:","..Evaluating matrix:","..=> Object","..Evaluating Number:","..=> 1","=> false","Expanded: (Object < 1)","Result: false"]}
+{"expression":"matrix > 1","trace":["Evaluating: (matrix > 1)","Evaluating GreaterThan:","..Evaluating matrix:","..=> Object","..Evaluating Number:","..=> 1","=> false","Expanded: (Object > 1)","Result: false"]}
+{"expression":"1 && 2","trace":["Evaluating: (1 && 2)","Evaluating And:","..Evaluating Number:","..=> 1","..Evaluating Number:","..=> 2","=> 2","Expanded: (1 && 2)","Result: 2"]}
+{"expression":"0 && 2","trace":["Evaluating: (0 && 2)","Evaluating And:","..Evaluating Number:","..=> 0","=> 0","Expanded: (0 && 2)","Result: 0"]}
+{"expression":"'' || 'x'","trace":["Evaluating: ('' || 'x')","Evaluating Or:","..Evaluating String:","..=> ''","..Evaluating String:","..=> 'x'","=> 'x'","Expanded: ('' || 'x')","Result: 'x'"]}
+{"expression":"null || 0","trace":["Evaluating: (null || 0)","Evaluating Or:","..Evaluating Null:","..=> null","..Evaluating Number:","..=> 0","=> 0","Expanded: (null || 0)","Result: 0"]}
+{"expression":"1 || 2","trace":["Evaluating: (1 || 2)","Evaluating Or:","..Evaluating Number:","..=> 1","=> 1","Expanded: (1 || 2)","Result: 1"]}
+{"expression":"matrix.items && 'x'","trace":["Evaluating: (matrix.items && 'x')","Evaluating And:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating String:","..=> 'x'","=> 'x'","Expanded: (Array && 'x')","Result: 'x'"]}
+{"expression":"matrix.items || 'x'","trace":["Evaluating: (matrix.items || 'x')","Evaluating Or:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","=> Array","Expanded: (Array || 'x')","Result: Array"]}
+{"expression":"!0","trace":["Evaluating: !0","Evaluating Not:","..Evaluating Number:","..=> 0","=> true","Expanded: !0","Result: true"]}
+{"expression":"!''","trace":["Evaluating: !''","Evaluating Not:","..Evaluating String:","..=> ''","=> true","Expanded: !''","Result: true"]}
+{"expression":"!'a'","trace":["Evaluating: !'a'","Evaluating Not:","..Evaluating String:","..=> 'a'","=> false","Expanded: !'a'","Result: false"]}
+{"expression":"!!'a'","trace":["Evaluating: !!'a'","Evaluating Not:","..Evaluating Not:","....Evaluating String:","....=> 'a'","..=> false","=> true","Expanded: !!'a'","Result: true"]}
+{"expression":"!matrix","trace":["Evaluating: !matrix","Evaluating Not:","..Evaluating matrix:","..=> Object","=> false","Expanded: !Object","Result: false"]}
+{"expression":"!NaN","trace":["Evaluating: !NaN","Evaluating Not:","..Evaluating Number:","..=> NaN","=> true","Expanded: !NaN","Result: true"]}
+{"expression":"true && false || true","trace":["Evaluating: ((true && false) || true)","Evaluating Or:","..Evaluating And:","....Evaluating Boolean:","....=> true","....Evaluating Boolean:","....=> false","..=> false","..Evaluating Boolean:","..=> true","=> true","Expanded: ((true && false) || true)","Result: true"]}
+{"expression":"false || true && false","trace":["Evaluating: (false || (true && false))","Evaluating Or:","..Evaluating Boolean:","..=> false","..Evaluating And:","....Evaluating Boolean:","....=> true","....Evaluating Boolean:","....=> false","..=> false","=> false","Expanded: (false || (true && false))","Result: false"]}
+{"expression":"!true == false","trace":["Evaluating: (!true == false)","Evaluating Equal:","..Evaluating Not:","....Evaluating Boolean:","....=> true","..=> false","..Evaluating Boolean:","..=> false","=> true","Expanded: (!true == false)","Result: true"]}
+{"expression":"!(1 == 2)","trace":["Evaluating: !(1 == 2)","Evaluating Not:","..Evaluating Equal:","....Evaluating Number:","....=> 1","....Evaluating Number:","....=> 2","..=> false","=> true","Expanded: !(1 == 2)","Result: true"]}
+{"expression":"1 == 1 == true","trace":["Evaluating: ((1 == 1) == true)","Evaluating Equal:","..Evaluating Equal:","....Evaluating Number:","....=> 1","....Evaluating Number:","....=> 1","..=> true","..Evaluating Boolean:","..=> true","=> true","Expanded: ((1 == 1) == true)","Result: true"]}
+{"expression":"1 < 2 < 3","trace":["Evaluating: ((1 < 2) < 3)","Evaluating LessThan:","..Evaluating LessThan:","....Evaluating Number:","....=> 1","....Evaluating Number:","....=> 2","..=> true","..Evaluating Number:","..=> 3","=> true","Expanded: ((1 < 2) < 3)","Result: true"]}
+{"expression":"3 > 2 > 1","trace":["Evaluating: ((3 > 2) > 1)","Evaluating GreaterThan:","..Evaluating GreaterThan:","....Evaluating Number:","....=> 3","....Evaluating Number:","....=> 2","..=> true","..Evaluating Number:","..=> 1","=> false","Expanded: ((3 > 2) > 1)","Result: false"]}
+{"expression":"1 == 1 && 2 > 1","trace":["Evaluating: ((1 == 1) && (2 > 1))","Evaluating And:","..Evaluating Equal:","....Evaluating Number:","....=> 1","....Evaluating Number:","....=> 1","..=> true","..Evaluating GreaterThan:","....Evaluating Number:","....=> 2","....Evaluating Number:","....=> 1","..=> true","=> true","Expanded: ((1 == 1) && (2 > 1))","Result: true"]}
+{"expression":"(1)","trace":["Evaluating: 1","Evaluating Number:","=> 1","Result: 1"]}
+{"expression":"((1))","trace":["Evaluating: 1","Evaluating Number:","=> 1","Result: 1"]}
+{"expression":"(github).event_name","trace":["Evaluating: github.event_name","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'event_name'","=> 'push'","Result: 'push'"]}
+{"expression":"(matrix.items)[1]","trace":["Evaluating: matrix.items[1]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 1","=> 'two'","Result: 'two'"]}
+{"expression":"success()","trace":["Evaluating: success()","Evaluating success:","=> true","Result: true"]}
+{"expression":"SUCCESS()","trace":["Evaluating: SUCCESS()","Evaluating SUCCESS:","=> true","Result: true"]}
+{"expression":"Success()","trace":["Evaluating: Success()","Evaluating Success:","=> true","Result: true"]}
+{"expression":"success ()","trace":["Evaluating: success()","Evaluating success:","=> true","Result: true"]}
+{"expression":"success(1)","trace":[]}
+{"expression":"always()","trace":["Evaluating: always()","Evaluating always:","=> true","Result: true"]}
+{"expression":"failure()","trace":["Evaluating: failure()","Evaluating failure:","=> false","Result: false"]}
+{"expression":"cancelled()","trace":["Evaluating: cancelled()","Evaluating cancelled:","=> false","Result: false"]}
+{"expression":"!cancelled()","trace":["Evaluating: !cancelled()","Evaluating Not:","..Evaluating cancelled:","..=> false","=> true","Expanded: !false","Result: true"]}
+{"expression":"success() || failure()","trace":["Evaluating: (success() || failure())","Evaluating Or:","..Evaluating success:","..=> true","=> true","Expanded: (true || failure())","Result: true"]}
+{"expression":"success() && (false)","trace":["Evaluating: (success() && false)","Evaluating And:","..Evaluating success:","..=> true","..Evaluating Boolean:","..=> false","=> false","Expanded: (true && false)","Result: false"]}
+{"expression":"success()","trace":["Evaluating: success()","Evaluating success:","=> false","Result: false"]}
+{"expression":"failure()","trace":["Evaluating: failure()","Evaluating failure:","=> true","Result: true"]}
+{"expression":"cancelled()","trace":["Evaluating: cancelled()","Evaluating cancelled:","=> false","Result: false"]}
+{"expression":"always()","trace":["Evaluating: always()","Evaluating always:","=> true","Result: true"]}
+{"expression":"success() || failure()","trace":["Evaluating: (success() || failure())","Evaluating Or:","..Evaluating success:","..=> false","..Evaluating failure:","..=> true","=> true","Expanded: (false || true)","Result: true"]}
+{"expression":"success()","trace":["Evaluating: success()","Evaluating success:","=> false","Result: false"]}
+{"expression":"failure()","trace":["Evaluating: failure()","Evaluating failure:","=> false","Result: false"]}
+{"expression":"cancelled()","trace":["Evaluating: cancelled()","Evaluating cancelled:","=> true","Result: true"]}
+{"expression":"always()","trace":["Evaluating: always()","Evaluating always:","=> true","Result: true"]}
+{"expression":"!cancelled()","trace":["Evaluating: !cancelled()","Evaluating Not:","..Evaluating cancelled:","..=> true","=> false","Expanded: !true","Result: false"]}
+{"expression":"success","trace":[]}
+{"expression":"success.x","trace":[]}
+{"expression":"format('{0}-{1}', 'a', 1)","trace":["Evaluating: format('{0}-{1}', 'a', 1)","Evaluating format:","..Evaluating String:","..=> '{0}-{1}'","..Evaluating String:","..=> 'a'","..Evaluating Number:","..=> 1","=> 'a-1'","Result: 'a-1'"]}
+{"expression":"FORMAT('{0}', 'a')","trace":["Evaluating: FORMAT('{0}', 'a')","Evaluating FORMAT:","..Evaluating String:","..=> '{0}'","..Evaluating String:","..=> 'a'","=> 'a'","Result: 'a'"]}
+{"expression":"format('{{0}}', 'a')","trace":["Evaluating: format('{{0}}', 'a')","Evaluating format:","..Evaluating String:","..=> '{{0}}'","=> '{0}'","Result: '{0}'"]}
+{"expression":"format('{{{0}}}', 'a')","trace":["Evaluating: format('{{{0}}}', 'a')","Evaluating format:","..Evaluating String:","..=> '{{{0}}}'","..Evaluating String:","..=> 'a'","=> '{a}'","Result: '{a}'"]}
+{"expression":"format('}}{{', 'a')","trace":["Evaluating: format('}}{{', 'a')","Evaluating format:","..Evaluating String:","..=> '}}{{'","=> '}{'","Result: '}{'"]}
+{"expression":"format('{0}}', 'a')","trace":["Evaluating: format('{0}}', 'a')","Evaluating format:","..Evaluating String:","..=> '{0}}'"]}
+{"expression":"format('{0', 'a')","trace":["Evaluating: format('{0', 'a')","Evaluating format:","..Evaluating String:","..=> '{0'"]}
+{"expression":"format('}', 'a')","trace":["Evaluating: format('}', 'a')","Evaluating format:","..Evaluating String:","..=> '}'"]}
+{"expression":"format('{', 'a')","trace":["Evaluating: format('{', 'a')","Evaluating format:","..Evaluating String:","..=> '{'"]}
+{"expression":"format('{1}', 'a')","trace":["Evaluating: format('{1}', 'a')","Evaluating format:","..Evaluating String:","..=> '{1}'"]}
+{"expression":"format('{0:x}', 'a')","trace":["Evaluating: format('{0:x}', 'a')","Evaluating format:","..Evaluating String:","..=> '{0:x}'","..Evaluating String:","..=> 'a'"]}
+{"expression":"format('{0,5}', 'a')","trace":["Evaluating: format('{0,5}', 'a')","Evaluating format:","..Evaluating String:","..=> '{0,5}'"]}
+{"expression":"format('{ 0}', 'a')","trace":["Evaluating: format('{ 0}', 'a')","Evaluating format:","..Evaluating String:","..=> '{ 0}'"]}
+{"expression":"format('{0 }', 'a')","trace":["Evaluating: format('{0 }', 'a')","Evaluating format:","..Evaluating String:","..=> '{0 }'"]}
+{"expression":"format('{00}', 'a')","trace":["Evaluating: format('{00}', 'a')","Evaluating format:","..Evaluating String:","..=> '{00}'","..Evaluating String:","..=> 'a'","=> 'a'","Result: 'a'"]}
+{"expression":"format('{-1}', 'a')","trace":["Evaluating: format('{-1}', 'a')","Evaluating format:","..Evaluating String:","..=> '{-1}'"]}
+{"expression":"format('{}', 'a')","trace":["Evaluating: format('{}', 'a')","Evaluating format:","..Evaluating String:","..=> '{}'"]}
+{"expression":"format('{256}', 'a')","trace":["Evaluating: format('{256}', 'a')","Evaluating format:","..Evaluating String:","..=> '{256}'"]}
+{"expression":"format('{0}{1}{0}', 'a', 'b')","trace":["Evaluating: format('{0}{1}{0}', 'a', 'b')","Evaluating format:","..Evaluating String:","..=> '{0}{1}{0}'","..Evaluating String:","..=> 'a'","..Evaluating String:","..=> 'b'","=> 'aba'","Result: 'aba'"]}
+{"expression":"format('x')","trace":["Evaluating: format('x')","Evaluating format:","..Evaluating String:","..=> 'x'","=> 'x'","Result: 'x'"]}
+{"expression":"format('x', 'unused')","trace":["Evaluating: format('x', 'unused')","Evaluating format:","..Evaluating String:","..=> 'x'","=> 'x'","Result: 'x'"]}
+{"expression":"format()","trace":[]}
+{"expression":"format('{0}', null)","trace":["Evaluating: format('{0}', null)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Null:","..=> null","=> ''","Result: ''"]}
+{"expression":"format('{0}', true)","trace":["Evaluating: format('{0}', true)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Boolean:","..=> true","=> 'true'","Result: 'true'"]}
+{"expression":"format('{0}', 1.5)","trace":["Evaluating: format('{0}', 1.5)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1.5","=> '1.5'","Result: '1.5'"]}
+{"expression":"format('{0}', 1e20)","trace":["Evaluating: format('{0}', 1E+20)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1E+20","=> '1E+20'","Result: '1E+20'"]}
+{"expression":"format('{0}', 0.1)","trace":["Evaluating: format('{0}', 0.1)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 0.1","=> '0.1'","Result: '0.1'"]}
+{"expression":"format('{0}', -0)","trace":["Evaluating: format('{0}', -0)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> -0","=> '-0'","Result: '-0'"]}
+{"expression":"format('{0}', matrix)","trace":["Evaluating: format('{0}', matrix)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating matrix:","..=> Object","=> 'Object'","Result: 'Object'"]}
+{"expression":"format('{0}', matrix.items)","trace":["Evaluating: format('{0}', matrix.items)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","=> 'Array'","Result: 'Array'"]}
+{"expression":"format('{0}', matrix.items.*)","trace":["Evaluating: format('{0}', matrix.items[*])","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","=> 'Array'","Result: 'Array'"]}
+{"expression":"format('{0}', github.missing)","trace":["Evaluating: format('{0}', github.missing)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating String:","....=> 'missing'","..=> null","=> ''","Result: ''"]}
+{"expression":"format(1, 2)","trace":["Evaluating: format(1, 2)","Evaluating format:","..Evaluating Number:","..=> 1","=> '1'","Result: '1'"]}
+{"expression":"format(null)","trace":["Evaluating: format(null)","Evaluating format:","..Evaluating Null:","..=> null","=> ''","Result: ''"]}
+{"expression":"format('echo \"inline={0}\"', secrets.CAPTURE_SECRET)","trace":["Evaluating: format('echo \"inline={0}\"', secrets.CAPTURE_SECRET)","Evaluating format:","..Evaluating String:","..=> 'echo \"inline={0}\"'","..Evaluating Index:","....Evaluating secrets:","....=> Object","....Evaluating String:","....=> 'CAPTURE_SECRET'","..=> 's3cret'","=> 'echo \"inline=s3cret\"'","Result: 'echo \"inline=s3cret\"'"]}
+{"expression":"format('a',)","trace":[]}
+{"expression":"format(,'a')","trace":[]}
+{"expression":"format('a' 'b')","trace":[]}
+{"expression":"contains('abc', 'b')","trace":["Evaluating: contains('abc', 'b')","Evaluating contains:","..Evaluating String:","..=> 'abc'","..Evaluating String:","..=> 'b'","=> true","Expanded: contains('abc', 'b')","Result: true"]}
+{"expression":"hashFiles('x')","trace":[]}
+{"expression":"unknownfn()","trace":[]}
+{"expression":"github()","trace":[]}
+{"expression":"success(,)","trace":[]}
+{"expression":"","trace":[]}
+{"expression":"   ","trace":[]}
+{"expression":"\t1 == 1\n","trace":["Evaluating: (1 == 1)","Evaluating Equal:","..Evaluating Number:","..=> 1","..Evaluating Number:","..=> 1","=> true","Expanded: (1 == 1)","Result: true"]}
+{"expression":"(","trace":[]}
+{"expression":")","trace":[]}
+{"expression":"()","trace":[]}
+{"expression":"(1","trace":[]}
+{"expression":"1)","trace":[]}
+{"expression":"1 2","trace":[]}
+{"expression":"==","trace":[]}
+{"expression":"1 ==","trace":[]}
+{"expression":"== 1","trace":[]}
+{"expression":"!","trace":[]}
+{"expression":"1 !","trace":[]}
+{"expression":"1 ! 2","trace":[]}
+{"expression":"github.","trace":[]}
+{"expression":"github..x","trace":[]}
+{"expression":"github[","trace":[]}
+{"expression":"github[]","trace":[]}
+{"expression":"github['a'","trace":[]}
+{"expression":"github]","trace":[]}
+{"expression":"[1]","trace":[]}
+{"expression":"1,2","trace":[]}
+{"expression":"success(","trace":[]}
+{"expression":"1 = 1","trace":[]}
+{"expression":"1 & 1","trace":[]}
+{"expression":"1 | 1","trace":[]}
+{"expression":"1 === 1","trace":[]}
+{"expression":"!= 1","trace":[]}
+{"expression":"@","trace":[]}
+{"expression":"github.event_name.","trace":[]}
+{"expression":"*","trace":[]}
+{"expression":"github.*x","trace":[]}
+{"expression":"github[*]","trace":["Evaluating: github[*]","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating Wildcard:","..=> '*'","=> Array","Result: Array"]}
+{"expression":".5.5","trace":[]}
+{"expression":"github.5","trace":[]}
+{"expression":"true.x","trace":[]}
+{"expression":"null.x","trace":[]}
+{"expression":"'a'.x","trace":[]}
+{"expression":"1.x","trace":[]}
+{"expression":"'a'[0]","trace":[]}
+{"expression":"(1).x","trace":["Evaluating: 1.x","Evaluating Index:","..Evaluating Number:","..=> 1","=> null","Result: null"]}
+{"expression":"github.event_name[0]","trace":["Evaluating: github.event_name[0]","Evaluating Index:","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating String:","....=> 'event_name'","..=> 'push'","=> null","Result: null"]}
+{"expression":"github . 'x'","trace":[]}
+{"expression":"github.true","trace":["Evaluating: github.true","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'true'","=> null","Result: null"]}
+{"expression":"github.null","trace":["Evaluating: github.null","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'null'","=> null","Result: null"]}
+{"expression":"github.NaN","trace":["Evaluating: github.NaN","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'NaN'","=> null","Result: null"]}
+{"expression":" 1 == 1","trace":["Evaluating: (1 == 1)","Evaluating Equal:","..Evaluating Number:","..=> 1","..Evaluating Number:","..=> 1","=> true","Expanded: (1 == 1)","Result: true"]}
+{"expression":"1 == 1","trace":["Evaluating: (1 == 1)","Evaluating Equal:","..Evaluating Number:","..=> 1","..Evaluating Number:","..=> 1","=> true","Expanded: (1 == 1)","Result: true"]}
+{"expression":"1​== 1","trace":[]}
+{"expression":"'1\u0000' == 1","trace":["Evaluating: ('1\u0000' == 1)","Evaluating Equal:","..Evaluating String:","..=> '1\u0000'","..Evaluating Number:","..=> 1","=> true","Expanded: ('1\u0000' == 1)","Result: true"]}
+{"expression":"'1\u0000\u0000' == 1","trace":["Evaluating: ('1\u0000\u0000' == 1)","Evaluating Equal:","..Evaluating String:","..=> '1\u0000\u0000'","..Evaluating Number:","..=> 1","=> true","Expanded: ('1\u0000\u0000' == 1)","Result: true"]}
+{"expression":"' 1　' == 1","trace":["Evaluating: (' 1　' == 1)","Evaluating Equal:","..Evaluating String:","..=> ' 1　'","..Evaluating Number:","..=> 1","=> true","Expanded: (' 1　' == 1)","Result: true"]}
+{"expression":"'0x000000001' == 1","trace":["Evaluating: ('0x000000001' == 1)","Evaluating Equal:","..Evaluating String:","..=> '0x000000001'","..Evaluating Number:","..=> 1","=> true","Expanded: ('0x000000001' == 1)","Result: true"]}
+{"expression":"'0x0000000FF' == 255","trace":["Evaluating: ('0x0000000FF' == 255)","Evaluating Equal:","..Evaluating String:","..=> '0x0000000FF'","..Evaluating Number:","..=> 255","=> true","Expanded: ('0x0000000FF' == 255)","Result: true"]}
+{"expression":"'0x80000000' == -2147483648","trace":["Evaluating: ('0x80000000' == -2147483648)","Evaluating Equal:","..Evaluating String:","..=> '0x80000000'","..Evaluating Number:","..=> -2147483648","=> true","Expanded: ('0x80000000' == -2147483648)","Result: true"]}
+{"expression":"'0o37777777777' == -1","trace":["Evaluating: ('0o37777777777' == -1)","Evaluating Equal:","..Evaluating String:","..=> '0o37777777777'","..Evaluating Number:","..=> -1","=> true","Expanded: ('0o37777777777' == -1)","Result: true"]}
+{"expression":"'0o40000000000' == 0","trace":["Evaluating: ('0o40000000000' == 0)","Evaluating Equal:","..Evaluating String:","..=> '0o40000000000'","..Evaluating Number:","..=> 0","=> false","Expanded: ('0o40000000000' == 0)","Result: false"]}
+{"expression":"'0o017' == 15","trace":["Evaluating: ('0o017' == 15)","Evaluating Equal:","..Evaluating String:","..=> '0o017'","..Evaluating Number:","..=> 15","=> true","Expanded: ('0o017' == 15)","Result: true"]}
+{"expression":"'0o' == 0","trace":["Evaluating: ('0o' == 0)","Evaluating Equal:","..Evaluating String:","..=> '0o'","..Evaluating Number:","..=> 0","=> false","Expanded: ('0o' == 0)","Result: false"]}
+{"expression":"'1E3' == 1000","trace":["Evaluating: ('1E3' == 1000)","Evaluating Equal:","..Evaluating String:","..=> '1E3'","..Evaluating Number:","..=> 1000","=> true","Expanded: ('1E3' == 1000)","Result: true"]}
+{"expression":"'1e+3' == 1000","trace":["Evaluating: ('1e+3' == 1000)","Evaluating Equal:","..Evaluating String:","..=> '1e+3'","..Evaluating Number:","..=> 1000","=> true","Expanded: ('1e+3' == 1000)","Result: true"]}
+{"expression":"'1e-3' == 0.001","trace":["Evaluating: ('1e-3' == 0.001)","Evaluating Equal:","..Evaluating String:","..=> '1e-3'","..Evaluating Number:","..=> 0.001","=> true","Expanded: ('1e-3' == 0.001)","Result: true"]}
+{"expression":"'-.5' == -0.5","trace":["Evaluating: ('-.5' == -0.5)","Evaluating Equal:","..Evaluating String:","..=> '-.5'","..Evaluating Number:","..=> -0.5","=> true","Expanded: ('-.5' == -0.5)","Result: true"]}
+{"expression":"'.' == 0","trace":["Evaluating: ('.' == 0)","Evaluating Equal:","..Evaluating String:","..=> '.'","..Evaluating Number:","..=> 0","=> false","Expanded: ('.' == 0)","Result: false"]}
+{"expression":"'-' == 0","trace":["Evaluating: ('-' == 0)","Evaluating Equal:","..Evaluating String:","..=> '-'","..Evaluating Number:","..=> 0","=> false","Expanded: ('-' == 0)","Result: false"]}
+{"expression":"'+' == 0","trace":["Evaluating: ('+' == 0)","Evaluating Equal:","..Evaluating String:","..=> '+'","..Evaluating Number:","..=> 0","=> false","Expanded: ('+' == 0)","Result: false"]}
+{"expression":"'+-1' == -1","trace":["Evaluating: ('+-1' == -1)","Evaluating Equal:","..Evaluating String:","..=> '+-1'","..Evaluating Number:","..=> -1","=> false","Expanded: ('+-1' == -1)","Result: false"]}
+{"expression":"'--1' == 1","trace":["Evaluating: ('--1' == 1)","Evaluating Equal:","..Evaluating String:","..=> '--1'","..Evaluating Number:","..=> 1","=> false","Expanded: ('--1' == 1)","Result: false"]}
+{"expression":"'1 2' == 12","trace":["Evaluating: ('1 2' == 12)","Evaluating Equal:","..Evaluating String:","..=> '1 2'","..Evaluating Number:","..=> 12","=> false","Expanded: ('1 2' == 12)","Result: false"]}
+{"expression":"'+NaN' != 0","trace":["Evaluating: ('+NaN' != 0)","Evaluating NotEqual:","..Evaluating String:","..=> '+NaN'","..Evaluating Number:","..=> 0","=> true","Expanded: ('+NaN' != 0)","Result: true"]}
+{"expression":"'-nan' != 0","trace":["Evaluating: ('-nan' != 0)","Evaluating NotEqual:","..Evaluating String:","..=> '-nan'","..Evaluating Number:","..=> 0","=> true","Expanded: ('-nan' != 0)","Result: true"]}
+{"expression":"'-infinity' == -Infinity","trace":["Evaluating: ('-infinity' == -Infinity)","Evaluating Equal:","..Evaluating String:","..=> '-infinity'","..Evaluating Number:","..=> -Infinity","=> true","Expanded: ('-infinity' == -Infinity)","Result: true"]}
+{"expression":"'+infinity' == Infinity","trace":["Evaluating: ('+infinity' == Infinity)","Evaluating Equal:","..Evaluating String:","..=> '+infinity'","..Evaluating Number:","..=> Infinity","=> true","Expanded: ('+infinity' == Infinity)","Result: true"]}
+{"expression":"'INFINITY' == Infinity","trace":["Evaluating: ('INFINITY' == Infinity)","Evaluating Equal:","..Evaluating String:","..=> 'INFINITY'","..Evaluating Number:","..=> Infinity","=> true","Expanded: ('INFINITY' == Infinity)","Result: true"]}
+{"expression":"'Infinityx' == Infinity","trace":["Evaluating: ('Infinityx' == Infinity)","Evaluating Equal:","..Evaluating String:","..=> 'Infinityx'","..Evaluating Number:","..=> Infinity","=> false","Expanded: ('Infinityx' == Infinity)","Result: false"]}
+{"expression":"-infinity","trace":["Evaluating: -Infinity","Evaluating Number:","=> -Infinity","Result: -Infinity"]}
+{"expression":"+infinity","trace":["Evaluating: Infinity","Evaluating Number:","=> Infinity","Result: Infinity"]}
+{"expression":"+Infinity","trace":["Evaluating: Infinity","Evaluating Number:","=> Infinity","Result: Infinity"]}
+{"expression":"-NaN","trace":[]}
+{"expression":"'ᾀ' == 'ᾈ'","trace":["Evaluating: ('ᾀ' == 'ᾈ')","Evaluating Equal:","..Evaluating String:","..=> 'ᾀ'","..Evaluating String:","..=> 'ᾈ'","=> true","Expanded: ('ᾀ' == 'ᾈ')","Result: true"]}
+{"expression":"'ß' == 'ẞ'","trace":["Evaluating: ('ß' == 'ẞ')","Evaluating Equal:","..Evaluating String:","..=> 'ß'","..Evaluating String:","..=> 'ẞ'","=> false","Expanded: ('ß' == 'ẞ')","Result: false"]}
+{"expression":"'ſ' == 'S'","trace":["Evaluating: ('ſ' == 'S')","Evaluating Equal:","..Evaluating String:","..=> 'ſ'","..Evaluating String:","..=> 'S'","=> false","Expanded: ('ſ' == 'S')","Result: false"]}
+{"expression":"'K' == 'k'","trace":["Evaluating: ('K' == 'k')","Evaluating Equal:","..Evaluating String:","..=> 'K'","..Evaluating String:","..=> 'k'","=> true","Expanded: ('K' == 'k')","Result: true"]}
+{"expression":"'K' == 'K'","trace":["Evaluating: ('K' == 'K')","Evaluating Equal:","..Evaluating String:","..=> 'K'","..Evaluating String:","..=> 'K'","=> true","Expanded: ('K' == 'K')","Result: true"]}
+{"expression":"'µ' == 'Μ'","trace":["Evaluating: ('µ' == 'Μ')","Evaluating Equal:","..Evaluating String:","..=> 'µ'","..Evaluating String:","..=> 'Μ'","=> true","Expanded: ('µ' == 'Μ')","Result: true"]}
+{"expression":"'ǆ' == 'Ǆ'","trace":["Evaluating: ('ǆ' == 'Ǆ')","Evaluating Equal:","..Evaluating String:","..=> 'ǆ'","..Evaluating String:","..=> 'Ǆ'","=> true","Expanded: ('ǆ' == 'Ǆ')","Result: true"]}
+{"expression":"'ǅ' == 'Ǆ'","trace":["Evaluating: ('ǅ' == 'Ǆ')","Evaluating Equal:","..Evaluating String:","..=> 'ǅ'","..Evaluating String:","..=> 'Ǆ'","=> true","Expanded: ('ǅ' == 'Ǆ')","Result: true"]}
+{"expression":"'ǅ' == 'ǆ'","trace":["Evaluating: ('ǅ' == 'ǆ')","Evaluating Equal:","..Evaluating String:","..=> 'ǅ'","..Evaluating String:","..=> 'ǆ'","=> true","Expanded: ('ǅ' == 'ǆ')","Result: true"]}
+{"expression":"'𐐨' == '𐐀'","trace":["Evaluating: ('𐐨' == '𐐀')","Evaluating Equal:","..Evaluating String:","..=> '𐐨'","..Evaluating String:","..=> '𐐀'","=> true","Expanded: ('𐐨' == '𐐀')","Result: true"]}
+{"expression":"'a' < 'ä'","trace":["Evaluating: ('a' < 'ä')","Evaluating LessThan:","..Evaluating String:","..=> 'a'","..Evaluating String:","..=> 'ä'","=> true","Expanded: ('a' < 'ä')","Result: true"]}
+{"expression":"'Z' < 'ä'","trace":["Evaluating: ('Z' < 'ä')","Evaluating LessThan:","..Evaluating String:","..=> 'Z'","..Evaluating String:","..=> 'ä'","=> true","Expanded: ('Z' < 'ä')","Result: true"]}
+{"expression":"'ı' < 'J'","trace":["Evaluating: ('ı' < 'J')","Evaluating LessThan:","..Evaluating String:","..=> 'ı'","..Evaluating String:","..=> 'J'","=> false","Expanded: ('ı' < 'J')","Result: false"]}
+{"expression":"format('{0}', 1e-5)","trace":["Evaluating: format('{0}', 1E-05)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1E-05","=> '1E-05'","Result: '1E-05'"]}
+{"expression":"format('{0}', 123456.7890123456)","trace":["Evaluating: format('{0}', 123456.789012346)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 123456.789012346","=> '123456.789012346'","Result: '123456.789012346'"]}
+{"expression":"format('{0}', 9007199254740993)","trace":["Evaluating: format('{0}', 9.00719925474099E+15)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 9.00719925474099E+15","=> '9.00719925474099E+15'","Result: '9.00719925474099E+15'"]}
+{"expression":"format('{0}', 1e21)","trace":["Evaluating: format('{0}', 1E+21)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1E+21","=> '1E+21'","Result: '1E+21'"]}
+{"expression":"format('{0}', -1.5e-7)","trace":["Evaluating: format('{0}', -1.5E-07)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> -1.5E-07","=> '-1.5E-07'","Result: '-1.5E-07'"]}
+{"expression":"format('{0}', 0.000123)","trace":["Evaluating: format('{0}', 0.000123)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 0.000123","=> '0.000123'","Result: '0.000123'"]}
+{"expression":"format('{0}', 1e16)","trace":["Evaluating: format('{0}', 1E+16)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1E+16","=> '1E+16'","Result: '1E+16'"]}
+{"expression":"format('{0}', 999999999999999.9)","trace":["Evaluating: format('{0}', 1E+15)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1E+15","=> '1E+15'","Result: '1E+15'"]}
+{"expression":"format('{0}', 99999999999999.99)","trace":["Evaluating: format('{0}', 100000000000000)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 100000000000000","=> '100000000000000'","Result: '100000000000000'"]}
+{"expression":"format('{0}', 2.5e-308)","trace":["Evaluating: format('{0}', 2.5E-308)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 2.5E-308","=> '2.5E-308'","Result: '2.5E-308'"]}
+{"expression":"format('{0}', 5e-324)","trace":["Evaluating: format('{0}', 4.94065645841247E-324)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 4.94065645841247E-324","=> '4.94065645841247E-324'","Result: '4.94065645841247E-324'"]}
+{"expression":"format('{0}', 1.7976931348623157e308)","trace":["Evaluating: format('{0}', 1.79769313486232E+308)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1.79769313486232E+308","=> '1.79769313486232E+308'","Result: '1.79769313486232E+308'"]}
+{"expression":"format('{0}', Infinity)","trace":["Evaluating: format('{0}', Infinity)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> Infinity","=> 'Infinity'","Result: 'Infinity'"]}
+{"expression":"format('{0}', -Infinity)","trace":["Evaluating: format('{0}', -Infinity)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> -Infinity","=> '-Infinity'","Result: '-Infinity'"]}
+{"expression":"format('{0}', NaN)","trace":["Evaluating: format('{0}', NaN)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> NaN","=> 'NaN'","Result: 'NaN'"]}
+{"expression":"format('{0}', 0x7FFFFFFF)","trace":["Evaluating: format('{0}', 2147483647)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 2147483647","=> '2147483647'","Result: '2147483647'"]}
+{"expression":"format('{0}', 0.30000000000000004)","trace":["Evaluating: format('{0}', 0.3)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 0.3","=> '0.3'","Result: '0.3'"]}
+{"expression":"format('{0}', 1.5e300)","trace":["Evaluating: format('{0}', 1.5E+300)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1.5E+300","=> '1.5E+300'","Result: '1.5E+300'"]}
+{"expression":"format('{0}', 12345678901234.5)","trace":["Evaluating: format('{0}', 12345678901234.5)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 12345678901234.5","=> '12345678901234.5'","Result: '12345678901234.5'"]}
+{"expression":"format('{0}', 0.1234567890123456)","trace":["Evaluating: format('{0}', 0.123456789012346)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 0.123456789012346","=> '0.123456789012346'","Result: '0.123456789012346'"]}
+{"expression":"format('{0}', 100)","trace":["Evaluating: format('{0}', 100)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 100","=> '100'","Result: '100'"]}
+{"expression":"format('{0}', 1e100)","trace":["Evaluating: format('{0}', 1E+100)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1E+100","=> '1E+100'","Result: '1E+100'"]}
+{"expression":"format('{0}{1}', 'a')","trace":["Evaluating: format('{0}{1}', 'a')","Evaluating format:","..Evaluating String:","..=> '{0}{1}'"]}
+{"expression":"format('{1}{0}', 'a', 'b')","trace":["Evaluating: format('{1}{0}', 'a', 'b')","Evaluating format:","..Evaluating String:","..=> '{1}{0}'","..Evaluating String:","..=> 'b'","..Evaluating String:","..=> 'a'","=> 'ba'","Result: 'ba'"]}
+{"expression":"format('{0}', format('{', 'x'))","trace":["Evaluating: format('{0}', format('{', 'x'))","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating format:","....Evaluating String:","....=> '{'"]}
+{"expression":"format('{0:}', 'a')","trace":["Evaluating: format('{0:}', 'a')","Evaluating format:","..Evaluating String:","..=> '{0:}'","..Evaluating String:","..=> 'a'","=> 'a'","Result: 'a'"]}
+{"expression":"format('{0:}}}', 'a')","trace":["Evaluating: format('{0:}}}', 'a')","Evaluating format:","..Evaluating String:","..=> '{0:}}}'","..Evaluating String:","..=> 'a'"]}
+{"expression":"format('{٠}', 'a')","trace":["Evaluating: format('{٠}', 'a')","Evaluating format:","..Evaluating String:","..=> '{٠}'"]}
+{"expression":"format('{0٠}', 'a')","trace":["Evaluating: format('{0٠}', 'a')","Evaluating format:","..Evaluating String:","..=> '{0٠}'"]}
+{"expression":"format('{1:x}{0}', 'a', 'b')","trace":["Evaluating: format('{1:x}{0}', 'a', 'b')","Evaluating format:","..Evaluating String:","..=> '{1:x}{0}'","..Evaluating String:","..=> 'b'"]}
+{"expression":"format('{0}{1:x}', format('{', 'x'), 'b')","trace":["Evaluating: format('{0}{1:x}', format('{', 'x'), 'b')","Evaluating format:","..Evaluating String:","..=> '{0}{1:x}'","..Evaluating format:","....Evaluating String:","....=> '{'"]}
+{"expression":"format('x{{')","trace":["Evaluating: format('x{{')","Evaluating format:","..Evaluating String:","..=> 'x{{'","=> 'x{'","Result: 'x{'"]}
+{"expression":"format('{{x')","trace":["Evaluating: format('{{x')","Evaluating format:","..Evaluating String:","..=> '{{x'","=> '{x'","Result: '{x'"]}
+{"expression":"format('a}}b')","trace":["Evaluating: format('a}}b')","Evaluating format:","..Evaluating String:","..=> 'a}}b'","=> 'a}b'","Result: 'a}b'"]}
+{"expression":"format('{0}', 'it''s')","trace":["Evaluating: format('{0}', 'it''s')","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating String:","..=> 'it''s'","=> 'it''s'","Result: 'it''s'"]}
+{"expression":"format('')","trace":["Evaluating: format('')","Evaluating format:","..Evaluating String:","..=> ''","=> ''","Result: ''"]}
+{"expression":"format('{0}', '')","trace":["Evaluating: format('{0}', '')","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating String:","..=> ''","=> ''","Result: ''"]}
+{"expression":"matrix.items[0x1]","trace":["Evaluating: matrix.items[1]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 1","=> 'two'","Result: 'two'"]}
+{"expression":"matrix.items['0x1']","trace":["Evaluating: matrix.items['0x1']","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating String:","..=> '0x1'","=> 'two'","Result: 'two'"]}
+{"expression":"matrix.items[' 1 ']","trace":["Evaluating: matrix.items[' 1 ']","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating String:","..=> ' 1 '","=> 'two'","Result: 'two'"]}
+{"expression":"matrix.items[1e0]","trace":["Evaluating: matrix.items[1]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 1","=> 'two'","Result: 'two'"]}
+{"expression":"matrix.items[2147483648]","trace":["Evaluating: matrix.items[2147483648]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 2147483648","=> null","Result: null"]}
+{"expression":"matrix.items[null]","trace":["Evaluating: matrix.items[null]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Null:","..=> null","=> 1","Result: 1"]}
+{"expression":"matrix.items[false]","trace":["Evaluating: matrix.items[false]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Boolean:","..=> false","=> 1","Result: 1"]}
+{"expression":"matrix.items[NaN]","trace":["Evaluating: matrix.items[NaN]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> NaN","=> null","Result: null"]}
+{"expression":"matrix.items[Infinity]","trace":["Evaluating: matrix.items[Infinity]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> Infinity","=> null","Result: null"]}
+{"expression":"github[1]","trace":["Evaluating: github[1]","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating Number:","..=> 1","=> null","Result: null"]}
+{"expression":"steps['files']","trace":["Evaluating: steps.files","Evaluating Index:","..Evaluating steps:","..=> Object","..Evaluating String:","..=> 'files'","=> Object","Result: Object"]}
+{"expression":"matrix[matrix]","trace":["Evaluating: matrix[matrix]","Evaluating Index:","..Evaluating matrix:","..=> Object","..Evaluating matrix:","..=> Object","=> null","Result: null"]}
+{"expression":"matrix.items[matrix]","trace":["Evaluating: matrix.items[matrix]","Evaluating Index:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating matrix:","..=> Object","=> null","Result: null"]}
+{"expression":"matrix.items.*[0]","trace":["Evaluating: matrix.items[*][0]","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating Number:","..=> 0","=> Array","Result: Array"]}
+{"expression":"matrix.items.*.*","trace":["Evaluating: matrix.items[*][*]","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating Wildcard:","..=> '*'","=> Array","Result: Array"]}
+{"expression":"github.event.*.*","trace":["Evaluating: github.event[*][*]","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating github:","......=> Object","......Evaluating String:","......=> 'event'","....=> Object","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating Wildcard:","..=> '*'","=> Array","Result: Array"]}
+{"expression":"!matrix.items.*","trace":["Evaluating: !matrix.items[*]","Evaluating Not:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","=> false","Expanded: !Array","Result: false"]}
+{"expression":"matrix.items.*.missing","trace":["Evaluating: matrix.items[*].missing","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating String:","..=> 'missing'","=> Array","Result: Array"]}
+{"expression":"(matrix.items.*)[0]","trace":["Evaluating: matrix.items[*][0]","Evaluating Index:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating Number:","..=> 0","=> Array","Result: Array"]}
+{"expression":"matrix.items.*.a == 'b'","trace":["Evaluating: (matrix.items[*].a == 'b')","Evaluating Equal:","..Evaluating Index:","....Evaluating Index:","......Evaluating Index:","........Evaluating matrix:","........=> Object","........Evaluating String:","........=> 'items'","......=> Array","......Evaluating Wildcard:","......=> '*'","....=> Array","....Evaluating String:","....=> 'a'","..=> Array","..Evaluating String:","..=> 'b'","=> false","Expanded: (Array == 'b')","Result: false"]}
+{"expression":"matrix['n']","trace":["Evaluating: matrix.n","Evaluating Index:","..Evaluating matrix:","..=> Object","..Evaluating String:","..=> 'n'","=> 3","Result: 3"]}
+{"expression":"matrix[1.5]","trace":["Evaluating: matrix[1.5]","Evaluating Index:","..Evaluating matrix:","..=> Object","..Evaluating Number:","..=> 1.5","=> null","Result: null"]}
+{"expression":"always(1)","trace":[]}
+{"expression":"!!true","trace":["Evaluating: !!true","Evaluating Not:","..Evaluating Not:","....Evaluating Boolean:","....=> true","..=> false","=> true","Expanded: !!true","Result: true"]}
+{"expression":"! ! true","trace":["Evaluating: !!true","Evaluating Not:","..Evaluating Not:","....Evaluating Boolean:","....=> true","..=> false","=> true","Expanded: !!true","Result: true"]}
+{"expression":"!(!true)","trace":["Evaluating: !!true","Evaluating Not:","..Evaluating Not:","....Evaluating Boolean:","....=> true","..=> false","=> true","Expanded: !!true","Result: true"]}
+{"expression":"1 == 1 != false","trace":["Evaluating: ((1 == 1) != false)","Evaluating NotEqual:","..Evaluating Equal:","....Evaluating Number:","....=> 1","....Evaluating Number:","....=> 1","..=> true","..Evaluating Boolean:","..=> false","=> true","Expanded: ((1 == 1) != false)","Result: true"]}
+{"expression":"'a' == 'a' && 'b'","trace":["Evaluating: (('a' == 'a') && 'b')","Evaluating And:","..Evaluating Equal:","....Evaluating String:","....=> 'a'","....Evaluating String:","....=> 'a'","..=> true","..Evaluating String:","..=> 'b'","=> 'b'","Expanded: (('a' == 'a') && 'b')","Result: 'b'"]}
+{"expression":"null && github.missing.x","trace":["Evaluating: (null && github.missing.x)","Evaluating And:","..Evaluating Null:","..=> null","=> null","Expanded: (null && github['missing']['x'])","Result: null"]}
+{"expression":"false && format('{', 'x')","trace":["Evaluating: (false && format('{', 'x'))","Evaluating And:","..Evaluating Boolean:","..=> false","=> false","Expanded: (false && format('{', 'x'))","Result: false"]}
+{"expression":"true || format('{', 'x')","trace":["Evaluating: (true || format('{', 'x'))","Evaluating Or:","..Evaluating Boolean:","..=> true","=> true","Expanded: (true || format('{', 'x'))","Result: true"]}
+{"expression":"format('{', 'x') || true","trace":["Evaluating: (format('{', 'x') || true)","Evaluating Or:","..Evaluating format:","....Evaluating String:","....=> '{'"]}
+{"expression":"github.event_name == 'PUSH'","trace":["Evaluating: (github.event_name == 'PUSH')","Evaluating Equal:","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating String:","....=> 'event_name'","..=> 'push'","..Evaluating String:","..=> 'PUSH'","=> true","Expanded: ('push' == 'PUSH')","Result: true"]}
+{"expression":"github.missing[format('{', 'x')]","trace":["Evaluating: github.missing[format('{', 'x')]","Evaluating Index:","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating String:","....=> 'missing'","..=> null","=> null","Result: null"]}
+{"expression":"matrix[format('{', 'x')]","trace":["Evaluating: matrix[format('{', 'x')]","Evaluating Index:","..Evaluating matrix:","..=> Object","..Evaluating format:","....Evaluating String:","....=> '{'"]}
+{"expression":"1 == 1 || x","trace":[]}
+{"expression":"a","trace":[]}
+{"expression":"_","trace":[]}
+{"expression":"_x-y","trace":[]}
+{"expression":"github.-x","trace":[]}
+{"expression":"github._","trace":["Evaluating: github._","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> '_'","=> null","Result: null"]}
+{"expression":"github.x-","trace":["Evaluating: github.x-","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating String:","..=> 'x-'","=> null","Result: null"]}
+{"expression":"github.*.x","trace":["Evaluating: github[*].x","Evaluating Index:","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating String:","..=> 'x'","=> Array","Result: Array"]}
+{"expression":"github.*","trace":["Evaluating: github[*]","Evaluating Index:","..Evaluating github:","..=> Object","..Evaluating Wildcard:","..=> '*'","=> Array","Result: Array"]}
+{"expression":"github[*].x","trace":["Evaluating: github[*].x","Evaluating Index:","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating String:","..=> 'x'","=> Array","Result: Array"]}
+{"expression":"github.event.**","trace":[]}
+{"expression":"success() && failure()","trace":["Evaluating: (success() && failure())","Evaluating And:","..Evaluating success:","..=> false","=> false","Expanded: (false && failure())","Result: false"]}
+{"expression":"!success()","trace":["Evaluating: !success()","Evaluating Not:","..Evaluating success:","..=> false","=> true","Expanded: !false","Result: true"]}
+{"expression":"format('{0}', 1234567890123445)","trace":["Evaluating: format('{0}', 1.23456789012344E+15)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1.23456789012344E+15","=> '1.23456789012344E+15'","Result: '1.23456789012344E+15'"]}
+{"expression":"format('{0}', 1234567890123455)","trace":["Evaluating: format('{0}', 1.23456789012346E+15)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1.23456789012346E+15","=> '1.23456789012346E+15'","Result: '1.23456789012346E+15'"]}
+{"expression":"format('{0}', 1000000000000005)","trace":["Evaluating: format('{0}', 1E+15)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1E+15","=> '1E+15'","Result: '1E+15'"]}
+{"expression":"format('{0}', 562949953421312.5)","trace":["Evaluating: format('{0}', 562949953421312)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 562949953421312","=> '562949953421312'","Result: '562949953421312'"]}
+{"expression":"format('{0}', 562949953421313.5)","trace":["Evaluating: format('{0}', 562949953421314)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 562949953421314","=> '562949953421314'","Result: '562949953421314'"]}
+{"expression":"format('{0}', 0.000099999999999999995)","trace":["Evaluating: format('{0}', 0.0001)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 0.0001","=> '0.0001'","Result: '0.0001'"]}
+{"expression":"format('{0}', 123456789012345.5)","trace":["Evaluating: format('{0}', 123456789012346)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 123456789012346","=> '123456789012346'","Result: '123456789012346'"]}
+{"expression":"format('{0}', -123456789012344.5)","trace":["Evaluating: format('{0}', -123456789012344)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> -123456789012344","=> '-123456789012344'","Result: '-123456789012344'"]}
+{"expression":"format('{0}', 1e-4)","trace":["Evaluating: format('{0}', 0.0001)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 0.0001","=> '0.0001'","Result: '0.0001'"]}
+{"expression":"format('{0}', 1.5e-5)","trace":["Evaluating: format('{0}', 1.5E-05)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1.5E-05","=> '1.5E-05'","Result: '1.5E-05'"]}
+{"expression":"format('{0}', 1e-100)","trace":["Evaluating: format('{0}', 1E-100)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 1E-100","=> '1E-100'","Result: '1E-100'"]}
+{"expression":"format('{0}', 12.5)","trace":["Evaluating: format('{0}', 12.5)","Evaluating format:","..Evaluating String:","..=> '{0}'","..Evaluating Number:","..=> 12.5","=> '12.5'","Result: '12.5'"]}
+{"expression":"'K' == 'k'","trace":["Evaluating: ('K' == 'k')","Evaluating Equal:","..Evaluating String:","..=> 'K'","..Evaluating String:","..=> 'k'","=> false","Expanded: ('K' == 'k')","Result: false"]}
+{"expression":"'K' == 'K'","trace":["Evaluating: ('K' == 'K')","Evaluating Equal:","..Evaluating String:","..=> 'K'","..Evaluating String:","..=> 'K'","=> false","Expanded: ('K' == 'K')","Result: false"]}
+{"expression":"'ᾳ' == 'ᾼ'","trace":["Evaluating: ('ᾳ' == 'ᾼ')","Evaluating Equal:","..Evaluating String:","..=> 'ᾳ'","..Evaluating String:","..=> 'ᾼ'","=> true","Expanded: ('ᾳ' == 'ᾼ')","Result: true"]}
+{"expression":"'ᾼ' == 'ᾳ'","trace":["Evaluating: ('ᾼ' == 'ᾳ')","Evaluating Equal:","..Evaluating String:","..=> 'ᾼ'","..Evaluating String:","..=> 'ᾳ'","=> true","Expanded: ('ᾼ' == 'ᾳ')","Result: true"]}
+{"expression":"'ǰ' == 'J̌'","trace":["Evaluating: ('ǰ' == 'J̌')","Evaluating Equal:","..Evaluating String:","..=> 'ǰ'","..Evaluating String:","..=> 'J̌'","=> false","Expanded: ('ǰ' == 'J̌')","Result: false"]}
+{"expression":"'ŉ' == 'ʼN'","trace":["Evaluating: ('ŉ' == 'ʼN')","Evaluating Equal:","..Evaluating String:","..=> 'ŉ'","..Evaluating String:","..=> 'ʼN'","=> false","Expanded: ('ŉ' == 'ʼN')","Result: false"]}
+{"expression":"'ͅ' == 'Ι'","trace":["Evaluating: ('ͅ' == 'Ι')","Evaluating Equal:","..Evaluating String:","..=> 'ͅ'","..Evaluating String:","..=> 'Ι'","=> true","Expanded: ('ͅ' == 'Ι')","Result: true"]}
+{"expression":"'ꭰ' == 'Ꭰ'","trace":["Evaluating: ('ꭰ' == 'Ꭰ')","Evaluating Equal:","..Evaluating String:","..=> 'ꭰ'","..Evaluating String:","..=> 'Ꭰ'","=> true","Expanded: ('ꭰ' == 'Ꭰ')","Result: true"]}
+{"expression":"'Ɐ' == 'ɐ'","trace":["Evaluating: ('Ɐ' == 'ɐ')","Evaluating Equal:","..Evaluating String:","..=> 'Ɐ'","..Evaluating String:","..=> 'ɐ'","=> true","Expanded: ('Ɐ' == 'ɐ')","Result: true"]}
+{"expression":"'ꟊ' == 'Ꟊ'","trace":["Evaluating: ('ꟊ' == 'Ꟊ')","Evaluating Equal:","..Evaluating String:","..=> 'ꟊ'","..Evaluating String:","..=> 'Ꟊ'","=> true","Expanded: ('ꟊ' == 'Ꟊ')","Result: true"]}
+{"expression":"'ꟛ' == 'Ꟛ'","trace":["Evaluating: ('ꟛ' == 'Ꟛ')","Evaluating Equal:","..Evaluating String:","..=> 'ꟛ'","..Evaluating String:","..=> 'Ꟛ'","=> false","Expanded: ('ꟛ' == 'Ꟛ')","Result: false"]}
+{"expression":"'𐵰' == '𐵐'","trace":["Evaluating: ('𐵰' == '𐵐')","Evaluating Equal:","..Evaluating String:","..=> '𐵰'","..Evaluating String:","..=> '𐵐'","=> false","Expanded: ('𐵰' == '𐵐')","Result: false"]}
+{"expression":"'ab' < 'abc'","trace":["Evaluating: ('ab' < 'abc')","Evaluating LessThan:","..Evaluating String:","..=> 'ab'","..Evaluating String:","..=> 'abc'","=> true","Expanded: ('ab' < 'abc')","Result: true"]}
+{"expression":"'￿' < '𐐀'","trace":["Evaluating: ('￿' < '𐐀')","Evaluating LessThan:","..Evaluating String:","..=> '￿'","..Evaluating String:","..=> '𐐀'","=> true","Expanded: ('￿' < '𐐀')","Result: true"]}
+{"expression":"'𐐀' < '￿'","trace":["Evaluating: ('𐐀' < '￿')","Evaluating LessThan:","..Evaluating String:","..=> '𐐀'","..Evaluating String:","..=> '￿'","=> false","Expanded: ('𐐀' < '￿')","Result: false"]}
+{"expression":"'µ' == 'μ'","trace":["Evaluating: ('µ' == 'μ')","Evaluating Equal:","..Evaluating String:","..=> 'µ'","..Evaluating String:","..=> 'μ'","=> true","Expanded: ('µ' == 'μ')","Result: true"]}
+{"expression":"'ς' == 'Σ'","trace":["Evaluating: ('ς' == 'Σ')","Evaluating Equal:","..Evaluating String:","..=> 'ς'","..Evaluating String:","..=> 'Σ'","=> true","Expanded: ('ς' == 'Σ')","Result: true"]}
+{"expression":"'ς' == 'σ'","trace":["Evaluating: ('ς' == 'σ')","Evaluating Equal:","..Evaluating String:","..=> 'ς'","..Evaluating String:","..=> 'σ'","=> true","Expanded: ('ς' == 'σ')","Result: true"]}
+{"expression":"contains('abc', 'B')","trace":["Evaluating: contains('abc', 'B')","Evaluating contains:","..Evaluating String:","..=> 'abc'","..Evaluating String:","..=> 'B'","=> true","Expanded: contains('abc', 'B')","Result: true"]}
+{"expression":"contains('abc', '')","trace":["Evaluating: contains('abc', '')","Evaluating contains:","..Evaluating String:","..=> 'abc'","..Evaluating String:","..=> ''","=> true","Expanded: contains('abc', '')","Result: true"]}
+{"expression":"contains('', '')","trace":["Evaluating: contains('', '')","Evaluating contains:","..Evaluating String:","..=> ''","..Evaluating String:","..=> ''","=> true","Expanded: contains('', '')","Result: true"]}
+{"expression":"contains('', 'a')","trace":["Evaluating: contains('', 'a')","Evaluating contains:","..Evaluating String:","..=> ''","..Evaluating String:","..=> 'a'","=> false","Expanded: contains('', 'a')","Result: false"]}
+{"expression":"contains(123, 2)","trace":["Evaluating: contains(123, 2)","Evaluating contains:","..Evaluating Number:","..=> 123","..Evaluating Number:","..=> 2","=> true","Expanded: contains(123, 2)","Result: true"]}
+{"expression":"contains(true, 'RU')","trace":["Evaluating: contains(true, 'RU')","Evaluating contains:","..Evaluating Boolean:","..=> true","..Evaluating String:","..=> 'RU'","=> true","Expanded: contains(true, 'RU')","Result: true"]}
+{"expression":"contains(null, '')","trace":["Evaluating: contains(null, '')","Evaluating contains:","..Evaluating Null:","..=> null","..Evaluating String:","..=> ''","=> true","Expanded: contains(null, '')","Result: true"]}
+{"expression":"contains('ı', 'I')","trace":["Evaluating: contains('ı', 'I')","Evaluating contains:","..Evaluating String:","..=> 'ı'","..Evaluating String:","..=> 'I'","=> false","Expanded: contains('ı', 'I')","Result: false"]}
+{"expression":"contains('ß', 'ẞ')","trace":["Evaluating: contains('ß', 'ẞ')","Evaluating contains:","..Evaluating String:","..=> 'ß'","..Evaluating String:","..=> 'ẞ'","=> false","Expanded: contains('ß', 'ẞ')","Result: false"]}
+{"expression":"contains('abc', matrix)","trace":["Evaluating: contains('abc', matrix)","Evaluating contains:","..Evaluating String:","..=> 'abc'","..Evaluating matrix:","..=> Object","=> false","Expanded: contains('abc', Object)","Result: false"]}
+{"expression":"contains(matrix, 'n')","trace":["Evaluating: contains(matrix, 'n')","Evaluating contains:","..Evaluating matrix:","..=> Object","=> false","Expanded: contains(Object, 'n')","Result: false"]}
+{"expression":"contains(matrix, format('{', 1))","trace":["Evaluating: contains(matrix, format('{', 1))","Evaluating contains:","..Evaluating matrix:","..=> Object","=> false","Expanded: contains(Object, format('{', 1))","Result: false"]}
+{"expression":"contains(matrix.items, 1)","trace":["Evaluating: contains(matrix.items, 1)","Evaluating contains:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 1","=> true","Expanded: contains(Array, 1)","Result: true"]}
+{"expression":"contains(matrix.items, 'TWO')","trace":["Evaluating: contains(matrix.items, 'TWO')","Evaluating contains:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating String:","..=> 'TWO'","=> true","Expanded: contains(Array, 'TWO')","Result: true"]}
+{"expression":"contains(matrix.items, null)","trace":["Evaluating: contains(matrix.items, null)","Evaluating contains:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Null:","..=> null","=> true","Expanded: contains(Array, null)","Result: true"]}
+{"expression":"contains(matrix.items, '1')","trace":["Evaluating: contains(matrix.items, '1')","Evaluating contains:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating String:","..=> '1'","=> true","Expanded: contains(Array, '1')","Result: true"]}
+{"expression":"contains(matrix.items, matrix.items[3])","trace":["Evaluating: contains(matrix.items, matrix.items[3])","Evaluating contains:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Number:","....=> 3","..=> Object","=> true","Expanded: contains(Array, Object)","Result: true"]}
+{"expression":"contains(matrix.items, matrix)","trace":["Evaluating: contains(matrix.items, matrix)","Evaluating contains:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating matrix:","..=> Object","=> false","Expanded: contains(Array, Object)","Result: false"]}
+{"expression":"contains(matrix.items.*, 'TWO')","trace":["Evaluating: contains(matrix.items[*], 'TWO')","Evaluating contains:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating String:","..=> 'TWO'","=> true","Expanded: contains(Array, 'TWO')","Result: true"]}
+{"expression":"contains(github.missing.*, format('{', 1))","trace":["Evaluating: contains(github.missing[*], format('{', 1))","Evaluating contains:","..Evaluating Index:","....Evaluating Index:","......Evaluating github:","......=> Object","......Evaluating String:","......=> 'missing'","....=> null","..=> Array","=> false","Expanded: contains(Array, format('{', 1))","Result: false"]}
+{"expression":"startsWith('Hello World', 'hello')","trace":["Evaluating: startsWith('Hello World', 'hello')","Evaluating startsWith:","..Evaluating String:","..=> 'Hello World'","..Evaluating String:","..=> 'hello'","=> true","Expanded: startsWith('Hello World', 'hello')","Result: true"]}
+{"expression":"startsWith('Hello World', 'world')","trace":["Evaluating: startsWith('Hello World', 'world')","Evaluating startsWith:","..Evaluating String:","..=> 'Hello World'","..Evaluating String:","..=> 'world'","=> false","Expanded: startsWith('Hello World', 'world')","Result: false"]}
+{"expression":"startsWith('abc', '')","trace":["Evaluating: startsWith('abc', '')","Evaluating startsWith:","..Evaluating String:","..=> 'abc'","..Evaluating String:","..=> ''","=> true","Expanded: startsWith('abc', '')","Result: true"]}
+{"expression":"startsWith(12345, '12')","trace":["Evaluating: startsWith(12345, '12')","Evaluating startsWith:","..Evaluating Number:","..=> 12345","..Evaluating String:","..=> '12'","=> true","Expanded: startsWith(12345, '12')","Result: true"]}
+{"expression":"startsWith(true, 'TR')","trace":["Evaluating: startsWith(true, 'TR')","Evaluating startsWith:","..Evaluating Boolean:","..=> true","..Evaluating String:","..=> 'TR'","=> true","Expanded: startsWith(true, 'TR')","Result: true"]}
+{"expression":"startsWith(null, '')","trace":["Evaluating: startsWith(null, '')","Evaluating startsWith:","..Evaluating Null:","..=> null","..Evaluating String:","..=> ''","=> true","Expanded: startsWith(null, '')","Result: true"]}
+{"expression":"startsWith('ıbc', 'I')","trace":["Evaluating: startsWith('ıbc', 'I')","Evaluating startsWith:","..Evaluating String:","..=> 'ıbc'","..Evaluating String:","..=> 'I'","=> false","Expanded: startsWith('ıbc', 'I')","Result: false"]}
+{"expression":"startsWith(matrix, format('{', 1))","trace":["Evaluating: startsWith(matrix, format('{', 1))","Evaluating startsWith:","..Evaluating matrix:","..=> Object","=> false","Expanded: startsWith(Object, format('{', 1))","Result: false"]}
+{"expression":"startsWith('abc', matrix)","trace":["Evaluating: startsWith('abc', matrix)","Evaluating startsWith:","..Evaluating String:","..=> 'abc'","..Evaluating matrix:","..=> Object","=> false","Expanded: startsWith('abc', Object)","Result: false"]}
+{"expression":"startsWith(matrix.items, 'Array')","trace":["Evaluating: startsWith(matrix.items, 'Array')","Evaluating startsWith:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","=> false","Expanded: startsWith(Array, 'Array')","Result: false"]}
+{"expression":"endsWith('Hello World', 'WORLD')","trace":["Evaluating: endsWith('Hello World', 'WORLD')","Evaluating endsWith:","..Evaluating String:","..=> 'Hello World'","..Evaluating String:","..=> 'WORLD'","=> true","Expanded: endsWith('Hello World', 'WORLD')","Result: true"]}
+{"expression":"endsWith('Hello World', 'hello')","trace":["Evaluating: endsWith('Hello World', 'hello')","Evaluating endsWith:","..Evaluating String:","..=> 'Hello World'","..Evaluating String:","..=> 'hello'","=> false","Expanded: endsWith('Hello World', 'hello')","Result: false"]}
+{"expression":"endsWith('abc', '')","trace":["Evaluating: endsWith('abc', '')","Evaluating endsWith:","..Evaluating String:","..=> 'abc'","..Evaluating String:","..=> ''","=> true","Expanded: endsWith('abc', '')","Result: true"]}
+{"expression":"endsWith(12345, '45')","trace":["Evaluating: endsWith(12345, '45')","Evaluating endsWith:","..Evaluating Number:","..=> 12345","..Evaluating String:","..=> '45'","=> true","Expanded: endsWith(12345, '45')","Result: true"]}
+{"expression":"endsWith(false, 'LSE')","trace":["Evaluating: endsWith(false, 'LSE')","Evaluating endsWith:","..Evaluating Boolean:","..=> false","..Evaluating String:","..=> 'LSE'","=> true","Expanded: endsWith(false, 'LSE')","Result: true"]}
+{"expression":"endsWith(null, '')","trace":["Evaluating: endsWith(null, '')","Evaluating endsWith:","..Evaluating Null:","..=> null","..Evaluating String:","..=> ''","=> true","Expanded: endsWith(null, '')","Result: true"]}
+{"expression":"endsWith('abı', 'I')","trace":["Evaluating: endsWith('abı', 'I')","Evaluating endsWith:","..Evaluating String:","..=> 'abı'","..Evaluating String:","..=> 'I'","=> false","Expanded: endsWith('abı', 'I')","Result: false"]}
+{"expression":"endsWith(matrix, format('{', 1))","trace":["Evaluating: endsWith(matrix, format('{', 1))","Evaluating endsWith:","..Evaluating matrix:","..=> Object","=> false","Expanded: endsWith(Object, format('{', 1))","Result: false"]}
+{"expression":"endsWith('abc', matrix)","trace":["Evaluating: endsWith('abc', matrix)","Evaluating endsWith:","..Evaluating String:","..=> 'abc'","..Evaluating matrix:","..=> Object","=> false","Expanded: endsWith('abc', Object)","Result: false"]}
+{"expression":"join(matrix.items)","trace":["Evaluating: join(matrix.items)","Evaluating join:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","=> '1,two,,Object'","Result: '1,two,,Object'"]}
+{"expression":"join(matrix.items, ' | ')","trace":["Evaluating: join(matrix.items, ' | ')","Evaluating join:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating String:","..=> ' | '","=> '1 | two |  | Object'","Result: '1 | two |  | Object'"]}
+{"expression":"join(matrix.items, matrix)","trace":["Evaluating: join(matrix.items, matrix)","Evaluating join:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating matrix:","..=> Object","=> '1,two,,Object'","Result: '1,two,,Object'"]}
+{"expression":"join(matrix.items, 0)","trace":["Evaluating: join(matrix.items, 0)","Evaluating join:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","..Evaluating Number:","..=> 0","=> '10two00Object'","Result: '10two00Object'"]}
+{"expression":"join(github.event_name)","trace":["Evaluating: join(github.event_name)","Evaluating join:","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating String:","....=> 'event_name'","..=> 'push'","=> 'push'","Result: 'push'"]}
+{"expression":"join(github.event_name, format('{', 1))","trace":["Evaluating: join(github.event_name, format('{', 1))","Evaluating join:","..Evaluating Index:","....Evaluating github:","....=> Object","....Evaluating String:","....=> 'event_name'","..=> 'push'","=> 'push'","Result: 'push'"]}
+{"expression":"join(123, '-')","trace":["Evaluating: join(123, '-')","Evaluating join:","..Evaluating Number:","..=> 123","=> '123'","Result: '123'"]}
+{"expression":"join(null)","trace":["Evaluating: join(null)","Evaluating join:","..Evaluating Null:","..=> null","=> ''","Result: ''"]}
+{"expression":"join(matrix)","trace":["Evaluating: join(matrix)","Evaluating join:","..Evaluating matrix:","..=> Object","=> ''","Result: ''"]}
+{"expression":"join(matrix, format('{', 1))","trace":["Evaluating: join(matrix, format('{', 1))","Evaluating join:","..Evaluating matrix:","..=> Object","=> ''","Result: ''"]}
+{"expression":"join(github.missing.*, format('{', 1))","trace":["Evaluating: join(github.missing[*], format('{', 1))","Evaluating join:","..Evaluating Index:","....Evaluating Index:","......Evaluating github:","......=> Object","......Evaluating String:","......=> 'missing'","....=> null","..=> Array","=> ''","Result: ''"]}
+{"expression":"join(matrix.items.*)","trace":["Evaluating: join(matrix.items[*])","Evaluating join:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","=> '1,two,,Object'","Result: '1,two,,Object'"]}
+{"expression":"join(matrix.items.*.a, format('{', 1))","trace":["Evaluating: join(matrix.items[*].a, format('{', 1))","Evaluating join:","..Evaluating Index:","....Evaluating Index:","......Evaluating Index:","........Evaluating matrix:","........=> Object","........Evaluating String:","........=> 'items'","......=> Array","......Evaluating Wildcard:","......=> '*'","....=> Array","....Evaluating String:","....=> 'a'","..=> Array","=> 'b'","Result: 'b'"]}
+{"expression":"case(false, 'a', true, 'b', 'c')","trace":["Evaluating: case(false, 'a', true, 'b', 'c')","Evaluating case:","..Evaluating Boolean:","..=> false","..Evaluating Boolean:","..=> true","..Evaluating String:","..=> 'b'","=> 'b'","Result: 'b'"]}
+{"expression":"case(false, format('{', 1), false, format('{', 1), 'fallback')","trace":["Evaluating: case(false, format('{', 1), false, format('{', 1), 'fallback')","Evaluating case:","..Evaluating Boolean:","..=> false","..Evaluating Boolean:","..=> false","..Evaluating String:","..=> 'fallback'","=> 'fallback'","Result: 'fallback'"]}
+{"expression":"case(true, 'picked', 1, 'bad-later')","trace":[]}
+{"expression":"case(1, 'a', 'b')","trace":["Evaluating: case(1, 'a', 'b')","Evaluating case:","..Evaluating Number:","..=> 1"]}
+{"expression":"case('true', 'a', 'b')","trace":["Evaluating: case('true', 'a', 'b')","Evaluating case:","..Evaluating String:","..=> 'true'"]}
+{"expression":"case(null, 'a', 'b')","trace":["Evaluating: case(null, 'a', 'b')","Evaluating case:","..Evaluating Null:","..=> null"]}
+{"expression":"case(true, 'a')","trace":[]}
+{"expression":"case(true, 'a', false, 'b')","trace":[]}
+{"expression":"case(1)","trace":[]}
+{"expression":"case(github.event_name == 'push', 'Push', 'Other')","trace":["Evaluating: case((github.event_name == 'push'), 'Push', 'Other')","Evaluating case:","..Evaluating Equal:","....Evaluating Index:","......Evaluating github:","......=> Object","......Evaluating String:","......=> 'event_name'","....=> 'push'","....Evaluating String:","....=> 'push'","..=> true","..Evaluating String:","..=> 'Push'","=> 'Push'","Result: 'Push'"]}
+{"expression":"toJSON(null)","trace":["Evaluating: toJSON(null)","Evaluating toJSON:","..Evaluating Null:","..=> null","=> 'null'","Result: 'null'"]}
+{"expression":"toJSON(true)","trace":["Evaluating: toJSON(true)","Evaluating toJSON:","..Evaluating Boolean:","..=> true","=> 'true'","Result: 'true'"]}
+{"expression":"toJSON(false)","trace":["Evaluating: toJSON(false)","Evaluating toJSON:","..Evaluating Boolean:","..=> false","=> 'false'","Result: 'false'"]}
+{"expression":"toJSON(1.5)","trace":["Evaluating: toJSON(1.5)","Evaluating toJSON:","..Evaluating Number:","..=> 1.5","=> '1.5'","Result: '1.5'"]}
+{"expression":"toJSON(-0)","trace":["Evaluating: toJSON(-0)","Evaluating toJSON:","..Evaluating Number:","..=> -0","=> '-0'","Result: '-0'"]}
+{"expression":"toJSON(1e20)","trace":["Evaluating: toJSON(1E+20)","Evaluating toJSON:","..Evaluating Number:","..=> 1E+20","=> '1E+20'","Result: '1E+20'"]}
+{"expression":"toJSON('a\"b\\c\nd')","trace":["Evaluating: toJSON('a\"b\\c\nd')","Evaluating toJSON:","..Evaluating String:","..=> 'a\"b\\c\nd'","=> '\"a\\\"b\\\\c\\nd\"'","Result: '\"a\\\"b\\\\c\\nd\"'"]}
+{"expression":"toJSON('<tag>&\\'ok\\'')","trace":[]}
+{"expression":"toJSON(matrix)","trace":["Evaluating: toJSON(matrix)","Evaluating toJSON:","..Evaluating matrix:","..=> Object","=> '{\n  \"n\": 3,\n  \"flag\": true,\n  \"half\": 1.5,\n  \"items\": [\n    1,\n    \"two\",\n    null,\n    {\n      \"a\": \"b\"\n    }\n  ]\n}'","Result: '{\n  \"n\": 3,\n  \"flag\": true,\n  \"half\": 1.5,\n  \"items\": [\n    1,\n    \"two\",\n    null,\n    {\n      \"a\": \"b\"\n    }\n  ]\n}'"]}
+{"expression":"toJSON(matrix.items)","trace":["Evaluating: toJSON(matrix.items)","Evaluating toJSON:","..Evaluating Index:","....Evaluating matrix:","....=> Object","....Evaluating String:","....=> 'items'","..=> Array","=> '[\n  1,\n  \"two\",\n  null,\n  {\n    \"a\": \"b\"\n  }\n]'","Result: '[\n  1,\n  \"two\",\n  null,\n  {\n    \"a\": \"b\"\n  }\n]'"]}
+{"expression":"toJSON(matrix.items.*)","trace":["Evaluating: toJSON(matrix.items[*])","Evaluating toJSON:","..Evaluating Index:","....Evaluating Index:","......Evaluating matrix:","......=> Object","......Evaluating String:","......=> 'items'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","=> '[\n  1,\n  \"two\",\n  null,\n  {\n    \"a\": \"b\"\n  }\n]'","Result: '[\n  1,\n  \"two\",\n  null,\n  {\n    \"a\": \"b\"\n  }\n]'"]}
+{"expression":"toJSON(github.missing.*)","trace":["Evaluating: toJSON(github.missing[*])","Evaluating toJSON:","..Evaluating Index:","....Evaluating Index:","......Evaluating github:","......=> Object","......Evaluating String:","......=> 'missing'","....=> null","..=> Array","=> '[]'","Result: '[]'"]}
+{"expression":"toJSON(fromJSON('{\"a\":[1,true,null,\"x\",{}],\"b\":[]}'))","trace":["Evaluating: toJSON(fromJSON('{\"a\":[1,true,null,\"x\",{}],\"b\":[]}'))","Evaluating toJSON:","..Evaluating fromJSON:","....Evaluating String:","....=> '{\"a\":[1,true,null,\"x\",{}],\"b\":[]}'","..=> Object","=> '{\n  \"a\": [\n    1,\n    true,\n    null,\n    \"x\",\n    {}\n  ],\n  \"b\": []\n}'","Result: '{\n  \"a\": [\n    1,\n    true,\n    null,\n    \"x\",\n    {}\n  ],\n  \"b\": []\n}'"]}
+{"expression":"fromJSON('null')","trace":["Evaluating: fromJSON('null')","Evaluating fromJSON:","..Evaluating String:","..=> 'null'","=> null","Result: null"]}
+{"expression":"fromJSON('true')","trace":["Evaluating: fromJSON('true')","Evaluating fromJSON:","..Evaluating String:","..=> 'true'","=> true","Result: true"]}
+{"expression":"fromJSON('false')","trace":["Evaluating: fromJSON('false')","Evaluating fromJSON:","..Evaluating String:","..=> 'false'","=> false","Result: false"]}
+{"expression":"fromJSON('42')","trace":["Evaluating: fromJSON('42')","Evaluating fromJSON:","..Evaluating String:","..=> '42'","=> 42","Result: 42"]}
+{"expression":"fromJSON('-1.5')","trace":["Evaluating: fromJSON('-1.5')","Evaluating fromJSON:","..Evaluating String:","..=> '-1.5'","=> -1.5","Result: -1.5"]}
+{"expression":"fromJSON('1e20')","trace":["Evaluating: fromJSON('1e20')","Evaluating fromJSON:","..Evaluating String:","..=> '1e20'","=> 1E+20","Result: 1E+20"]}
+{"expression":"fromJSON('NaN')","trace":["Evaluating: fromJSON('NaN')","Evaluating fromJSON:","..Evaluating String:","..=> 'NaN'","=> NaN","Result: NaN"]}
+{"expression":"fromJSON('Infinity')","trace":["Evaluating: fromJSON('Infinity')","Evaluating fromJSON:","..Evaluating String:","..=> 'Infinity'","=> Infinity","Result: Infinity"]}
+{"expression":"fromJSON('-Infinity')","trace":["Evaluating: fromJSON('-Infinity')","Evaluating fromJSON:","..Evaluating String:","..=> '-Infinity'","=> -Infinity","Result: -Infinity"]}
+{"expression":"fromJSON('undefined')","trace":["Evaluating: fromJSON('undefined')","Evaluating fromJSON:","..Evaluating String:","..=> 'undefined'","=> ''","Result: ''"]}
+{"expression":"fromJSON('\"hello\"')","trace":["Evaluating: fromJSON('\"hello\"')","Evaluating fromJSON:","..Evaluating String:","..=> '\"hello\"'","=> 'hello'","Result: 'hello'"]}
+{"expression":"fromJSON('''single''')","trace":["Evaluating: fromJSON('''single''')","Evaluating fromJSON:","..Evaluating String:","..=> '''single'''","=> 'single'","Result: 'single'"]}
+{"expression":"fromJSON('\"\\u0041\\uD83D\\uDE00\"')","trace":["Evaluating: fromJSON('\"\\u0041\\uD83D\\uDE00\"')","Evaluating fromJSON:","..Evaluating String:","..=> '\"\\u0041\\uD83D\\uDE00\"'","=> 'A😀'","Result: 'A😀'"]}
+{"expression":"fromJSON('[1, 2, 3]')[1]","trace":["Evaluating: fromJSON('[1, 2, 3]')[1]","Evaluating Index:","..Evaluating fromJSON:","....Evaluating String:","....=> '[1, 2, 3]'","..=> Array","..Evaluating Number:","..=> 1","=> 2","Result: 2"]}
+{"expression":"fromJSON('{\"a\": 1, \"A\": 2}').a","trace":["Evaluating: fromJSON('{\"a\": 1, \"A\": 2}').a","Evaluating Index:","..Evaluating fromJSON:","....Evaluating String:","....=> '{\"a\": 1, \"A\": 2}'","..=> Object","..Evaluating String:","..=> 'a'","=> 2","Result: 2"]}
+{"expression":"toJSON(fromJSON('{\"a\": 1, \"A\": 2}'))","trace":["Evaluating: toJSON(fromJSON('{\"a\": 1, \"A\": 2}'))","Evaluating toJSON:","..Evaluating fromJSON:","....Evaluating String:","....=> '{\"a\": 1, \"A\": 2}'","..=> Object","=> '{\n  \"a\": 2\n}'","Result: '{\n  \"a\": 2\n}'"]}
+{"expression":"fromJSON('{unquoted: 1, // comment\n /* block */ trail: [1, 2,],}').trail[1]","trace":["Evaluating: fromJSON('{unquoted: 1, // comment\n /* block */ trail: [1, 2,],}').trail[1]","Evaluating Index:","..Evaluating Index:","....Evaluating fromJSON:","......Evaluating String:","......=> '{unquoted: 1, // comment\n /* block */ trail: [1, 2,],}'","....=> Object","....Evaluating String:","....=> 'trail'","..=> Array","..Evaluating Number:","..=> 1","=> 2","Result: 2"]}
+{"expression":"fromJSON('0x10')","trace":["Evaluating: fromJSON('0x10')","Evaluating fromJSON:","..Evaluating String:","..=> '0x10'","=> 16","Result: 16"]}
+{"expression":"fromJSON('{\"a\":1}') == fromJSON('{\"a\":1}')","trace":["Evaluating: (fromJSON('{\"a\":1}') == fromJSON('{\"a\":1}'))","Evaluating Equal:","..Evaluating fromJSON:","....Evaluating String:","....=> '{\"a\":1}'","..=> Object","..Evaluating fromJSON:","....Evaluating String:","....=> '{\"a\":1}'","..=> Object","=> false","Expanded: (Object == Object)","Result: false"]}
+{"expression":"fromJSON('[1, 2]').*","trace":["Evaluating: fromJSON('[1, 2]')[*]","Evaluating Index:","..Evaluating fromJSON:","....Evaluating String:","....=> '[1, 2]'","..=> Array","..Evaluating Wildcard:","..=> '*'","=> Array","Result: Array"]}
+{"expression":"join(fromJSON('[1, 2]').*, '-')","trace":["Evaluating: join(fromJSON('[1, 2]')[*], '-')","Evaluating join:","..Evaluating Index:","....Evaluating fromJSON:","......Evaluating String:","......=> '[1, 2]'","....=> Array","....Evaluating Wildcard:","....=> '*'","..=> Array","..Evaluating String:","..=> '-'","=> '1-2'","Result: '1-2'"]}
+{"expression":"contains(fromJSON('[1, \"two\", 3]'), 'TWO')","trace":["Evaluating: contains(fromJSON('[1, \"two\", 3]'), 'TWO')","Evaluating contains:","..Evaluating fromJSON:","....Evaluating String:","....=> '[1, \"two\", 3]'","..=> Array","..Evaluating String:","..=> 'TWO'","=> true","Expanded: contains(Array, 'TWO')","Result: true"]}
+{"expression":"fromJSON('')","trace":["Evaluating: fromJSON('')","Evaluating fromJSON:","..Evaluating String:","..=> ''"]}
+{"expression":"fromJSON('   ')","trace":["Evaluating: fromJSON('   ')","Evaluating fromJSON:","..Evaluating String:","..=> '   '"]}
+{"expression":"fromJSON('{')","trace":["Evaluating: fromJSON('{')","Evaluating fromJSON:","..Evaluating String:","..=> '{'"]}
+{"expression":"fromJSON('1 2')","trace":["Evaluating: fromJSON('1 2')","Evaluating fromJSON:","..Evaluating String:","..=> '1 2'","=> 1","Result: 1"]}
+{"expression":"fromJSON('{} {}')","trace":["Evaluating: fromJSON('{} {}')","Evaluating fromJSON:","..Evaluating String:","..=> '{} {}'","=> Object","Result: Object"]}
+{"expression":"fromJSON('/* unterminated')","trace":["Evaluating: fromJSON('/* unterminated')","Evaluating fromJSON:","..Evaluating String:","..=> '/* unterminated'"]}

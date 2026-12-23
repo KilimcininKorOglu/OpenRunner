@@ -61,6 +61,39 @@ public static class TemplateProbe
         }
     }
 
+    //   Test template-trace <context.json> <cases.jsonl>
+    //
+    // Prints the debug lines the runner writes for each case: a condition
+    // traces through ConditionTraceWriter.cs, every other template through
+    // the TemplateTraceWriter of ExecutionContext.cs, with
+    // DistributedTask.LogTemplateErrorsAsDebugMessages on as GitHub sends it.
+    // "changed" holds the message of a case whose trace writer failed and so
+    // changed the result.
+    public static void Trace(string contextPath, string casesPath)
+    {
+        var context = JsonUtility.FromString<PipelineContextData>(File.ReadAllText(contextPath)) as DictionaryContextData;
+        foreach (var line in File.ReadAllLines(casesPath).Where(x => x.Length > 0))
+        {
+            var input = JObject.Parse(line);
+            if ((string)input["search"] == "max")
+            {
+                continue;
+            }
+            var max = (int?)input["max"] ?? 10 * 1024 * 1024;
+            var plain = new JObject();
+            Evaluate(context, input, max, plain);
+            var traced = new JObject();
+            var trace = new DebugLines((string)input["method"] == "if");
+            Evaluate(context, input, max, traced, null, trace);
+            var output = new JObject { ["name"] = input["name"], ["trace"] = new JArray(trace.Lines) };
+            if ((string)plain["message"] != (string)traced["message"])
+            {
+                output["changed"] = traced["message"];
+            }
+            Console.WriteLine(output.ToString(Formatting.None));
+        }
+    }
+
     // The least MaxResultSize the case evaluates without an error.
     private static int LeastMax(DictionaryContextData context, JObject input)
     {
@@ -107,13 +140,19 @@ public static class TemplateProbe
         return output["error"] == null;
     }
 
-    private static void Evaluate(DictionaryContextData context, JObject input, int max, JObject output, TemplateToken token = null)
+    private static void Evaluate(
+        DictionaryContextData context,
+        JObject input,
+        int max,
+        JObject output,
+        TemplateToken token = null,
+        GitHub.DistributedTask.ObjectTemplating.ITraceWriter trace = null)
     {
         try
         {
             token ??= JsonUtility.FromString<TemplateToken>(input["token"].ToString(Formatting.None));
             var files = input["files"]?.ToObject<List<string>>() ?? new List<string> { ".github/workflows/test.yml" };
-            var evaluator = new PipelineTemplateEvaluator(new NoTrace(), PipelineTemplateSchemaFactory.GetSchema(), files)
+            var evaluator = new PipelineTemplateEvaluator(trace ?? new NoTrace(), PipelineTemplateSchemaFactory.GetSchema(), files)
             {
                 MaxErrorMessageLength = int.MaxValue,
                 MaxResultSize = max,
@@ -185,7 +224,33 @@ public static class TemplateProbe
         yield return ("env-negative-zero-bare-job", "env", () => GitHub.Runner.Sdk.StringUtil.ConvertFromJson<TemplateToken>(NegativeZeroBareJson));
     }
 
-    private const string NegativeZeroJson = "{\"type\":2,\"map\":[{\"key\":{\"type\":0,\"lit\":\"A\"},\"value\":{\"type\":6,\"num\":-0.0}}]}";
+    // Formats each message as the two trace writers do and keeps it.
+    private sealed class DebugLines : GitHub.DistributedTask.ObjectTemplating.ITraceWriter
+    {
+        public DebugLines(bool condition)
+        {
+            m_condition = condition;
+        }
+
+        public List<string> Lines { get; } = new List<string>();
+
+        public void Error(string format, params object[] args) => Add(format, args);
+
+        public void Info(string format, params object[] args) => Add(format, args);
+
+        public void Verbose(string format, params object[] args) => Add(format, args);
+
+        private void Add(string format, object[] args)
+        {
+            Lines.Add(m_condition
+                ? GitHub.Runner.Sdk.StringUtil.Format(format, args)
+                : string.Format(System.Globalization.CultureInfo.CurrentCulture, format, args));
+        }
+
+        private readonly bool m_condition;
+    }
+
+    private const string NegativeZeroJson ="{\"type\":2,\"map\":[{\"key\":{\"type\":0,\"lit\":\"A\"},\"value\":{\"type\":6,\"num\":-0.0}}]}";
     private const string NegativeZeroBareJson = "{\"type\":2,\"map\":[{\"key\":\"A\",\"value\":-0.0}]}";
 
     // Negative zero as a context value: the context is read by StringUtil

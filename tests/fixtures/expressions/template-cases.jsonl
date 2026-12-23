@@ -132,3 +132,9 @@
 {"name":"env-status-function-argument","method":"env","token":{"type":2,"map":[{"key":{"type":0,"lit":"A"},"value":{"type":3,"expr":"success(1)","file":1,"line":4,"col":10}}]}}
 {"name":"if-status-function-argument","method":"if","token":{"type":3,"expr":"always(1)"}}
 {"name":"env-back-filled-contexts","method":"env","token":{"type":2,"map":[{"key":{"type":0,"lit":"A"},"value":{"type":3,"expr":"needs.x"}},{"key":{"type":0,"lit":"B"},"value":{"type":3,"expr":"vars.y"}},{"key":{"type":0,"lit":"C"},"value":{"type":3,"expr":"format('{0}|{1}|{2}', inputs, strategy, matrix.missing)"}}]}}
+{"name":"continue-brace-name","method":"continue","token":{"type":0,"lit":"{x}","file":1,"line":6,"col":24}}
+{"name":"continue-brace-index","method":"continue","token":{"type":0,"lit":"{0}","file":1,"line":6,"col":24}}
+{"name":"continue-double-brace","method":"continue","token":{"type":0,"lit":"{{x}}","file":1,"line":6,"col":24}}
+{"name":"env-brace-file","method":"env","files":[".github/workflows/{x}.yml"],"token":{"type":2,"map":[{"key":{"type":0,"lit":"A"},"value":{"type":3,"expr":"format('{0', 1)","file":1,"line":4,"col":10}}]}}
+{"name":"if-brace-file-name","method":"if","files":[".github/workflows/{x}.yml"],"token":{"type":3,"expr":"format('{0', 1)","file":1,"line":9,"col":11}}
+{"name":"if-brace-file-index","method":"if","files":[".github/workflows/{0}.yml"],"token":{"type":3,"expr":"format('{0', 1)","file":1,"line":9,"col":11}}

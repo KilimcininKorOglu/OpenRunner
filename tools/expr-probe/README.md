@@ -22,10 +22,10 @@ The actions/runner commit is in `.github/upstream-runner.sha`.
 - `FeedProbe.cs`: the `feed` mode. It keeps each line as `JobServerQueue.QueueWebConsoleLine` does, serializes the message as `StringUtil.ConvertToJson` does and splits its UTF-8 bytes into the 1024-byte websocket fragments of `ResultServer.AppendLiveConsoleFeedAsync`. Those two runner classes are outside the Sdk project, so the probe copies their few lines and cites them.
 - `OutputProbe.cs`: the `output` mode. For each case it starts `/bin/sh`, which writes each write of the case with `cat` and pauses between writes, once to stdout and once to stderr. It reads the stream with the process settings of `ProcessInvoker.ExecuteAsync` when the step host gives no output encoding, and with a copy of the `StartReadStream` loop.
 - `WhichProbe.cs`: the `which` mode. For each case it builds a file tree in a new temporary directory, sets PATH, the case's variables and the current directory, and calls `WhichUtil.Which("docker", require: true)` as `DockerCommandManager` does. `WhichUtil.cs` and the files it needs (`ArgUtil`, `PathUtil`, `IOUtil`, `StringUtil`, `ITraceWriter`) are compiled in unchanged, without `OS_WINDOWS`.
-- `TemplateProbe.cs`: the `template` mode. It evaluates each case with the runner's `PipelineTemplateEvaluator` as `ExecutionContext.ToPipelineTemplateEvaluator` builds it (workflow schema, no truncated error messages) and with the functions `StepsRunner.cs` registers. It also searches for limits: the least memory limit a case passes with, and the most items a built token passes with.
+- `TemplateProbe.cs`: the `template` mode. It evaluates each case with the runner's `PipelineTemplateEvaluator` as `ExecutionContext.ToPipelineTemplateEvaluator` builds it (workflow schema, no truncated error messages) and with the functions `StepsRunner.cs` registers. It also searches for limits: the least memory limit a case passes with, and the most items a built token passes with. The `template-trace` mode evaluates the same cases, except those that search for a limit, with a trace writer and prints the debug lines, formatted as `ConditionTraceWriter` does for `if` and as the template trace writer of `ExecutionContext` does for the other methods.
 - `EventProbe.cs`: the `event` mode. It reads each case's github context with the runner's `JsonUtility`, then writes the event payload file with copies of `WriteWebhookPayload` and `GetGitHubContext` (`Runner.Worker/ExecutionContext.cs`, outside the Sdk project; the probe cites them), and reads the file's bytes back.
 - `FormatProbe.cs`: the `format` mode. It parses each JSON line (`name`, `format`, `args`) and writes either the `string.Format(CultureInfo.InvariantCulture, ...)` `output` string or the exception `error`.
-- `Program.cs`: picks the mode. Without a mode name it reads a context and a case file and prints one JSON line per case. The `lower` mode prints each Unicode scalar value that `ToLowerInvariant` changes. `ContextValue` and `Status` are ports of the runner's `ContextValueNode` and status functions; each cites its source file.
+- `Program.cs`: picks the mode. Without a mode name it reads a context and a case file and prints one JSON line per case. The `trace` mode prints the lines the evaluator writes to its trace for each case. The `lower` mode prints each Unicode scalar value that `ToLowerInvariant` changes. `ContextValue` and `Status` are ports of the runner's `ContextValueNode` and status functions; each cites its source file.
 - `Probe.csproj`: the .NET project. Its assembly name is `Test`, because the Sdk project gives `InternalsVisibleTo("Test")` and `ParseException.Kind` is internal. It targets the .NET release of the runner.
 - `run.sh`: builds the probe in the .NET SDK container that the script names by digest, and writes the result files.
 
@@ -33,13 +33,15 @@ The actions/runner commit is in `.github/upstream-runner.sha`.
 
 In `tests/fixtures/expressions/`:
 
-| Cases | Context | Memory limit | Results |
-| --- | --- | --- | --- |
-| `cases.tsv` | `context.json` | default (1 MiB) | `results.jsonl` |
-| `memory-cases.tsv` | `context.json` | 100 bytes | `memory-results.jsonl` |
-| `typed-cases.tsv` | `context.typed.json` (job message form) | default | `typed-results.jsonl` |
-| `tokens.tsv` | none | none | `tokens-results.jsonl` |
-| `template-cases.jsonl` | `template-context.json` | 10 MiB, or the case's `max` | `template-results.jsonl` |
+| Cases                  | Context                                 | Memory limit                | Results                  | Trace lines             |
+|------------------------|-----------------------------------------|-----------------------------|--------------------------|-------------------------|
+| `cases.tsv`            | `context.json`                          | default (1 MiB)             | `results.jsonl`          | `traces.jsonl`          |
+| `memory-cases.tsv`     | `context.json`                          | 100 bytes                   | `memory-results.jsonl`   | `memory-traces.jsonl`   |
+| `typed-cases.tsv`      | `context.typed.json` (job message form) | default                     | `typed-results.jsonl`    | `typed-traces.jsonl`    |
+| `tokens.tsv`           | none                                    | none                        | `tokens-results.jsonl`   | none                    |
+| `template-cases.jsonl` | `template-context.json`                 | 10 MiB, or the case's `max` | `template-results.jsonl` | `template-traces.jsonl` |
+
+A trace row of a template case has `changed` when the trace writer itself failed and so changed the result: it holds the message of the changed result.
 
 A case line is `<job status>\t<expression as a JSON string>`. A token line is `<template or context>\t<JSON>`; the probe reads it with the runner's `JsonUtility`, and a template result shows the token's file, line and column when one is set.
 
@@ -49,15 +51,15 @@ The typed cases run in order on one context object, so a dictionary keeps the lo
 
 In `tests/fixtures/masking/` (`MaskProbe.cs`):
 
-| Input | Results | What it holds |
-| --- | --- | --- |
-| `encode-values.jsonl` | `encode-results.jsonl` | each value through the eleven value encoders the runner adds (`HostContext.cs`) |
-| `cases.jsonl` | `results.jsonl` | masked text for secret variables, regex hints, values and `add-mask` data, added as `Worker.cs` and `ActionCommandManager.cs` add them; `error` when the runner refuses a regex |
-| none | `word-characters.txt` | the UTF-16 code units the .NET regex engine counts as word characters for `\b` |
-| none | `digit-characters.txt`, `space-characters.txt` | the UTF-16 code units the .NET regex engine's `\d` and `\s` match on their own |
-| none | `ampersand-search.txt` | code points that change the culture-sensitive `IndexOf("&+")` of the PowerShell encoders, with the culture name |
-| `ampersand-search.txt` | `search-corpus.tsv` | a seeded sample of strings with their `IndexOf("&+")` and `LastIndexOf("&")` results |
-| none | `icu-version.txt` | the ICU package the container's .NET used |
+| Input                  | Results                                        | What it holds                                                                                                                                                                   |
+|------------------------|------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `encode-values.jsonl`  | `encode-results.jsonl`                         | each value through the eleven value encoders the runner adds (`HostContext.cs`)                                                                                                 |
+| `cases.jsonl`          | `results.jsonl`                                | masked text for secret variables, regex hints, values and `add-mask` data, added as `Worker.cs` and `ActionCommandManager.cs` add them; `error` when the runner refuses a regex |
+| none                   | `word-characters.txt`                          | the UTF-16 code units the .NET regex engine counts as word characters for `\b`                                                                                                  |
+| none                   | `digit-characters.txt`, `space-characters.txt` | the UTF-16 code units the .NET regex engine's `\d` and `\s` match on their own                                                                                                  |
+| none                   | `ampersand-search.txt`                         | code points that change the culture-sensitive `IndexOf("&+")` of the PowerShell encoders, with the culture name                                                                 |
+| `ampersand-search.txt` | `search-corpus.tsv`                            | a seeded sample of strings with their `IndexOf("&+")` and `LastIndexOf("&")` results                                                                                            |
+| none                   | `icu-version.txt`                              | the ICU package the container's .NET used                                                                                                                                       |
 
 Results escape every non-ASCII character, so a lone surrogate that the .NET engine produces stays visible.
 

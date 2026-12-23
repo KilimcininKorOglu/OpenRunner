@@ -98,7 +98,7 @@ impl Display for Literal {
     }
 }
 
-fn operator_text(op: Op) -> &'static str {
+pub(crate) fn operator_text(op: Op) -> &'static str {
     match op {
         Op::Not => "!",
         Op::Equal => "==",

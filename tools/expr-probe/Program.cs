@@ -27,6 +27,8 @@ using Newtonsoft.Json.Linq;
 //   Test output <cases.jsonl>                      see OutputProbe.cs
 //   Test template <context.json> <cases.jsonl>     see TemplateProbe.cs
 //   Test event <cases.tsv>                         see EventProbe.cs
+//   Test trace <context.json> <cases.tsv> <maxMemory>  the trace lines of each case
+//   Test template-trace <context.json> <cases.jsonl>   see TemplateProbe.cs
 //
 // A case line is "<job status>\t<expression as a JSON string>".
 public static class Program
@@ -50,6 +52,8 @@ public static class Program
         ["template"] = args => TemplateProbe.Run(args[1], args[2]),
         ["event"] = args => EventProbe.Run(args[1]),
         ["format"] = args => FormatProbe.Run(args[1]),
+        ["trace"] = args => TraceExpressions(args[1], args[2], args[3]),
+        ["template-trace"] = args => TemplateProbe.Trace(args[1], args[2]),
     };
 
     public static int Main(string[] args)
@@ -120,12 +124,32 @@ public static class Program
         }
     }
 
+    // A ".typed.json" file holds context data in the job message form ({"t":..}).
+    private static DictionaryContextData ReadContext(string path)
+    {
+        return path.EndsWith(".typed.json", StringComparison.Ordinal)
+            ? JsonUtility.FromString<PipelineContextData>(File.ReadAllText(path)) as DictionaryContextData
+            : JObject.Parse(File.ReadAllText(path)).ToPipelineContextData() as DictionaryContextData;
+    }
+
+    // Prints the lines the evaluator writes to its trace for each case.
+    private static void TraceExpressions(string contextPath, string casesPath, string maxMemory)
+    {
+        var probe = new Probe(ReadContext(contextPath), Int32.Parse(maxMemory, CultureInfo.InvariantCulture));
+        foreach (var line in File.ReadAllLines(casesPath).Where(x => x.Length > 0))
+        {
+            var tab = line.IndexOf('\t');
+            var expression = JsonConvert.DeserializeObject<string>(line.Substring(tab + 1));
+            var trace = new TraceLines();
+            probe.Run(line.Substring(0, tab), expression, trace);
+            var output = new JObject { ["expression"] = expression, ["trace"] = new JArray(trace.Lines) };
+            Console.WriteLine(output.ToString(Formatting.None));
+        }
+    }
+
     private static void RunExpressions(string[] args)
     {
-        // A ".typed.json" file holds context data in the job message form ({"t":..}).
-        var context = args[0].EndsWith(".typed.json", StringComparison.Ordinal)
-            ? JsonUtility.FromString<PipelineContextData>(File.ReadAllText(args[0])) as DictionaryContextData
-            : JObject.Parse(File.ReadAllText(args[0])).ToPipelineContextData() as DictionaryContextData;
+        var context = ReadContext(args[0]);
         var withMemory = args.Length > 2;
         var maxMemory = withMemory ? Int32.Parse(args[2], CultureInfo.InvariantCulture) : 0;
         var probe = new Probe(context, maxMemory);
@@ -219,7 +243,7 @@ public sealed class Probe
         m_names = context.Select(pair => (INamedValueInfo)new NamedValueInfo<ContextValue>(pair.Key)).ToList();
     }
 
-    public JObject Run(string status, string expression)
+    public JObject Run(string status, string expression, TraceLines trace = null)
     {
         var output = new JObject { ["status"] = status };
         try
@@ -232,7 +256,7 @@ public sealed class Probe
             }
             var state = new State { Context = m_context, JobStatus = status };
             var options = new EvaluationOptions { MaxMemory = m_maxMemory };
-            var result = tree.Evaluate(null, null, state, options);
+            var result = tree.Evaluate(trace, null, state, options);
             output["kind"] = result.Kind.ToString();
             output["string"] = result.ConvertToString();
             output["truthy"] = result.IsTruthy;
@@ -265,6 +289,16 @@ public sealed class Probe
     private readonly DictionaryContextData m_context;
     private readonly int m_maxMemory;
     private readonly List<INamedValueInfo> m_names;
+}
+
+// Keeps the lines of an evaluation in their order.
+public sealed class TraceLines : GitHub.DistributedTask.Expressions2.ITraceWriter
+{
+    public List<string> Lines { get; } = new List<string>();
+
+    public void Info(string message) => Lines.Add(message);
+
+    public void Verbose(string message) => Lines.Add(message);
 }
 
 public sealed class State

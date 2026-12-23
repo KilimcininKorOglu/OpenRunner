@@ -48,6 +48,10 @@ docker run --rm \
         dotnet /tmp/out/Test.dll context.typed.json typed-cases.tsv 0 > typed-results.jsonl
         dotnet /tmp/out/Test.dll tokens tokens.tsv > tokens-results.jsonl
         dotnet /tmp/out/Test.dll template template-context.json template-cases.jsonl > template-results.jsonl
+        dotnet /tmp/out/Test.dll trace context.json cases.tsv 0 > traces.jsonl
+        dotnet /tmp/out/Test.dll trace context.json memory-cases.tsv 100 > memory-traces.jsonl
+        dotnet /tmp/out/Test.dll trace context.typed.json typed-cases.tsv 0 > typed-traces.jsonl
+        dotnet /tmp/out/Test.dll template-trace template-context.json template-cases.jsonl > template-traces.jsonl
         cd /masking
         dotnet /tmp/out/Test.dll encode encode-values.jsonl > encode-results.jsonl
         dotnet /tmp/out/Test.dll mask cases.jsonl > results.jsonl
