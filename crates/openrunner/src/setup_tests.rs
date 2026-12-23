@@ -104,6 +104,7 @@ pub(crate) fn settings(root: &Path) -> JobSettings {
         registration_execution_modes: std::collections::BTreeMap::new(),
         metrics: std::rc::Rc::new(crate::metrics::Metrics::new()),
         live: std::rc::Rc::default(),
+        gate: crate::gate::tests::open(),
         history: History::new(root.join("history"), Limits::default(), false),
     }
 }

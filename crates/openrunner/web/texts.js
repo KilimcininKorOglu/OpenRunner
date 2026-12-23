@@ -61,9 +61,16 @@ export const TEXTS = {
     "status.recent": "Latest jobs",
     "status.all": "All jobs",
     "status.idle": "Idle",
+    "hold.jobs":
+      "No new job is taken: as many jobs run as this server may run at the same time ({limit}). The next jobs wait in the queue of GitHub.",
+    "hold.disk":
+      "No new job is taken: the disk of {path} has {free} free, and at least {min} is needed. The next jobs wait in the queue of GitHub.",
+    "hold.unknown_disk":
+      "No new job is taken: the free space of {path} cannot be read ({error}). The next jobs wait in the queue of GitHub.",
     "status.job": "Runs a job",
     "link.starting": "Starting, the service cleans up first",
     "link.connected": "Connected",
+    "link.waiting": "Waits, no new job is taken. GitHub can show it as offline.",
     "link.disconnected": "Not connected",
     "link.reconnecting": "Reconnecting",
     "link.ended": "Ended",
@@ -152,6 +159,10 @@ export const TEXTS = {
     "settings.about.history_max_days": "Jobs older than this number of days leave the history.",
     "settings.about.history_max_size":
       "The size limit of the history. The oldest jobs leave it first. Example: 5GB.",
+    "settings.about.max_concurrent_jobs":
+      "How many jobs may run at the same time on this server. The jobs of all registrations count together, and the others wait in the queue of GitHub. 0: no limit.",
+    "settings.about.min_free_disk":
+      "No new job is taken while a disk has less free space than this. Running jobs go on. Example: 10GB. 0: off.",
     "settings.about.log_level":
       "How much the service writes to its log: error the least, trace the most.",
     "settings.about.log_format":
@@ -333,9 +344,16 @@ export const TEXTS = {
     "status.recent": "Son işler",
     "status.all": "Bütün işler",
     "status.idle": "Boşta",
+    "hold.jobs":
+      "Yeni iş alınmıyor. Bu sunucuda aynı anda en çok {limit} iş çalışabilir ve bu sınır dolu. Sonraki işler GitHub kuyruğunda bekler.",
+    "hold.disk":
+      "Yeni iş alınmıyor. {path} dizininin diskinde {free} boş alan var, en az {min} gerekiyor. Sonraki işler GitHub kuyruğunda bekler.",
+    "hold.unknown_disk":
+      "Yeni iş alınmıyor. {path} dizininin diskindeki boş alan okunamadı ({error}). Sonraki işler GitHub kuyruğunda bekler.",
     "status.job": "İş çalıştırıyor",
     "link.starting": "Başlıyor, servis önce temizlik yapıyor",
     "link.connected": "Bağlı",
+    "link.waiting": "Bekliyor, yeni iş alınmıyor. GitHub'da Offline görünebilir.",
     "link.disconnected": "Bağlı değil",
     "link.reconnecting": "Yeniden bağlanıyor",
     "link.ended": "Sona erdi",
@@ -426,6 +444,10 @@ export const TEXTS = {
     "settings.about.history_max_days": "Bu gün sayısından eski işler geçmişten silinir.",
     "settings.about.history_max_size":
       "İş geçmişinin boyut sınırı. Önce en eski işler silinir. Örnek: 5GB.",
+    "settings.about.max_concurrent_jobs":
+      "Bu sunucuda aynı anda en fazla kaç işin çalışacağı. Bütün kayıtların işleri birlikte sayılır, diğer işler GitHub'da sırada bekler. 0: sınır yok.",
+    "settings.about.min_free_disk":
+      "Bir diskteki boş alan bu değerin altına inince yeni iş alınmaz. Çalışan işler devam eder. Örnek: 10GB. 0: kapalı.",
     "settings.about.log_level":
       "Servisin log'una yazılan satırların miktarı. error en az, trace en çok satırı yazar.",
     "settings.about.log_format":

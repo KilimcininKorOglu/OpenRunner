@@ -3,10 +3,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -87,14 +88,34 @@ impl Machine {
     /// A service that gives `answer` to one request; returns the request.
     fn service(&self, answer: &'static str) -> JoinHandle<Vec<u8>> {
         let listener = UnixListener::bind(self.data().join("control.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
         thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = client_of(&listener);
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(CLIENT_LIMIT)).unwrap();
             let mut request = vec![0; 7];
             stream.read_exact(&mut request).unwrap();
             stream.write_all(answer.as_bytes()).unwrap();
             request
         })
     }
+}
+
+/// How long the service waits for a command that may never ask.
+const CLIENT_LIMIT: Duration = Duration::from_secs(5);
+
+fn client_of(listener: &UnixListener) -> UnixStream {
+    let start = Instant::now();
+    while start.elapsed() < CLIENT_LIMIT {
+        match listener.accept() {
+            Ok((stream, _)) => return stream,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+    panic!("no command asked the service");
 }
 
 /// The line of `text` that starts with `key`, its words one space apart.
@@ -128,6 +149,8 @@ fn set_takes_every_kind_of_value() {
             "default_image = \"debian:13\"",
         ),
         ("history_max_days", "7", "history_max_days = 7"),
+        ("max_concurrent_jobs", "2", "max_concurrent_jobs = 2"),
+        ("min_free_disk", "10GB", "min_free_disk = \"10GB\""),
         ("cache_max_size", "5GB", "cache_max_size = \"5GB\""),
         ("auto_update", "true", "auto_update = true"),
         (

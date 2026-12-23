@@ -52,6 +52,8 @@ pub enum Kind {
     Size,
     /// A whole number of days.
     Days,
+    /// A whole number; zero is no limit.
+    Count,
     /// On or off.
     Switch,
     /// Names of registrations.
@@ -63,7 +65,7 @@ impl Kind {
     fn written(self, value: &Json) -> Option<Value> {
         match self {
             Self::Text | Self::Choice(_) | Self::Size => value.as_str().map(Value::from),
-            Self::Days => value.as_i64().map(Value::from),
+            Self::Days | Self::Count => value.as_i64().map(Value::from),
             Self::Switch => value.as_bool().map(Value::from),
             Self::Names => {
                 let names = value.as_array()?.iter().map(Json::as_str);
@@ -77,7 +79,7 @@ impl Kind {
     fn of_text(self, text: &str) -> Option<Json> {
         match self {
             Self::Text | Self::Choice(_) | Self::Size => Some(json!(text)),
-            Self::Days => text.parse::<i64>().ok().map(Json::from),
+            Self::Days | Self::Count => text.parse::<i64>().ok().map(Json::from),
             Self::Switch => text.parse::<bool>().ok().map(Json::from),
             Self::Names if text.is_empty() => Some(json!([])),
             Self::Names => Some(text.split(',').collect()),
@@ -130,7 +132,7 @@ const fn hidden(
 }
 
 /// Every setting.
-pub const SETTINGS: [Setting; 21] = [
+pub const SETTINGS: [Setting; 23] = [
     shown(
         "default_image",
         Applies::NewJobs,
@@ -177,6 +179,20 @@ pub const SETTINGS: [Setting; 21] = [
         (&old.registration_limits, &old.registration_execution_modes)
             != (&new.registration_limits, &new.registration_execution_modes)
     }),
+    shown(
+        "max_concurrent_jobs",
+        Applies::AtOnce,
+        Kind::Count,
+        |config| json!(config.gate.max_jobs),
+        |old, new| old.gate.max_jobs != new.gate.max_jobs,
+    ),
+    shown(
+        "min_free_disk",
+        Applies::AtOnce,
+        Kind::Size,
+        |config| json!(size_text(config.gate.min_free_disk)),
+        |old, new| old.gate.min_free_disk != new.gate.min_free_disk,
+    ),
     shown(
         "log_level",
         Applies::AtOnce,

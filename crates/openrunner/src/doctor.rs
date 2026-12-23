@@ -126,6 +126,46 @@ impl Finding {
     }
 }
 
+/// Runs the docker program that `env` leads to with `arguments`; returns its
+/// path and the lines it printed, or why there is no answer within `limit`.
+pub(crate) async fn ask_docker(
+    env: &[(String, String)],
+    arguments: &str,
+    limit: Duration,
+) -> Result<(String, Vec<String>), String> {
+    let variable = |name: &str| lookup(env, name);
+    let docker = which::find_docker(variable("PATH").as_deref(), ROOT, &variable)
+        .map_err(|error| error.to_string())?;
+    let command = process::Command {
+        program: &docker,
+        arguments,
+        directory: Path::new(ROOT),
+        env,
+    };
+    let (mut output, mut errors) = (Vec::new(), Vec::new());
+    let mut keep = |stream, line: String| match stream {
+        Stream::Stdout => output.push(line),
+        Stream::Stderr => errors.push(line),
+    };
+    let ended = timeout(
+        limit,
+        process::run(&command, Waits::default(), None, &mut keep),
+    )
+    .await
+    .map_err(|_| no_answer(&docker, limit))?
+    .map_err(|error| error.to_string())?;
+    if ended != Ended::Exited(0) {
+        let reason = errors.into_iter().find(|line| !line.trim().is_empty());
+        return Err(reason.unwrap_or_else(|| format!("{docker} failed")));
+    }
+    Ok((docker, output))
+}
+
+fn no_answer(asked: &str, limit: Duration) -> String {
+    let seconds = limit.as_secs();
+    format!("{asked} gave no answer within {seconds} seconds")
+}
+
 /// A registration on disk by its name.
 type Loaded = (String, Result<Registration, RegistrationError>);
 
@@ -230,40 +270,11 @@ impl Doctor<'_> {
     }
 
     async fn engine(&self) -> Result<String, String> {
-        let variable = |name: &str| lookup(self.env, name);
-        let docker = which::find_docker(variable("PATH").as_deref(), ROOT, &variable)
-            .map_err(|error| error.to_string())?;
-        let command = process::Command {
-            program: &docker,
-            arguments: ENGINE_VERSION,
-            directory: Path::new(ROOT),
-            env: self.env,
-        };
-        let (mut output, mut errors) = (Vec::new(), Vec::new());
-        let mut keep = |stream, line: String| match stream {
-            Stream::Stdout => output.push(line),
-            Stream::Stderr => errors.push(line),
-        };
-        let ended = timeout(
-            self.limit,
-            process::run(&command, Waits::default(), None, &mut keep),
-        )
-        .await
-        .map_err(|_| self.no_answer(&docker))?
-        .map_err(|error| error.to_string())?;
-        if ended != Ended::Exited(0) {
-            let reason = errors.into_iter().find(|line| !line.trim().is_empty());
-            return Err(reason.unwrap_or_else(|| format!("{docker} failed")));
-        }
+        let (docker, output) = ask_docker(self.env, ENGINE_VERSION, self.limit).await?;
         let version = server_line(&output)
             .and_then(|line| check_version(line, &docker))
             .map_err(|error| error.to_string())?;
         Ok(format!("{docker}, engine API version {version}"))
-    }
-
-    fn no_answer(&self, asked: &str) -> String {
-        let seconds = self.limit.as_secs();
-        format!("{asked} gave no answer within {seconds} seconds")
     }
 
     /// Whether the system manager may start `binary`.
@@ -320,7 +331,7 @@ impl Doctor<'_> {
             .map(|(name, registration)| {
                 let client = self.client.clone();
                 let limit = self.limit;
-                let late = self.no_answer("GitHub");
+                let late = no_answer("GitHub", limit);
                 tokio::spawn(async move {
                     let known = timeout(limit, authenticate(&client, &name, registration));
                     match known.await.unwrap_or(Err(late)) {

@@ -152,6 +152,7 @@ export function statusView(root, signal) {
       root,
       el("h1", {}, t("menu.status")),
       status.restarting && el("p", { class: "notice" }, t("restart.waiting")),
+      status.hold && el("p", { class: "notice" }, t(`hold.${status.hold.reason}`, status.hold)),
       updateNotice(status),
       serviceFacts(status),
       el("h2", {}, t("status.registrations")),

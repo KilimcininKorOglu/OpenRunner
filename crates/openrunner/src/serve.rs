@@ -467,6 +467,7 @@ where
     if let Some(job) = dispatcher.take_acquired() {
         dispatcher.start(listener.job_inputs(), job);
     }
+    dispatcher.release_unused();
     Ok(Some(next))
 }
 

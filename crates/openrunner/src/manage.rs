@@ -7,11 +7,12 @@ use std::time::{Duration, SystemTime};
 use openrunner_protocol::timestamp::millisecond_utc;
 use serde::Serialize;
 
+use crate::gate::{Gate, Hold};
 use crate::history::History;
 use crate::history_reader::{Cursor, JobDetail, JobPage, LogPart, ReadError, SummaryPart};
 use crate::list::{NONE, columns};
 use crate::listener::Host;
-use crate::live::{Link, Live};
+use crate::live::{Link, Live, Seen};
 use crate::operation::{Addition, Operation, OperationError, Operations, Removal};
 use crate::restart::{RestartError, Restarter};
 use crate::serve::one_line;
@@ -40,6 +41,8 @@ pub struct Status {
     /// Whether the process takes no new job and restarts after the running
     /// ones.
     pub restarting: bool,
+    /// Why the process takes no new job, if a limit keeps it from that.
+    pub hold: Option<Hold>,
     /// The version that is newer than this program, if one is known.
     pub new_version: Option<String>,
     /// Whether the process can install a new version and restart on it.
@@ -57,6 +60,10 @@ impl Status {
         );
         if self.restarting {
             text.push_str("No new job is taken; the restart waits for the running jobs.\n");
+        }
+        if let Some(hold) = &self.hold {
+            let hold = one_line(&hold.to_string());
+            text.push_str(&["No new job is taken: ", &hold, ".\n"].concat());
         }
         if let Some(version) = &self.new_version {
             text.push_str(&["Version ", &one_line(version), " is available.\n"].concat());
@@ -90,6 +97,7 @@ pub struct Manager {
     architecture: String,
     started_at: String,
     live: Rc<Live>,
+    gate: Rc<Gate>,
     history: History,
     restarter: Restarter,
     settings: Rc<SettingsStore>,
@@ -113,6 +121,7 @@ impl Manager {
             architecture: host.identity.architecture.clone(),
             started_at: millisecond_utc(now),
             live: Rc::clone(&jobs.live),
+            gate: Rc::clone(&jobs.gate),
             history: jobs.history.clone(),
             restarter,
             settings,
@@ -209,14 +218,19 @@ impl Manager {
                 .find(|(_, registration)| *registration == name);
             job.map(|(id, _)| id.clone())
         };
+        let hold = self.gate.hold();
+        let link_of = |seen: &Seen| match seen.link {
+            Link::Connected if hold.is_some() && !seen.busy => Link::Waiting,
+            link => link,
+        };
         let registrations = self
             .live
             .registrations()
             .into_iter()
             .map(|seen| RegistrationStatus {
                 job: job_of(&seen.name),
+                link: link_of(&seen),
                 name: seen.name,
-                link: seen.link,
                 busy: seen.busy,
             })
             .collect();
@@ -228,6 +242,7 @@ impl Manager {
             started_at: self.started_at.clone(),
             can_restart: self.restarter.is_possible(),
             restarting: self.is_restarting(),
+            hold,
             new_version: self.operations.updates().new_version(),
             can_update: self.operations.updates().can_install(),
             registrations,

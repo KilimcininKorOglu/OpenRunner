@@ -6,6 +6,7 @@ use tokio::time::sleep;
 use super::*;
 use crate::config::ExecutionPolicy;
 use crate::configure::tests::host;
+use crate::gate::Hold;
 use crate::history::{History, Limits};
 use crate::listener::tests::no_results;
 use crate::registrations::Registrations;
@@ -354,6 +355,32 @@ async fn changed_history_limits_hold_for_the_history_in_use() {
     );
     assert_eq!(started.history.prune(now).await, Vec::<String>::new());
     assert!(!dir.join("ended").exists());
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn changed_limits_for_new_jobs_hold_at_once() {
+    let service = Service::new(Some(""), &[]);
+    let gate = Rc::clone(&service.jobs.get().gate);
+    let _running = gate.take().unwrap();
+    assert_eq!(gate.hold(), None);
+    service
+        .while_running(async {
+            service.write("max_concurrent_jobs = 1");
+            sleep(NOTICED).await;
+            assert_eq!(gate.hold(), Some(Hold::Jobs { limit: 1 }));
+            // No disk has a million gigabytes.
+            service.write("min_free_disk = \"1000000GB\"");
+            sleep(NOTICED).await;
+            assert!(matches!(gate.hold(), Some(Hold::Disk { .. })));
+            service.write("");
+            sleep(NOTICED).await;
+            assert_eq!(gate.hold(), None);
+        })
+        .await;
+    assert_eq!(
+        service.logged("Settings reloaded: max_concurrent_jobs, min_free_disk."),
+        1
+    );
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

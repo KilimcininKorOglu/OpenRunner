@@ -5,6 +5,7 @@ use wiremock::ResponseTemplate;
 
 use super::*;
 use crate::config_store::ConfigStore;
+use crate::gate::tests::limited_to;
 use crate::listener::migration_tests::{both_tokens, migrating, queued};
 use crate::listener::tests::{
     Run, SESSION_A, fixture_body, hosting, json_answer, mount, no_files, no_results, query,
@@ -207,6 +208,46 @@ async fn a_job_request_is_acknowledged_acquired_renewed_and_completed_as_failed(
     assert!(run.lines.has("Job basic completed with result: Failed"));
     let results = run.lines.results("basic");
     assert_eq!(results, [None, Some("Failed".to_owned())]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_without_a_place_is_neither_acknowledged_nor_acquired() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    run_service(&tls, "basic").await;
+    let gate = limited_to(1);
+    let slot = gate.take().unwrap();
+    let host = hosting(crate::setup::JobSettings {
+        gate: Rc::clone(&gate),
+        ..no_results()
+    });
+    let registration = registration(&tls, false);
+    let policy = vss::CONNECTION;
+    let job = job_request(&tls);
+    let mut throttle = AcquireThrottle::default();
+    let ((), run) = with_host(
+        &tls,
+        &registration,
+        no_files(),
+        policy,
+        host,
+        async |listener| {
+            listener.open().await.unwrap();
+            let next = handle_and_run(listener, &job, &mut throttle).await;
+            assert_eq!(next.unwrap(), Next::Listen);
+            assert_eq!(requests(&tls, "POST", "/acknowledge").await.len(), 0);
+            assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 0);
+            // The same request is taken once there is a place.
+            drop(slot);
+            let next = handle_and_run(listener, &job, &mut throttle).await;
+            assert_eq!(next.unwrap(), Next::Listen);
+        },
+    )
+    .await;
+    assert_eq!(requests(&tls, "POST", "/acknowledge").await.len(), 1);
+    assert_eq!(requests(&tls, "POST", "/run/acquirejob").await.len(), 1);
+    assert_eq!(run.lines.details("A job request was not taken: "), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]

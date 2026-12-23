@@ -16,6 +16,8 @@ pub enum Link {
     #[default]
     Disconnected,
     Connected,
+    /// No job runs, and the process takes no new one.
+    Waiting,
     Reconnecting,
     /// The registration takes no more jobs and did not fail.
     Ended,
@@ -31,6 +33,7 @@ impl Link {
             Self::Starting => "starting",
             Self::Disconnected => "disconnected",
             Self::Connected => "connected",
+            Self::Waiting => "waiting",
             Self::Reconnecting => "reconnecting",
             Self::Ended => "ended",
             Self::Failed => "failed",

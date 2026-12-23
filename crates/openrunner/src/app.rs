@@ -30,6 +30,7 @@ use crate::configure::{Configure, ConfigureError};
 use crate::crash_cleanup;
 use crate::doctor::{self, Doctor};
 use crate::followed::Followed;
+use crate::gate::Gate;
 use crate::history::History;
 use crate::host::{self, HostError};
 use crate::list::{self, ListError};
@@ -814,6 +815,7 @@ fn runner_host(
         registration_execution_modes: config.registration_execution_modes.clone(),
         metrics: Rc::new(Metrics::new()),
         live: Rc::default(),
+        gate: Rc::new(Gate::new(config.gate, &config.data_dir)),
         history: History::new(
             config.data_dir.join(HISTORY),
             config.history,
@@ -902,6 +904,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
                 drain_before_restart(watched.installed, &requested, &start_drain, terminal),
                 follow_settings(watched.reloader, status, terminal),
                 prune_history(history, jobs.clock, terminal),
+                jobs.gate.follow(&jobs.env, terminal),
                 auto_update.follow(Looks::DAILY, terminal),
             )
             .map(|_| ())

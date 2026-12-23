@@ -1,4 +1,6 @@
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use openrunner_protocol::broker::Message;
 use openrunner_protocol::vss;
@@ -9,6 +11,8 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
+use crate::gate::Gate;
+use crate::gate::tests::limited_to;
 use crate::history::{History, Limits, Verdict};
 use crate::job::tests::{RESULTS_ENDPOINT, job_message, job_request, renew_gone, renewed};
 use crate::listener::Host;
@@ -17,6 +21,7 @@ use crate::listener::tests::{
     json_answer, mount, no_files, no_results, query, registration, requests, session_answer,
     token_answer,
 };
+use crate::live::Link;
 use crate::registration::{
     CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE, Registration, RegistrationDir, invalid,
 };
@@ -1495,6 +1500,17 @@ async fn serve_many_signalled(
     served: Vec<Served>,
     signal: impl AsyncFnOnce(watch::Sender<bool>, watch::Sender<bool>),
 ) -> (Exit, Vec<String>) {
+    serve_many_hosting(tls, served, (host(), no_wait), signal).await
+}
+
+/// [`serve_many_signalled`] whose jobs share what `host` holds, and whose
+/// waits last as long as `pause` says.
+async fn serve_many_hosting(
+    tls: &TlsMock,
+    served: Vec<Served>,
+    (host, pause): (Host, fn(Duration) -> Duration),
+    signal: impl AsyncFnOnce(watch::Sender<bool>, watch::Sender<bool>),
+) -> (Exit, Vec<String>) {
     let screen = Screen::default();
     let terminal = Rc::new(RefCell::new(screen.clone()));
     let (stop, shutdown) = watch::channel(false);
@@ -1502,10 +1518,10 @@ async fn serve_many_signalled(
     let service = Service {
         client: tls.trusting_client(),
         policy: vss::CONNECTION,
-        host: host(),
+        host,
         terminal,
         signals: Signals::new(shutdown, drain),
-        pause: no_wait as fn(Duration) -> Duration,
+        pause,
         retry: Duration::ZERO,
     };
     let both = async {
@@ -1691,6 +1707,206 @@ async fn the_exit_code_is_that_of_the_first_failed_registration_in_order() {
     assert_eq!(code, SESSION_CONFLICT);
     let refused = "error: [b] /data/b/.runner: not JSON".to_owned();
     assert!(shown.contains(&refused), "{shown:?}");
+}
+
+// The gate: with `max_concurrent_jobs` the jobs of all registrations share the
+// places, and a job without one stays in its queue.
+
+/// The jobs of a process that takes new ones only through `gate`.
+fn gated(gate: &Rc<Gate>) -> Host {
+    hosting(JobSettings {
+        gate: Rc::clone(gate),
+        ..no_results()
+    })
+}
+
+/// A job in the queue of `name`: each poll of the idle registration brings it
+/// until it is acknowledged.
+async fn queued_job_of(tls: &TlsMock, name: &str) {
+    let taken = Arc::new(AtomicBool::new(false));
+    let is_taken = Arc::clone(&taken);
+    let job = json_answer(200, &fixture_body_of(&job_request(tls)));
+    Mock::given(method("GET"))
+        .and(path(format!("/{name}/message")))
+        .respond_with(move |request: &wiremock::Request| {
+            if query(request, "status") == "Busy" || is_taken.load(Ordering::SeqCst) {
+                held_poll()
+            } else {
+                job.clone()
+            }
+        })
+        .mount(tls.server())
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/{name}/acknowledge")))
+        .respond_with(move |_: &wiremock::Request| {
+            taken.store(true, Ordering::SeqCst);
+            ResponseTemplate::new(200)
+        })
+        .mount(tls.server())
+        .await;
+}
+
+/// The number of polls that all of [`NAMES`] have sent while idle.
+async fn idle_polls(tls: &TlsMock) -> usize {
+    let mut count = 0;
+    for name in NAMES {
+        let statuses = statuses(tls, "GET", &format!("/{name}/message")).await;
+        count += statuses.iter().filter(|status| *status == "Online").count();
+    }
+    count
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn three_registrations_with_one_place_run_their_jobs_one_after_the_other() {
+    let tls = TlsMock::start().await;
+    for name in NAMES {
+        queued_job_of(&tls, name).await;
+        broker_of(&tls, name, held_poll()).await;
+    }
+    run_service_with(&tls, long_renew(), ResponseTemplate::new(204)).await;
+    let served = NAMES.map(|name| prefixed(&tls, name)).into();
+    // The waits are short, so each registration keeps its one session.
+    let host = (gated(&limited_to(1)), (|wait| wait) as fn(_) -> _);
+    let (exit, _) = serve_many_hosting(&tls, served, host, async |shutdown, _drain| {
+        until_received(&tls, "POST", "/job/renewjob", 1).await;
+        // The first job runs for 500 ms. The other two are offered again at
+        // once by each poll, so their registrations send none.
+        let polls = idle_polls(&tls).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(idle_polls(&tls).await, polls);
+        until_received(&tls, "POST", "/job/completejob", 3).await;
+        shutdown.send_replace(true);
+    })
+    .await;
+    assert_eq!(exit, NOT_DRAINED);
+    let order: Vec<_> = arrivals(&tls)
+        .await
+        .iter()
+        .filter_map(|line| line.rsplit('/').next().map(str::to_owned))
+        .filter(|route| ["acknowledge", "completejob"].contains(&route.as_str()))
+        .collect();
+    assert_eq!(order, ["acknowledge", "completejob"].repeat(3));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_long_wait_for_a_place_closes_the_session_and_its_end_opens_a_new_one() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_C), 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    delete_answer(&tls, 204).await;
+    let gate = limited_to(1);
+    let host = gated(&gate);
+    let live = Rc::clone(&host.jobs.get().live);
+    let link = || live.registrations().first().map(|seen| seen.link);
+    let registration = registration(&tls, false);
+    let registered = (&registration, no_files());
+    let lines = Lines::default();
+    let code = serve_hosting(&tls, registered, host, lines.clone(), async |sender| {
+        until_received(&tls, "GET", "/message", 1).await;
+        let slot = gate.take().unwrap();
+        until_received(&tls, "DELETE", "/session", 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(link(), Some(Link::Waiting));
+        assert_eq!(requests(&tls, "GET", "/message").await.len(), 1);
+        drop(slot);
+        until_received(&tls, "GET", "/message", 2).await;
+        assert_eq!(link(), Some(Link::Connected));
+        // A stop ends the wait, and the closed session is not closed again.
+        let _slot = gate.take().unwrap();
+        until_received(&tls, "DELETE", "/session", 2).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sender.send_replace(true);
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    for (verb, route) in [("GET", "/message"), ("DELETE", "/session")] {
+        let sent = requests(&tls, verb, route).await;
+        let ids: Vec<_> = sent
+            .iter()
+            .map(|request| query(request, "sessionId"))
+            .collect();
+        assert_eq!(ids, [SESSION_A, SESSION_C], "{verb} {route}");
+    }
+    assert_eq!(lines.count("\u{221a} Connected"), 1);
+}
+
+/// The server refuses the next start while the session of this one is open.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_while_a_waiting_registration_closes_its_session_still_closes_it() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let slow = ResponseTemplate::new(204).set_delay(Duration::from_millis(500));
+    mount(&tls, "DELETE", "/session", slow, 1).await;
+    delete_answer(&tls, 204).await;
+    let gate = limited_to(1);
+    let _slot = gate.take().unwrap();
+    let registration = registration(&tls, false);
+    let registered = (&registration, no_files());
+    let lines = Lines::default();
+    let code = serve_hosting(&tls, registered, gated(&gate), lines, async |sender| {
+        until_received(&tls, "DELETE", "/session", 1).await;
+        sender.send_replace(true);
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    // The first request was cut before its answer.
+    let closed = requests(&tls, "DELETE", "/session").await;
+    assert_eq!(closed.len(), 2);
+    assert_eq!(query(&closed[1], "sessionId"), SESSION_A);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_one_time_registration_waits_for_a_place_and_then_runs_its_job() {
+    let tls = TlsMock::start().await;
+    job_with(&tls, renewed(), ResponseTemplate::new(204)).await;
+    mount(&tls, "POST", "/session", session_answer(SESSION_C), 1).await;
+    // A session that the server does not close keeps no job away.
+    delete_answer(&tls, 500).await;
+    let gate = limited_to(1);
+    let slot = gate.take().unwrap();
+    let mut registration = registration(&tls, false);
+    registration.settings.options.ephemeral = true;
+    let registered = (&registration, no_files());
+    let lines = Lines::default();
+    let host = gated(&gate);
+    let code = serve_hosting(&tls, registered, host, lines.clone(), async |sender| {
+        until_received(&tls, "DELETE", "/session", 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(requests(&tls, "GET", "/message").await.len(), 0);
+        drop(slot);
+        never_stop(sender).await;
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
+    let kept = "warning: The session of the waiting registration was not deleted: ";
+    assert_eq!(lines.count(kept), 1);
+    assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_that_is_not_handed_out_gives_its_place_back() {
+    let tls = TlsMock::start().await;
+    session_and_token(&tls).await;
+    let job = json_answer(200, &fixture_body_of(&job_request(&tls)));
+    mount(&tls, "GET", "/message", job, 1).await;
+    mount(&tls, "GET", "/message", held_poll(), 100).await;
+    mount(&tls, "POST", "/acknowledge", ResponseTemplate::new(200), 1).await;
+    let refused = ResponseTemplate::new(409);
+    mount(&tls, "POST", "/run/acquirejob", refused, 1).await;
+    delete_answer(&tls, 204).await;
+    let gate = limited_to(1);
+    let registration = registration(&tls, false);
+    let registered = (&registration, no_files());
+    let lines = Lines::default();
+    let code = serve_hosting(&tls, registered, gated(&gate), lines, async |sender| {
+        until_received(&tls, "GET", "/message", 2).await;
+        assert_eq!(gate.hold(), None);
+        sender.send_replace(true);
+    })
+    .await;
+    assert_eq!(code, SUCCESS);
 }
 
 // The drain: after an update no new job is taken, the running job goes on to

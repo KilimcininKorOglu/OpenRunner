@@ -305,6 +305,7 @@ const VIEW = {
     { key: "label", kind: "text", value: "openrunner", locked: false },
     { key: "cache_max_size", kind: "size", value: "10GB", locked: false },
     { key: "history_max_days", kind: "days", value: 90, locked: false },
+    { key: "max_concurrent_jobs", kind: "count", value: 0, locked: false },
     { key: "fork_pull_requests_disabled", kind: "names", value: ["b", "a"], locked: false },
     { key: "log_level", kind: { choice: ["info", "debug"] }, value: "info", locked: true },
     { key: "auto_update", kind: "switch", value: false, locked: false },
@@ -325,6 +326,7 @@ function held(settings = {}, registrations = {}) {
         label: "openrunner",
         cache_max_size: "10GB",
         history_max_days: "90",
+        max_concurrent_jobs: "0",
         fork_pull_requests_disabled: ["a", "b"],
         log_level: "info",
         auto_update: false,
@@ -346,6 +348,10 @@ test("only what the reader changed goes to the server", () => {
   assert.equal(
     sent({ label: "team", history_max_days: "30", fork_pull_requests_disabled: [] }),
     '{"revision":"r1","settings":{"label":"team","history_max_days":30,"fork_pull_requests_disabled":[]},"registrations":{}}',
+  );
+  assert.equal(
+    sent({ max_concurrent_jobs: "2" }),
+    '{"revision":"r1","settings":{"max_concurrent_jobs":2},"registrations":{}}',
   );
   assert.equal(
     sent({ auto_update: true }),

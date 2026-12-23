@@ -107,6 +107,7 @@ pub(crate) fn no_results() -> JobSettings {
         registration_execution_modes: std::collections::BTreeMap::new(),
         metrics: Rc::new(crate::metrics::Metrics::new()),
         live: Rc::default(),
+        gate: crate::gate::tests::open(),
         history: crate::history::History::new(
             std::path::PathBuf::from("/nonexistent/openrunner-history"),
             crate::history::Limits::default(),

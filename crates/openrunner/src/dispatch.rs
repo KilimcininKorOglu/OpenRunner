@@ -13,6 +13,7 @@ use openrunner_protocol::run_service::AcquiredJob;
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 
+use crate::gate::{Gate, Slot};
 use crate::job::{self, Canceller, JobInputs, Stop};
 use crate::listener::{Ended, Output};
 
@@ -21,6 +22,9 @@ pub struct Dispatcher {
     /// A job acquired and not started yet.
     acquired: Option<AcquiredJob>,
     running: Option<Running>,
+    /// The place of the acquired or running job among the jobs of the
+    /// process.
+    slot: Option<Slot>,
     /// Whether a job has been started, for a one-time registration.
     started: bool,
     /// True while a job runs; the listener reports `Busy` then.
@@ -42,6 +46,7 @@ impl Dispatcher {
         Self {
             acquired: None,
             running: None,
+            slot: None,
             started: false,
             busy,
         }
@@ -51,6 +56,22 @@ impl Dispatcher {
     #[must_use]
     pub fn started(&self) -> bool {
         self.started
+    }
+
+    /// Takes a place for a job from `gate`; returns false when there is none.
+    /// A new job gets the place of the one it cancels.
+    pub fn claim(&mut self, gate: &Rc<Gate>) -> bool {
+        if self.slot.is_none() {
+            self.slot = gate.take();
+        }
+        self.slot.is_some()
+    }
+
+    /// Gives the place back when no job came to it.
+    pub fn release_unused(&mut self) {
+        if self.acquired.is_none() && self.running.is_none() {
+            self.slot = None;
+        }
     }
 
     /// Keeps `job` to be started.
@@ -121,6 +142,7 @@ impl Dispatcher {
         };
         let result = (&mut running.task).await;
         self.running = None;
+        self.slot = None;
         self.busy.send_replace(false);
         finished(result).map_err(Ended::Job)
     }

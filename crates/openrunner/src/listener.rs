@@ -32,6 +32,7 @@ use crate::auth_migration::{
 };
 use crate::config::LogLevel;
 use crate::config_store::ConfigStore;
+use crate::gate::Gate;
 use crate::job::{Canceller, JobInputs};
 use crate::live::Link;
 use crate::registration::{OAuthCredentials, Registration, RegistrationError, RunnerSettings};
@@ -100,6 +101,9 @@ pub struct Identity {
 /// "Set up job" fails with this when `.runner` cannot be read for the
 /// instance label. The text names no path.
 pub const UNREADABLE_RUNNER: &str = "The .runner file of the registration could not be read.";
+
+/// How long a session stays open without a poll.
+const SILENT_LIMIT: Duration = Duration::from_secs(30);
 
 /// What every listener of the process shares about this process.
 #[derive(Clone)]
@@ -568,7 +572,12 @@ where
             if let Err(error) = self.reload_credentials() {
                 return self.not_opened(Ended::Files(error));
             }
-            self.output.line("\u{221a} Connected to GitHub")?;
+            // The end of a wait is no news: it comes with the end of any job.
+            let level = match self.link {
+                Link::Waiting => LogLevel::Debug,
+                _ => LogLevel::Info,
+            };
+            self.output.log(level, "\u{221a} Connected to GitHub")?;
             let error = match self.create_session().await {
                 Ok(session) => return self.opened(session, failing).map(|()| Opening::Opened),
                 Err(error) => error,
@@ -788,6 +797,7 @@ where
             self.open().await?;
         }
         loop {
+            self.wait_for_gate().await?;
             self.migration_duties(Instant::now()).await?;
             // A changed migration reloads the broker's credentials before
             // the next poll.
@@ -808,6 +818,47 @@ where
                 Err(error) => self.poll_failed(error).await?,
             }
         }
+    }
+
+    /// Waits while the process takes no new job. Each poll of a registration
+    /// that has a job in its queue brings that job again at once, so an idle
+    /// one does not poll. The poll of a running job brings its cancellation
+    /// and goes on.
+    ///
+    /// A session without a poll gets no job for minutes after its next poll,
+    /// so a wait over [`SILENT_LIMIT`] closes it and opens a new one at the
+    /// end.
+    async fn wait_for_gate(&mut self) -> Result<(), Ended> {
+        let gate = self.gate();
+        while !*self.busy.borrow() && gate.hold().is_some() {
+            let limit = (self.pause)(SILENT_LIMIT);
+            if tokio::time::timeout(limit, gate.opened()).await.is_err() {
+                self.stand_by().await?;
+                gate.opened().await;
+                self.open().await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes the session until the process takes a new job.
+    async fn stand_by(&mut self) -> io::Result<()> {
+        self.mark_disconnected(false);
+        self.set_link(Link::Waiting);
+        match self.delete_session().await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let text =
+                    format!("The session of the waiting registration was not deleted: {error}");
+                self.output.log(LogLevel::Warn, &text)
+            }
+        }
+    }
+
+    /// Whether the process takes a new job.
+    #[must_use]
+    pub fn gate(&self) -> Rc<Gate> {
+        Rc::clone(&self.jobs.get().gate)
     }
 
     /// The auth migration telemetry and claims check, run between polls.
@@ -888,13 +939,16 @@ where
     }
 
     /// One poll with the current status. A status change cancels it, and
-    /// the next poll goes out at once with the new status.
+    /// the next poll goes out at once with the new status. A closed gate
+    /// cancels the poll of an idle registration.
     async fn poll(&mut self) -> Result<Option<Message>, CallError> {
+        let gate = self.gate();
         let mut changes = self.busy.subscribe();
+        let is_busy = *changes.borrow_and_update();
         let session = self.session.as_deref().unwrap_or_default();
         let report = Report {
             session_id: session,
-            status: status_of(*changes.borrow_and_update()),
+            status: status_of(is_busy),
             runner_version: &self.identity.version,
             os: &self.identity.os,
             architecture: &self.identity.architecture,
@@ -909,6 +963,7 @@ where
         tokio::select! {
             polled = polled => polled,
             Ok(()) = changes.changed() => Ok(None),
+            () = gate.closed(), if !is_busy => Ok(None),
         }
     }
 
@@ -969,14 +1024,22 @@ where
     /// Fails when the broker does not delete it.
     pub async fn close(&mut self) -> Result<(), CallError> {
         self.mark_disconnected(false);
-        let Some(session) = self.session.take() else {
+        self.delete_session().await
+    }
+
+    /// The session is kept until the answer, so a call that is cut can be made
+    /// again.
+    async fn delete_session(&mut self) -> Result<(), CallError> {
+        let Some(session) = self.session.as_deref() else {
             return Ok(());
         };
         let (broker, client, pause) = (&self.connection.broker, &self.client, self.pause);
-        authorized(&mut self.tokens, pause, async |token| {
-            broker.delete_session(client, token, &session, pause).await
+        let deleted = authorized(&mut self.tokens, pause, async |token| {
+            broker.delete_session(client, token, session, pause).await
         })
-        .await
+        .await;
+        self.session = None;
+        deleted
     }
 
     /// Acknowledges the job request with the current status; no retry.

@@ -6,6 +6,7 @@ use tokio::task::LocalSet;
 
 use super::*;
 use crate::access::tests::settings as login;
+use crate::gate::tests::limited_to;
 use crate::history::tests::empty_record;
 use crate::history::{Limits, Recorder};
 use crate::job::{Canceller, Stop};
@@ -48,6 +49,7 @@ fn status(seen: &[(&str, Link, bool)]) -> Status {
         started_at: "2026-01-02T03:04:05.000Z".to_owned(),
         can_restart: true,
         restarting: false,
+        hold: None,
         new_version: None,
         can_update: false,
         registrations: registrations.collect(),
@@ -103,6 +105,39 @@ fn the_status_text_keeps_control_characters_from_the_terminal() {
     let told = status(&[("a\u{1b}[2J\nforged connected", Link::Failed, false)]).text();
     assert_eq!(told.lines().count(), 2, "{told:?}");
     assert!(!told.contains('\u{1b}'), "{told:?}");
+}
+
+#[tokio::test]
+async fn the_status_tells_why_no_new_job_is_taken_and_which_registrations_wait() {
+    let root = TempDir::new().unwrap();
+    let gate = limited_to(1);
+    let live = Rc::new(Live::default());
+    live.set("a", Link::Connected);
+    live.set("b", Link::Reconnecting);
+    let jobs = JobSettings {
+        gate: Rc::clone(&gate),
+        live,
+        ..settings(root.path())
+    };
+    let store = Rc::new(store(&root.path().join("config.toml"), &login(None)));
+    let updates = updates(root.path(), Rc::clone(&store), Client::new());
+    let (operations, _worker) = offline(root.path(), Rc::clone(&store), updates);
+    let restarter = Restarter::new(None, watch::channel(false).0);
+    let now = SystemTime::UNIX_EPOCH;
+    let manager = Manager::new(&hosting(jobs), now, restarter, store, operations);
+    let told = lines(&manager.status());
+    assert_eq!(told[1..], ["a connected idle", "b reconnecting"]);
+
+    let slot = gate.take().unwrap();
+    let told = lines(&manager.status());
+    assert_eq!(told.len(), 4, "{told:?}");
+    assert!(told[1].contains("max_concurrent_jobs is 1"), "{told:?}");
+    assert_eq!(told[2..], ["a waiting", "b reconnecting"]);
+    let hold = serde_json::json!(manager.status().hold);
+    assert_eq!(hold, serde_json::json!({ "reason": "jobs", "limit": 1 }));
+
+    drop(slot);
+    assert_eq!(manager.status().hold, None);
 }
 
 /// A cancelled job has at least 60 s, and it is cut 15 s before they end.

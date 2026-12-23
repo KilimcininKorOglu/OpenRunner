@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::access::Credentials;
 use crate::files::{self, Access, FileError};
+use crate::gate;
 use crate::history::Limits;
 use crate::password::PasswordHash;
 use crate::registrations;
@@ -223,6 +224,8 @@ pub struct Config {
     pub cache_max_size: u64,
     /// What the ended jobs of the history may take.
     pub history: Limits,
+    /// When no new job is taken.
+    pub gate: gate::Limits,
     /// Optional per-registration CPU and memory container limits.
     pub registration_limits: BTreeMap<String, ResourceLimits>,
     /// Optional per-registration execution mode overrides.
@@ -269,6 +272,8 @@ struct FileValues {
     cache_max_size: Option<toml::Value>,
     history_max_days: Option<i64>,
     history_max_size: Option<toml::Value>,
+    max_concurrent_jobs: Option<i64>,
+    min_free_disk: Option<toml::Value>,
     registrations: Option<BTreeMap<String, FileRegistrationLimits>>,
     metrics_listen: Option<String>,
     web_listen: Option<String>,
@@ -347,6 +352,7 @@ impl Config {
         let core = parse_core_settings(&file, origin, env)?;
         let update = parse_update_settings(&file, origin, env)?;
         let servers = parse_server_settings(&file, origin, env)?;
+        let limits = parse_limit_settings(&file, origin, env)?;
         let execution_mode = parse_name(
             pick("execution_mode", file.execution_mode.clone(), origin, env),
             ExecutionPolicy::Auto,
@@ -366,14 +372,9 @@ impl Config {
                 origin,
                 env,
             )?,
-            cache_max_size: parse_size(
-                "cache_max_size",
-                file.cache_max_size,
-                DEFAULT_CACHE_MAX_BYTES,
-                origin,
-                env,
-            )?,
-            history: parse_history(file.history_max_days, file.history_max_size, origin, env)?,
+            cache_max_size: limits.cache_max_size,
+            history: limits.history,
+            gate: limits.gate,
             registration_limits: parse_registration_limits(file.registrations, origin, env)?,
             registration_execution_modes,
             metrics_listen: servers.metrics_listen,
@@ -753,6 +754,61 @@ fn parse_history(
     })
 }
 
+struct LimitSettings {
+    cache_max_size: u64,
+    history: Limits,
+    gate: gate::Limits,
+}
+
+fn parse_limit_settings(
+    file: &FileValues,
+    origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<LimitSettings, ConfigError> {
+    Ok(LimitSettings {
+        cache_max_size: parse_size(
+            "cache_max_size",
+            file.cache_max_size.clone(),
+            DEFAULT_CACHE_MAX_BYTES,
+            origin,
+            env,
+        )?,
+        history: parse_history(
+            file.history_max_days,
+            file.history_max_size.clone(),
+            origin,
+            env,
+        )?,
+        gate: parse_gate(
+            file.max_concurrent_jobs,
+            file.min_free_disk.clone(),
+            origin,
+            env,
+        )?,
+    })
+}
+
+fn parse_gate(
+    max_jobs: Option<i64>,
+    min_free_disk: Option<toml::Value>,
+    origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<gate::Limits, ConfigError> {
+    let max_jobs = max_jobs.map(|count| count.to_string());
+    Ok(gate::Limits {
+        max_jobs: parse_count(pick("max_concurrent_jobs", max_jobs, origin, env))?,
+        min_free_disk: parse_size("min_free_disk", min_free_disk, 0, origin, env)?,
+    })
+}
+
+/// A count that is no limit when it is missing or zero.
+fn parse_count((key, raw): (&'static str, Raw)) -> Result<u32, ConfigError> {
+    let value = raw.value.as_deref().unwrap_or("0");
+    value
+        .parse()
+        .map_err(|_| invalid(key, &raw, "must be a whole number; 0 is no limit"))
+}
+
 fn parse_days((key, raw): (&'static str, Raw), default: Duration) -> Result<Duration, ConfigError> {
     let Some(value) = &raw.value else {
         return Ok(default);
@@ -1100,6 +1156,11 @@ mod tests {
                 fork_pull_requests_disabled: Vec::new(),
                 cache_max_size: DEFAULT_CACHE_MAX_BYTES,
                 history: limits(90, 5 * 1024 * 1024 * 1024),
+                // An update must not start to hold back jobs by itself.
+                gate: gate::Limits {
+                    max_jobs: 0,
+                    min_free_disk: 0,
+                },
                 registration_limits: BTreeMap::new(),
                 registration_execution_modes: BTreeMap::new(),
                 metrics_listen: None,
@@ -1113,6 +1174,45 @@ mod tests {
                 bin_link: PathBuf::from(DEFAULT_BIN_LINK),
             }
         );
+    }
+
+    #[test]
+    fn the_limits_for_new_jobs_come_from_the_file_or_the_environment() {
+        let (_dir, path) = config_file("max_concurrent_jobs = 2\nmin_free_disk = \"10GB\"\n");
+        let config = Config::load(&path, true, &no_env).unwrap();
+        assert_eq!(config.gate.max_jobs, 2);
+        assert_eq!(config.gate.min_free_disk, 10 * 1024 * 1024 * 1024);
+        let env = env_of(&[
+            ("OPENRUNNER_MAX_CONCURRENT_JOBS", "0"),
+            ("OPENRUNNER_MIN_FREE_DISK", "500MB"),
+        ]);
+        let config = Config::load(&path, true, &env).unwrap();
+        assert_eq!(config.gate.max_jobs, 0);
+        assert_eq!(config.gate.min_free_disk, 500 * 1024 * 1024);
+    }
+
+    /// A limit that cannot be read must not pass for no limit.
+    #[test]
+    fn a_wrong_limit_for_new_jobs_is_refused() {
+        for (text, key) in [
+            ("max_concurrent_jobs = -1", "max_concurrent_jobs"),
+            ("max_concurrent_jobs = 4294967296", "max_concurrent_jobs"),
+            ("min_free_disk = -1", "min_free_disk"),
+            ("min_free_disk = \"ten\"", "min_free_disk"),
+            ("min_free_disk = 1.5", "min_free_disk"),
+        ] {
+            let (_dir, path) = config_file(text);
+            let error = Config::load(&path, true, &no_env).unwrap_err();
+            assert_eq!(error.key(), Some(key), "{text}");
+        }
+        for (name, key) in [
+            ("OPENRUNNER_MAX_CONCURRENT_JOBS", "max_concurrent_jobs"),
+            ("OPENRUNNER_MIN_FREE_DISK", "min_free_disk"),
+        ] {
+            let (_dir, path) = config_file("");
+            let error = Config::load(&path, true, &env_of(&[(name, "")])).unwrap_err();
+            assert_eq!(error.key(), Some(key), "{name}");
+        }
     }
 
     #[test]

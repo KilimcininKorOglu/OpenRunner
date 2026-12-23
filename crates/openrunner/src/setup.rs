@@ -48,6 +48,7 @@ use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
 use crate::expression_log::{ExpressionLog, traced};
 use crate::files::create_private_dir;
+use crate::gate::Gate;
 use crate::history::{History, Recorded, Recorder};
 use crate::job::{JobInputs, Stop, printable};
 use crate::listener::Output;
@@ -154,6 +155,8 @@ pub struct JobSettings {
     pub metrics: Rc<Metrics>,
     /// What each registration does now.
     pub live: Rc<Live>,
+    /// Whether the process takes a new job.
+    pub gate: Rc<Gate>,
     /// Where the logs and records of the jobs stay; a job of a history that
     /// is on writes its log blocks there and not to `pages`.
     pub history: History,

@@ -414,6 +414,7 @@ input:not([type="checkbox"]) {
 }
 
 .dot-starting,
+.dot-waiting,
 .dot-reconnecting {
   background: var(--warn);
 }

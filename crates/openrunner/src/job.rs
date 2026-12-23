@@ -361,8 +361,8 @@ where
     O: Output,
     P: FnMut(Duration) -> Duration + Copy,
 {
-    // A one-time registration takes no job after its first.
-    if listener.run_once() && dispatcher.started() {
+    // A job that is not acknowledged stays in the queue and comes again.
+    if !has_place(listener, dispatcher)? {
         return Ok(Next::Listen);
     }
     let Some(job) = job_ref(listener, body)? else {
@@ -375,6 +375,28 @@ where
         dispatcher.acquired(acquired);
     }
     Ok(Next::Listen)
+}
+
+/// Whether the registration may take one more job and the process has a place
+/// for it, which `dispatcher` then holds.
+fn has_place<O, P>(listener: &mut Listener<O, P>, dispatcher: &mut Dispatcher) -> io::Result<bool>
+where
+    O: Output,
+    P: FnMut(Duration) -> Duration + Copy,
+{
+    // A one-time registration takes no job after its first.
+    if listener.run_once() && dispatcher.started() {
+        return Ok(false);
+    }
+    let gate = listener.gate();
+    if dispatcher.claim(&gate) {
+        return Ok(true);
+    }
+    if let Some(hold) = gate.hold() {
+        let line = format!("A job request was not taken: {hold}.");
+        listener.output().log(LogLevel::Debug, &line)?;
+    }
+    Ok(false)
 }
 
 /// Runs the acquired job, which here means closing it, until it ends or

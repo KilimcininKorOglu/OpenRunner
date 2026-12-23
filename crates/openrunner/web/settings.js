@@ -18,9 +18,12 @@ const GROUPS = [
 /** The values that a registration can have of its own. */
 const FIELDS = ["execution_mode", "cpus", "memory"];
 
+/** The kinds that the server takes as a number. */
+const NUMBERS = ["days", "count"];
+
 /** What a control holds, as the server takes it. */
 function typed(kind, value) {
-  if (kind !== "days") {
+  if (!NUMBERS.includes(kind)) {
     return value;
   }
   // An empty text is no number; the server names the setting then.
@@ -147,7 +150,7 @@ function settingControl(id, { kind, value, locked }, registrations) {
   if (kind === "switch") {
     return onOrOff(id, value, locked);
   }
-  const type = kind === "days" ? "number" : "text";
+  const type = NUMBERS.includes(kind) ? "number" : "text";
   return control(el("input", { id, type, value, disabled: locked, spellcheck: "false" }));
 }
 

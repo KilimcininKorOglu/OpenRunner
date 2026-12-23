@@ -335,8 +335,9 @@ impl Reloader {
             .clone_from(&next.registration_limits);
         jobs.registration_execution_modes
             .clone_from(&next.registration_execution_modes);
-        // The cache and the history are one for all jobs, so their limits hold
-        // for the running ones too.
+        // The gate, the cache and the history are one for all jobs, so their
+        // limits hold for the running ones too.
+        jobs.gate.set_limits(next.gate);
         jobs.cache.set_max_bytes(next.cache_max_size);
         jobs.history.set_limits(next.history);
         self.in_use.jobs.replace(jobs);

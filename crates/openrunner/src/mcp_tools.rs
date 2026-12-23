@@ -125,8 +125,8 @@ pub(crate) const TOOLS: [Tool; 13] = [
                 "settings": {
                     "type": "object",
                     "description": "The new values by the key of the setting: a number for the \
-                                    kind 'days', true or false for 'switch', a list of names \
-                                    for 'names', else a text.",
+                                    kinds 'days' and 'count', true or false for 'switch', a list \
+                                    of names for 'names', else a text.",
                 },
                 "registrations": {
                     "type": "object",
