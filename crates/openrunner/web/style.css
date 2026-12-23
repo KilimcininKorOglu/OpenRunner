@@ -500,6 +500,10 @@ fieldset {
   width: 100%;
 }
 
+.setting > input[type="checkbox"] {
+  justify-self: start;
+}
+
 .settings :disabled {
   opacity: 0.6;
 }
