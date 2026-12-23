@@ -42,6 +42,7 @@ pub mod restart;
 pub mod retries;
 pub mod roster;
 pub mod script;
+mod self_repository;
 pub mod serve;
 pub mod service_log;
 pub mod set_up;

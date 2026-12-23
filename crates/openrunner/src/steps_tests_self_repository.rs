@@ -1,0 +1,222 @@
+//! Jobs whose steps and composite actions name an action with `$/`: the one
+//! at that path of the repository that holds the file with the reference.
+
+use std::fs;
+use std::path::Path;
+
+use openrunner_testkit::TlsMock;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use wiremock::ResponseTemplate;
+
+use super::{SUCCESS, job_log};
+use crate::actions::tests::build_action_tarball;
+use crate::config::ExecutionPolicy;
+use crate::listener::tests::{hosting, json_answer, mount, requests};
+use crate::setup::tests::{blobs, job_body, records, run_job, serving, settings};
+
+const FLOW_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const WORKSPACE: &str = "work/runner/example-4de3a61bce0b/example-4de3a61bce0b";
+const UNRESOLVED: &str = "Unable to resolve self-reference '$/'. This can occur when the server does not support this syntax, the feature flag is disabled, or the workflow context (repository/SHA) is unavailable.";
+
+/// A composite action with `children` as its steps.
+fn composite(children: &[String]) -> String {
+    let children = children.concat();
+    format!("name: Probe\nruns:\n  using: composite\n  steps:\n{children}")
+}
+
+fn uses(reference: &str) -> String {
+    format!("    - uses: {reference}\n")
+}
+
+/// A child that writes the line `ran <name>` to the log.
+fn writes(name: &str) -> String {
+    format!("    - shell: sh\n      run: echo ran {name}\n")
+}
+
+/// The names that the children of [`writes`] wrote, in their order.
+fn ran(log: &[String]) -> Vec<&str> {
+    log.iter()
+        .filter_map(|line| line.strip_prefix("ran "))
+        .collect()
+}
+
+fn step(id: u8, repository_type: &str, path: &str) -> Value {
+    json!({
+        "id": format!("00000000-0000-0000-0000-0000000000{id:02}"),
+        "type": "action",
+        "contextName": format!("__step_{id}"),
+        "condition": "success()",
+        "reference": {
+            "type": "repository",
+            "repositoryType": repository_type,
+            "path": path,
+        },
+    })
+}
+
+/// A job with `steps` of the workflow file in `octo/flow`.
+fn body(tls: &TlsMock, steps: &[Value]) -> Value {
+    let mut body = job_body(tls);
+    let variables = &mut body["variables"];
+    variables["system.github.launch_endpoint"] = json!({ "value": tls.url("/launch/") });
+    variables["actions_self_repository"] = json!({ "value": "true" });
+    variables["ACTIONS_STEP_DEBUG"] = json!({ "value": "true" });
+    body["contextData"]["job"] = json!({ "t": 2, "d": [
+        { "k": "workflow_repository", "v": "octo/flow" },
+        { "k": "workflow_sha", "v": FLOW_SHA },
+    ]});
+    body["steps"] = json!(steps);
+    body
+}
+
+/// Serves `body`, `octo/flow` at the commit of the workflow and
+/// `other/pack@v1`, each with its files.
+async fn serve(tls: &TlsMock, root: &Path, body: &Value, flow: &[(&str, &str)]) {
+    serving(tls, body).await;
+    blobs(tls, 201).await;
+    let pack = composite(&[uses("$/lib/leaf")]);
+    let leaf = composite(&[writes("pack-leaf")]);
+    let pack = [
+        ("action.yml", pack.as_str()),
+        ("lib/leaf/action.yml", &leaf),
+    ];
+    let mut actions = json!({});
+    for (name, git_ref, sha, files) in [
+        ("octo/flow", FLOW_SHA, FLOW_SHA, flow),
+        (
+            "other/pack",
+            "v1",
+            "ffffffffffffffffffffffffffffffffffffffff",
+            &pack,
+        ),
+    ] {
+        let tarball = build_action_tarball(root, files);
+        let at = format!("/tar/{name}.tgz");
+        actions[format!("{name}@{git_ref}")] = json!({
+            "name": name,
+            "resolved_name": name,
+            "resolved_sha": sha,
+            "version": git_ref,
+            "tar_url": tls.url(&at),
+            "zip_url": null,
+        });
+        let answer = ResponseTemplate::new(200).set_body_bytes(tarball);
+        mount(tls, "GET", &at, answer, 10).await;
+    }
+    let plan = body["plan"]["planId"].as_str().unwrap();
+    let job = body["jobId"].as_str().unwrap();
+    let at = format!("/launch/actions/build/{plan}/jobs/{job}/runnerresolve/actions");
+    let answer = json_answer(200, &json!({ "actions": actions }));
+    mount(tls, "POST", &at, answer, 10).await;
+}
+
+/// Runs the job on the host.
+async fn run(tls: &TlsMock, root: &Path) {
+    let mut settings = settings(root);
+    settings.execution_mode = ExecutionPolicy::Auto;
+    settings.cwd = root.display().to_string();
+    settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    run_job(tls, hosting(settings)).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_self_reference_names_the_repository_of_the_file_it_is_in() {
+    let tls = TlsMock::start().await;
+    let root = TempDir::new().unwrap();
+    let steps = [
+        step(1, "selfRepository", "actions/outer"),
+        step(2, "self", "./local"),
+        step(3, "selfRepository", ""),
+    ];
+    let outer = composite(&[uses("$/actions/inner"), uses("other/pack@v1")]);
+    let inner = composite(&[uses("$//lib/leaf")]);
+    let leaf = composite(&[writes("flow-leaf")]);
+    let top = composite(&[writes("flow-root")]);
+    let flow = [
+        ("actions/outer/action.yml", outer.as_str()),
+        ("actions/inner/action.yml", &inner),
+        ("lib/leaf/action.yml", &leaf),
+        ("action.yml", &top),
+    ];
+    serve(&tls, root.path(), &body(&tls, &steps), &flow).await;
+    // An action of the workspace has no repository of its own.
+    let local = root.path().join(WORKSPACE).join("local");
+    fs::create_dir_all(&local).unwrap();
+    let text = composite(&[uses("$/lib/leaf"), uses("$/")]);
+    fs::write(local.join("action.yml"), text).unwrap();
+    run(&tls, root.path()).await;
+
+    let log = job_log(&tls).await;
+    let expected = [
+        "flow-leaf",
+        "pack-leaf",
+        "flow-leaf",
+        "flow-root",
+        "flow-root",
+    ];
+    assert_eq!(ran(&log), expected, "{log:#?}");
+    let names: Vec<_> = records(&tls).await;
+    for name in [
+        format!("Run octo/flow/actions/outer@{FLOW_SHA}"),
+        "Run ./local".to_owned(),
+        format!("Run octo/flow@{FLOW_SHA}"),
+    ] {
+        assert!(names.contains(&(name, json!(SUCCESS))), "{names:?}");
+    }
+    let at = |text: &str| log.iter().position(|line| line == text).unwrap();
+    assert_eq!(
+        log[at("Prepare all required actions") + 1],
+        format!("##[debug]Resolving $/actions/outer → octo/flow/actions/outer@{FLOW_SHA}")
+    );
+    at("##[debug]Resolving $/lib/leaf → other/pack/lib/leaf@v1");
+}
+
+/// The job fails in "Set up job" with `expected`, and no step of it runs.
+async fn refused(change: impl FnOnce(&mut Value), path: &str, action: &str, expected: &str) {
+    let tls = TlsMock::start().await;
+    let root = TempDir::new().unwrap();
+    let mut body = body(&tls, &[step(1, "selfRepository", path)]);
+    change(&mut body);
+    serve(&tls, root.path(), &body, &[("a/action.yml", action)]).await;
+    fs::write(root.path().join("action.yml"), action).unwrap();
+    run(&tls, root.path()).await;
+
+    let log = job_log(&tls).await;
+    assert!(
+        log.iter()
+            .any(|line| line.starts_with("##[error]") && line.contains(expected)),
+        "{expected}: {log:#?}"
+    );
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    let sent: Value = serde_json::from_slice(&completes[0].body).unwrap();
+    assert_eq!(sent["conclusion"], "failed");
+    assert_eq!(ran(&log), [""; 0]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_self_reference_that_cannot_be_resolved_fails_the_job() {
+    let good = composite(&[writes("it")]);
+    let off = |body: &mut Value| {
+        body["variables"]["actions_self_repository"] = json!({ "value": "false" });
+    };
+    refused(off, "a", &good, UNRESOLVED).await;
+    let no_flag = |body: &mut Value| {
+        let variables = body["variables"].as_object_mut().unwrap();
+        variables.remove("actions_self_repository").unwrap();
+    };
+    refused(no_flag, "a", &good, UNRESOLVED).await;
+    for missing in [0, 1] {
+        let empty = |body: &mut Value| body["contextData"]["job"]["d"][missing]["v"] = json!("");
+        refused(empty, "a", &good, UNRESOLVED).await;
+    }
+    let at_ref = composite(&[uses("$/lib/leaf@v1"), writes("it")]);
+    let expected =
+        "Self-repository references do not support an '@ref' suffix. Actual '$/lib/leaf@v1'";
+    refused(|_| {}, "a", &at_ref, expected).await;
+    // A path cannot leave the repository.
+    let outside = "Invalid action path component";
+    refused(|_| {}, "../../../..", &good, outside).await;
+    let climbs = composite(&[uses("$/../../../.."), writes("it")]);
+    refused(|_| {}, "a", &climbs, outside).await;
+}

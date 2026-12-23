@@ -26,6 +26,7 @@ use crate::action_exec::without_outputs;
 use crate::contexts;
 use crate::display_name::StepDisplayName;
 use crate::script::{self, Sink as ScriptSink};
+use crate::self_repository::{self, SelfRepository};
 use crate::setup::JobSettings;
 
 /// Subdirectory under a registration's work directory containing materialized actions.
@@ -46,6 +47,13 @@ pub struct LoadedAction {
     pub repo_name: Option<String>,
     pub git_ref: Option<String>,
     pub is_local: bool,
+}
+
+impl LoadedAction {
+    /// The repository and the ref of the action; none in the workspace.
+    fn repository(&self) -> Option<(&str, &str)> {
+        self.repo_name.as_deref().zip(self.git_ref.as_deref())
+    }
 }
 
 /// Pre-execution lifecycle step synthesized from a repository action manifest.
@@ -86,6 +94,7 @@ pub struct ActionStore {
     /// The hooks of the actions that composite actions use, by their
     /// directory; none while they are looked up.
     hooks: HashMap<PathBuf, Option<Hooks>>,
+    self_repository: SelfRepository,
 }
 
 impl ActionStore {
@@ -101,7 +110,53 @@ impl ActionStore {
             manifests: HashMap::new(),
             child_ids: HashMap::new(),
             hooks: HashMap::new(),
+            self_repository: SelfRepository::default(),
         }
+    }
+
+    /// The action of a repository that `uses` names in a file of `holder`,
+    /// the repository and the ref of a composite action; none for an action
+    /// in the workspace and for an image.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `uses` is malformed or its `$/` cannot be resolved.
+    pub(crate) fn remote_use(
+        &self,
+        uses: &str,
+        holder: Option<(&str, &str)>,
+    ) -> Result<Option<ActionReference>, String> {
+        match self_repository::path_of(uses) {
+            Some(path) => self.self_repository.resolve(path, holder).map(Some),
+            None => parse_uses_reference(uses),
+        }
+    }
+
+    /// The reference that `uses` is in a child of the composite action
+    /// `parent`.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::remote_use`].
+    pub(crate) fn resolve_use(
+        &self,
+        uses: &str,
+        parent: &LoadedAction,
+    ) -> Result<StepReference, String> {
+        if let Some(image) = uses.strip_prefix("docker://") {
+            return Ok(StepReference::ContainerRegistry {
+                image: Some(image.to_owned()),
+            });
+        }
+        if let Some(action) = self.remote_use(uses, parent.repository())? {
+            return Ok(self_repository::remote(action));
+        }
+        Ok(StepReference::Repository {
+            name: None,
+            git_ref: None,
+            repository_type: Some("self".to_owned()),
+            path: Some(uses.replace('\\', "/")),
+        })
     }
 
     /// The id of the child `index` of the composite action `parent`, the same
@@ -174,7 +229,8 @@ impl ActionStore {
             .map(|step| match &step.kind {
                 CompositeStepKind::Run { .. } => Ok(Hooks::default()),
                 CompositeStepKind::Uses { uses, .. } => {
-                    self.hooks_of_use(&resolve_composite_uses(uses, loaded)?)
+                    let reference = self.resolve_use(uses, loaded)?;
+                    self.hooks_of_use(&reference)
                 }
             })
             .collect()
@@ -240,6 +296,8 @@ struct PendingRepoRef {
     lookup_key: String,
     step: Step,
     display_name: String,
+    /// The debug line that tells how the reference was resolved.
+    note: Option<String>,
 }
 
 /// Resolves, downloads and extracts remote repository actions for `steps` in `"Set up job"`.
@@ -264,6 +322,7 @@ pub async fn prepare_actions<S: Sender>(
         settings.cache.begin_job(),
         directories.work.join(ACTIONS_DIR),
     );
+    store.self_repository = SelfRepository::of(body);
     let top_level = collect_remote_steps(steps, display_names)?;
     if top_level.is_empty() {
         return Ok(PreparedActions {
@@ -342,6 +401,7 @@ pub(crate) async fn prepare_jit_uses(
             lookup_key: lookup_key.clone(),
             step: synthetic,
             display_name: lookup_key,
+            note: None,
         });
     }
     if pending.is_empty() {
@@ -455,6 +515,9 @@ async fn prepare_level(
     let mut level = pending;
     let mut cur_depth = depth;
     while !level.is_empty() {
+        for note in level.iter().filter_map(|item| item.note.as_deref()) {
+            out.debug(note)?;
+        }
         resolve_batch(
             out,
             client,
@@ -559,18 +622,28 @@ async fn download_and_inspect(
     };
     let manifest = load_or_parse_manifest(&action_dir, &mut store.manifests)
         .map_err(PrepareActionError::Step)?;
-    inspect_nested_actions(&action_dir, depth, &manifest, visited_dirs, next_level)
-        .map_err(PrepareActionError::Step)
+    inspect_nested_actions(
+        store,
+        &item.reference,
+        action_dir,
+        depth,
+        &manifest,
+        visited_dirs,
+        next_level,
+    )
+    .map_err(PrepareActionError::Step)
 }
 
 fn inspect_nested_actions(
-    action_dir: &Path,
+    store: &ActionStore,
+    reference: &ActionReference,
+    action_dir: PathBuf,
     depth: usize,
     manifest: &ActionManifest,
     visited_dirs: &mut HashSet<PathBuf>,
     next_level: &mut Vec<PendingRepoRef>,
 ) -> Result<(), String> {
-    if !visited_dirs.insert(action_dir.to_path_buf()) {
+    if !visited_dirs.insert(action_dir) {
         return Ok(());
     }
     let ActionRuns::Composite(comp) = &manifest.runs else {
@@ -579,7 +652,7 @@ fn inspect_nested_actions(
     if depth >= MAX_COMPOSITE_DEPTH {
         return Err(too_deep());
     }
-    collect_composite_uses(&comp.steps, next_level)
+    collect_composite_uses(store, reference, &comp.steps, next_level)
 }
 
 #[expect(clippy::too_many_arguments, reason = "action materialization helper")]
@@ -728,55 +801,6 @@ fn log_download(
         ))?;
     }
     Ok(())
-}
-
-/// Resolves a composite `uses:` string into a `StepReference`.
-///
-/// # Errors
-///
-/// Fails on invalid `uses` syntax or unresolvable `$/` self references.
-pub(crate) fn resolve_composite_uses(
-    uses: &str,
-    parent: &LoadedAction,
-) -> Result<StepReference, String> {
-    if let Some(image) = uses.strip_prefix("docker://") {
-        return Ok(StepReference::ContainerRegistry {
-            image: Some(image.to_owned()),
-        });
-    }
-    if uses.starts_with("./") || uses.starts_with(".\\") {
-        return Ok(StepReference::Repository {
-            name: None,
-            git_ref: None,
-            repository_type: Some("self".to_owned()),
-            path: Some(uses.replace('\\', "/")),
-        });
-    }
-    if let Some(sub) = uses.strip_prefix("$/") {
-        if let (Some(name), Some(git_ref)) = (&parent.repo_name, &parent.git_ref) {
-            return Ok(StepReference::Repository {
-                name: Some(name.clone()),
-                git_ref: Some(git_ref.clone()),
-                repository_type: Some("GitHub".to_owned()),
-                path: Some(sub.replace('\\', "/")),
-            });
-        }
-        return Ok(StepReference::Repository {
-            name: None,
-            git_ref: None,
-            repository_type: Some("self".to_owned()),
-            path: Some(sub.replace('\\', "/")),
-        });
-    }
-    let Some(reference) = parse_uses_reference(uses)? else {
-        return Err(format!("Unsupported composite uses '{uses}'"));
-    };
-    Ok(StepReference::Repository {
-        name: Some(reference.name_with_owner),
-        git_ref: Some(reference.git_ref),
-        repository_type: Some("GitHub".to_owned()),
-        path: reference.path,
-    })
 }
 
 /// Loads an action directory and manifest for `reference`.
@@ -968,17 +992,22 @@ fn collect_remote_steps(
     Ok(out)
 }
 
+/// Adds the actions that the composite action `parent` uses in `steps`.
 fn collect_composite_uses(
+    store: &ActionStore,
+    parent: &ActionReference,
     steps: &[openrunner_template::CompositeStep],
     out: &mut Vec<PendingRepoRef>,
 ) -> Result<(), String> {
+    let holder = Some((parent.name_with_owner.as_str(), parent.git_ref.as_str()));
     for cstep in steps {
         let CompositeStepKind::Uses { uses, .. } = &cstep.kind else {
             continue;
         };
-        let Some(reference) = parse_uses_reference(uses)? else {
+        let Some(reference) = store.remote_use(uses, holder)? else {
             continue;
         };
+        let note = self_repository::path_of(uses).map(|_| self_repository::note(&reference));
         let lookup_key = format!("{}@{}", reference.name_with_owner, reference.git_ref);
         let synthetic_step = synthetic_repo_step(&reference);
         out.push(PendingRepoRef {
@@ -986,6 +1015,7 @@ fn collect_composite_uses(
             lookup_key: lookup_key.clone(),
             step: synthetic_step,
             display_name: lookup_key,
+            note,
         });
     }
     Ok(())
@@ -1019,7 +1049,7 @@ fn synthetic_repo_step(reference: &ActionReference) -> Step {
 /// # Errors
 ///
 /// Fails when a repository `uses:` string is malformed.
-pub(crate) fn parse_uses_reference(uses: &str) -> Result<Option<ActionReference>, String> {
+fn parse_uses_reference(uses: &str) -> Result<Option<ActionReference>, String> {
     if uses.starts_with("docker://") || uses.starts_with("./") || uses.starts_with(".\\") {
         return Ok(None);
     }
@@ -1054,6 +1084,9 @@ fn to_pending(
         if repo_type.eq_ignore_ascii_case("self") {
             return Ok(None);
         }
+        if self_repository::is_type(repo_type) {
+            return Err(self_repository::UNRESOLVED.to_owned());
+        }
         if !repo_type.eq_ignore_ascii_case("GitHub") {
             return Err(format!("Unsupported action repository type '{repo_type}'"));
         }
@@ -1073,6 +1106,7 @@ fn to_pending(
         lookup_key: format!("{name}@{git_ref}"),
         step: step.clone(),
         display_name: display_name.to_owned(),
+        note: None,
     }))
 }
 

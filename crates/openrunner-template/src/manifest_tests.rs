@@ -158,6 +158,26 @@ runs:
 }
 
 #[test]
+fn a_reference_to_the_own_repository_has_its_own_default_id_and_no_ref() {
+    let manifest = |uses: &str| {
+        format!("runs:\n  using: composite\n  steps:\n    - uses: {uses}\n    - uses: {uses}\n")
+    };
+    for uses in ["$/lib/leaf", "$/"] {
+        let ActionRuns::Composite(comp) = parse_ok(&manifest(uses)).runs else {
+            panic!("expected composite runs");
+        };
+        let ids: Vec<_> = comp.steps.iter().map(|step| step.id.as_str()).collect();
+        assert_eq!(ids, ["__selfRepository", "__selfRepository_2"]);
+    }
+    for uses in ["$/lib/leaf@v1", "$/@v1"] {
+        let expected =
+            format!("Self-repository references do not support an '@ref' suffix. Actual '{uses}'");
+        let error = parse_err(&manifest(uses));
+        assert!(error.contains(&expected), "{error}");
+    }
+}
+
+#[test]
 fn rejects_hostile_and_invalid_manifests() {
     let missing_runs = parse_err("name: NoRuns\n");
     assert!(missing_runs.contains("runs"), "{missing_runs}");

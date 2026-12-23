@@ -2220,3 +2220,5 @@ mod action_tests;
 mod container_tests;
 #[path = "steps_tests_resilience.rs"]
 mod resilience_tests;
+#[path = "steps_tests_self_repository.rs"]
+mod self_repository_tests;

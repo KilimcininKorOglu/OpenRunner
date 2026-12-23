@@ -614,6 +614,10 @@ fn apply_step_string_token(b: &mut StepBuilder, k: &str, v: &Token) -> Result<()
     Ok(())
 }
 
+/// The start of a `uses` value that names an action in the repository of the
+/// manifest itself.
+const OWN_REPOSITORY: &str = "$/";
+
 fn build_step_kind(b: &StepBuilder) -> Result<CompositeStepKind, ManifestError> {
     let has_run_fields = b.run.is_some() || b.shell.is_some() || b.working_directory.is_some();
     let has_uses_fields = b.uses.is_some() || b.with.is_some();
@@ -621,6 +625,11 @@ fn build_step_kind(b: &StepBuilder) -> Result<CompositeStepKind, ManifestError> 
         return Err(err("composite step cannot combine 'run' and 'uses'"));
     }
     if let Some(uses) = &b.uses {
+        if uses.starts_with(OWN_REPOSITORY) && uses.contains('@') {
+            return Err(err(format!(
+                "Self-repository references do not support an '@ref' suffix. Actual '{uses}'"
+            )));
+        }
         return Ok(CompositeStepKind::Uses {
             uses: uses.clone(),
             with: b.with.clone(),
@@ -689,6 +698,9 @@ fn default_id_segment(kind: &CompositeStepKind) -> String {
     }
     if uses.starts_with("./") || uses.starts_with(".\\") {
         return "self".to_owned();
+    }
+    if uses.starts_with(OWN_REPOSITORY) {
+        return "selfRepository".to_owned();
     }
     let Some((repo, _git_ref)) = uses.split_once('@') else {
         return "run".to_owned();

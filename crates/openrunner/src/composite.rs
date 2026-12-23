@@ -7,9 +7,10 @@ use openrunner_worker::node::ContainerLibc;
 use openrunner_worker::process::Cancel;
 
 use crate::action_exec::{self, ActionHost, Nesting, Stage, StepIds, set_action_reference};
-use crate::actions::{self, ActionStore, LoadedAction, resolve_composite_uses};
+use crate::actions::{self, ActionStore, LoadedAction};
 use crate::contexts::{self, EnvScope, JobContexts, StepResult};
 use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink};
+use crate::self_repository;
 use crate::steps::CONTINUE_ON_ERROR_MSG;
 
 /// The `github` values that each child gets from its composite action.
@@ -266,9 +267,12 @@ pub(crate) async fn prepare_local_jit_uses(
     let mut refs = Vec::new();
     for cstep in &comp.steps {
         if let CompositeStepKind::Uses { uses, .. } = &cstep.kind
-            && let Some(parsed) = actions::parse_uses_reference(uses)?
+            && let Some(action) = actions.remote_use(uses, None)?
         {
-            refs.push(parsed);
+            if self_repository::path_of(uses).is_some() {
+                log.debug(&self_repository::note(&action));
+            }
+            refs.push(action);
         }
     }
     if refs.is_empty() {
@@ -504,7 +508,7 @@ async fn run_composite_uses(
     log: &mut dyn ScriptSink,
 ) -> Outcome {
     let cstep = child.step;
-    let step_ref = match resolve_composite_uses(uses, family.loaded) {
+    let step_ref = match actions.resolve_use(uses, family.loaded) {
         Ok(r) => r,
         Err(msg) => return Outcome::Error(msg),
     };

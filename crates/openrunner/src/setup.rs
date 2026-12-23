@@ -51,6 +51,7 @@ use crate::listener::Output;
 use crate::live::Live;
 use crate::metrics::Metrics;
 use crate::registrations;
+use crate::self_repository;
 use crate::set_up::{ExecutionMode, Prepared, Registered, prepare_for_os, promote_to_container};
 use crate::steps::{self, RunPlan};
 
@@ -383,11 +384,13 @@ async fn run_timeline<O, S: Sender>(
     timeline.set_live(settings.history.is_on());
     timeline.job_debug(&format!("Starting: {}", job.display_name))?;
     prepare_temp_directory(&mut timeline, temp_dir)?;
-    let set_up = Box::pin(set_up(&mut timeline, ids, &runner, inputs, job, body)).await?;
+    let (body, notes) = self_repository::resolve_steps(body);
+    let set_up = set_up(&mut timeline, ids, &runner, inputs, job, &body, &notes);
+    let set_up = Box::pin(set_up).await?;
     after_set_up(
         &mut timeline,
         set_up,
-        body,
+        &body,
         (settings, &ids.stop, &ids.complete),
         (stop, ran),
     )
@@ -537,7 +540,8 @@ struct PreparedState {
 /// job defaults and initial step display names; a failure is written as the
 /// step's error and fails the step. Once prepared, the records of
 /// "Initialize containers" and every job step are made in `Pending` state
-/// before "Set up job" completes.
+/// before "Set up job" completes. `notes` are the debug lines of the resolved
+/// step references.
 async fn set_up<S: Sender, O>(
     timeline: &mut Timeline<'_, S>,
     ids: &StepIds,
@@ -545,10 +549,11 @@ async fn set_up<S: Sender, O>(
     inputs: &JobInputs<O>,
     job: &AcquiredJob,
     body: &JobBody,
+    notes: &[String],
 ) -> Result<Option<PreparedJob>, LogError> {
     let mut step = start_setup(timeline, &ids.set_up, runner)?;
     write_setup_preamble(timeline, &mut step, inputs, body)?;
-    match prepare_job_state(timeline, &mut step, inputs, job, body).await {
+    match prepare_job_state(timeline, &mut step, inputs, job, body, notes).await {
         Ok(state) => finish_setup(timeline, step, ids, &inputs.settings, body, state).map(Some),
         Err(PrepareStepError::Step(error)) => {
             evict_cache(timeline, &inputs.settings)?;
@@ -720,12 +725,17 @@ fn write_proxy_lines<S: Sender>(
 }
 
 pub(crate) fn github_field<'a>(body: &'a JobBody, field: &str) -> Option<&'a str> {
-    let github = body
+    context_field(body, "github", field)
+}
+
+/// The text `field` of the context `name` in the job message.
+pub(crate) fn context_field<'a>(body: &'a JobBody, name: &str, field: &str) -> Option<&'a str> {
+    let context = body
         .context_data
         .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("github"))
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
         .and_then(|(_, value)| value.as_ref())?;
-    let (ContextData::Dictionary(pairs) | ContextData::CaseSensitiveDictionary(pairs)) = github
+    let (ContextData::Dictionary(pairs) | ContextData::CaseSensitiveDictionary(pairs)) = context
     else {
         return None;
     };
@@ -770,6 +780,7 @@ async fn prepare_job_state<S: Sender, O>(
     inputs: &JobInputs<O>,
     job: &AcquiredJob,
     body: &JobBody,
+    notes: &[String],
 ) -> Result<PreparedState, PrepareStepError> {
     let registered = Registered {
         work_name: &inputs.work_name,
@@ -782,7 +793,7 @@ async fn prepare_job_state<S: Sender, O>(
     let job_env = evaluate_job_env(body, &mut contexts).map_err(PrepareStepError::Step)?;
     evaluate_job_containers(timeline, step_log, inputs, body, &contexts, &mut prepared)?;
     let defaults_run = evaluate_job_defaults(body, &contexts).map_err(PrepareStepError::Step)?;
-    let display_names = evaluate_display_names(timeline, step_log, body)?;
+    let display_names = evaluate_display_names(timeline, step_log, body, notes)?;
     let prepared_actions = prepare_job_actions(
         timeline,
         step_log,
@@ -1129,8 +1140,12 @@ fn evaluate_display_names<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     step_log: &mut StepRun,
     body: &JobBody,
+    notes: &[String],
 ) -> Result<Vec<StepDisplayName>, PrepareStepError> {
     timeline.output(step_log, actions::PREPARE_ACTIONS)?;
+    for note in notes {
+        timeline.debug(step_log, note)?;
+    }
     let contexts = Contexts::new(
         body.context_data
             .iter()
