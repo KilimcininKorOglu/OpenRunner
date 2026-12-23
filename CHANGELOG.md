@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.2.1] - 2026-12-23
+
+### Added
+- A workflow step or a composite action can use an action of its own repository without a checkout: `uses: $/path/to/action`.
+- The job log marks the start and the end of each step inside a composite action, with its name, result and time, when GitHub asks for it. The web interface shows these steps as open parts of the log.
+- When GitHub turns it on for a job, the steps of a nested composite action get the repository and the ref of that action in the `github` context.
+- With step debug logging on, the job log shows how each expression is evaluated: the expression, the value of each part and the result. It also shows when the condition of each step inside a composite action is evaluated, and when that step starts and ends.
+- A request that is sent again after a failure carries the `X-Is-Retry` header.
+
+### Changed
+- Every JavaScript action and every `.js` job hook runs on Node.js 24, also when the action asks for Node.js 12, 16 or 20. The variables that chose the version have no effect any more. The service deletes the Node.js 20 directories of earlier versions when it starts.
+- A registration of github.com that GitHub moved to new settings no longer goes back to its old settings when it cannot connect. The service writes an error and tries again every minute.
+
+### Fixed
+- An action in a private repository can be downloaded. Earlier versions requested the archive of most actions without a token, so GitHub answered 404, and downloads of public actions counted against the rate limit of the IP address.
+- A token that GitHub sends to download an action is hidden in the job log.
+- A short GitHub outage (429, 502, 503 or 504) or network error no longer ends the attempt to connect, to wait for a job, to take or complete a job, or to look up an action. The request is sent again up to three times.
+- When a job is cancelled while a composite action runs, the steps of that action with `always()` or `cancelled()` run to their end. `cancelled()` inside a composite action now asks for the status of the job.
+- When the service stops while a composite action runs and that action has more steps, the job ends as cancelled and not as failed.
+- The `defaults.run` settings of a job no longer change the directory or the shell of the steps inside a composite action.
+- When a workflow step with a composite action reaches its `timeout-minutes`, the step inside it fails with a timeout error and no longer counts as cancelled.
+- The pre scripts of actions inside a composite action run, and their post scripts get the inputs, the environment and the outputs of that action.
+- The steps of a composite action see the variables that earlier steps changed, and get the correct `github.action_repository`, `github.action_ref` and `github.action_path`.
+- A composite action continues with its `always()` and `failure()` steps after a step that could not start, and writes the error of a failed step only once.
+- An output that the pre or post script of an action writes no longer changes the outputs of its main step.
+- The web interface and the MCP server show the summaries of the steps inside composite actions.
+- A `.js` job hook works on a new install. The service downloads Node.js for it.
+- The environment variables that say if a registration belongs to github.com or to another server have an effect.
+
 ## [1.2.0] - 2026-12-22
 
 ### Added
