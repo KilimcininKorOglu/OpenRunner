@@ -80,6 +80,7 @@ See the [Quick Start](docs/getting-started.md), [Installation](docs/installation
 
 - `crates/openrunner-protocol/`: the client for the runner protocol.
 - `crates/openrunner/`: the `openrunner` binary.
+- `skills/openrunner/`: a Claude Code skill that moves the GitHub Actions jobs of a repository onto an OpenRunner server. Copy the directory to `~/.claude/skills/` to use it.
 - `docs/`: bilingual end-user guides (`*.md` / `*.tr.md`) and `protocol.md` (with `mkdocs.yml` for GitHub Pages).
 - `tests/fixtures/protocol/`: recorded protocol exchanges between GitHub and two runner clients, with fake values in place of secrets, account names, and IDs.
 - `tools/capture/`: tools that scrub recorded traffic and check that no recorded value reaches a public file. See [tools/capture/README.md](tools/capture/README.md).

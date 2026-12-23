@@ -80,6 +80,7 @@ Tüm seçenekler ve ayrıntılar için [Hızlı Başlangıç](docs/getting-start
 
 - `crates/openrunner-protocol/`: runner protokolünün istemcisi.
 - `crates/openrunner/`: `openrunner` binary'si.
+- `skills/openrunner/`: bir repository'nin GitHub Actions job'larını bir OpenRunner sunucusuna taşıyan Claude Code skill'i. Kullanmak için dizini `~/.claude/skills/` altına kopyalayın.
 - `docs/`: iki dilli son kullanıcı kılavuzları (`*.md` / `*.tr.md`) ve `protocol.tr.md` (GitHub Pages için `mkdocs.yml`).
 - `tests/fixtures/protocol/`: GitHub ile iki runner istemcisi arasında kaydedilmiş protokol trafiği (secret'lar, hesap adları ve ID'ler sahte değerlerle değiştirilmiştir).
 - `tools/capture/`: kaydedilmiş trafiği temizleyen ve sızıntı kontrolü yapan araçlar. Ayrıntılar için [tools/capture/README.md](tools/capture/README.md) dosyasına bakın.
