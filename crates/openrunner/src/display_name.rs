@@ -16,8 +16,8 @@ use openrunner_worker::timeline::{StepRun, Timeline};
 /// Prefix added when the display name comes from a script, repository or
 /// container step reference.
 const RUN_PREFIX: &str = "Run ";
-/// Fallback display name when evaluation produces an empty string.
-const FALLBACK: &str = "run";
+/// The display name of a step that was not evaluated, or gave an empty string.
+pub(crate) const FALLBACK: &str = "run";
 
 /// Why evaluating a step display name did not finish cleanly.
 #[derive(Debug, Clone, PartialEq, Eq)]

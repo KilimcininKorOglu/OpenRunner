@@ -13,10 +13,13 @@ use openrunner_worker::node::{
     host_libc,
 };
 use openrunner_worker::process::Cancel;
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::actions::{ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH, too_deep};
 use crate::composite;
 use crate::contexts::{self, JobContexts};
+use crate::job::Stop;
 use crate::script::{
     ContainerExecSpec, FileRunner, Host as ScriptHost, Job as ScriptJob, Outcome, Ran as ScriptRan,
     Sink as ScriptSink, env_context, error, github_text, id_token, initialize_files,
@@ -60,6 +63,11 @@ pub struct ActionHost<'a> {
     pub selinux: bool,
     pub allow_docker_actions: bool,
     pub is_macos: bool,
+    /// The stop of the job, which each child of a composite action follows
+    /// by itself.
+    pub stop: &'a watch::Receiver<Stop>,
+    /// When the timeout of the workflow step ends, for all children of it.
+    pub deadline: Option<Instant>,
 }
 
 /// Returns the refusal error message when Docker container actions are disabled on host.

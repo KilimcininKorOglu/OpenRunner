@@ -56,13 +56,13 @@ runs:
 #[tokio::test(flavor = "current_thread")]
 async fn a_bad_output_makes_a_cancelled_composite_fail() {
     for (value, expected) in [
-        ("text", Outcome::Canceled),
+        ("text", Outcome::CanceledReported),
         ("${{ fromJSON('{') }}", Outcome::Reported),
     ] {
         let mut bench = Bench::new(&[]);
         bench.cancelled = true;
         let yaml = format!(
-            "name: Probe\noutputs:\n  value:\n    value: {value}\nruns:\n  using: composite\n  steps:\n    - shell: sh\n      run: sleep 30\n"
+            "name: Probe\noutputs:\n  value:\n    value: {value}\nruns:\n  using: composite\n  steps:\n    - shell: sh\n      run: echo first >> \"$GITHUB_WORKSPACE/seen\"; sleep 30\n"
         );
         bench.put_action("owner/probe", "probe-sha", &[("action.yml", &yaml)]);
         let step = outer("owner/probe", "probe-sha", None, None);

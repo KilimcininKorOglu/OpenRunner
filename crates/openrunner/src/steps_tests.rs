@@ -2216,6 +2216,8 @@ async fn failed_completed_hook_fails_job_and_shutdown_skips_completed_hook() {
 
 #[path = "steps_tests_actions.rs"]
 mod action_tests;
+#[path = "steps_tests_composite_cancel.rs"]
+mod composite_cancel_tests;
 #[path = "steps_tests_containers.rs"]
 mod container_tests;
 #[path = "steps_tests_markers.rs"]

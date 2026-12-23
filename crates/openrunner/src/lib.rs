@@ -49,6 +49,7 @@ pub mod service_log;
 pub mod set_up;
 pub mod settings;
 pub mod setup;
+mod step_cancel;
 pub mod steps;
 pub mod token;
 pub mod update;

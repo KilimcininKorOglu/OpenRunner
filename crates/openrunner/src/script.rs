@@ -37,6 +37,7 @@ use openrunner_worker::workflow_commands::{
 
 use crate::action_exec::apply_node_extra_lib_env;
 use crate::contexts::{self, JobContexts};
+use crate::steps::CANCELED;
 
 /// The directory of the file command files, under `_temp`.
 const FILE_COMMANDS: &str = "_runner_file_commands";
@@ -409,6 +410,8 @@ pub enum Outcome {
     Reported,
     /// The cancel stopped the step.
     Canceled,
+    /// The cancel stopped a part of the step, and its log says so already.
+    CanceledReported,
 }
 
 impl Outcome {
@@ -418,7 +421,8 @@ impl Outcome {
         match self {
             Outcome::Failed(code) => Some(format!("Process completed with exit code {code}.")),
             Outcome::Error(text) => Some(text.clone()),
-            Outcome::Succeeded | Outcome::Reported | Outcome::Canceled => None,
+            Outcome::Canceled => Some(CANCELED.to_owned()),
+            Outcome::Succeeded | Outcome::Reported | Outcome::CanceledReported => None,
         }
     }
 }

@@ -1,5 +1,8 @@
 //! Executes `using: composite` actions with isolated `steps` and `inputs` scopes.
 
+use std::borrow::Cow;
+use std::pin::pin;
+
 use openrunner_expr::{JobStatus, StepStatus};
 use openrunner_protocol::job_message::{ContextData, Step, StepReference, Token, TokenValue};
 use openrunner_template::{CompositeRuns, CompositeStep, CompositeStepKind, Functions, Templates};
@@ -10,9 +13,15 @@ use crate::action_exec::{self, ActionHost, Nesting, Stage, StepIds, set_action_r
 use crate::actions::{self, ActionStore, LoadedAction};
 use crate::composite_markers::{self, Started};
 use crate::contexts::{self, EnvScope, JobContexts, StepResult};
+use crate::display_name::FALLBACK;
+use crate::job::Stop;
 use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink};
 use crate::self_repository;
+use crate::step_cancel::{StepCancel, once_cancelled};
 use crate::steps::CONTINUE_ON_ERROR_MSG;
+
+/// The error of a child that ran when the time of the workflow step was over.
+const TIMED_OUT: &str = "The action has timed out.";
 
 /// The `github` values that each child gets from its composite action.
 const CHILD_GITHUB_KEYS: &[&str] = &["action_path", "action_status"];
@@ -77,16 +86,12 @@ impl CompRunState {
     }
 
     /// The statuses for the condition of a child in `stage`, which asks for
-    /// the composite action only in the main stage. After a child was stopped,
-    /// the job counts as cancelled too.
+    /// the composite action only in the main stage.
     fn for_condition(&self, stage: Stage, job: JobStatus) -> StepStatus {
         match stage {
             Stage::Main => StepStatus {
                 around: self.status,
-                job: match self.status {
-                    JobStatus::Cancelled => JobStatus::Cancelled,
-                    _ => job,
-                },
+                job,
             },
             Stage::Pre | Stage::Post => job.into(),
         }
@@ -97,7 +102,7 @@ impl CompRunState {
         match self.status {
             JobStatus::Success | JobStatus::Skipped => Outcome::Succeeded,
             JobStatus::Failure => Outcome::Reported,
-            JobStatus::Cancelled => Outcome::Canceled,
+            JobStatus::Cancelled => Outcome::CanceledReported,
         }
     }
 }
@@ -157,7 +162,6 @@ pub(crate) async fn run_composite_stage(
             &family,
             &child,
             container_libc,
-            cancel,
             log,
             &mut progress,
         )
@@ -166,6 +170,9 @@ pub(crate) async fn run_composite_stage(
             break;
         }
     }
+    // Each child followed the stop of the job by itself. The step around them
+    // only notes it, after them.
+    cancel.fired();
     match stage {
         Stage::Pre => {}
         Stage::Main => {
@@ -308,12 +315,10 @@ async fn run_composite_child(
     family: &Family<'_>,
     child: &Child<'_>,
     container_libc: &mut Option<ContainerLibc>,
-    cancel: &mut Cancel<'_>,
     log: &mut dyn ScriptSink,
     state: &mut CompRunState,
 ) {
     let cstep = child.step;
-    let status = state.for_condition(family.stage, contexts.job_status());
     if family.stage == Stage::Post {
         // What a child writes here does not reach the next one.
         let steps = actions.composite(family.state_id).steps.clone();
@@ -329,22 +334,31 @@ async fn run_composite_child(
     if let Err(err) = &env {
         log.error(err);
     }
+    let mut name = Cow::Borrowed(FALLBACK);
     let started = family.nesting.scope.map(|scope| {
-        let name =
+        let shown =
             composite_markers::child_name(job.body, contexts, actions, family.loaded, cstep, log);
-        Started::write(scope, &cstep.id, &name, log)
+        let started = Started::write(scope, &cstep.id, &shown, log);
+        name = Cow::Owned(shown);
+        started
     });
-    let (raw, conclusion) = match eval_child_if(job, contexts, &child.condition, status) {
+    let stop = see_stop(host, contexts);
+    let status = state.for_condition(family.stage, contexts.job_status());
+    let runs = match stop {
+        Stop::Run | Stop::Cancel => eval_child_if(job, contexts, &child.condition, status),
+        Stop::Shutdown | Stop::CancelTimeout => Ok(false),
+    };
+    let (raw, conclusion) = match runs {
         Ok(true) => {
-            let mut outcome = execute_child(
+            let mut outcome = watch_child(
                 host,
                 job,
                 actions,
                 contexts,
                 family,
                 child,
+                (stop, &name),
                 container_libc,
-                cancel,
                 log,
             )
             .await;
@@ -368,6 +382,72 @@ async fn run_composite_child(
     }
     if let Some(started) = started {
         started.end(raw, conclusion, log);
+    }
+}
+
+/// The stop of the job now. The contexts of a cancelled job say so.
+fn see_stop(host: &ActionHost<'_>, contexts: &mut JobContexts) -> Stop {
+    let stop = *host.stop.borrow();
+    if matches!(stop, Stop::Cancel | Stop::CancelTimeout) {
+        contexts.set_job_status(JobStatus::Cancelled);
+    }
+    stop
+}
+
+/// Runs a child until it ends, the stop of the job ends it, or the time of
+/// the workflow step is over.
+#[expect(clippy::too_many_arguments, reason = "composite child step executor")]
+async fn watch_child(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
+    contexts: &mut JobContexts,
+    family: &Family<'_>,
+    child: &Child<'_>,
+    (stop, name): (Stop, &str),
+    container_libc: &mut Option<ContainerLibc>,
+    log: &mut dyn ScriptSink,
+) -> Outcome {
+    let after = once_cancelled(stop, contexts).map(|mut after| {
+        let status = status_text(JobStatus::Cancelled).to_owned();
+        after.set_github("action_status", Some(ContextData::String(status)));
+        after
+    });
+    let file_table = &job.body.file_table;
+    let watched = StepCancel::new(
+        host.stop,
+        &child.condition,
+        name,
+        file_table,
+        after,
+        host.deadline,
+    );
+    let outcome = {
+        let signal = pin!(watched.fired());
+        let mut cancel = Cancel::new(signal);
+        execute_child(
+            host,
+            job,
+            actions,
+            contexts,
+            family,
+            child,
+            container_libc,
+            &mut cancel,
+            log,
+        )
+        .await
+    };
+    let notes = watched.into_notes();
+    for line in notes.debug {
+        log.debug(&line);
+    }
+    for line in notes.errors {
+        log.error(&line);
+    }
+    match (outcome, see_stop(host, contexts)) {
+        (Outcome::Canceled, Stop::Run) => Outcome::Error(TIMED_OUT.to_owned()),
+        (outcome, _) => outcome,
     }
 }
 
@@ -637,7 +717,7 @@ fn report_child(outcome: &Outcome, log: &mut dyn ScriptSink) -> StepResult {
     }
     match outcome {
         Outcome::Succeeded => StepResult::Success,
-        Outcome::Canceled => StepResult::Cancelled,
+        Outcome::Canceled | Outcome::CanceledReported => StepResult::Cancelled,
         Outcome::Failed(_) | Outcome::Error(_) | Outcome::Reported => StepResult::Failure,
     }
 }

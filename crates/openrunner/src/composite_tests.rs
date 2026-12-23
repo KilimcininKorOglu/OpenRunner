@@ -17,12 +17,14 @@ use openrunner_worker::timeline::Issue;
 use openrunner_worker::workflow_commands::CommandState;
 use serde_json::json;
 use tempfile::TempDir;
+use tokio::sync::watch;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::action_exec::{ActionHost, Nesting, Stage, StepIds, run_nested_action};
 use crate::actions::{ACTIONS_DIR, ActionStore, LoadedAction, MAX_COMPOSITE_DEPTH};
 use crate::contexts::{JobContexts, StepResult};
+use crate::job::Stop;
 use crate::script::{Job as ScriptJob, Outcome, Sink as ScriptSink};
 use crate::setup::JobSettings;
 use crate::setup::tests::with_docker;
@@ -165,6 +167,9 @@ pub(super) struct CompFixture {
     pub(super) ws: PathBuf,
     docker_bin: PathBuf,
     fake_dir: PathBuf,
+    /// Tells the job to stop.
+    pub(super) stop: watch::Sender<Stop>,
+    stopped: watch::Receiver<Stop>,
 }
 
 pub(super) fn setup_comp_fixture(root: &Path, log_script: &str) -> (CompFixture, ActionStore) {
@@ -200,6 +205,7 @@ pub(super) fn setup_comp_fixture(root: &Path, log_script: &str) -> (CompFixture,
     };
     let container = JobContainer::new(&spec);
     let store = ActionStore::new(settings.cache.begin_job(), dirs.work.join(ACTIONS_DIR));
+    let (stop, stopped) = watch::channel(Stop::Run);
     (
         CompFixture {
             settings,
@@ -208,6 +214,8 @@ pub(super) fn setup_comp_fixture(root: &Path, log_script: &str) -> (CompFixture,
             ws,
             docker_bin,
             fake_dir,
+            stop,
+            stopped,
         },
         store,
     )
@@ -254,6 +262,8 @@ pub(super) fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -
         selinux: false,
         allow_docker_actions: true,
         is_macos: false,
+        stop: &fix.stopped,
+        deadline: None,
     }
 }
 

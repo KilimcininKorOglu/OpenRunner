@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::time::Duration;
 
 use openrunner_expr::JobStatus;
 use openrunner_protocol::job_message::{
@@ -23,6 +24,7 @@ use super::tests::{
 use crate::action_exec::{ActionRan, Stage, StepIds, run_action};
 use crate::actions::{ActionStore, load_action};
 use crate::contexts::JobContexts;
+use crate::job::{Stop, tell};
 use crate::script::Outcome;
 use crate::steps::prepare_step_context;
 
@@ -35,7 +37,7 @@ pub(super) struct Bench {
     contexts: JobContexts,
     env: Vec<(String, String)>,
     states: HashMap<String, Vec<(String, String)>>,
-    /// Whether the job is cancelled from the start.
+    /// Whether the job is cancelled once a child wrote to `seen`.
     pub(super) cancelled: bool,
 }
 
@@ -119,15 +121,20 @@ impl Bench {
         let mut job = new_script_job(&self.body);
         job.env = std::mem::take(&mut self.env);
         job.step_states = std::mem::take(&mut self.states);
-        let cancelled = self.cancelled;
-        let signal = pin!(async move {
-            if !cancelled {
-                std::future::pending::<()>().await;
-            }
-        });
+        let signal = pin!(std::future::pending::<()>());
         let mut cancel = Cancel::new(signal);
         let mut sink = CaptureSink::default();
-        let ran = run_action(
+        let mut libc = None;
+        let seen = self.fix.ws.join("seen");
+        let cancelling = async {
+            while self.cancelled && !seen.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if self.cancelled {
+                tell(&self.fix.stop, Stop::Cancel);
+            }
+        };
+        let running = run_action(
             &host,
             &mut job,
             &mut self.store,
@@ -140,11 +147,11 @@ impl Bench {
                 base_display_name: "outer",
             },
             &loaded,
-            &mut None,
+            &mut libc,
             &mut cancel,
             &mut sink,
-        )
-        .await;
+        );
+        let (ran, ()) = tokio::join!(running, cancelling);
         self.env = job.env;
         self.states = job.step_states;
         (ran, sink)
