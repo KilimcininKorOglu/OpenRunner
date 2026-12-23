@@ -111,6 +111,7 @@ Arayüzün dili tarayıcınıza, teması sisteminize göre seçilir. İkisini de
 
 - **Oturum**: Oturum, son kullanımdan 7 gün sonra kapanır. Servis yeniden başlayınca da kapanır.
 - **Başlıyor**: Servis açıldıktan sonra temizlik yaparken kayıtlar "başlıyor" durumunda görünür. Temizlik bitene kadar iş alınmaz. Ayrıntılar: [Açılışta Crash Cleanup](observability-and-maintenance.tr.md#aclsta-crash-cleanup).
+- **Bekliyor**: [Yeni iş sınırlarından](configuration.tr.md#sunucudaki-job-saysn-snrlama) biri dolunca **Durum** sayfası nedenini yazar ve boştaki her kaydı "Bekliyor" olarak gösterir. GitHub bu kaydı Offline gösterebilir.
 - **İşler**: Sayfa, web arayüzü veya MCP server açıkken bu servisin çalıştırdığı işleri gösterir. Ayrıntılar: [İş Geçmişi](observability-and-maintenance.tr.md#is-gecmisi).
 - **Kayıtlar**: Her işlemde bir registration token, removal token veya personal access token (PAT) girersiniz. Servis token'ı yalnızca o işlemde kullanır ve kaydetmez. Buradan silinen kaydın `config.toml` içindeki kendi ayarları da silinir. `openrunner remove` bu ayarları dosyada bırakır.
 - **Ayarlar**: Kaydedilen değişiklik dosyadaki yorumları korur. Servis bir değişiklikle başlayamayacaksa değişiklik reddedilir ve dosya olduğu gibi kalır.
@@ -175,21 +176,21 @@ JSON ile ayarlanan istemciler genellikle şu biçimi kullanır:
 
 ### Tool'lar
 
-| Tool                  | Değişiklik yapar mı? | Ne yapar?                                                                    |
-|-----------------------|----------------------|------------------------------------------------------------------------------|
-| `get_status`          | Hayır                | Sürümü, varsa yeni sürümü ve kayıtları gösterir                              |
-| `list_jobs`           | Hayır                | Geçmişteki işleri listeler, bir sayfada 25 iş vardır                         |
-| `get_job`             | Hayır                | Bir işi, adımlarını ve hatalarını gösterir                                   |
-| `get_step_log`        | Hayır                | Bir adımın log'unu en çok 32 KiB'lık parçalarla okur                         |
-| `get_step_summary`    | Hayır                | Bir adımın özetini en çok 32 KiB'lık parçalarla okur                         |
-| `cancel_job`          | Evet                 | Çalışan bir işi iptal eder                                                   |
-| `get_settings`        | Hayır                | Ayarları ve her değişikliğin ne zaman uygulandığını gösterir                 |
-| `change_settings`     | Evet                 | `config.toml` ayarlarını değiştirir                                          |
-| `add_registration`    | Evet                 | Repository, organization veya enterprise ekler                               |
-| `remove_registration` | Evet                 | Kaydı ve `config.toml` içindeki kendi ayarlarını siler                       |
-| `install_update`      | Evet                 | `get_status` tool'unun gösterdiği yeni sürümü yükler                         |
-| `get_operation`       | Hayır                | Son kayıt ekleme, kayıt silme veya sürüm yükleme işleminin sonucunu gösterir |
-| `restart_service`     | Evet                 | Çalışan işler bitince servisi yeniden başlatır                               |
+| Tool                  | Değişiklik yapar mı? | Ne yapar?                                                                     |
+|-----------------------|----------------------|-------------------------------------------------------------------------------|
+| `get_status`          | Hayır                | Sürümü, varsa yeni sürümü, kayıtları ve yeni iş alınmıyorsa nedenini gösterir |
+| `list_jobs`           | Hayır                | Geçmişteki işleri listeler, bir sayfada 25 iş vardır                          |
+| `get_job`             | Hayır                | Bir işi, adımlarını ve hatalarını gösterir                                    |
+| `get_step_log`        | Hayır                | Bir adımın log'unu en çok 32 KiB'lık parçalarla okur                          |
+| `get_step_summary`    | Hayır                | Bir adımın özetini en çok 32 KiB'lık parçalarla okur                          |
+| `cancel_job`          | Evet                 | Çalışan bir işi iptal eder                                                    |
+| `get_settings`        | Hayır                | Ayarları ve her değişikliğin ne zaman uygulandığını gösterir                  |
+| `change_settings`     | Evet                 | `config.toml` ayarlarını değiştirir                                           |
+| `add_registration`    | Evet                 | Repository, organization veya enterprise ekler                                |
+| `remove_registration` | Evet                 | Kaydı ve `config.toml` içindeki kendi ayarlarını siler                        |
+| `install_update`      | Evet                 | `get_status` tool'unun gösterdiği yeni sürümü yükler                          |
+| `get_operation`       | Hayır                | Son kayıt ekleme, kayıt silme veya sürüm yükleme işleminin sonucunu gösterir  |
+| `restart_service`     | Evet                 | Çalışan işler bitince servisi yeniden başlatır                                |
 
 ### Yapay Zekâ İstemcisine Erişim Vermeden Önce
 

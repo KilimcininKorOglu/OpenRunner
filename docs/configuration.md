@@ -23,6 +23,8 @@ Every TOML key can be overridden by an uppercase environment variable named `OPE
 | `log_level`                   | `OPENRUNNER_LOG_LEVEL`                   | `info`                                                               | `error`, `warn`, `info`, `debug`, or `trace`                                                                                                                                                              |
 | `log_format`                  | `OPENRUNNER_LOG_FORMAT`                  | `text`                                                               | `text`, or `json` for [one JSON object per line](observability-and-maintenance.md#json-format)                                                                                                            |
 | `cache_max_size`              | `OPENRUNNER_CACHE_MAX_SIZE`              | `10 GiB`                                                             | Non-negative integer byte count or size string (`B`, `KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`)                                                                                                      |
+| `max_concurrent_jobs`         | `OPENRUNNER_MAX_CONCURRENT_JOBS`         | `0`                                                                  | Jobs that may run at the same time on the whole server, over all registrations; `0` is [no limit](#limiting-the-jobs-of-the-server)                                                                       |
+| `min_free_disk`               | `OPENRUNNER_MIN_FREE_DISK`               | `0`                                                                  | Free disk space that a [new job needs](#limiting-the-jobs-of-the-server), in the same form as `cache_max_size`; `0` turns the check off                                                                   |
 | `fork_pull_requests_disabled` | `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED` | `[]`                                                                 | Array of registration names in TOML, or comma-separated names in env (empty env clears the list)                                                                                                          |
 | `metrics_listen`              | `OPENRUNNER_METRICS_LISTEN`              | Disabled                                                             | `ip:port` socket address (for example `127.0.0.1:9090` or `[::1]:9100`); empty disables `/metrics`                                                                                                        |
 | `web_listen`                  | `OPENRUNNER_WEB_LISTEN`                  | Disabled                                                             | Loopback `ip:port` of the [web interface and the MCP server](web-interface.md), for example `127.0.0.1:8090`; needs a login or an MCP token; empty turns both off                                         |
@@ -64,11 +66,33 @@ When using environment variables instead of TOML:
 
 Setting either environment variable replaces all matching entries from `config.toml` (an empty value clears the map).
 
+## Limiting the Jobs of the Server
+
+Two settings decide whether the service takes a new job. Both are off by default:
+
+```toml
+max_concurrent_jobs = 2
+min_free_disk = "10GB"
+```
+
+- **`max_concurrent_jobs`** is one limit for the whole server. The jobs of all registrations count together. With the value `2` and 46 registrations, two jobs run at the same time and the others wait. Without a limit, each registration runs one job at a time.
+- **`min_free_disk`** stops new jobs while a disk has less free space than this value. The service looks at the disk of `data_dir` and at the disk where Docker keeps its images. When Docker does not answer, it looks only at the disk of `data_dir`. It looks every 5 seconds and before each job. Running jobs go on, and the service deletes nothing to get the space back.
+
+A job that has to wait stays in the queue of GitHub:
+
+- GitHub shows the job as **Queued**. GitHub ends a job that [stays in the queue for more than 24 hours](https://docs.github.com/en/actions/reference/limits).
+- A registration that waits longer than 30 seconds closes its connection. GitHub then shows it as **Offline** after about one minute. When a new job can run, the registration connects again and gets the waiting job within a few seconds. Each such wait costs a few short requests to GitHub for each registration without a job.
+- With an organization or enterprise registration, GitHub can give the job to another idle runner that has the same labels.
+- The waiting jobs of different registrations have no fixed order.
+- [`openrunner status`](cli.md#openrunner-status), the web interface, and the MCP server show the waiting registrations and the reason. The service log also names a disk that has too little space.
+
+You can change both settings without a restart, for example with [`openrunner set`](cli.md#openrunner-set). A lower limit does not stop a running job.
+
 ## Applying Changes to a Running Service
 
-A running service checks its config file every 5 seconds. It reads a changed file as soon as the file stays unchanged for one second. To apply a change at once, run [`openrunner reload`](cli.md#openrunner-reload).
+A running service checks its config file every 5 seconds. It reads a changed file as soon as the file stays unchanged for one second. To apply a change at once, run [`openrunner reload`](cli.md#openrunner-reload). [`openrunner set`](cli.md#openrunner-set) changes a setting and applies it in one step.
 
-- **Applied without a restart**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `cache_max_size`, `history_max_days`, `history_max_size`, `log_level`, `log_format`, `auto_update`, `update_url`, `web_url`, `web_admin_user`, `web_admin_password_hash`, `mcp_token_hash`, and all `[registrations.<name>]` sections. Jobs that start after the reload use the new values. A running job keeps the values it started with, except for the shared `cache_max_size`. A changed `log_level` or `log_format` holds for the next line of the service log. When `auto_update` is turned on, the service looks for a new version at once. A changed `update_url` holds for the next look for a new version and the next update. A changed username or password ends every open session of the web interface.
+- **Applied without a restart**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `max_concurrent_jobs`, `min_free_disk`, `cache_max_size`, `history_max_days`, `history_max_size`, `log_level`, `log_format`, `auto_update`, `update_url`, `web_url`, `web_admin_user`, `web_admin_password_hash`, `mcp_token_hash`, and all `[registrations.<name>]` sections. Jobs that start after the reload use the new values. A running job keeps the values it started with, except for the shared `cache_max_size`. A changed `log_level` or `log_format` holds for the next line of the service log. When `auto_update` is turned on, the service looks for a new version at once. A changed `update_url` holds for the next look for a new version and the next update. A changed username or password ends every open session of the web interface.
 - **Applied after a restart**: `data_dir`, `bin_link`, `metrics_listen`, `web_listen`, `reported_version`, and every environment variable. The service log names a changed key of this group.
 - **Read when a registration is added**: `label`. The next `openrunner configure`, or the next registration added in the web interface, uses the new value.
 
@@ -96,6 +120,8 @@ label = "openrunner"
 log_level = "info"
 log_format = "text"
 auto_update = false
+max_concurrent_jobs = 4
+min_free_disk = "10GB"
 cache_max_size = "10GB"
 fork_pull_requests_disabled = ["public-repo"]
 metrics_listen = "127.0.0.1:9090"

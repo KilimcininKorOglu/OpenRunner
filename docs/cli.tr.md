@@ -1,6 +1,6 @@
 # CLI Referansı
 
-OpenRunner on alt komut sunar: `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `web-password` ve `mcp-token`. Seçenek adları büyük/küçük harf duyarsız eşleştirilir. Aynı argüman birden fazla kez verilirse ilk değer geçerli olur.
+OpenRunner on iki alt komut sunar: `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password` ve `mcp-token`. Seçenek adları büyük/küçük harf duyarsız eşleştirilir. Aynı argüman birden fazla kez verilirse ilk değer geçerli olur.
 
 ## Genel Seçenekler
 
@@ -131,7 +131,7 @@ Okunamayan kayıt da listede kalır ve satırında nedeni yazar. Bu durumda çı
 sudo -u openrunner openrunner status
 ```
 
-Servis yeniden başlamak için çalışan job'ların bitmesini bekliyorsa bu da yazılır. Yeni sürüm bilgisi yalnızca [web arayüzü, MCP server](web-interface.tr.md) veya [`auto_update`](updating-and-troubleshooting.tr.md#otomatik-guncelleme) açıkken görünür, çünkü servis yeni sürümü yalnızca o zaman denetler.
+[Yeni job sınırlarından](configuration.tr.md#sunucudaki-job-saysn-snrlama) biri dolunca nedeni yazılır ve boştaki her kayıt `waiting` olarak görünür. Servis yeniden başlamak için çalışan job'ların bitmesini bekliyorsa bu da yazılır. Yeni sürüm bilgisi yalnızca [web arayüzü, MCP server](web-interface.tr.md) veya [`auto_update`](updating-and-troubleshooting.tr.md#otomatik-guncelleme) açıkken görünür, çünkü servis yeni sürümü yalnızca o zaman denetler.
 
 Servis yanıt verirse çıkış kodu `0`, hiçbir servis yanıt vermezse `1` olur. Bu yüzden komutu izleme script'lerinde kullanabilirsiniz. Komut `reload` gibi `<data_dir>/control.sock` socket'ini kullanır. Bu socket'i yalnızca servis kullanıcısı ve `root` açabilir.
 
@@ -156,6 +156,33 @@ Her denetim bir satır yazar. Satır `ok`, `warning`, `error` veya `skipped` ile
 | `registration`   | GitHub her kaydın kimlik bilgilerini kabul eder. Komut bir access token ister, bu token'ı göstermez ve saklamaz. GitHub'da silinmiş kayıt `error`, yarıda kalan bir `configure` komutundan kalan dizin `warning` olur. |
 
 İstekler, komutu çalıştırdığınız ortamın proxy değişkenlerini ve sertifikalarını kullanır. Proxy yalnızca servis için tanımlıysa aynı değişkenleri komut için de tanımlayın.
+
+## `openrunner settings`
+
+Config dosyasındaki ayarları listeler. Her ayarın adı, değeri ve değişikliğinin ne zaman uygulandığı yazılır. Ayarı bir environment variable belirliyorsa bunun yerine değişkenin adı görünür. Listenin sonunda tek tek kayıtlara ait değerler yer alır. Komutun seçeneği yoktur ve servis kapalıyken de çalışır.
+
+```sh
+sudo -u openrunner openrunner settings
+```
+
+Listede, [web arayüzünün](web-interface.tr.md) **Ayarlar** sayfasında değiştirebildiğiniz ayarlar bulunur. Web arayüzünün giriş bilgileri ve MCP token'ının hash'i gösterilmez.
+
+## `openrunner set`
+
+Config dosyasındaki bir ayarı değiştirir. Çalışan servis değişikliği hemen uygular. Yeniden başlatma isteyen ayarlar, servis yeniden başlayınca uygulanır. Ayarın adı, `openrunner settings` komutunun listelediği adlardan biridir.
+
+```sh
+sudo -u openrunner openrunner set max_concurrent_jobs 2
+sudo -u openrunner openrunner set min_free_disk 10GB
+sudo -u openrunner openrunner set fork_pull_requests_disabled repo-a,repo-b
+sudo -u openrunner openrunner set execution_mode container --registration repo-a
+```
+
+| Seçenek               | Tür   | Açıklama                                                                                                                 |
+|-----------------------|-------|--------------------------------------------------------------------------------------------------------------------------|
+| `--registration <ad>` | Metin | `cpus`, `memory` veya `execution_mode` ayarını yalnızca bu kayıt için değiştirir; `""` değeri kaydın kendi ayarını siler |
+
+Komut dosyadaki yorumları ve diğer satırları korur. Hatalı değeri, bir environment variable'ın belirlediği ayarı ve servisin başlayamayacağı bir değişikliği reddeder. Bu durumda dosya olduğu gibi kalır ve çıkış kodu `1` olur. Çalışan servis değişikliği almadıysa çıkış kodu yine `1` olur.
 
 ## `openrunner web-password`
 

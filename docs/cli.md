@@ -1,6 +1,6 @@
 # CLI Reference
 
-OpenRunner provides ten subcommands: `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `web-password`, and `mcp-token`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
+OpenRunner provides twelve subcommands: `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, and `mcp-token`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
 
 ## Global Options
 
@@ -131,7 +131,7 @@ Asks the running service what it does. The answer shows the version, the start t
 sudo -u openrunner openrunner status
 ```
 
-The answer also tells when the service waits for its running jobs before a restart. It names a newer version only while the [web interface or the MCP server](web-interface.md) or [`auto_update`](updating-and-troubleshooting.md#automatic-updates) is on, because the service looks for one only then.
+While a [limit for new jobs](configuration.md#limiting-the-jobs-of-the-server) is reached, the answer names the reason and shows each idle registration as `waiting`. The answer also tells when the service waits for its running jobs before a restart. It names a newer version only while the [web interface or the MCP server](web-interface.md) or [`auto_update`](updating-and-troubleshooting.md#automatic-updates) is on, because the service looks for one only then.
 
 The exit code is `0` when the service answered and `1` when no service answers, so a monitoring script can use the command. Like `reload`, it uses the socket `<data_dir>/control.sock`, which only the service user and `root` can open.
 
@@ -156,6 +156,33 @@ Each check writes one line that starts with `ok`, `warning`, `error`, or `skippe
 | `registration`   | GitHub accepts the credentials of each registration. The command asks for an access token, does not show it, and drops it. A registration that was deleted on GitHub is an `error`; the rest of an interrupted `configure` is a `warning`. |
 
 The requests use the proxy variables and the certificates of the environment in which you start the command. If only the service has a proxy, set the same variables for the command.
+
+## `openrunner settings`
+
+Lists the settings of the config file: the name, the value, and when a change of it is used. A setting that an environment variable sets shows the name of the variable instead. The values of the single registrations follow. The command has no options and works while the service is stopped.
+
+```sh
+sudo -u openrunner openrunner settings
+```
+
+The list has the settings that you can change on the **Settings** page of the [web interface](web-interface.md). It does not show the login of the web interface or the hash of the MCP token.
+
+## `openrunner set`
+
+Changes one setting in the config file. A running service uses the change at once, or after a restart when the setting needs one. The name is one that `openrunner settings` lists.
+
+```sh
+sudo -u openrunner openrunner set max_concurrent_jobs 2
+sudo -u openrunner openrunner set min_free_disk 10GB
+sudo -u openrunner openrunner set fork_pull_requests_disabled repo-a,repo-b
+sudo -u openrunner openrunner set execution_mode container --registration repo-a
+```
+
+| Option                  | Type   | Description                                                                                                   |
+|-------------------------|--------|---------------------------------------------------------------------------------------------------------------|
+| `--registration <name>` | String | Change `cpus`, `memory`, or `execution_mode` only for this registration; the value `""` removes the own value |
+
+The command keeps the comments and the other lines of the file. It refuses a wrong value, a setting that an environment variable sets, and a change with which the service could not start. The file then stays as it is, and the exit code is `1`. The exit code is also `1` when a running service did not take the change.
 
 ## `openrunner web-password`
 

@@ -23,6 +23,8 @@ Her TOML key'i `OPENRUNNER_<KEY>` biçimindeki büyük harfli environment variab
 | `log_level`                   | `OPENRUNNER_LOG_LEVEL`                   | `info`                                                               | `error`, `warn`, `info`, `debug` veya `trace`                                                                                                                                                                    |
 | `log_format`                  | `OPENRUNNER_LOG_FORMAT`                  | `text`                                                               | `text` veya [her satırı bir JSON nesnesi](observability-and-maintenance.tr.md#json-bicimi) olarak yazan `json`                                                                                                   |
 | `cache_max_size`              | `OPENRUNNER_CACHE_MAX_SIZE`              | `10 GiB`                                                             | Negatif olmayan byte tam sayısı veya boyut metni (`B`, `KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`)                                                                                                           |
+| `max_concurrent_jobs`         | `OPENRUNNER_MAX_CONCURRENT_JOBS`         | `0`                                                                  | Bütün kayıtlar birlikte sayılınca sunucuda aynı anda en fazla kaç job'ın çalışacağı; `0`: [sınır yok](#sunucudaki-job-saysn-snrlama)                                                                             |
+| `min_free_disk`               | `OPENRUNNER_MIN_FREE_DISK`               | `0`                                                                  | [Yeni job için gereken](#sunucudaki-job-saysn-snrlama) boş disk alanı, `cache_max_size` ile aynı biçimde; `0` denetimi kapatır                                                                                   |
 | `fork_pull_requests_disabled` | `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED` | `[]`                                                                 | TOML içinde kayıt adı dizisi veya env içinde virgülle ayrılmış liste (boş env listeyi temizler)                                                                                                                  |
 | `metrics_listen`              | `OPENRUNNER_METRICS_LISTEN`              | Kapalı                                                               | `ip:port` soket adresi (örneğin `127.0.0.1:9090` veya `[::1]:9100`); boş değer `/metrics`'i kapatır                                                                                                              |
 | `web_listen`                  | `OPENRUNNER_WEB_LISTEN`                  | Kapalı                                                               | [Web arayüzü ve MCP server](web-interface.tr.md) için loopback `ip:port` adresi, örneğin `127.0.0.1:8090`; giriş bilgisi veya MCP token'ı gerekir; boş değer ikisini de kapatır                                  |
@@ -64,11 +66,33 @@ TOML yerine environment variable kullanırken:
 
 Bu environment variable'lar tanımlandığında TOML içindeki ilgili kayıt ayarlarının tamamını ezer (boş değer eşlemeyi temizler).
 
+## Sunucudaki Job Sayısını Sınırlama
+
+İki ayar, servisin yeni job alıp almayacağını belirler. İkisi de varsayılan olarak kapalıdır:
+
+```toml
+max_concurrent_jobs = 2
+min_free_disk = "10GB"
+```
+
+- **`max_concurrent_jobs`** bütün sunucu için tek bir sınırdır. Bütün kayıtların job'ları birlikte sayılır. Değer `2` ise ve 46 kayıt varsa aynı anda iki job çalışır, diğerleri bekler. Sınır yoksa her kayıt aynı anda bir job çalıştırır.
+- **`min_free_disk`**, bir diskteki boş alan bu değerin altındayken yeni job alınmasını durdurur. Servis, `data_dir` dizininin diskine ve Docker'ın image'ları tuttuğu diske bakar. Docker yanıt vermezse yalnızca `data_dir` dizininin diskine bakılır. Diskler 5 saniyede bir ve her job'dan önce denetlenir. Çalışan job'lar devam eder. Servis yer açmak için hiçbir şey silmez.
+
+Beklemesi gereken job GitHub kuyruğunda kalır:
+
+- GitHub job'ı **Queued** olarak gösterir. GitHub, [24 saatten uzun süre kuyrukta kalan](https://docs.github.com/en/actions/reference/limits) job'ı sonlandırır.
+- 30 saniyeden uzun bekleyen kayıt bağlantısını kapatır. GitHub bu kaydı yaklaşık bir dakika sonra **Offline** gösterir. Yeni job çalışabilecek duruma gelince kayıt yeniden bağlanır ve bekleyen job'ı birkaç saniye içinde alır. Böyle her beklemede, job çalıştırmayan her kayıt GitHub'a birkaç kısa istek gönderir.
+- Kayıt bir organization veya enterprise için yapıldıysa GitHub job'ı aynı label'lara sahip, boştaki başka bir runner'a verebilir.
+- Farklı kayıtların bekleyen job'ları arasında belirli bir sıra yoktur.
+- [`openrunner status`](cli.tr.md#openrunner-status), web arayüzü ve MCP server bekleyen kayıtları ve nedenini gösterir. Boş alanı yetersiz olan disk servis log'una da yazılır.
+
+İki ayarı da yeniden başlatmadan değiştirebilirsiniz, örneğin [`openrunner set`](cli.tr.md#openrunner-set) ile. Sınırı düşürmek çalışan bir job'ı durdurmaz.
+
 ## Değişiklikleri Çalışan Servise Uygulama
 
-Çalışan servis config dosyasını 5 saniyede bir denetler. Değişen dosyayı, dosya bir saniye boyunca aynı kaldığında okur. Değişikliği hemen uygulamak için [`openrunner reload`](cli.tr.md#openrunner-reload) komutunu çalıştırın.
+Çalışan servis config dosyasını 5 saniyede bir denetler. Değişen dosyayı, dosya bir saniye boyunca aynı kaldığında okur. Değişikliği hemen uygulamak için [`openrunner reload`](cli.tr.md#openrunner-reload) komutunu çalıştırın. [`openrunner set`](cli.tr.md#openrunner-set) bir ayarı tek adımda değiştirir ve uygular.
 
-- **Yeniden başlatmadan uygulananlar**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `cache_max_size`, `history_max_days`, `history_max_size`, `log_level`, `log_format`, `auto_update`, `update_url`, `web_url`, `web_admin_user`, `web_admin_password_hash`, `mcp_token_hash` ve bütün `[registrations.<ad>]` bölümleri. Yeniden yüklemeden sonra başlayan job'lar yeni değerleri kullanır. Çalışan job başladığı değerlerle biter. Yalnızca ortak `cache_max_size` sınırı çalışan job'lar için de geçerli olur. Değişen `log_level` veya `log_format`, servis log'unun sonraki satırından itibaren geçerlidir. `auto_update` açılınca servis yeni sürüm olup olmadığına hemen bakar. Değişen `update_url`, sonraki sürüm denetiminde ve sonraki güncellemede kullanılır. Kullanıcı adı veya şifre değişince web arayüzünün bütün oturumları kapanır.
+- **Yeniden başlatmadan uygulananlar**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `max_concurrent_jobs`, `min_free_disk`, `cache_max_size`, `history_max_days`, `history_max_size`, `log_level`, `log_format`, `auto_update`, `update_url`, `web_url`, `web_admin_user`, `web_admin_password_hash`, `mcp_token_hash` ve bütün `[registrations.<ad>]` bölümleri. Yeniden yüklemeden sonra başlayan job'lar yeni değerleri kullanır. Çalışan job başladığı değerlerle biter. Yalnızca ortak `cache_max_size` sınırı çalışan job'lar için de geçerli olur. Değişen `log_level` veya `log_format`, servis log'unun sonraki satırından itibaren geçerlidir. `auto_update` açılınca servis yeni sürüm olup olmadığına hemen bakar. Değişen `update_url`, sonraki sürüm denetiminde ve sonraki güncellemede kullanılır. Kullanıcı adı veya şifre değişince web arayüzünün bütün oturumları kapanır.
 - **Yeniden başlatınca uygulananlar**: `data_dir`, `bin_link`, `metrics_listen`, `web_listen`, `reported_version` ve bütün environment variable'lar. Bu gruptaki bir key değiştiğinde adı servis log'una yazılır.
 - **Kayıt eklenirken okunan**: `label`. Sonraki `openrunner configure` komutu veya web arayüzünden eklenen sonraki kayıt yeni değeri kullanır.
 
@@ -96,6 +120,8 @@ label = "openrunner"
 log_level = "info"
 log_format = "text"
 auto_update = false
+max_concurrent_jobs = 4
+min_free_disk = "10GB"
 cache_max_size = "10GB"
 fork_pull_requests_disabled = ["public-repo"]
 metrics_listen = "127.0.0.1:9090"

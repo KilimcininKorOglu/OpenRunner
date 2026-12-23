@@ -111,6 +111,7 @@ The language follows your browser and the theme follows your system. You can cha
 
 - **Sessions**: A session ends 7 days after its last use. A restart of the service also ends it.
 - **Starting**: After a start, a registration shows as starting while the service cleans up. It takes no job until then. See [Startup Crash Cleanup](observability-and-maintenance.md#startup-crash-cleanup).
+- **Waiting**: While a [limit for new jobs](configuration.md#limiting-the-jobs-of-the-server) is reached, the **Status** page names the reason and shows each idle registration as waiting. GitHub can show such a registration as offline.
 - **Jobs**: The page shows the jobs that this service ran while the web interface or the MCP server was on. See [Job History](observability-and-maintenance.md#job-history).
 - **Registrations**: You type a registration token, a removal token, or a personal access token (PAT) each time. The service uses it for that one step and does not save it. Removing a registration here also deletes its own values from `config.toml`. `openrunner remove` leaves them in the file.
 - **Settings**: A saved change keeps the comments of the file. If the service could not start with a change, it refuses the change and leaves the file as it is.
@@ -175,21 +176,21 @@ Clients with a JSON configuration often take this form:
 
 ### Tools
 
-| Tool                  | Changes something | What it does                                                                    |
-|-----------------------|-------------------|---------------------------------------------------------------------------------|
-| `get_status`          | No                | Shows the version, a newer version, and each registration                       |
-| `list_jobs`           | No                | Lists the jobs in the history, 25 on a page                                     |
-| `get_job`             | No                | Shows a job with its steps and errors                                           |
-| `get_step_log`        | No                | Reads the log of a step in parts of at most 32 KiB                              |
-| `get_step_summary`    | No                | Reads the summary of a step in parts of at most 32 KiB                          |
-| `cancel_job`          | Yes               | Cancels a running job                                                           |
-| `get_settings`        | No                | Shows the settings and when a change of each one is used                        |
-| `change_settings`     | Yes               | Changes settings in `config.toml`                                               |
-| `add_registration`    | Yes               | Adds a repository, an organization, or an enterprise                            |
-| `remove_registration` | Yes               | Removes a registration and its own values in `config.toml`                      |
-| `install_update`      | Yes               | Installs the newer version that `get_status` shows                              |
-| `get_operation`       | No                | Shows the result of the last added or removed registration or installed version |
-| `restart_service`     | Yes               | Restarts the service after its running jobs                                     |
+| Tool                  | Changes something | What it does                                                                       |
+|-----------------------|-------------------|------------------------------------------------------------------------------------|
+| `get_status`          | No                | Shows the version, a newer version, each registration, and why no new job is taken |
+| `list_jobs`           | No                | Lists the jobs in the history, 25 on a page                                        |
+| `get_job`             | No                | Shows a job with its steps and errors                                              |
+| `get_step_log`        | No                | Reads the log of a step in parts of at most 32 KiB                                 |
+| `get_step_summary`    | No                | Reads the summary of a step in parts of at most 32 KiB                             |
+| `cancel_job`          | Yes               | Cancels a running job                                                              |
+| `get_settings`        | No                | Shows the settings and when a change of each one is used                           |
+| `change_settings`     | Yes               | Changes settings in `config.toml`                                                  |
+| `add_registration`    | Yes               | Adds a repository, an organization, or an enterprise                               |
+| `remove_registration` | Yes               | Removes a registration and its own values in `config.toml`                         |
+| `install_update`      | Yes               | Installs the newer version that `get_status` shows                                 |
+| `get_operation`       | No                | Shows the result of the last added or removed registration or installed version    |
+| `restart_service`     | Yes               | Restarts the service after its running jobs                                        |
 
 ### Before You Give an AI Client Access
 

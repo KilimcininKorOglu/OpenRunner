@@ -123,7 +123,7 @@ sudo -u openrunner openrunner doctor
 ### `LaunchAgent` ignores manual `config.toml` edits
 
 - **Cause**: `openrunner` was run interactively without `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"`, so the CLI fell back to `/etc/openrunner/config.toml` defaults instead of the user `LaunchAgent` config.
-- **Fix**: Always pass `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` when running `configure`, `remove`, `update`, `reload`, `list`, `status`, or `doctor` for a macOS `LaunchAgent` install.
+- **Fix**: Always pass `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` when running `configure`, `remove`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, or `set` for a macOS `LaunchAgent` install.
 
 ### `Fork pull request jobs are disabled for this registration.`
 
