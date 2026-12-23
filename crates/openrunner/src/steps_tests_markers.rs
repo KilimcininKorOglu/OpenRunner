@@ -49,6 +49,10 @@ runs:
     run(&tls, root.path()).await;
 
     let log = job_log(&tls).await;
+    assert!(
+        !log.iter().any(|line| line.starts_with("##[debug]")),
+        "{log:#?}"
+    );
     let at = |start: &str| {
         let place = log.iter().position(|line| line.starts_with(start));
         place.unwrap_or_else(|| panic!("{start}: {log:#?}"))
@@ -62,4 +66,102 @@ runs:
         at("##[end-action id=comp.broken;outcome=failure;conclusion=failure;duration_ms="),
     ];
     assert!(places.is_sorted(), "{places:?}: {log:#?}");
+}
+
+/// The debug lines about the children of a composite action, with the errors
+/// and the lines around each child, in a job that asks for debug output.
+async fn child_lines(markers: &str) -> Vec<String> {
+    let tls = TlsMock::start().await;
+    let root = TempDir::new().unwrap();
+    let mut body = job_body(&tls);
+    body["variables"]["ACTIONS_STEP_DEBUG"] = json!({ "value": "true" });
+    body["variables"]["actions_runner_emit_composite_markers"] = json!({ "value": markers });
+    let mut comp = step(1, "self", "./local");
+    comp["contextName"] = json!("comp");
+    body["steps"] = json!([comp]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let local = root.path().join(WORKSPACE).join("local");
+    fs::create_dir_all(&local).unwrap();
+    let manifest = "name: Probe
+runs:
+  using: composite
+  steps:
+    - id: soft
+      name: Soft
+      continue-on-error: true
+      shell: sh
+      run: exit 4
+    - id: skip
+      name: Skip
+      if: false
+      shell: sh
+      run: exit 0
+    - id: broken
+      name: Broken
+      if: fromJSON('x')
+      shell: sh
+      run: exit 0
+";
+    fs::write(local.join("action.yml"), manifest).unwrap();
+    run(&tls, root.path()).await;
+
+    let mut log = job_log(&tls).await;
+    let first = "##[debug]Starting: Run ./local";
+    let last = "##[debug]Finishing: Run ./local";
+    let from = log.iter().position(|line| line == first).unwrap();
+    let to = log.iter().position(|line| line == last).unwrap();
+    log.truncate(to);
+    log.drain(..=from);
+    log.retain(|line| {
+        [
+            "##[start-action ",
+            "##[end-action ",
+            "##[debug]Evaluating condition",
+            "##[debug]Starting: ",
+            "##[debug]Finished: ",
+            "##[error]Process completed",
+        ]
+        .iter()
+        .any(|start| line.starts_with(start))
+    });
+    for line in &mut log {
+        if let Some(end) = line.find(";duration_ms=") {
+            line.truncate(end);
+        }
+    }
+    log
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_debug_job_says_how_far_each_child_came() {
+    assert_eq!(
+        child_lines("true").await,
+        [
+            "##[start-action display=Soft;id=comp.soft]",
+            "##[debug]Evaluating condition for step: 'Soft'",
+            "##[debug]Starting: Soft",
+            "##[error]Process completed with exit code 4.",
+            "##[debug]Finished: Soft",
+            "##[end-action id=comp.soft;outcome=failure;conclusion=success",
+            "##[start-action display=Skip;id=comp.skip]",
+            "##[debug]Evaluating condition for step: 'Skip'",
+            "##[end-action id=comp.skip;outcome=skipped;conclusion=skipped",
+            "##[start-action display=Broken;id=comp.broken]",
+            "##[debug]Evaluating condition for step: 'Broken'",
+            "##[end-action id=comp.broken;outcome=failure;conclusion=failure",
+        ]
+    );
+    // The name is evaluated only for the lines around the child.
+    assert_eq!(
+        child_lines("false").await,
+        [
+            "##[debug]Evaluating condition for step: 'run'",
+            "##[debug]Starting: run",
+            "##[error]Process completed with exit code 4.",
+            "##[debug]Finished: run",
+            "##[debug]Evaluating condition for step: 'run'",
+            "##[debug]Evaluating condition for step: 'run'",
+        ]
+    );
 }

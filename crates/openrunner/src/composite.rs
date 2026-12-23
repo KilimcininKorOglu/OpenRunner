@@ -344,12 +344,18 @@ async fn run_composite_child(
     });
     let stop = see_stop_before_child(host, contexts);
     let status = state.for_condition(family.stage, contexts.job_status());
+    log.debug(&format!("Evaluating condition for step: '{name}'"));
     let runs = match stop {
         Stop::Run | Stop::Cancel => eval_child_if(job, contexts, &child.condition, status),
-        Stop::Shutdown | Stop::CancelTimeout => Ok(false),
+        Stop::Shutdown => {
+            log.debug("Skip evaluate condition on runner shutdown.");
+            Ok(false)
+        }
+        Stop::CancelTimeout => Ok(false),
     };
     let (raw, conclusion) = match runs {
         Ok(true) => {
+            log.debug(&format!("Starting: {name}"));
             let mut outcome = watch_child(
                 host,
                 job,
@@ -365,7 +371,9 @@ async fn run_composite_child(
             if env.is_err() && outcome == Outcome::Succeeded {
                 outcome = Outcome::Reported;
             }
-            finish_composite_child(job, contexts, cstep, &outcome, log)
+            let results = finish_composite_child(job, contexts, cstep, &outcome, log);
+            log.debug(&format!("Finished: {name}"));
+            results
         }
         Ok(false) => (StepResult::Skipped, StepResult::Skipped),
         Err(err) => {

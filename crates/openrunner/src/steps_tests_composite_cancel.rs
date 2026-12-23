@@ -252,6 +252,13 @@ async fn a_shutdown_stops_every_child() {
         assert_eq!(ended.errors(CANCELED), 1, "{stop:?}: {:#?}", ended.log);
         assert_eq!(ended.step, json!(CANCELLED), "{stop:?}");
         assert_eq!(ended.job, "canceled", "{stop:?}");
+        let start = ended.at("##[start-action display=Run echo ran after;");
+        let between = &ended.log[start + 1..ended.at("##[end-action id=comp.after;")];
+        let mut expected = vec!["##[debug]Evaluating condition for step: 'Run echo ran after'"];
+        if stop == Stop::Shutdown {
+            expected.push("##[debug]Skip evaluate condition on runner shutdown.");
+        }
+        assert_eq!(between, expected, "{stop:?}");
     }
 }
 
