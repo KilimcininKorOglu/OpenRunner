@@ -651,8 +651,7 @@ async fn execute_hook_step<S: Sender>(
         pause: settings.pause,
     };
     let step_id = record.id().to_owned();
-    let defaults = state.defaults_run.clone();
-    let mut script_job = take_script_job(body, defaults.as_deref(), state);
+    let mut script_job = take_script_job(body, state);
     let ran = {
         let mut log = ScriptSink::new(timeline, record);
         let shut_down = pin!(until_shutdown(state.stop));
@@ -700,14 +699,12 @@ fn finish_hook_step<S: Sender>(
     Ok(())
 }
 
-fn take_script_job<'a>(
-    body: &'a JobBody,
-    defaults: Option<&'a [(String, String)]>,
-    state: &mut LoopState<'_>,
-) -> ScriptJob<'a> {
+/// What a hook or an action shares with the job; the `run` defaults are only
+/// for the script steps of the job itself.
+fn take_script_job<'a>(body: &'a JobBody, state: &mut LoopState<'_>) -> ScriptJob<'a> {
     ScriptJob {
         body,
-        defaults,
+        defaults: None,
         default_shell: state.default_shell.take(),
         env: std::mem::take(&mut state.job_env),
         prepend_path: std::mem::take(&mut state.prepend_path),
@@ -1294,8 +1291,7 @@ async fn execute_action_with_cancel<S: Sender>(
     step_timeout: Option<(u32, Duration)>,
     state: &mut LoopState<'_>,
 ) -> Result<ActionRan, LogError> {
-    let defaults_run = state.defaults_run.take();
-    let mut script_job = take_script_job(env.body, defaults_run.as_deref(), state);
+    let mut script_job = take_script_job(env.body, state);
     let condition = Token::new(TokenValue::Expression(condition.to_owned()));
     let watched = StepCancel::new(
         host.stop,
@@ -1331,7 +1327,6 @@ async fn execute_action_with_cancel<S: Sender>(
         log.finish().map(|()| ran)
     }?;
     restore_script_job(script_job, state);
-    state.defaults_run = defaults_run;
     let timed_out = watched.timed_out();
     flush_cancel_notes(timeline, record, watched.into_notes(), state)?;
     apply_step_timeout(

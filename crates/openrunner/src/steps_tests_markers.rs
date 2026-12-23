@@ -68,6 +68,47 @@ runs:
     assert!(places.is_sorted(), "{places:?}: {log:#?}");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn the_run_defaults_of_the_job_do_not_reach_a_composite_action() {
+    let tls = TlsMock::start().await;
+    let root = TempDir::new().unwrap();
+    let mut body = job_body(&tls);
+    body["variables"]["ACTIONS_STEP_DEBUG"] = json!({ "value": "true" });
+    let text = |text: &str| json!({ "type": 0, "lit": text });
+    let run_defaults = json!({ "type": 2, "map": [
+        { "Key": text("shell"), "Value": text("sh") },
+        { "Key": text("working-directory"), "Value": text("sub") },
+    ]});
+    body["defaults"] = json!([{ "type": 2, "map": [
+        { "Key": text("run"), "Value": run_defaults },
+    ]}]);
+    body["steps"] = json!([step(1, "self", "./local")]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let workspace = root.path().join(WORKSPACE);
+    fs::create_dir_all(workspace.join("sub")).unwrap();
+    fs::create_dir_all(workspace.join("local")).unwrap();
+    let manifest = "name: Probe
+runs:
+  using: composite
+  steps:
+    - shell: ${{ format('') }}
+      run: echo \"in $(basename \"$PWD\")\"
+";
+    fs::write(workspace.join("local/action.yml"), manifest).unwrap();
+    run(&tls, root.path()).await;
+
+    let log = job_log(&tls).await;
+    let place = log.iter().find(|line| line.starts_with("in "));
+    assert_eq!(
+        place.map(String::as_str),
+        Some("in example-4de3a61bce0b"),
+        "{log:#?}"
+    );
+    let taken = log.iter().find(|line| line.contains("job defaults."));
+    assert_eq!(taken, None, "{log:#?}");
+}
+
 /// The debug lines about the children of a composite action, with the errors
 /// and the lines around each child, in a job that asks for debug output.
 async fn child_lines(markers: &str) -> Vec<String> {
