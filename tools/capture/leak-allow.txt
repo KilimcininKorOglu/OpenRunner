@@ -209,6 +209,7 @@ tarball
 downloads
 
 # Public action lifecycle log lines and env prefix.
+Prepare all required actions
 Getting action download info
 Post job cleanup.
 RUNNER
