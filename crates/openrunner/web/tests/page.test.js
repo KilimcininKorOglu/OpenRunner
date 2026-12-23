@@ -244,9 +244,10 @@ test("no text keeps the readers busy", () => {
     "```\n", "> - ", "- a\n\n", "*a ", "_a_b", " ", "\t", "<", "- - ", "--- ", "[ ] ",
   ];
   const isQuick = (name, read) => {
-    const started = performance.now();
+    // The time of this process only; other programs also use the processor.
+    const started = process.cpuUsage();
     read();
-    const took = performance.now() - started;
+    const took = process.cpuUsage(started).user / 1000;
     assert.ok(took < 10000, `${JSON.stringify(name)} took ${Math.round(took)} ms`);
   };
   for (const unit of units) {
