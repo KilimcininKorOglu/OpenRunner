@@ -268,6 +268,8 @@ async fn an_address_in_use_is_an_error_only_while_no_service_runs() {
     let (level, text) = report.one(CONFIG);
     assert_eq!(level, "error");
     assert!(text.contains(&address.to_string()), "{text}");
+    // A service from before the socket holds the address and cannot answer.
+    assert!(text.contains("older version"), "{text}");
     let report = machine.report_with_service().await;
     assert_eq!(report.one(CONFIG).0, "ok", "{}", report.text);
 }

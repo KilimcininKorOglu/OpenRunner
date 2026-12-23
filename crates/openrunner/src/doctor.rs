@@ -27,7 +27,7 @@ use crate::listener::{CallError, SetupError, request_token};
 use crate::registration::{Registration, RegistrationDir, RegistrationError};
 use crate::registrations::{Registrations, StoreError};
 use crate::reload::{self, Request, RequestError};
-use crate::restart::{check_data_dir, check_start};
+use crate::restart::{StartError, check_data_dir, check_start};
 
 /// How long one answer of GitHub or of the docker engine may take.
 pub const LIMIT: Duration = Duration::from_secs(15);
@@ -200,6 +200,13 @@ impl Doctor<'_> {
     fn settings(&self, config: &Config, runs: bool) -> Finding {
         let path = self.config_path.display();
         let outcome = match check_start(config, runs) {
+            // Only a held address is in the way: a service from before the
+            // socket holds its own and does not answer.
+            Err(error @ StartError::Listen { .. }) if check_start(config, true).is_ok() => {
+                Err(format!(
+                    "{error}; when an older version still runs, a restart of the service ends this"
+                ))
+            }
             Err(error) => Err(error.to_string()),
             Ok(()) if self.config_path.exists() => Ok(path.to_string()),
             Ok(()) => Ok(format!("{path} does not exist; the defaults hold")),
