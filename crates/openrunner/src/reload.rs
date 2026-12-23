@@ -497,6 +497,22 @@ pub async fn ask<T: Terminal>(
     request: Request,
     terminal: &mut T,
 ) -> Result<bool, RequestError> {
+    let (done, lines) = send(data_dir, request).await?;
+    let written = if done {
+        terminal.write(&lines)
+    } else {
+        terminal.write_error(lines.trim_end())
+    };
+    written.map(|()| done).map_err(RequestError::Terminal)
+}
+
+/// Sends `request` to the process that serves `data_dir`; returns whether it
+/// did what was asked, and the lines of its answer.
+///
+/// # Errors
+///
+/// Fails when no process answers.
+pub async fn send(data_dir: &Path, request: Request) -> Result<(bool, String), RequestError> {
     let path = data_dir.join(SOCKET);
     let stream = match UnixStream::connect(&path).await {
         Ok(stream) => stream,
@@ -505,16 +521,15 @@ pub async fn ask<T: Terminal>(
     let answer = within(ANSWER_LIMIT, exchange(stream, request))
         .await
         .map_err(RequestError::NoAnswer)?;
-    let written = match answer.split_once('\n') {
-        Some((DONE, lines)) => terminal.write(lines).map(|()| true),
-        Some((REFUSED, error)) => terminal.write_error(error.trim_end()).map(|()| false),
-        _ if answer.is_empty() => return Err(RequestError::NotKnown),
+    match answer.split_once('\n') {
+        Some((DONE, lines)) => Ok((true, lines.to_owned())),
+        Some((REFUSED, error)) => Ok((false, error.to_owned())),
+        _ if answer.is_empty() => Err(RequestError::NotKnown),
         _ => {
             let error = io::Error::new(io::ErrorKind::InvalidData, "the answer is not known");
-            return Err(RequestError::NoAnswer(error));
+            Err(RequestError::NoAnswer(error))
         }
-    };
-    written.map_err(RequestError::Terminal)
+    }
 }
 
 async fn exchange(mut stream: UnixStream, request: Request) -> io::Result<String> {

@@ -27,6 +27,7 @@ use crate::command::{CommandSettings, Terminal};
 use crate::config::{Config, ConfigError, LogLevel};
 use crate::configure::{Configure, ConfigureError};
 use crate::crash_cleanup;
+use crate::doctor::{self, Doctor};
 use crate::followed::Followed;
 use crate::history::History;
 use crate::host::{self, HostError};
@@ -62,6 +63,9 @@ const EXTERNALS: &str = "externals";
 const CACHE: &str = "cache";
 const CACHE_ACTIONS: &str = "actions";
 const CACHE_TOOLS: &str = "tools";
+
+/// The file that tells whether `SELinux` enforces.
+const SELINUX_ENFORCE: &str = "/sys/fs/selinux/enforce";
 
 /// The wait between two looks for jobs over the limits of the history.
 const PRUNE_INTERVAL: Duration = Duration::from_hours(24);
@@ -207,7 +211,34 @@ fn inspect<T: Terminal>(
         let config = load_config(config_path, env)?;
         return Ok(exit_code(list::list(&config, &mut terminal)?));
     }
+    if line.has_command(cli::DOCTOR) {
+        return diagnose(env, config_path, terminal);
+    }
     make_secret(line, terminal)
+}
+
+/// `doctor`: the exit code tells whether no check found an error.
+fn diagnose<T: Terminal>(
+    env: &[(String, String)],
+    config_path: &Path,
+    mut terminal: T,
+) -> Result<u8, AppError> {
+    let (_, client, _) = client(env, &mut terminal)?;
+    let doctor = Doctor {
+        config_path,
+        env,
+        client,
+        addresses: &doctor::ADDRESSES,
+        containers: cfg!(target_os = "linux"),
+        selinux_enforce: Path::new(SELINUX_ENFORCE),
+        label: doctor::label,
+        limit: doctor::LIMIT,
+    };
+    let runtime = runtime()?;
+    let well = runtime.block_on(doctor.run(&mut terminal));
+    // A name that is still looked up holds the command no longer.
+    runtime.shutdown_background();
+    Ok(exit_code(well?))
 }
 
 /// The exit code of a command that tells whether all is `well`.
@@ -289,7 +320,12 @@ pub(crate) fn lookup(env: &[(String, String)], name: &str) -> Option<String> {
         .map(|(_, value)| value.clone())
 }
 
-fn load_config(config_path: &Path, env: &[(String, String)]) -> Result<Config, ConfigError> {
+/// The settings of the file at `config_path`, which may be missing, and of
+/// `env`.
+pub(crate) fn load_config(
+    config_path: &Path,
+    env: &[(String, String)],
+) -> Result<Config, ConfigError> {
     Config::load(config_path, false, &|name: &str| lookup(env, name))
 }
 
@@ -691,7 +727,7 @@ fn runner_host(
         proxies: proxies.clone(),
         docker_waits: Waits::default(),
         cgroup: PathBuf::from("/proc/1/cgroup"),
-        selinux_enforce: PathBuf::from("/sys/fs/selinux/enforce"),
+        selinux_enforce: PathBuf::from(SELINUX_ENFORCE),
         backoff: || random_millis(PULL_BACKOFF_MS),
         cancel_timeout: openrunner_protocol::job_cancel::kill_after,
         step_timeout_unit: Duration::from_secs(60),

@@ -134,13 +134,12 @@ impl StartCheck {
         config: &Config,
         env: &[(String, String)],
     ) -> Self {
-        let addresses = [config.metrics_listen, config.web_listen];
         Self {
             config_path: config_path.to_path_buf(),
             from_file,
             env: env.to_vec(),
             data_dir: config.data_dir.clone(),
-            ports: addresses.iter().flatten().map(SocketAddr::port).collect(),
+            ports: ports(config),
         }
     }
 
@@ -160,36 +159,65 @@ impl StartCheck {
     pub fn settings(&self, next: &Config) -> Result<(), StartError> {
         next.check_serving()?;
         if next.data_dir != self.data_dir {
-            usable_dir(&next.data_dir).map_err(|source| StartError::DataDir {
-                path: next.data_dir.clone(),
-                source,
-            })?;
+            check_data_dir(&next.data_dir)?;
         }
-        self.addresses(next)
+        check_addresses(next, &self.ports)
     }
+}
 
-    fn addresses(&self, next: &Config) -> Result<(), StartError> {
-        let failed = |key, address, source| StartError::Listen {
-            key,
-            address,
-            source,
-        };
-        let same = next.web_listen.filter(|web| web.port() != 0);
-        if let Some(address) = same.filter(|_| same == next.metrics_listen) {
-            let source = io::Error::from(io::ErrorKind::AddrInUse);
-            return Err(failed("web_listen", address, source));
-        }
-        for (key, address) in [
-            ("metrics_listen", next.metrics_listen),
-            ("web_listen", next.web_listen),
-        ] {
-            let new = address.filter(|address| !self.ports.contains(&address.port()));
-            if let Some(address) = new {
-                TcpListener::bind(address).map_err(|source| failed(key, address, source))?;
-            }
-        }
-        Ok(())
+/// Checks whether a process could start with `config` now, its data directory
+/// aside. While one `runs`, the addresses are held for the next one.
+///
+/// # Errors
+///
+/// Fails when a process that starts with `config` would end at once.
+pub fn check_start(config: &Config, runs: bool) -> Result<(), StartError> {
+    config.check_serving()?;
+    let held = if runs { ports(config) } else { Vec::new() };
+    check_addresses(config, &held)
+}
+
+/// Checks that files can be listed and made in the data directory `path`.
+///
+/// # Errors
+///
+/// Fails when they cannot.
+pub fn check_data_dir(path: &Path) -> Result<(), StartError> {
+    usable_dir(path).map_err(|source| StartError::DataDir {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// The ports a process with `config` listens on.
+fn ports(config: &Config) -> Vec<u16> {
+    let addresses = [config.metrics_listen, config.web_listen];
+    addresses.iter().flatten().map(SocketAddr::port).collect()
+}
+
+/// Checks that a process could listen on the addresses of `next`; the ports
+/// `held` for it are free then.
+fn check_addresses(next: &Config, held: &[u16]) -> Result<(), StartError> {
+    let failed = |key, address, source| StartError::Listen {
+        key,
+        address,
+        source,
+    };
+    let same = next.web_listen.filter(|web| web.port() != 0);
+    if let Some(address) = same.filter(|_| same == next.metrics_listen) {
+        let source = io::Error::from(io::ErrorKind::AddrInUse);
+        return Err(failed("web_listen", address, source));
     }
+    for (key, address) in [
+        ("metrics_listen", next.metrics_listen),
+        ("web_listen", next.web_listen),
+    ] {
+        let new = address.filter(|address| !held.contains(&address.port()));
+        if let Some(address) = new {
+            TcpListener::bind(address).map_err(|source| failed(key, address, source))?;
+        }
+    }
+    Ok(())
 }
 
 /// Fails unless files can be listed and made in the directory `path`.

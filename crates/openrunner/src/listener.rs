@@ -244,27 +244,40 @@ impl Tokens {
         Ok(token)
     }
 
-    /// A new token; the assertion is signed on the blocking pool.
+    /// A new token.
     async fn request<P>(&self, pause: P) -> Result<Secret, CallError>
     where
         P: FnMut(Duration) -> Duration,
     {
-        let key = Arc::clone(&self.key);
-        let algorithm =
-            SigningAlgorithm::for_credentials(self.credentials.require_fips_cryptography);
-        let client_id = self.credentials.client_id.clone();
-        let audience = self.credentials.authorization_url.clone();
-        let assertion = tokio::task::spawn_blocking(move || {
-            jwt::client_assertion(&key, algorithm, &client_id, &audience, SystemTime::now())
-        })
-        .await??;
-        let token_url = self.credentials.token_url();
-        Ok(oauth::access_token(&self.client, token_url, &Secret::new(assertion), pause).await?)
+        request_token(&self.client, &self.key, &self.credentials, pause).await
     }
 
     fn reset(&mut self) {
         self.cached = None;
     }
+}
+
+/// A new access token for `credentials`, whose key is `key`; the assertion is
+/// signed on the blocking pool.
+pub(crate) async fn request_token<P>(
+    client: &Client,
+    key: &Arc<RunnerKey>,
+    credentials: &OAuthCredentials,
+    pause: P,
+) -> Result<Secret, CallError>
+where
+    P: FnMut(Duration) -> Duration,
+{
+    let key = Arc::clone(key);
+    let algorithm = SigningAlgorithm::for_credentials(credentials.require_fips_cryptography);
+    let client_id = credentials.client_id.clone();
+    let audience = credentials.authorization_url.clone();
+    let assertion = tokio::task::spawn_blocking(move || {
+        jwt::client_assertion(&key, algorithm, &client_id, &audience, SystemTime::now())
+    })
+    .await??;
+    let token_url = credentials.token_url();
+    Ok(oauth::access_token(client, token_url, &Secret::new(assertion), pause).await?)
 }
 
 /// Sends `call` with the current token; on 401 once more with a new one.
