@@ -1,6 +1,6 @@
 # CLI Referansı
 
-OpenRunner yedi alt komut sunar: `configure`, `remove`, `run`, `update`, `reload`, `web-password` ve `mcp-token`. Seçenek adları büyük/küçük harf duyarsız eşleştirilir. Aynı argüman birden fazla kez verilirse ilk değer geçerli olur.
+OpenRunner on alt komut sunar: `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `web-password` ve `mcp-token`. Seçenek adları büyük/küçük harf duyarsız eşleştirilir. Aynı argüman birden fazla kez verilirse ilk değer geçerli olur.
 
 ## Genel Seçenekler
 
@@ -112,6 +112,50 @@ sudo -u openrunner openrunner reload
 Yeniden yükleme başarılıysa çıkış kodu `0` olur. Config dosyasında hata varsa, kayıtlar listelenemezse veya hiçbir servis yanıt vermezse çıkış kodu `1` olur. Komut, silinen veya değiştirilen bir kaydın çalışan job'ının bitmesini beklemez. Komut servise `<data_dir>/control.sock` socket'i üzerinden ulaşır. Bu socket'i yalnızca servis kullanıcısı ve `root` açabilir.
 
 Bu komuta yalnızca beklemek istemediğinizde ihtiyacınız olur. Servis, değişen config dosyasını ve kayıtları kendisi de fark eder. Ayrıntılar: [Değişiklikleri Çalışan Servise Uygulama](configuration.tr.md#degisiklikleri-calsan-servise-uygulama).
+
+## `openrunner list`
+
+`<data_dir>/registrations/` altındaki kayıtları listeler. Her kaydın adını, GitHub adresini ve çalışma modunu (`auto`, `host` veya `container`) gösterir. Komutun seçeneği yoktur. Servis kapalıyken de çalışır ve kimlik bilgisi dosyalarını açmaz.
+
+```sh
+sudo -u openrunner openrunner list
+```
+
+Okunamayan kayıt da listede kalır ve satırında nedeni yazar. Bu durumda çıkış kodu `1`, diğer durumlarda `0` olur.
+
+## `openrunner status`
+
+Çalışan servisin ne yaptığını gösterir. Sürüm, başlangıç zamanı, her kaydın bağlı olup olmadığı ve job çalıştırıp çalıştırmadığı yazılır. Komutun seçeneği yoktur. Web arayüzü kapalıyken de çalışır.
+
+```sh
+sudo -u openrunner openrunner status
+```
+
+Servis yeniden başlamak için çalışan job'ların bitmesini bekliyorsa bu da yazılır. Yeni sürüm bilgisi yalnızca [web arayüzü veya MCP server](web-interface.tr.md) açıkken görünür, çünkü servis yeni sürümü yalnızca o zaman denetler.
+
+Servis yanıt verirse çıkış kodu `0`, hiçbir servis yanıt vermezse `1` olur. Bu yüzden komutu izleme script'lerinde kullanabilirsiniz. Komut `reload` gibi `<data_dir>/control.sock` socket'ini kullanır. Bu socket'i yalnızca servis kullanıcısı ve `root` açabilir.
+
+## `openrunner doctor`
+
+Bu makinede job çalışmasını engelleyen sorunları arar. Komutun seçeneği yoktur ve hiçbir şeyi değiştirmez. Denetimlerin sonucu kullanıcının izinlerine bağlıdır, bu yüzden komutu servis kullanıcısıyla çalıştırın:
+
+```sh
+sudo -u openrunner openrunner doctor
+```
+
+Her denetim bir satır yazar. Satır `ok`, `warning`, `error` veya `skipped` ile başlar ve nedeni gösterir. En az bir satır `error` ise çıkış kodu `1`, diğer durumlarda `0` olur.
+
+| Denetim          | Neye bakar                                                                                                                                                                                                             |
+|------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `config file`    | Ayarlar geçerlidir ve servis bu ayarlarla başlayabilir. Ayarlar okunamazsa diğer denetimler atlanır.                                                                                                                   |
+| `data directory` | Kullanıcı `data_dir` dizinini listeleyebilir ve içinde dosya oluşturabilir.                                                                                                                                            |
+| `service`        | Çalışan bir servis yanıt verir. Servis kapalıysa sonuç `warning` olur.                                                                                                                                                 |
+| `docker`         | Docker engine yanıt verir ve sürümü yeterlidir. Sorun varsa sonuç, `container` modunu kullanan bir kayıt olduğunda `error`, `auto` modunda `warning` olur. `host` modunda ve macOS'ta bu denetim atlanır.              |
+| `selinux`        | `bin_link` ile gösterilen binary'nin tipi `bin_t` olur. SELinux enforcing değilse bu denetim atlanır.                                                                                                                  |
+| `connection`     | GitHub, job'ların kullandığı her adreste yanıt verir. Yanıt GitHub'dan değil, örneğin bir proxy'den gelirse sonuç `error` olur.                                                                                        |
+| `registration`   | GitHub her kaydın kimlik bilgilerini kabul eder. Komut bir access token ister, bu token'ı göstermez ve saklamaz. GitHub'da silinmiş kayıt `error`, yarıda kalan bir `configure` komutundan kalan dizin `warning` olur. |
+
+İstekler, komutu çalıştırdığınız ortamın proxy değişkenlerini ve sertifikalarını kullanır. Proxy yalnızca servis için tanımlıysa aynı değişkenleri komut için de tanımlayın.
 
 ## `openrunner web-password`
 

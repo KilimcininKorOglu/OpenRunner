@@ -65,6 +65,12 @@ Otomatik yeniden başlatma yalnızca servis `bin_link` üzerinden başlatıldıy
 
 ## Sorun Giderme
 
+Önce [`openrunner doctor`](cli.tr.md#openrunner-doctor) komutunu çalıştırın. Komut ayarları, Docker'ı, SELinux'u, GitHub bağlantısını ve her kaydı denetler, bulduğu her sorunun nedenini yazar:
+
+```sh
+sudo -u openrunner openrunner doctor
+```
+
 ### `Container operations are disabled in host execution mode` veya `Container operations are only supported on Linux runners`
 
 - **Neden**: `execution_mode = "host"` aktifken veya `macOS` kaydında job bir `container:`, `services:` ya da Docker action adımı kullanmıştır.
@@ -101,7 +107,7 @@ Otomatik yeniden başlatma yalnızca servis `bin_link` üzerinden başlatıldıy
 ### `LaunchAgent` manuel `config.toml` değişikliklerini görmüyor
 
 - **Neden**: CLI komutları `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` verilmeden çalıştırılmıştır; bu durumda CLI varsayılan `/etc/openrunner/config.toml` yolunu okur.
-- **Çözüm**: macOS `LaunchAgent` kurulumlarında `configure`, `remove` ve `update` çalıştırırken her zaman `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` belirtin.
+- **Çözüm**: macOS `LaunchAgent` kurulumlarında `configure`, `remove`, `update`, `reload`, `list`, `status` ve `doctor` çalıştırırken her zaman `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` belirtin.
 
 ### `Fork pull request jobs are disabled for this registration.`
 

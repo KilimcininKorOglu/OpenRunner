@@ -1,6 +1,6 @@
 # CLI Reference
 
-OpenRunner provides seven subcommands: `configure`, `remove`, `run`, `update`, `reload`, `web-password`, and `mcp-token`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
+OpenRunner provides ten subcommands: `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `web-password`, and `mcp-token`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
 
 ## Global Options
 
@@ -112,6 +112,50 @@ sudo -u openrunner openrunner reload
 The exit code is `0` when the reload succeeded. It is `1` when the config file has an error, when the registrations cannot be listed, or when no service answers. The command does not wait for a removed or replaced registration to finish its running job. The command reaches the service through the socket `<data_dir>/control.sock`, which only the service user and `root` can open.
 
 You need this command only when you do not want to wait: the service also finds a changed config file and changed registrations by itself. See [Applying Changes to a Running Service](configuration.md#applying-changes-to-a-running-service).
+
+## `openrunner list`
+
+Lists the registrations under `<data_dir>/registrations/`: the name, the address on GitHub, and the execution mode (`auto`, `host`, or `container`) of each one. The command has no options, works while the service is stopped, and does not open the credential files.
+
+```sh
+sudo -u openrunner openrunner list
+```
+
+A registration that cannot be read keeps its line, which then shows the reason. The exit code is `1` in that case and `0` otherwise.
+
+## `openrunner status`
+
+Asks the running service what it does. The answer shows the version, the start time, and for each registration whether it is connected and whether it runs a job. The command has no options and also works while the web interface is off.
+
+```sh
+sudo -u openrunner openrunner status
+```
+
+The answer also tells when the service waits for its running jobs before a restart. It names a newer version only while the [web interface or the MCP server](web-interface.md) is on, because the service looks for one only then.
+
+The exit code is `0` when the service answered and `1` when no service answers, so a monitoring script can use the command. Like `reload`, it uses the socket `<data_dir>/control.sock`, which only the service user and `root` can open.
+
+## `openrunner doctor`
+
+Looks for what keeps this machine from running jobs. The command has no options and changes nothing. Run it as the service user, because the checks depend on the permissions of that user:
+
+```sh
+sudo -u openrunner openrunner doctor
+```
+
+Each check writes one line that starts with `ok`, `warning`, `error`, or `skipped` and names the reason. The exit code is `1` when at least one line is an `error`, and `0` otherwise.
+
+| Check            | What it looks at                                                                                                                                                                                                                           |
+|------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `config file`    | The settings are valid and a service could start with them. When they cannot be read, the other checks are skipped.                                                                                                                        |
+| `data directory` | The user can list and create files in `data_dir`.                                                                                                                                                                                          |
+| `service`        | A running service answers. A stopped service is a `warning`.                                                                                                                                                                               |
+| `docker`         | The Docker engine answers and is new enough. A failure is an `error` when a registration uses the `container` mode and a `warning` in the `auto` mode. The check is skipped in the `host` mode and on macOS.                               |
+| `selinux`        | The binary behind `bin_link` has the type `bin_t`. The check is skipped where SELinux does not enforce.                                                                                                                                    |
+| `connection`     | GitHub answers at each address that jobs need. An answer that does not come from GitHub, for example from a proxy, is an `error`.                                                                                                          |
+| `registration`   | GitHub accepts the credentials of each registration. The command asks for an access token, does not show it, and drops it. A registration that was deleted on GitHub is an `error`; the rest of an interrupted `configure` is a `warning`. |
+
+The requests use the proxy variables and the certificates of the environment in which you start the command. If only the service has a proxy, set the same variables for the command.
 
 ## `openrunner web-password`
 

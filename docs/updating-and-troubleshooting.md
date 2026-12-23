@@ -65,6 +65,12 @@ The automatic restart works only when the service was started through `bin_link`
 
 ## Troubleshooting
 
+Start with [`openrunner doctor`](cli.md#openrunner-doctor). It checks the settings, Docker, SELinux, the connection to GitHub, and each registration, and it names the reason of every problem it finds:
+
+```sh
+sudo -u openrunner openrunner doctor
+```
+
 ### `Container operations are disabled in host execution mode` or `Container operations are only supported on Linux runners`
 
 - **Cause**: A job declared `container:` or `services:`, or used a Docker action while `execution_mode = "host"` is active, or on a `macOS` registration where Linux container isolation is unavailable.
@@ -101,7 +107,7 @@ The automatic restart works only when the service was started through `bin_link`
 ### `LaunchAgent` ignores manual `config.toml` edits
 
 - **Cause**: `openrunner` was run interactively without `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"`, so the CLI fell back to `/etc/openrunner/config.toml` defaults instead of the user `LaunchAgent` config.
-- **Fix**: Always pass `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` when running `configure`, `remove`, or `update` for a macOS `LaunchAgent` install.
+- **Fix**: Always pass `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` when running `configure`, `remove`, `update`, `reload`, `list`, `status`, or `doctor` for a macOS `LaunchAgent` install.
 
 ### `Fork pull request jobs are disabled for this registration.`
 
