@@ -31,7 +31,7 @@ async fn run_with_post(
 
 /// Puts the action `owner/<name>`, whose post stage runs `script` when
 /// `condition` holds.
-fn put_post_action(bench: &Bench, name: &str, condition: &str, script: &str) {
+pub(super) fn put_post_action(bench: &Bench, name: &str, condition: &str, script: &str) {
     let manifest = format!(
         "name: {name}\ninputs:\n  value:\n    default: ''\nruns:\n  using: node24\n  main: main.js\n  post: post.js\n  post-if: {condition}\n"
     );
@@ -231,7 +231,7 @@ runs:
 
 /// Puts the action `owner/<name>`, whose pre stage runs `script` when
 /// `condition` holds. Its main and post stages write their names.
-fn put_pre_action(bench: &Bench, name: &str, condition: &str, script: &str) {
+pub(super) fn put_pre_action(bench: &Bench, name: &str, condition: &str, script: &str) {
     let manifest = format!(
         "name: {name}\ninputs:\n  value:\n    default: ''\nruns:\n  using: node24\n  pre: pre.js\n  pre-if: {condition}\n  main: main.js\n  post: post.js\n"
     );

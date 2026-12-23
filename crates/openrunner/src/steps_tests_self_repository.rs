@@ -16,7 +16,7 @@ use crate::listener::tests::{hosting, json_answer, mount, requests};
 use crate::setup::tests::{blobs, job_body, records, run_job, serving, settings};
 
 const FLOW_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-const WORKSPACE: &str = "work/runner/example-4de3a61bce0b/example-4de3a61bce0b";
+pub(super) const WORKSPACE: &str = "work/runner/example-4de3a61bce0b/example-4de3a61bce0b";
 const UNRESOLVED: &str = "Unable to resolve self-reference '$/'. This can occur when the server does not support this syntax, the feature flag is disabled, or the workflow context (repository/SHA) is unavailable.";
 
 /// A composite action with `children` as its steps.
@@ -41,7 +41,7 @@ fn ran(log: &[String]) -> Vec<&str> {
         .collect()
 }
 
-fn step(id: u8, repository_type: &str, path: &str) -> Value {
+pub(super) fn step(id: u8, repository_type: &str, path: &str) -> Value {
     json!({
         "id": format!("00000000-0000-0000-0000-0000000000{id:02}"),
         "type": "action",
@@ -112,7 +112,7 @@ async fn serve(tls: &TlsMock, root: &Path, body: &Value, flow: &[(&str, &str)]) 
 }
 
 /// Runs the job on the host.
-async fn run(tls: &TlsMock, root: &Path) {
+pub(super) async fn run(tls: &TlsMock, root: &Path) {
     let mut settings = settings(root);
     settings.execution_mode = ExecutionPolicy::Auto;
     settings.cwd = root.display().to_string();
@@ -206,6 +206,17 @@ async fn a_self_reference_that_cannot_be_resolved_fails_the_job() {
         variables.remove("actions_self_repository").unwrap();
     };
     refused(no_flag, "a", &good, UNRESOLVED).await;
+    // An action of another repository does not allow it either.
+    let nested = |body: &mut Value| {
+        body["variables"]["actions_self_repository"] = json!({ "value": "false" });
+        body["steps"][0]["reference"] = json!({
+            "type": "repository",
+            "repositoryType": "GitHub",
+            "name": "other/pack",
+            "ref": "v1",
+        });
+    };
+    refused(nested, "", &good, UNRESOLVED).await;
     for missing in [0, 1] {
         let empty = |body: &mut Value| body["contextData"]["job"]["d"][missing]["v"] = json!("");
         refused(empty, "a", &good, UNRESOLVED).await;

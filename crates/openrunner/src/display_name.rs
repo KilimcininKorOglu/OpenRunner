@@ -105,6 +105,20 @@ impl StepDisplayName {
         templates: &Templates<'_>,
         masker: &SecretMasker,
     ) -> Result<bool, DisplayError> {
+        self.evaluate_with(step, templates, |name| masker.mask(name).into_owned())
+    }
+
+    /// Does the work of [`Self::evaluate`] with `mask` as the masker.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::evaluate`].
+    pub(crate) fn evaluate_with(
+        &mut self,
+        step: &Step,
+        templates: &Templates<'_>,
+        mask: impl FnOnce(&str) -> String,
+    ) -> Result<bool, DisplayError> {
         self.debug = None;
         if self.evaluated || self.explicit.is_some() {
             return Ok(false);
@@ -130,7 +144,7 @@ impl StepDisplayName {
                 }
             };
             let formatted = text.map_or_default(|value| format_step_name(prefix, &value));
-            self.value = masker.mask(&formatted).into_owned();
+            self.value = mask(&formatted);
             self.evaluated = true;
             self.debug = Some(step_debug_line(step, &self.value));
             return Ok(true);

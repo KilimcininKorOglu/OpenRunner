@@ -776,8 +776,36 @@ fieldset {
 
 .line .text {
   min-width: 0;
+  padding-left: calc(var(--depth, 0) * 18px);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* A step of a composite action; what it wrote is one level further in. */
+.line-state {
+  display: inline-flex;
+  flex: none;
+  height: 20px;
+  align-items: center;
+  margin-left: calc(var(--depth, 0) * 18px);
+}
+
+.line-start {
+  gap: 8px;
+}
+
+.line-start .text {
+  padding-left: 0;
+  font-weight: 600;
+}
+
+.line-start .number {
+  margin-right: 6px;
+}
+
+.line-took {
+  flex: none;
+  color: var(--muted);
 }
 
 .line-error {

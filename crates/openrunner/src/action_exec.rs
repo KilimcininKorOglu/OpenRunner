@@ -104,6 +104,9 @@ pub(crate) struct Nesting<'a> {
     /// The workflow step the composite actions run in; `None` for the action
     /// of that step itself.
     pub root: Option<Root<'a>>,
+    /// The ids of the steps around the action, joined with dots; `None` for
+    /// the action of a workflow step and in a job that does not log them.
+    pub scope: Option<&'a str>,
 }
 
 /// The workflow step around composite actions.
@@ -118,17 +121,19 @@ impl<'a> Nesting<'a> {
     pub(crate) const WORKFLOW: Self = Self {
         depth: 0,
         root: None,
+        scope: None,
     };
 
     /// The place of the children of the composite action that `step` runs here
-    /// as `record_id`.
-    pub(crate) fn inside(self, step: &'a Step, record_id: &'a str) -> Self {
+    /// as `record_id`; their ids start with `scope`.
+    pub(crate) fn inside(self, step: &'a Step, record_id: &'a str, scope: Option<&'a str>) -> Self {
         Self {
             depth: self.depth + 1,
             root: Some(self.root.unwrap_or(Root {
                 reference: &step.reference,
                 record_id,
             })),
+            scope,
         }
     }
 }

@@ -4,13 +4,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { summaryReader } from "../job.js";
-import { LineReader, styled } from "../log_lines.js";
+import { LineReader, Outline, styled } from "../log_lines.js";
 import { markdown } from "../markdown.js";
 import { latest, told } from "../operation.js";
 import { requestOf } from "../registrations.js";
 import { changeOf, risksOf, stateFor } from "../settings.js";
 import { aboutUpdate } from "../system.js";
-import { TEXTS, clock } from "../texts.js";
+import { TEXTS, clock, elapsed } from "../texts.js";
 
 const TIME = "2026-01-02T03:04:05.1234567Z ";
 
@@ -47,6 +47,74 @@ test("a marker at the start gives a line its kind", () => {
     const [line] = new LineReader().push(`${TIME}${message}\n`);
     assert.equal(line.kind, kind, message);
     assert.equal(texts(line), text, message);
+  }
+});
+
+const START = "##[start-action display=Say 100%25%3B[x%5D;id=comp.hello]";
+const END = "##[end-action id=comp.hello;outcome=failure;conclusion=success;duration_ms=7]";
+
+test("the lines around a step of a composite action are read", () => {
+  const [start, end] = new LineReader().push(`${TIME}${START}\n${TIME}${END}\n`);
+  assert.deepEqual([start.kind, start.id, texts(start)], ["start", "comp.hello", "Say 100%;[x]"]);
+  assert.deepEqual(
+    [end.kind, end.id, end.conclusion, end.milliseconds],
+    ["end", "comp.hello", "success", 7],
+  );
+  // A name that was escaped twice is only read once.
+  const [twice] = new LineReader().push(`${TIME}##[start-action display=%253B;id=a]\n`);
+  assert.equal(texts(twice), "%3B");
+});
+
+// A job can write such a line only inside a message, and then without a time.
+test("a line that is not whole or has no time is a text", () => {
+  for (const line of [
+    START,
+    END,
+    `${TIME}##[\\start-action display=x;id=a]`,
+    `${TIME}##[start-action display=x]`,
+    `${TIME}##[start-action display=x;id=a`,
+    `${TIME}##[start-action id=a]`,
+    `${TIME}##[end-action id=a;outcome=success;conclusion=success]`,
+    `${TIME}##[end-action id=a;outcome=success;conclusion=__proto__;duration_ms=1]`,
+    `${TIME}##[end-action id=a;outcome=success;conclusion=success;duration_ms=x]`,
+    `${TIME}a ##[start-action display=x;id=a]`,
+  ]) {
+    const [read] = new LineReader().push(`${line}\n`);
+    assert.equal(read.kind, "text", line);
+    assert.equal(texts(read), line.replace(TIME, ""));
+  }
+});
+
+test("a part of a log holds the parts inside it", () => {
+  const place = (lines) => {
+    const outline = new Outline();
+    return lines.map((line) => {
+      const { ends, begins } = outline.place(line);
+      return begins ? `${ends}+` : ends;
+    });
+  };
+  const start = (id) => ({ kind: "start", id });
+  const end = (id) => ({ kind: "end", id });
+  const [group, endgroup, text] = ["group", "endgroup", "text"].map((kind) => ({ kind }));
+  assert.deepEqual(
+    place([start("a"), group, text, endgroup, start("a.b"), end("a.b"), end("a"), text]),
+    ["0+", "0+", 0, 1, "0+", 1, 1, 0],
+  );
+  // A group that was left open ends with the next group or step.
+  assert.deepEqual(place([group, group, start("a"), group, end("a")]), ["0+", "1+", "1+", "0+", 2]);
+  // An end without a start ends nothing, and one ends what is inside it.
+  assert.deepEqual(place([end("a"), endgroup, start("a"), end("b")]), [0, 0, "0+", 0]);
+  assert.deepEqual(place([start("a"), start("a.b"), end("a"), end("a.b")]), ["0+", "0+", 2, 0]);
+  const deep = place(Array(1000).fill(start("a")));
+  assert.ok(deep.filter((step) => step === "0+").length < 100);
+});
+
+test("a short time has milliseconds", () => {
+  globalThis.document = { documentElement: { lang: "en" } };
+  try {
+    assert.deepEqual([0, 7, 999, 1000, 61000].map(elapsed), ["0ms", "7ms", "999ms", "1s", "1m 1s"]);
+  } finally {
+    delete globalThis.document;
   }
 });
 
@@ -186,6 +254,10 @@ test("no text keeps the readers busy", () => {
   }
   for (const unit of ["\x1b", "\x1b[", "\x1b]", "\x1b[1;", "\x1b[31m", "##[", "1"]) {
     isQuick(unit, () => new LineReader().push(`${unit.repeat(size / unit.length)}\n`));
+  }
+  for (const unit of [";", "%", "%25", "=", "]", "id=", "##[start-action "]) {
+    const line = `${TIME}##[start-action display=${unit.repeat(size / unit.length)};id=a]\n`;
+    isQuick(`name of ${unit}`, () => new LineReader().push(line));
   }
   // Long lines that are nearly a mark: a pattern that tries each way to
   // split the repeated part takes the square of its length.

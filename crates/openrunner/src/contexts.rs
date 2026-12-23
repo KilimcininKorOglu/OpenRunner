@@ -92,7 +92,7 @@ pub enum StepResult {
 }
 
 impl StepResult {
-    fn text(self) -> &'static str {
+    pub(crate) fn text(self) -> &'static str {
         match self {
             StepResult::Success => "success",
             StepResult::Failure => "failure",

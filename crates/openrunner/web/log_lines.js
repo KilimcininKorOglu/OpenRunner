@@ -5,6 +5,16 @@ const TIME = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d{7}Z /;
 
 const MARKER = /^##\[(group|endgroup|error|warning|notice|debug|command|section)\]/;
 
+/** The line before a step of a composite action, and the one after it. */
+const STEP = /^##\[(start|end)-action (.*)\]$/;
+
+const ESCAPED = /%(25|3B|5D|0D|0A)/g;
+
+const CONCLUSIONS = ["success", "failure", "cancelled", "skipped"];
+
+/** The parts of a log that can be open inside each other. */
+const DEEPEST = 40;
+
 /** An escape sequence: one with parameters, an operating system command, or
  * a short one. */
 const ESCAPE = /\x1b\[([0-?]*)[ -/]*([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\^_]/g;
@@ -100,6 +110,61 @@ export function styled(text) {
   return pieces;
 }
 
+/** The values of `list`, which is `name=value;name=value`. */
+function valuesOf(list) {
+  const unescaped = (value) =>
+    value.replace(ESCAPED, (_, code) => String.fromCharCode(parseInt(code, 16)));
+  const pair = (part) => {
+    const at = part.indexOf("=");
+    return [part.slice(0, at), unescaped(part.slice(at + 1))];
+  };
+  return new Map(list.split(";").map(pair));
+}
+
+/** What a line around a step of a composite action says, or null. */
+function stepLine(message) {
+  const [, kind, list] = STEP.exec(message) ?? [];
+  if (!kind) {
+    return null;
+  }
+  const values = valuesOf(list);
+  const [id, name, conclusion] = ["id", "display", "conclusion"].map((key) => values.get(key));
+  if (kind === "start") {
+    return id && name ? { kind, id, pieces: styled(name) } : null;
+  }
+  const time = values.get("duration_ms");
+  if (!id || !CONCLUSIONS.includes(conclusion) || !/^\d{1,15}$/.test(time)) {
+    return null;
+  }
+  return { kind, id, conclusion, milliseconds: Number(time), pieces: styled(message) };
+}
+
+/** Follows which groups and steps of a log are open inside each other. */
+export class Outline {
+  /** The id of each open step, and null for a group. */
+  #open = [];
+
+  /** How many open parts `line` ends, and whether it begins one. */
+  place({ kind, id }) {
+    const ends = this.#ended(kind, id);
+    this.#open.length -= ends;
+    const begins = ["group", "start"].includes(kind) && this.#open.length < DEEPEST;
+    if (begins) {
+      this.#open.push(kind === "start" ? id : null);
+    }
+    return { ends, begins };
+  }
+
+  #ended(kind, id) {
+    if (kind === "end") {
+      const at = this.#open.lastIndexOf(id);
+      return at < 0 ? 0 : this.#open.length - at;
+    }
+    const endsGroup = ["group", "endgroup", "start"].includes(kind);
+    return endsGroup && this.#open.at(-1) === null ? 1 : 0;
+  }
+}
+
 /** Reads the parts of one log in their order. */
 export class LineReader {
   #rest = "";
@@ -116,10 +181,14 @@ export class LineReader {
     this.#number += 1;
     const time = TIME.exec(line);
     const message = line.slice(time?.[0].length ?? 0).replace(/\r$/, "");
+    const place = { number: this.#number, time: time ? `${time[1]}Z` : null };
+    const step = time && stepLine(message);
+    if (step) {
+      return { ...place, ...step };
+    }
     const marker = MARKER.exec(message);
     return {
-      number: this.#number,
-      time: time ? `${time[1]}Z` : null,
+      ...place,
       kind: marker?.[1] ?? "text",
       pieces: styled(message.slice(marker?.[0].length ?? 0)),
     };

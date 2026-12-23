@@ -266,6 +266,7 @@ export const TEXTS = {
     "time.h": "h",
     "time.m": "m",
     "time.s": "s",
+    "time.ms": "ms",
   },
   tr: {
     "menu.status": "Durum",
@@ -533,6 +534,7 @@ export const TEXTS = {
     "time.h": "sa",
     "time.m": "dk",
     "time.s": "sn",
+    "time.ms": "ms",
   },
 };
 
@@ -569,6 +571,16 @@ export function clock(text) {
   return Number.isNaN(time.getTime()) ? text : time.toTimeString().slice(0, 8);
 }
 
+/** A count of a unit of time, such as `7ms`. */
+function amount(count, unit) {
+  return `${count}${language() === "tr" ? " " : ""}${t(unit)}`;
+}
+
+/** A time that can be shorter than a second. */
+export function elapsed(milliseconds) {
+  return milliseconds < 1000 ? amount(milliseconds, "time.ms") : duration(0, milliseconds);
+}
+
 /** The whole seconds from `start` to `end`, as hours, minutes and seconds. */
 export function duration(start, end) {
   const seconds = Math.max(0, Math.round((new Date(end) - new Date(start)) / 1000));
@@ -579,6 +591,5 @@ export function duration(start, end) {
   ];
   const first = parts.findIndex(([count]) => count > 0);
   const shown = first < 0 ? parts.slice(-1) : parts.slice(first);
-  const space = language() === "tr" ? " " : "";
-  return shown.map(([count, unit]) => `${count}${space}${t(unit)}`).join(" ");
+  return shown.map(([count, unit]) => amount(count, unit)).join(" ");
 }

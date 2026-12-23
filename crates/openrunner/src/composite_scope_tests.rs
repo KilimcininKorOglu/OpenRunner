@@ -67,6 +67,12 @@ impl Bench {
         bench
     }
 
+    /// Sets a variable of the process that serves the job.
+    pub(super) fn set_host_variable(&mut self, name: &str, value: &str) {
+        let env = &mut self.fix.settings.env;
+        env.push((name.to_owned(), value.to_owned()));
+    }
+
     /// A `node` that runs its script with `sh`.
     fn install_node(&self) {
         let spec = host_bundle_spec(NodeArch::host().unwrap(), host_libc()).unwrap();

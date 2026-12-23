@@ -484,6 +484,7 @@ async fn composite_action_local_jit_collects_lifo_posts_and_refuses_deep_recursi
         Nesting {
             depth: MAX_COMPOSITE_DEPTH + 1,
             root: None,
+            scope: None,
         },
     )
     .await;

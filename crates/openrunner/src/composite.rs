@@ -8,6 +8,7 @@ use openrunner_worker::process::Cancel;
 
 use crate::action_exec::{self, ActionHost, Nesting, Stage, StepIds, set_action_reference};
 use crate::actions::{self, ActionStore, LoadedAction};
+use crate::composite_markers::{self, Started};
 use crate::contexts::{self, EnvScope, JobContexts, StepResult};
 use crate::script::{self, Host as ScriptHost, Job as ScriptJob, Outcome, Sink as ScriptSink};
 use crate::self_repository;
@@ -123,6 +124,13 @@ pub(crate) async fn run_composite_stage(
         Ok(children) => children,
         Err(message) => return Outcome::Error(message),
     };
+    let scope = composite_markers::wanted(job.body, host.settings)
+        .then(|| composite_markers::scope(nesting, step, stage))
+        .transpose();
+    let scope = match scope {
+        Ok(scope) => scope,
+        Err(err) => return Outcome::Error(err.to_string()),
+    };
     let saved = enter_composite_scope(contexts, inputs);
     let mut progress = CompRunState::new();
     let workspace = script::github_text(contexts, "workspace").unwrap_or_default();
@@ -138,7 +146,7 @@ pub(crate) async fn run_composite_stage(
             .root
             .filter(|_| !own_github)
             .map_or(&step.reference, |root| root.reference),
-        nesting: nesting.inside(step, ids.record_id),
+        nesting: nesting.inside(step, ids.record_id, scope.as_deref()),
     };
     for child in children {
         run_composite_child(
@@ -321,21 +329,63 @@ async fn run_composite_child(
     if let Err(err) = &env {
         log.error(err);
     }
-    match eval_child_if(job, contexts, &child.condition, status) {
-        Ok(true) => {}
-        Ok(false) => {
-            contexts.set_step_result(&cstep.id, StepResult::Skipped, StepResult::Skipped);
-            return;
+    let started = family.nesting.scope.map(|scope| {
+        let name =
+            composite_markers::child_name(job.body, contexts, actions, family.loaded, cstep, log);
+        Started::write(scope, &cstep.id, &name, log)
+    });
+    let (raw, conclusion) = match eval_child_if(job, contexts, &child.condition, status) {
+        Ok(true) => {
+            let mut outcome = execute_child(
+                host,
+                job,
+                actions,
+                contexts,
+                family,
+                child,
+                container_libc,
+                cancel,
+                log,
+            )
+            .await;
+            if env.is_err() && outcome == Outcome::Succeeded {
+                outcome = Outcome::Reported;
+            }
+            finish_composite_child(job, contexts, cstep, &outcome, log)
         }
+        Ok(false) => (StepResult::Skipped, StepResult::Skipped),
         Err(err) => {
             log.error(&err);
-            contexts.set_step_result(&cstep.id, StepResult::Failure, StepResult::Failure);
-            state.status = JobStatus::Failure;
             state.ended = true;
-            return;
+            (StepResult::Failure, StepResult::Failure)
         }
+    };
+    contexts.set_step_result(&cstep.id, raw, conclusion);
+    if state.ended {
+        state.status = JobStatus::Failure;
+    } else {
+        state.merge(conclusion);
     }
-    let mut outcome = match (actions.child_id(family.state_id, child.index), &cstep.kind) {
+    if let Some(started) = started {
+        started.end(raw, conclusion, log);
+    }
+}
+
+/// Runs what the child is: a script or an action.
+#[expect(clippy::too_many_arguments, reason = "composite child step executor")]
+async fn execute_child(
+    host: &ActionHost<'_>,
+    job: &mut ScriptJob<'_>,
+    actions: &mut ActionStore,
+    contexts: &mut JobContexts,
+    family: &Family<'_>,
+    child: &Child<'_>,
+    container_libc: &mut Option<ContainerLibc>,
+    cancel: &mut Cancel<'_>,
+    log: &mut dyn ScriptSink,
+) -> Outcome {
+    let cstep = child.step;
+    match (actions.child_id(family.state_id, child.index), &cstep.kind) {
         (Err(err), _) => Outcome::Error(err.to_string()),
         (Ok(id), CompositeStepKind::Run { run, shell }) => {
             run_composite_script(host, job, contexts, cstep, &id, (run, shell), cancel, log).await
@@ -355,11 +405,7 @@ async fn run_composite_child(
             )
             .await
         }
-    };
-    if env.is_err() && outcome == Outcome::Succeeded {
-        outcome = Outcome::Reported;
     }
-    finish_composite_child(job, contexts, cstep, &outcome, log, state);
 }
 
 fn rebuild_child_env(
@@ -557,14 +603,14 @@ async fn run_composite_uses(
     ran.ran.merged()
 }
 
+/// The result of a child that ran, before and after its `continue-on-error`.
 fn finish_composite_child(
     job: &ScriptJob<'_>,
-    contexts: &mut JobContexts,
+    contexts: &JobContexts,
     cstep: &CompositeStep,
     outcome: &Outcome,
     log: &mut dyn ScriptSink,
-    state: &mut CompRunState,
-) {
+) -> (StepResult, StepResult) {
     let raw = report_child(outcome, log);
     let mut conclusion = raw;
     if raw == StepResult::Failure
@@ -581,8 +627,7 @@ fn finish_composite_child(
             }
         }
     }
-    contexts.set_step_result(&cstep.id, raw, conclusion);
-    state.merge(conclusion);
+    (raw, conclusion)
 }
 
 /// Writes the error of a child, if any, and gives its result.
@@ -645,3 +690,7 @@ mod error_tests;
 #[cfg(test)]
 #[path = "composite_stage_tests.rs"]
 mod stage_tests;
+
+#[cfg(test)]
+#[path = "composite_marker_tests.rs"]
+mod marker_tests;

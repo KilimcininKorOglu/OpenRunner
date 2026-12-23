@@ -9,6 +9,7 @@ pub mod auth_migration;
 pub mod cli;
 pub mod command;
 pub mod composite;
+mod composite_markers;
 pub mod config;
 pub mod config_refresh;
 pub mod config_store;
