@@ -63,26 +63,35 @@ jobs:
 
   build-macos:
     name: Build (openrunner-darwin-arm64)
-    runs-on: macos-15
+    runs-on: [self-hosted, macOS, openrunner]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The last path comes first: the mbx shim has to be the first cargo. The
+      # ICU archives stay apart from the ones of the user of this Mac.
+      - name: Use the Rust tools of this Mac
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$HOME/Library/Application Support/mbx/bin" >> "$GITHUB_PATH"
+          echo "OPENRUNNER_ICU_DIR=$RUNNER_TOOL_CACHE/openrunner-icu" >> "$GITHUB_ENV"
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - name: Restore the ICU archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/openrunner-icu/aarch64-apple-darwin
-          key: icu-${{ runner.os }}-aarch64-apple-darwin-${{ hashFiles('tools/icu/build.sh', 'tools/icu/filter.json') }}
       - name: Build ICU
         run: tools/icu/build.sh aarch64-apple-darwin
+      # The published binary holds the source paths of its crates. They must
+      # not name the user of this Mac.
       - name: Build release binary
-        run: cargo build --release --target aarch64-apple-darwin
+        run: RUSTFLAGS="--remap-path-prefix=$HOME=/build" cargo gc build --release --target aarch64-apple-darwin
       - name: Check Mach-O arm64 binary and stage artifact
         run: |
           bin="target/aarch64-apple-darwin/release/openrunner"
           file "$bin" | grep -q 'Mach-O 64-bit executable arm64'
+          if grep -a -q "$HOME" "$bin"; then
+            echo "::error::The binary names the home directory of the build machine."
+            exit 1
+          fi
           mkdir -p dist
           cp "$bin" "dist/openrunner-darwin-arm64"
           chmod 0755 "dist/openrunner-darwin-arm64"
