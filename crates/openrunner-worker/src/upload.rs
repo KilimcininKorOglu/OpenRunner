@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use openrunner_protocol::blob::{self, ContentType, Place};
-use openrunner_protocol::feed::{Feed, Wss};
+use openrunner_protocol::feed::{CONNECT_ATTEMPTS, Feed, FeedError, Wss};
 use openrunner_protocol::results::{JobIds, LogUpload, Results, Step};
 use openrunner_protocol::vss;
 use reqwest::Client;
@@ -200,11 +200,9 @@ impl Sender for ResultsSender {
         let Some(live) = &self.feed else {
             return Vec::new();
         };
-        live.start()
-            .await
-            .into_iter()
-            .map(QueueError::from)
-            .collect()
+        let errors = live.start().await;
+        let connected = errors.len() < CONNECT_ATTEMPTS;
+        feed_errors(errors, connected)
     }
 
     /// A batch that is not delivered without an error is the state of a
@@ -215,7 +213,7 @@ impl Sender for ResultsSender {
         };
         let message = feed::message(step_id, lines, start_line);
         let outcome = live.append(message.as_bytes()).await;
-        outcome.errors.into_iter().map(QueueError::from).collect()
+        feed_errors(outcome.errors, outcome.delivered)
     }
 
     fn close_feed(&self) -> Option<QueueError> {
@@ -225,6 +223,17 @@ impl Sender for ResultsSender {
     fn failed(&self, error: &QueueError) {
         (self.report)(error);
     }
+}
+
+/// The failures of one call of the live feed, `made_good` when a later try
+/// of the same call worked.
+fn feed_errors(errors: Vec<FeedError>, made_good: bool) -> Vec<QueueError> {
+    let kind = if made_good {
+        QueueError::FeedRetried
+    } else {
+        QueueError::Feed
+    };
+    errors.into_iter().map(kind).collect()
 }
 
 /// The only block is a block blob, every other block goes to one append

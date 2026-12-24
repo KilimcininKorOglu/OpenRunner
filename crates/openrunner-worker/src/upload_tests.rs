@@ -411,6 +411,24 @@ async fn a_refused_feed_upgrade_goes_back_to_the_queue() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_batch_that_goes_on_a_new_socket_tells_that_the_failure_was_made_good() {
+    let tls = TlsMock::start().await;
+    let server = WsServer::start(WsAnswer::Upgrade, Some(1)).await;
+    let reports = Rc::new(RefCell::new(0));
+    let feeding = feeding_sender(&tls, &server, &reports);
+    assert!(feeding.feed(STEP, &["first"], 1).await.is_empty());
+    server.wait(0, 1).await;
+    // The close frame reaches the client.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let fed = feeding.feed(STEP, &["line"], 4).await;
+    assert!(
+        matches!(fed[..], [QueueError::FeedRetried(FeedError::Closed)]),
+        "{fed:?}"
+    );
+    assert_eq!(server.wait(1, 1).await[0].payload, ONE_LINE.as_bytes());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_job_without_a_feed_sends_no_lines() {
     let tls = TlsMock::start().await;
     let reports = Rc::new(RefCell::new(0));

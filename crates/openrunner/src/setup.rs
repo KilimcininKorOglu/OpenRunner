@@ -36,7 +36,7 @@ use openrunner_worker::node::NodeLocks;
 use openrunner_worker::orphans;
 use openrunner_worker::prepare::{clean_temp, init_temp};
 use openrunner_worker::process::Waits;
-use openrunner_worker::queue::{Queues, Sender, TaskResult};
+use openrunner_worker::queue::{QueueError, Queues, Sender, TaskResult};
 use openrunner_worker::timeline::{RunnerLines, StepRun, Timeline, start_setup};
 use openrunner_worker::upload::ResultsSender;
 use reqwest::Client;
@@ -44,7 +44,7 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use tokio::sync::watch;
 
 use crate::actions::{self, ActionStore, PreStepSpec, PrepareActionError, PreparedActions};
-use crate::config::{ExecutionPolicy, ResourceLimits};
+use crate::config::{ExecutionPolicy, LogLevel, ResourceLimits};
 use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
 use crate::expression_log::{ExpressionLog, traced};
@@ -285,8 +285,8 @@ pub async fn run_steps<O: Output>(
     ))
     .await;
     let output = &mut inputs.output;
-    for failure in failures.take() {
-        output.error(&printable(&failure))?;
+    for (level, failure) in failures.take() {
+        output.log(level, &printable(&failure))?;
     }
     if let Err(error) = sent {
         output.error(&format!(
@@ -339,7 +339,7 @@ async fn send<O>(
     job: &AcquiredJob,
     body: &JobBody,
     endpoint: &str,
-    failures: &Rc<RefCell<Vec<String>>>,
+    failures: &Rc<RefCell<Failures>>,
     (stop, ran): (&watch::Receiver<Stop>, &RefCell<Ran>),
     recorder: Option<&Rc<Recorder>>,
 ) -> Result<(), SetupError> {
@@ -375,6 +375,7 @@ async fn send<O>(
     if written.is_err() {
         // The job ended before its last step, which ends its processes.
         let errors = steps::end_unlogged_orphans(&ids.tracking).await;
+        let errors = errors.into_iter().map(|error| (LogLevel::Error, error));
         failures.borrow_mut().extend(errors);
     }
     if let Some(temp_dir) = &temp_dir {
@@ -1222,6 +1223,17 @@ fn evaluate_display_names<S: Sender>(
     Ok(names)
 }
 
+/// The lines for the service log about what failed beside the steps of a job.
+type Failures = Vec<(LogLevel, String)>;
+
+/// A failure that a later try made good is a warning.
+fn level_of(error: &QueueError) -> LogLevel {
+    match error {
+        QueueError::FeedRetried(_) => LogLevel::Warn,
+        _ => LogLevel::Error,
+    }
+}
+
 /// The sender of the job's queues; each failure it meets, and a feed that
 /// cannot start, goes to `failures` as a line.
 fn sender<O>(
@@ -1229,14 +1241,14 @@ fn sender<O>(
     job: &AcquiredJob,
     body: &JobBody,
     endpoint: &str,
-    failures: &Rc<RefCell<Vec<String>>>,
+    failures: &Rc<RefCell<Failures>>,
 ) -> Result<ResultsSender, SetupError> {
     let settings = &inputs.settings;
     let token = job.connection.token.clone();
     let results = Results::new(endpoint, token, settings.policy, settings.pause)?;
     let feed = feed(job, body, settings).unwrap_or_else(|error| {
         let line = format!("The live console feed was not started: {error}");
-        failures.borrow_mut().push(line);
+        failures.borrow_mut().push((LogLevel::Error, line));
         None
     });
     let report = Rc::clone(failures);
@@ -1253,7 +1265,7 @@ fn sender<O>(
         keep_step_logs: false,
         report: Box::new(move |error| {
             let line = format!("A job log queue call failed: {error}");
-            report.borrow_mut().push(line);
+            report.borrow_mut().push((level_of(error), line));
         }),
     })
 }

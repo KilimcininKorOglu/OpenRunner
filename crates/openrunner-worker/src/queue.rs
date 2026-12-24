@@ -77,6 +77,10 @@ pub enum QueueError {
     Blocking,
     #[error(transparent)]
     Feed(#[from] FeedError),
+    /// A failure of the live feed that a later try made good: no line is
+    /// lost.
+    #[error(transparent)]
+    FeedRetried(FeedError),
     #[error("a live feed message took longer than {0:?}")]
     FeedTimeout(Duration),
     #[error("step summary file size {size} exceeds soft size limit {limit}")]

@@ -2,16 +2,52 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use openrunner_testkit::TlsMock;
+use openrunner_protocol::http::upgrade_builder;
+use openrunner_testkit::{TlsMock, WsAnswer, WsServer};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{
-    COMPLETE_JOB, FAILURE, INITIALIZE, SKIPPED, STOP, SUCCESS, complete_body, job_log, step,
+    COMPLETE_JOB, FAILURE, INITIALIZE, SKIPPED, STOP, SUCCESS, complete_body, job_log, script_step,
+    step,
 };
+use crate::config::ExecutionPolicy;
 use crate::listener::tests::{hosting, requests};
 use crate::setup::JobSettings;
-use crate::setup::tests::{blobs, job_body, records, run_job, serving, with_docker};
+use crate::setup::tests::{blobs, job_body, records, run_job, serving, settings, with_docker};
+
+// The service log keeps the level error for what is given up; a message
+// that is sent again is a warning.
+#[tokio::test(flavor = "current_thread")]
+async fn a_live_feed_that_the_server_closes_during_a_job_is_a_warning() {
+    let tls = TlsMock::start().await;
+    let server = WsServer::start(WsAnswer::Upgrade, Some(1)).await;
+    let mut body = job_body(&tls);
+    let endpoint = &mut body["resources"]["endpoints"][0];
+    endpoint["data"] = json!({ "FeedStreamUrl": server.url("/ingest.sock") });
+    let script = "echo before; sleep 1; echo after";
+    body["steps"] = json!([script_step("01", "talk", "success()", script)]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let root = TempDir::new().unwrap();
+    let mut jobs = settings(root.path());
+    jobs.execution_mode = ExecutionPolicy::Auto;
+    jobs.cwd = root.path().display().to_string();
+    jobs.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    jobs.feed_client = server.trusting(upgrade_builder()).build().unwrap();
+    let lines = run_job(&tls, hosting(jobs)).await;
+    assert!(
+        lines.has("warning: A job log queue call failed: the live feed server closed the socket")
+    );
+    assert_eq!(lines.count("error: "), 0);
+    let sent: Vec<u8> = server
+        .connections()
+        .into_iter()
+        .flatten()
+        .flat_map(|frame| frame.payload)
+        .collect();
+    assert!(String::from_utf8_lossy(&sent).contains("\"after\""));
+}
 
 const TIMEOUT_FAKE_DOCKER: &str = r#"#!/bin/sh
 dir='DIR'
