@@ -2,6 +2,7 @@
 
 import { get, post, repeat, report } from "./api.js";
 import { el, refresh, show } from "./dom.js";
+import { appView } from "./github_app.js";
 import { registrationRow } from "./jobs.js";
 import { isRunning, latest, showResult } from "./operation.js";
 import { errorText, t } from "./texts.js";
@@ -239,6 +240,7 @@ function askToRemove({ name, busy }, signal, started) {
 export function registrationsView(root, signal, kept = null) {
   const result = el("p", { class: "result", role: "status", hidden: true });
   const list = el("div", {});
+  const app = appView();
   let registrations = [];
   let operation = null;
 
@@ -283,8 +285,10 @@ export function registrationsView(root, signal, kept = null) {
     ]);
     registrations = status.registrations;
     update(latest(operation, answer.operation));
+    app.update(status.github_app, operation);
     if (!root.contains(list)) {
-      show(root, el("h1", {}, t("menu.registrations")), result, list, form.element);
+      const title = el("h1", {}, t("menu.registrations"));
+      show(root, title, result, list, app.element, form.element);
     }
   });
   return () => form.unsaved();

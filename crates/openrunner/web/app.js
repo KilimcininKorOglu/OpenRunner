@@ -3,6 +3,7 @@
 import { get, post } from "./api.js";
 import { ask } from "./ask.js";
 import { el, icon, show } from "./dom.js";
+import { answerOf } from "./github_app.js";
 import { jobView } from "./job.js";
 import { jobsView, statusView } from "./jobs.js";
 import { registrationsView } from "./registrations.js";
@@ -32,6 +33,16 @@ let draw = start;
 let unsaved = () => null;
 /** The section of the view that `unsaved` is about. */
 let unsavedSection = "";
+/**
+ * What GitHub sent the browser back with after it registered an App. The
+ * code in it is a secret, so the address loses it at once.
+ */
+let created = answerOf(location.search);
+/** A text that the notice shows until the reader goes to another view. */
+let lasting = null;
+if (created) {
+  history.replaceState(null, "", `${location.pathname}#/registrations`);
+}
 
 function say(text) {
   notice.textContent = text ?? "";
@@ -53,7 +64,7 @@ window.addEventListener("problem", ({ detail }) => {
   if (detail === "signed_out") {
     loginPage();
   } else {
-    say(detail && errorText(detail));
+    say(detail ? errorText(detail) : lasting);
   }
 });
 
@@ -138,7 +149,7 @@ function loginPage() {
     button.textContent = t("login.busy");
     failure.hidden = true;
     try {
-      frame((await signIn(user.value, password.value)).user);
+      await enter((await signIn(user.value, password.value)).user);
     } catch (error) {
       failure.textContent = error.code ? errorText(error.code) : error.message;
       failure.hidden = false;
@@ -208,6 +219,7 @@ function route(main, links, kept) {
   view.abort();
   view = new AbortController();
   unsaved = () => null;
+  lasting = null;
   say(null);
   main.replaceChildren();
   const [path, query] = location.hash.replace(/^#?\/?/, "").split("?");
@@ -297,9 +309,29 @@ function frame(user) {
   route(main, links, unsaved());
 }
 
+/**
+ * Shows the page of the signed in `user`. The answer of GitHub goes to the
+ * server first, once, and the page tells when the server refused it.
+ */
+async function enter(user) {
+  const answer = created;
+  created = null;
+  let refused = null;
+  if (answer) {
+    try {
+      await post("/api/github-app/created", answer);
+    } catch (error) {
+      refused = error.code;
+    }
+  }
+  frame(user);
+  lasting = refused && errorText(refused);
+  say(lasting);
+}
+
 async function start() {
   try {
-    frame((await get("/api/session")).user);
+    await enter((await get("/api/session")).user);
   } catch (error) {
     if (error.code === "signed_out") {
       loginPage();

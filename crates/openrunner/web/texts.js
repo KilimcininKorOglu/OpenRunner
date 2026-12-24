@@ -50,6 +50,9 @@ export const TEXTS = {
     "error.unknown_registration": "This registration is not on this machine any more.",
     "error.one_token": "A token is needed.",
     "error.long_label": "A label can have 256 characters at most.",
+    "error.app_connected": "This server has a GitHub App already.",
+    "error.wrong_state":
+      "The answer of GitHub is not for a connection that this server started in the last hour. Start again with Connect to GitHub.",
     "error.setting": "Setting: {setting}.",
     "error.other": "The server had an error ({code}). Its log has the details.",
     "status.machine": "Machine",
@@ -191,6 +194,13 @@ export const TEXTS = {
     "registrations.add": "Add a registration",
     "registrations.remove": "Remove",
     "registrations.options": "More options",
+    "app.title": "GitHub App",
+    "app.none":
+      "This server has no GitHub App. GitHub asks you to create one for this server in your account.",
+    "app.connect": "Connect to GitHub",
+    "app.connected": "The GitHub App {slug} of {owner} is connected.",
+    "app.install": "Choose the repositories on GitHub",
+    "app.broken": "The server cannot use the file of its GitHub App: {reason}",
     "token": "Token",
     "token.kind": "Kind of token",
     "token.registration": "Registration token",
@@ -278,6 +288,12 @@ export const TEXTS = {
     "operation.code.not_installed":
       "The files could not be written on this machine. The log of the service has the reason.",
     "operation.code.internal": "The log of the service has the reason.",
+    "operation.connect.running": "The GitHub App is being connected…",
+    "operation.connect.done": "The GitHub App was connected. Choose its repositories on GitHub now.",
+    "operation.connect.failed": "The GitHub App was not connected.",
+    "operation.code.code_refused":
+      "GitHub did not accept the code. A code is good for one hour and for one use. Start again with Connect to GitHub.",
+    "operation.code.app_connected": "This server has a GitHub App already.",
     "ask.back": "Go back",
     "log.times": "Show times",
     "log.empty": "This step has no log.",
@@ -339,6 +355,9 @@ export const TEXTS = {
     "error.unknown_registration": "Bu kayıt artık bu makinede yok.",
     "error.one_token": "Token girmeniz gerekir.",
     "error.long_label": "Bir label en çok 256 karakter olabilir.",
+    "error.app_connected": "Bu sunucunun zaten bir GitHub App'i var.",
+    "error.wrong_state":
+      "GitHub'ın cevabı, bu sunucunun son bir saatte başlattığı bir bağlantıya ait değil. GitHub'a bağlan düğmesiyle yeniden başlayın.",
     "error.setting": "Ayar: {setting}.",
     "error.other": "Sunucuda bir hata oluştu ({code}). Ayrıntılar servisin log'unda yazar.",
     "status.machine": "Makine",
@@ -482,6 +501,13 @@ export const TEXTS = {
     "registrations.add": "Kayıt ekle",
     "registrations.remove": "Sil",
     "registrations.options": "Diğer seçenekler",
+    "app.title": "GitHub App",
+    "app.none":
+      "Bu sunucunun GitHub App'i yok. GitHub, hesabınızda bu sunucu için bir App oluşturmanızı ister.",
+    "app.connect": "GitHub'a bağlan",
+    "app.connected": "{owner} hesabındaki {slug} adlı GitHub App bağlı.",
+    "app.install": "Repoları GitHub'da seç",
+    "app.broken": "Sunucu, GitHub App dosyasını kullanamıyor: {reason}",
     "token": "Token",
     "token.kind": "Token türü",
     "token.registration": "Registration token",
@@ -567,6 +593,12 @@ export const TEXTS = {
     "operation.code.not_installed":
       "Dosyalar bu makineye yazılamadı. Nedeni servisin log'unda yazar.",
     "operation.code.internal": "Nedeni servisin log'unda yazar.",
+    "operation.connect.running": "GitHub App bağlanıyor…",
+    "operation.connect.done": "GitHub App bağlandı. Şimdi repolarını GitHub'da seçin.",
+    "operation.connect.failed": "GitHub App bağlanamadı.",
+    "operation.code.code_refused":
+      "GitHub kodu kabul etmedi. Bir kod bir saat geçerlidir ve bir kez kullanılır. GitHub'a bağlan düğmesiyle yeniden başlayın.",
+    "operation.code.app_connected": "Bu sunucunun zaten bir GitHub App'i var.",
     "ask.back": "Vazgeç",
     "log.times": "Saatleri göster",
     "log.empty": "Bu adımın log'u yok.",

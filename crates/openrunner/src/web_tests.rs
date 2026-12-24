@@ -488,6 +488,11 @@ async fn every_answer_keeps_browsers_from_storing_or_framing_it() {
             // No script of a job runs, even when one gets into the page.
             assert!(policy.contains("script-src 'self';"), "{policy}");
             assert!(!policy.contains("unsafe"), "{policy}");
+            // The one form of the page registers the GitHub App.
+            assert!(
+                policy.ends_with("form-action https://github.com"),
+                "{policy}"
+            );
         }
     })
     .await;

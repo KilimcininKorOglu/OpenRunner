@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { aboutApp, answerOf } from "../github_app.js";
 import { summaryReader } from "../job.js";
 import { LineReader, Outline, styled } from "../log_lines.js";
 import { markdown } from "../markdown.js";
@@ -422,6 +423,7 @@ test("a change that can close the page to the reader is asked for", () => {
 // These are refusals: the server had no error of its own.
 test("each refused change has a text of its own", () => {
   for (const code of [
+    "app_connected",
     "bad_request",
     "broken_file",
     "cannot_install",
@@ -439,6 +441,7 @@ test("each refused change has a text of its own", () => {
     "restarting",
     "too_large",
     "unknown_registration",
+    "wrong_state",
   ]) {
     assert.ok(`error.${code}` in TEXTS.en, code);
   }
@@ -475,8 +478,10 @@ function toldInEnglish(more) {
 
 test("the reader is told how each operation goes and why it failed", () => {
   for (const code of [
+    "app_connected",
     "bad_release",
     "broken_registration",
+    "code_refused",
     "files_left",
     "github_failed",
     "github_unreachable",
@@ -498,7 +503,7 @@ test("the reader is told how each operation goes and why it failed", () => {
     const text = TEXTS.en[`operation.code.${code}`];
     assert.ok(text && toldInEnglish({ code }).endsWith(text), code);
   }
-  for (const kind of ["add", "remove", "update"]) {
+  for (const kind of ["add", "remove", "update", "connect"]) {
     for (const state of ["running", "done", "failed"]) {
       const text = TEXTS.en[`operation.${kind}.${state}`].replace("{name}", "a");
       assert.equal(toldInEnglish({ kind, state }), text);
@@ -526,6 +531,33 @@ test("an answer from before the start of an operation is left out", () => {
   const ended = { id: 2, state: "done" };
   assert.equal(latest(second, ended), ended);
   assert.equal(latest(null, null), null);
+});
+
+// GitHub sends the browser back with `?code=…&state=…`; anybody can open the
+// page with another query.
+test("only a whole answer of GitHub is taken from the address", () => {
+  assert.deepEqual(answerOf("?code=abc&state=s-_1"), { code: "abc", state: "s-_1" });
+  assert.deepEqual(answerOf("?state=s&x=1&code=a%20b"), { code: "a b", state: "s" });
+  for (const other of ["", "?", "?code=abc", "?state=s", "?code=&state=s", "?code=abc&state=", "?page=2"]) {
+    assert.equal(answerOf(other), null, other);
+  }
+});
+
+test("a new GitHub App is offered only to a server without one", () => {
+  const install = "https://github.com/apps/example-app/installations/new";
+  const connected = { state: "connected", slug: "example-app", owner: "example-owner", install };
+  assert.deepEqual(aboutApp(connected, null), {
+    about: "app.connected",
+    values: { slug: "example-app", owner: "example-owner" },
+    install,
+    canConnect: false,
+  });
+  const none = aboutApp({ state: "none" }, null);
+  assert.deepEqual([none.about, none.install, none.canConnect], ["app.none", null, true]);
+  assert.equal(aboutApp({ state: "none" }, { state: "running" }).canConnect, false);
+  assert.equal(aboutApp({ state: "none" }, { state: "failed" }).canConnect, true);
+  const broken = aboutApp({ state: "broken", reason: "why" }, null);
+  assert.deepEqual([broken.about, broken.values.reason, broken.canConnect], ["app.broken", "why", false]);
 });
 
 test("a new version is offered only where the service can install it", () => {

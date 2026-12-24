@@ -75,7 +75,7 @@ const HEADERS: [(HeaderName, &str); 5] = [
     (
         header::CONTENT_SECURITY_POLICY,
         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-         img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+         img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action https://github.com",
     ),
     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     (header::X_FRAME_OPTIONS, "DENY"),
