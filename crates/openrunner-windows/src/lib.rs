@@ -3,6 +3,10 @@
 //! The rules for what the calls return are plain functions that every system
 //! compiles and tests. The calls themselves exist on Windows only.
 
+#[cfg(windows)]
+pub mod dirs;
+#[cfg(windows)]
+pub mod disk;
 pub mod environment;
 #[cfg(windows)]
 pub mod identity;
