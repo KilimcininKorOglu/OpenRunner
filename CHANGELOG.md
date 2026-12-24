@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Added
-- Job images with the common build tools for `x64` and `arm64`: `ghcr.io/kilimcininkoroglu/openrunner-job` with the tags `full`, `go`, `rust`, `node` and `python`.
+- Job images with the common build tools for `x64` and `arm64`: `ghcr.io/kilimcininkoroglu/openrunner-job` with the tags `full`, `go`, `rust`, `node`, `python`, `php`, `java` (also for Kotlin), `dotnet` and `swift`.
 
 ### Changed
 - A server without `default_image` uses the `full` job image and no longer `ubuntu:24.04`. It downloads about 700 MB when it needs the image for the first time. `default_image = "ubuntu:24.04"` brings the old image back. A server that sets `default_image` keeps its image.
