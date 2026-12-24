@@ -29,6 +29,7 @@ mod expression_log;
 pub mod files;
 pub mod followed;
 pub mod gate;
+pub mod github_app;
 pub mod history;
 pub mod history_reader;
 pub mod host;
