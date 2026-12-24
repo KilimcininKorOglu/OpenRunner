@@ -31,6 +31,28 @@ export function aboutApp(app, operation) {
   return { about: "app.none", values: {}, install: null, canConnect: !isRunning(operation) };
 }
 
+/**
+ * Gives the server the `answer` of GitHub. A server that carries out another
+ * operation only delays it, because the code stays good for an hour: the
+ * answer is given again after `wait()`, `tries` times at most, and
+ * `waiting()` tells the reader each time. Resolves to the code of the
+ * refusal, or to null.
+ */
+export async function giveAnswer(answer, { wait, waiting, tries, send = post }) {
+  for (let left = tries; ; left -= 1) {
+    try {
+      await send("/api/github-app/created", answer);
+      return null;
+    } catch (error) {
+      if (error.code !== "operation_runs" || left === 0) {
+        return error.code;
+      }
+      waiting();
+      await wait();
+    }
+  }
+}
+
 /** Leaves the page for GitHub with the form that registers the App. */
 function send({ action, manifest }) {
   const field = el("input", { type: "hidden", name: "manifest", value: manifest });

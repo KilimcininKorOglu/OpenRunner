@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { aboutApp, answerOf } from "../github_app.js";
+import { aboutApp, answerOf, giveAnswer } from "../github_app.js";
 import { summaryReader } from "../job.js";
 import { LineReader, Outline, styled } from "../log_lines.js";
 import { markdown } from "../markdown.js";
@@ -553,6 +553,41 @@ test("only a whole answer of GitHub is taken from the address", () => {
   for (const other of ["", "?", "?code=abc", "?state=s", "?code=&state=s", "?code=abc&state=", "?page=2"]) {
     assert.equal(answerOf(other), null, other);
   }
+});
+
+// GitHub takes the code for an hour, so a server that carries out another
+// operation gets the answer again. Another refusal is final.
+test("the answer of GitHub waits only for a server that is busy", async () => {
+  const answer = { code: "abc", state: "s" };
+  const refusal = (code) => Object.assign(new Error(code), { code });
+  const given = async (results, tries) => {
+    const seen = { posts: [], waits: 0, told: 0 };
+    const send = async (path, body) => {
+      seen.posts.push([path, body]);
+      const result = results[Math.min(seen.posts.length, results.length) - 1];
+      if (result) {
+        throw refusal(result);
+      }
+    };
+    const wait = async () => {
+      seen.waits += 1;
+    };
+    const waiting = () => {
+      seen.told += 1;
+    };
+    const refused = await giveAnswer(answer, { wait, waiting, tries, send });
+    return [refused, seen.posts.length, seen.waits, seen.told];
+  };
+
+  assert.deepEqual(await given(["operation_runs", "operation_runs", null], 5), [null, 3, 2, 2]);
+  assert.deepEqual(await given(["wrong_state"], 5), ["wrong_state", 1, 0, 0]);
+  assert.deepEqual(await given(["operation_runs", "signed_out"], 5), ["signed_out", 2, 1, 1]);
+  // A server that stays busy is asked once and then `tries` times more.
+  assert.deepEqual(await given(["operation_runs"], 2), ["operation_runs", 3, 2, 2]);
+  const posts = [];
+  const send = async (...call) => posts.push(call);
+  await giveAnswer(answer, { wait: null, waiting: null, tries: 0, send });
+  assert.deepEqual(posts, [["/api/github-app/created", answer]]);
 });
 
 test("a new GitHub App is offered only to a server without one", () => {

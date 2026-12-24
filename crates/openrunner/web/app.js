@@ -3,7 +3,7 @@
 import { get, post } from "./api.js";
 import { ask } from "./ask.js";
 import { el, icon, show } from "./dom.js";
-import { answerOf } from "./github_app.js";
+import { answerOf, giveAnswer } from "./github_app.js";
 import { jobView } from "./job.js";
 import { jobsView, statusView } from "./jobs.js";
 import { registrationsView } from "./registrations.js";
@@ -324,7 +324,14 @@ async function enter(user) {
   if (!answer) {
     return;
   }
-  const refused = await give(answer);
+  const refused = await giveAnswer(answer, {
+    wait: () => new Promise((resolve) => setTimeout(resolve, ANSWER_WAIT)),
+    waiting: () => {
+      lasting = t("app.waiting");
+      say(lasting);
+    },
+    tries: ANSWER_TRIES,
+  });
   if (refused === "signed_out") {
     created = answer;
     loginPage();
@@ -332,27 +339,6 @@ async function enter(user) {
   }
   lasting = refused && errorText(refused);
   say(lasting);
-}
-
-/**
- * Gives the `answer` of GitHub to the server. Another operation of the
- * server only delays it, because the code stays good for an hour. Resolves
- * to the code of the refusal, or to null.
- */
-async function give(answer) {
-  for (let left = ANSWER_TRIES; ; left -= 1) {
-    try {
-      await post("/api/github-app/created", answer);
-      return null;
-    } catch (error) {
-      if (error.code !== "operation_runs" || left === 0) {
-        return error.code;
-      }
-      lasting = t("app.waiting");
-      say(lasting);
-      await new Promise((resolve) => setTimeout(resolve, ANSWER_WAIT));
-    }
-  }
 }
 
 async function start() {
