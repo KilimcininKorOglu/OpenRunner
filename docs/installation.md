@@ -72,6 +72,8 @@ Registrations, keys, settings, caches, and the job history stay in `/var/lib/ope
 sudo rm -r /var/lib/openrunner /etc/openrunner
 ```
 
+If you turned on `--host-sudo`, `dnf remove` also leaves its two files. The `rm` command in [Host Jobs with `sudo`](#host-jobs-with-sudo) deletes them.
+
 Remove the registrations from GitHub first, with `openrunner remove` or on the **Runners** page. Otherwise GitHub lists them as offline.
 
 ## Linux (`systemd`)
@@ -141,10 +143,10 @@ The option writes two files:
 
 A running service gets the drop-in only after `systemctl restart openrunner`. Every job of a host-mode registration can then run any command as `root`, so use the option only for registrations that run trusted workflows.
 
-A later `deploy/install.sh` run without `--host-sudo`, such as a version upgrade, keeps both files. `openrunner update` changes only the binary and the symlink to it. To remove the option:
+A later `deploy/install.sh` run without `--host-sudo`, such as a version upgrade, keeps both files. `openrunner update` changes only the binary and the symlink to it. To remove the option, also from an installation with a package:
 
 ```sh
-sudo rm /etc/sudoers.d/openrunner /etc/systemd/system/openrunner.service.d/host-sudo.conf
+sudo rm -f /etc/sudoers.d/openrunner {/etc,/usr/lib}/systemd/system/openrunner.service.d/host-sudo.conf
 sudo systemctl daemon-reload
 sudo systemctl restart openrunner
 ```

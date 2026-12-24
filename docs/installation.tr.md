@@ -72,6 +72,8 @@ Kayıtlar, anahtarlar, ayarlar, cache'ler ve job geçmişi `/var/lib/openrunner`
 sudo rm -r /var/lib/openrunner /etc/openrunner
 ```
 
+`--host-sudo` seçeneğini açtıysanız `dnf remove` onun iki dosyasını da bırakır. Bunları [Host Job'larında `sudo`](#host-joblarnda-sudo) bölümündeki `rm` komutu siler.
+
 Kayıtları önce GitHub'dan kaldırın. Bunu `openrunner remove` ile veya **Runners** sayfasında yaparsınız. Kaldırmazsanız GitHub onları çevrimdışı olarak listeler.
 
 ## Linux (`systemd`)
@@ -141,10 +143,10 @@ Seçenek iki dosya yazar:
 
 Çalışan servis drop-in dosyasını yalnızca `systemctl restart openrunner` komutundan sonra alır. Bundan sonra host modundaki bir kaydın her job'ı her komutu `root` olarak çalıştırabilir. Bu yüzden seçeneği yalnızca güvenilir workflow'lar çalıştıran kayıtlar için kullanın.
 
-`--host-sudo` olmadan yapılan sonraki bir `deploy/install.sh` çalıştırması (örneğin sürüm yükseltme) iki dosyayı korur. `openrunner update` yalnızca binary'yi ve onu gösteren symlink'i değiştirir. Seçeneği kaldırmak için:
+`--host-sudo` olmadan yapılan sonraki bir `deploy/install.sh` çalıştırması (örneğin sürüm yükseltme) iki dosyayı korur. `openrunner update` yalnızca binary'yi ve onu gösteren symlink'i değiştirir. Paketle yapılan kurulum dahil, seçeneği kaldırmak için:
 
 ```sh
-sudo rm /etc/sudoers.d/openrunner /etc/systemd/system/openrunner.service.d/host-sudo.conf
+sudo rm -f /etc/sudoers.d/openrunner {/etc,/usr/lib}/systemd/system/openrunner.service.d/host-sudo.conf
 sudo systemctl daemon-reload
 sudo systemctl restart openrunner
 ```
