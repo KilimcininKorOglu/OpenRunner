@@ -67,9 +67,11 @@ rg -n --hidden 'docker (run|build|compose|buildx|cp)|docker-compose|--volume|--m
 rg -n --hidden '/home/runner|/opt/hostedtoolcache|/Users/runner|runner\.os|windows-|macos-|matrix\.os' .github
 rg -n --hidden 'pull_request_target|pull_request:|workflow_dispatch|release:' .github
 rg -n --hidden 'using:\s*.?docker' .github
+rg -n --hidden 'actions/cache|actions/setup-|\bcache:|type=gha|sccache|rust-cache' .github
+rg -n --hidden '(main|pre|post|image):\s*.?\.\./' .github
 ```
 
-For each `uses:` of a remote action, check whether it is a Docker action: `docker://` in the reference, or `runs.using: docker` in its `action.yml` (`gh api "repos/OWNER/ACTION/contents/action.yml?ref=REF" --jq .content | base64 -d`; keep the quotes, because zsh reads an unquoted `?` as a glob and stops). Docker actions need Docker on the runner.
+For each `uses:` of a remote action, check whether it is a Docker action: `docker://` in the reference, or `runs.using: docker` in its `action.yml` (`gh api "repos/OWNER/ACTION/contents/action.yml?ref=REF" --jq .content | base64 -d`; keep the quotes, because zsh reads an unquoted `?` as a glob and stops). Docker actions need Docker on the runner. For an action in a subdirectory (`OWNER/ACTION/SUBDIR@REF`), read `SUBDIR/action.yml`. In every `action.yml` you read, look for a `main`, `pre`, `post` or `image` path that starts with `../`, and in a composite action for a step that uses `actions/cache/save` or `actions/cache/restore`: a server of version 1.2.1 or older fails such a step (facts 29).
 
 Scan the test code for tests that depend on the user ID, because a container job usually runs as root and root ignores file permissions (facts 20, 22):
 
@@ -92,6 +94,7 @@ Build this table, one row per job:
 | Container use         | `container:`, `services:`, Docker actions, `docker` commands                                   |
 | Root use              | `sudo`, package manager installs                                                               |
 | Workspace bind mounts | `docker run -v` or `--mount` with `$PWD`, `$GITHUB_WORKSPACE` or `${{ github.workspace }}`     |
+| Dependency caches     | `actions/cache`, its `save` and `restore`, `setup-*` caches, `type=gha`; `../` action paths    |
 | Platform              | Linux, Windows or macOS                                                                        |
 | Commands              | every external command the `run` steps call (`gh`, `upx`, `jq`, `zip`, `make`, compilers)      |
 | Trigger               | `push`, `pull_request`, `pull_request_target`, `release`, `schedule`, `workflow_dispatch`      |
@@ -123,7 +126,8 @@ Show the report before any question, so the user sees the problems before choosi
 2. **Container mode**: the commands missing from the image and the install steps they need; workspace bind mounts that break (facts 19); tests that skip or fail as root (facts 22); the Docker socket in every job (facts 18); root-owned files in shared directories (facts 21).
 3. **Host mode**: every `sudo` and package install that fails (facts 23); every `container:`, `services:` and Docker action that fails in "Set up job" (facts 14); the commands missing on the host; the host OS and its package manager; state that stays on the server between jobs; programs that a step leaves in the background (facts 25); root-owned shared directories that a host job cannot write (facts 21).
 4. **Server**: the effective mode today and the config change each choice needs; for a public repository, the fork protection entry (facts 12). When the effective mode is `auto` and the server will not change (no SSH, or the user declines), container mode is still possible from the project side: a job with a `container:` key runs in Docker under `auto` and `container`, and fails under `host` (facts 14).
-5. **Parallel jobs**: the widest stage, and that one registration runs one job at a time (facts 1).
+5. **Dependency caches**: compare the server version with facts 28 and 29. On version 1.2.1 or older, name every job that fails because of `actions/cache/save`, `actions/cache/restore` or another action path that starts with `../`; such a job moves only after the server runs a newer version, or when the workflow can use `actions/cache` instead. Say where the caches stay: at GitHub by default, or on the server when `cache_server` is on. On a newer version with the setting off, name the setting and that it holds for every registration of the server; change it only when the user asks for it. When the version is not measured, say that both points depend on it.
+6. **Parallel jobs**: the widest stage, and that one registration runs one job at a time (facts 1).
 
 Then ask with AskUserQuestion, one decision per question:
 
