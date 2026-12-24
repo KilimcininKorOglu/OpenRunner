@@ -96,7 +96,7 @@ pub async fn run_for_added<T: Terminal>(
 }
 
 /// The docker path found in the job `PATH`.
-fn find_docker(jobs: &JobSettings) -> Option<String> {
+pub(crate) fn find_docker(jobs: &JobSettings) -> Option<String> {
     which::find_docker(jobs.variable("PATH").as_deref(), &jobs.cwd, &|name| {
         jobs.variable(name)
     })

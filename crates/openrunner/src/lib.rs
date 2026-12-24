@@ -33,6 +33,7 @@ pub mod history_reader;
 pub mod host;
 pub mod jit;
 pub mod job;
+pub mod job_images;
 pub mod list;
 pub mod listener;
 pub mod live;

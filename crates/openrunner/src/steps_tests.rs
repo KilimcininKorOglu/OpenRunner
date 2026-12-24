@@ -70,9 +70,16 @@ const UNREACHABLE: &str = "Cannot connect to the Docker daemon at unix:///var/ru
 /// The fake docker: it counts its calls, writes each call's arguments,
 /// working directory and `PATH` as one line each to `calls`, `directories`
 /// and `paths`, then gives the answer files of that call. Its `PATH` holds
-/// no other program, so it names each one by its path.
+/// no other program, so it names each one by its path. The calls about images
+/// after the job go to `image_calls`; a file with their first two arguments
+/// as its name answers them.
 const FAKE: &str = r#"#!/bin/sh
 dir='DIR'
+if [ "$1" = "image" ] || [ "$1" = "images" ]; then
+  printf '%s\n' "$*" >> "$dir/image_calls"
+  if [ -f "$dir/$1 $2" ]; then exec /bin/cat "$dir/$1 $2"; fi
+  exit 1
+fi
 read n < "$dir/count"
 n=$((n + 1))
 printf '%s\n' "$n" > "$dir/count"
@@ -325,6 +332,31 @@ async fn a_job_whose_container_starts_runs_both_container_steps_and_fails() {
     assert_eq!(conclusion, "succeeded");
     assert_eq!(annotations, json!([]));
     assert!(lines.has("Job basic completed with result: Succeeded"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_end_of_a_job_removes_the_old_version_of_its_image_alone() {
+    let tls = TlsMock::start().await;
+    serve(&tls).await;
+    let root = TempDir::new().unwrap();
+    let (settings, dir) = on_fake(&root, &recorded(&[&START[..], &REMOVE[..]].concat()));
+    let [old, new, other] = ["a", "b", "c"].map(|digit| format!("sha256:{}", digit.repeat(64)));
+    let record = json!({ "current": { "ubuntu:24.04": old }, "old": [] });
+    let file = root.path().join("job-images.json");
+    crate::files::write_private(&file, record.to_string().as_bytes()).unwrap();
+    fs::write(dir.join("image inspect"), format!("{new}\n")).unwrap();
+    let images = format!("{new} 24.04\n{old} <none>\n{other} <none>\n");
+    fs::write(dir.join("images --all"), images).unwrap();
+    fs::write(dir.join("image rm"), "").unwrap();
+    let lines = run_job(&tls, hosting(settings)).await;
+    let removals = logged(&dir, "image_calls").into_iter();
+    let removals: Vec<_> = removals
+        .filter(|call| call.starts_with("image rm"))
+        .collect();
+    assert_eq!(removals, [format!("image rm {old}")]);
+    assert!(lines.has(&format!("Removed the old version of a job image: {old}")));
+    // Nothing of it is in the log of the job.
+    assert!(!job_log(&tls).await.iter().any(|line| line.contains(&old)));
 }
 
 #[tokio::test(flavor = "current_thread")]

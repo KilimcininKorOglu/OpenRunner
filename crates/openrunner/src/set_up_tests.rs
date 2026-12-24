@@ -64,6 +64,7 @@ fn settings(root: &Path) -> JobSettings {
             false,
         ),
         cache_server: crate::cache_server::CacheServing::default(),
+        images: crate::job_images::JobImages::new(root.join("job-images.json")),
     }
 }
 

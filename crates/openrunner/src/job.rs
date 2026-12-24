@@ -7,10 +7,12 @@
 //! so a job name cannot forge another line.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::ops::Range;
+use std::path::Path;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,14 +23,17 @@ use openrunner_protocol::run_service::{
     AcquiredJob, Annotation, AnnotationLevel, Completion, Conclusion, JobRequest, RunService,
     RunServiceError,
 };
+use openrunner_worker::process::Cancel;
 use reqwest::Client;
 use serde::Deserialize;
 use tokio::sync::watch;
 
 use crate::config::LogLevel;
 use crate::config_refresh;
+use crate::crash_cleanup::find_docker;
 use crate::dispatch::Dispatcher;
 use crate::history::{JobRecord, Recorder, Verdict};
+use crate::job_images::Engine;
 use crate::listener::{CallError, Ended, Listener, Output};
 use crate::metrics::{JobResult, Metrics};
 use crate::retries::AcquireThrottle;
@@ -62,6 +67,9 @@ const LOCK_GRACE: Duration = Duration::from_mins(5);
 const RENEW_WAIT_MS: Range<u64> = 5_000..15_000;
 const RENEW_LONG_WAIT_MS: Range<u64> = 15_000..30_000;
 const RENEW_SHORT_ERRORS: u32 = 5;
+
+/// How long the removal of old job images may take after a job.
+const IMAGE_REMOVAL_LIMIT: Duration = Duration::from_mins(2);
 
 /// What the message loop does next.
 #[derive(Debug, PartialEq, Eq)]
@@ -720,7 +728,8 @@ async fn close<O: Output>(
     let (stop, told) = watch::channel(Stop::Run);
     let lost = Cell::new(false);
     let work = Box::pin(complete(inputs, job, &told, recorder.as_ref()));
-    let conclusion = while_renewing(&renewal, locked, cancel, &stop, &lost, work).await?;
+    let work = while_renewing(&renewal, locked, cancel, &stop, &lost, work);
+    let (conclusion, images) = work.await?;
     let outcome = if lost.get() {
         Outcome::LockLost
     } else {
@@ -729,7 +738,49 @@ async fn close<O: Output>(
     guard.finish(metric_result(outcome));
     reported?;
     finish_history(inputs, recorder, outcome).await?;
+    // Boxed, so the job holds no memory for it while its steps run.
+    Box::pin(remove_old_images(inputs, &images, cancel)).await?;
     Ok(outcome)
+}
+
+/// Removes the versions that the images in `used`, which the job pulled, had
+/// before. A stop ends it, and the next job goes on with it.
+async fn remove_old_images<O: Output>(
+    inputs: &mut JobInputs<O>,
+    used: &BTreeSet<String>,
+    stop: &mut watch::Receiver<Stop>,
+) -> io::Result<()> {
+    let settings = &inputs.settings;
+    if used.is_empty() || *stop.borrow() != Stop::Run {
+        return Ok(());
+    }
+    let Some(docker) = find_docker(settings) else {
+        return Ok(());
+    };
+    let stopped = pin!(async {
+        tokio::select! {
+            () = signalled(stop) => {}
+            () = tokio::time::sleep(IMAGE_REMOVAL_LIMIT) => {}
+        }
+    });
+    let mut engine = Engine {
+        docker: &docker,
+        cwd: Path::new(&settings.cwd),
+        env: &settings.env,
+        waits: settings.docker_waits,
+        cancel: Cancel::new(stopped),
+    };
+    match settings.images.settle(&mut engine, used).await {
+        Ok(removed) => removed.iter().try_for_each(|id| {
+            let line = format!("Removed the old version of a job image: {id}");
+            inputs.output.line(&line)
+        }),
+        Err(reason) => {
+            let reason = printable(&reason);
+            let line = format!("The old versions of the job images stay for now: {reason}");
+            inputs.output.log(LogLevel::Warn, &line)
+        }
+    }
 }
 
 /// Waits until `signal` tells the job to stop; without a sender, forever.
@@ -740,7 +791,7 @@ pub(crate) async fn signalled(signal: &mut watch::Receiver<Stop>) {
 }
 
 /// Sends the steps and completes the job as `stop` tells it; returns the
-/// conclusion it was completed with. The stop the container steps acted on
+/// conclusion it was completed with and the images it pulled. The stop the container steps acted on
 /// counts; without them, the stop when the steps were sent. `recorder` gets
 /// the errors of the job itself.
 async fn complete<O: Output>(
@@ -748,7 +799,7 @@ async fn complete<O: Output>(
     job: &AcquiredJob,
     stop: &watch::Receiver<Stop>,
     recorder: Option<&Rc<Recorder>>,
-) -> io::Result<Conclusion> {
+) -> io::Result<(Conclusion, BTreeSet<String>)> {
     // The job is completed even when a line of a step cannot be written.
     let (sent, ran) = match &job.body {
         Ok(body) => match setup::run_steps(inputs, job, body, stop, recorder).await {
@@ -801,7 +852,7 @@ async fn complete<O: Output>(
         ))?;
     }
     sent?;
-    Ok(conclusion)
+    Ok((conclusion, ran.map_or_default(|ran| ran.images)))
 }
 
 /// The errors in the job log of a job that ran, and why another did not.

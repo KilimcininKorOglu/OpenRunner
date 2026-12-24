@@ -6,7 +6,7 @@
 //! and an access token; without them the job closes without logs.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,7 @@ use crate::files::create_private_dir;
 use crate::gate::Gate;
 use crate::history::{History, Recorded, Recorder};
 use crate::job::{JobInputs, Stop, printable};
+use crate::job_images::JobImages;
 use crate::listener::Output;
 use crate::live::Live;
 use crate::metrics::Metrics;
@@ -166,6 +167,8 @@ pub struct JobSettings {
     pub history: History,
     /// Which jobs keep their dependency caches on this machine.
     pub cache_server: CacheServing,
+    /// The images that the jobs pulled, for the removal of old versions.
+    pub images: JobImages,
 }
 
 impl JobSettings {
@@ -227,6 +230,8 @@ pub struct Ran {
     pub job_errors: Vec<String>,
     pub job_outputs: BTreeMap<String, OutputValue>,
     pub telemetry: Vec<Telemetry>,
+    /// The names of the images that the job pulled.
+    pub images: BTreeSet<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -271,6 +276,7 @@ pub async fn run_steps<O: Output>(
         job_errors: Vec::new(),
         job_outputs: BTreeMap::new(),
         telemetry: Vec::new(),
+        images: BTreeSet::new(),
     });
     let Some(endpoint) = results_endpoint(job, body) else {
         return Ok(ran.into_inner());
@@ -572,6 +578,7 @@ async fn after_set_up<S: Sender>(
         guard.stop = Some(steps.stop);
         guard.job_outputs = steps.job_outputs;
         guard.telemetry = steps.telemetry;
+        guard.images = steps.images;
     }
     if *stop.borrow() == Stop::Shutdown {
         steps::log_shutdown(timeline, &mut logged)?;

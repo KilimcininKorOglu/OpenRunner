@@ -2,7 +2,7 @@
 //! "Initialize containers", every workflow script step in order, and the post
 //! job step "Stop containers", run with the job's stop signal.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -95,6 +95,8 @@ pub struct Steps {
     pub stop: Stop,
     pub job_outputs: BTreeMap<String, OutputValue>,
     pub telemetry: Vec<Telemetry>,
+    /// The names of the images that the job pulled.
+    pub images: BTreeSet<String>,
 }
 
 /// How "Initialize containers" ended.
@@ -242,8 +244,22 @@ pub(crate) async fn run<S: Sender>(
         reached: reached.0,
         stop: *stop.borrow(),
         job_outputs: reached.1,
+        images: pulled_images(&prepared.prepared, &state),
         telemetry: state.telemetry,
     })
+}
+
+/// The images of the containers that the job created and of its actions,
+/// without the images that it built.
+fn pulled_images(prepared: &Prepared, state: &LoopState<'_>) -> BTreeSet<String> {
+    let created = &state.container_state;
+    let container = prepared.container.iter().filter(|_| created.id.is_some());
+    let container = container.map(|container| &container.image);
+    let services = created.services.iter().map(|service| &service.image);
+    let built = &state.actions.built_docker_images;
+    let actions = state.actions.docker_images.values();
+    let actions = actions.filter(|image| !built.contains(image));
+    container.chain(services).chain(actions).cloned().collect()
 }
 
 #[expect(clippy::too_many_arguments, reason = "loop state initializer")]

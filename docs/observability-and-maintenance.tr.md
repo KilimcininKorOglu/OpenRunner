@@ -66,6 +66,19 @@ Aynı `data_dir` dizinini paylaşan tüm kayıtlar indirilen action'ları (`<dat
 
 `actions/cache` ve benzeri araçların cache'leri bu dizinde değildir. Bu cache'ler GitHub'da veya [yerel cache sunucusu](configuration.tr.md#dependency-cachelerini-sunucuda-tutma) açıksa bu sunucuda durur. Yerel cache sunucusunun boyut sınırı ayrıdır.
 
+## Docker Image'ları
+
+OpenRunner, job başlamadan önce job'ın kullandığı her image'ın yeni bir sürümü olup olmadığını registry'ye sorar. Job container'ı, `services:` ve Docker action'larının image'ları buna dahildir. Yeni sürüm yoksa hiçbir şey indirilmez.
+
+Yeni bir sürüm inince Docker eskisini tag'siz olarak saklar ve bu sürüm diskte yer kaplar. OpenRunner bu eski sürümü job'dan sonra siler:
+
+- Yalnızca daha önce bir job'ın kullandığı image silinir. OpenRunner bir image'ı ilk kez kullanmadan önce diskte duran eski sürümler kalır.
+- Hâlâ bir tag'i olan eski sürüm kalır.
+- Docker, çalışan veya duran bir container'ın kullandığı image'ı silmeyi reddeder. OpenRunner, container içinde çalışan sonraki job'dan sonra yeniden dener.
+- Servis log'u silinen her image'ı yazar. Job log'u değişmez.
+
+`<data_dir>/job-images.json`, job'ların kullandığı image'ları tutar. OpenRunner, yeni sürümü çıkmamış bir image'ı uzun süre kullanılmasa da silmez. Böyle bir image'ı silmek için `docker image rm` komutunu kullanın.
+
 ## İş Geçmişi
 
 `web_listen` tanımlıyken servis her işin adım log'larını, adım özetlerini ve kaydını `<data_dir>/history/` altında saklar. [Web arayüzü ve MCP server](web-interface.tr.md) işleri buradan okur. `web_listen` tanımlı değilse yeni işler saklanmaz. `--jitconfig` ile çalışan süreç geçmiş tutmaz.

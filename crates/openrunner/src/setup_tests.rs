@@ -109,6 +109,7 @@ pub(crate) fn settings(root: &Path) -> JobSettings {
         gate: crate::gate::tests::open(),
         history: History::new(root.join("history"), Limits::default(), false),
         cache_server: crate::cache_server::CacheServing::default(),
+        images: crate::job_images::JobImages::new(root.join("job-images.json")),
     }
 }
 

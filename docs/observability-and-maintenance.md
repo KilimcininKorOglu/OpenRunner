@@ -66,6 +66,19 @@ All registrations sharing a `data_dir` reuse downloaded actions (`<data_dir>/cac
 
 The caches of `actions/cache` and similar tools are not in this directory. They stay at GitHub, or on this server with the [local cache server](configuration.md#keeping-the-dependency-caches-on-the-server), which has its own size limit.
 
+## Docker Images
+
+Before a job starts, OpenRunner asks the registry for a newer version of each image that the job uses. This covers the job container, `services:`, and the images of Docker actions. Without a newer version nothing is downloaded.
+
+When a newer version arrives, Docker keeps the old one without a tag, and it takes disk space. OpenRunner removes that old version after the job:
+
+- Only an image that a job used before is removed. An old version that was there before OpenRunner used the image for the first time stays.
+- An old version that still has a tag stays.
+- Docker refuses to remove an image that a running or a stopped container uses. OpenRunner tries again after the next job in a container.
+- The service log names each removed image. The job log does not change.
+
+`<data_dir>/job-images.json` keeps which images the jobs used. OpenRunner removes no image that has no newer version, also when no job has used it for a long time. To remove such an image, use `docker image rm`.
+
 ## Job History
 
 While `web_listen` is set, the service keeps the step logs, the step summaries, and a record of each job under `<data_dir>/history/`. The [web interface and the MCP server](web-interface.md) read the jobs from there. Without `web_listen`, no new job is kept. A process that runs with `--jitconfig` keeps no history.

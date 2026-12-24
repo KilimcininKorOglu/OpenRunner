@@ -34,6 +34,7 @@ use crate::followed::Followed;
 use crate::gate::Gate;
 use crate::history::History;
 use crate::host::{self, HostError};
+use crate::job_images::JobImages;
 use crate::list::{self, ListError};
 use crate::listener::{Host, Identity};
 use crate::manage::Manager;
@@ -53,7 +54,7 @@ use crate::settings::SettingsStore;
 use crate::settings_command::{self, SetError};
 use crate::setup::{CurrentSettings, JobSettings};
 use crate::updates::{Download, Looks, Updates};
-use crate::{jit, job, mcp, reload, token, update, web};
+use crate::{jit, job, job_images, mcp, reload, token, update, web};
 
 /// The directory under the data directory where each job writes its log
 /// blocks until they are uploaded.
@@ -846,6 +847,7 @@ fn runner_host(
             listen.web.is_some(),
         ),
         cache_server: cache_serving(config, listen.owns_data),
+        images: JobImages::new(config.data_dir.join(job_images::FILE)),
     };
     Ok(Host {
         identity,

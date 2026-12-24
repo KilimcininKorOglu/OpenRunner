@@ -114,6 +114,7 @@ pub(crate) fn no_results() -> JobSettings {
             false,
         ),
         cache_server: crate::cache_server::CacheServing::default(),
+        images: crate::job_images::JobImages::new("/nonexistent/job-images.json".into()),
     }
 }
 
