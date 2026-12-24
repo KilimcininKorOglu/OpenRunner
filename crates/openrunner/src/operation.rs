@@ -17,6 +17,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::app_connect::{ExchangeError, exchange};
 use crate::command::{CommandSettings, PromptError, Silent, Terminal, are_labels};
 use crate::configure::{Configure, ConfigureError, Host};
 use crate::github_app::{AppStore, AppStoreError};
@@ -592,18 +593,12 @@ impl Worker {
     /// them. The code is good for one exchange, so it is not spent while
     /// the server has an App.
     async fn connect(&self, task: &Task) -> Ended {
-        if self.apps.is_taken() {
-            return Ended::failed("app_connected", &AppStoreError::Connected);
-        }
         let code = task.secret.as_ref().map(|(_, code)| code.expose());
         let (api, client) = (&self.github.api, &self.github.client);
-        let app = match api.convert_manifest(client, code.unwrap_or_default()).await {
-            Ok(app) => app,
-            Err(error) => return Ended::failed(conversion_code(&error), &error),
-        };
-        match self.apps.save(&app) {
+        match exchange(api, client, &self.apps, code.unwrap_or_default()).await {
             Ok(_) => Ended::DONE,
-            Err(error) => Ended::failed(app_code(&error), &error),
+            Err(ExchangeError::Store(error)) => Ended::failed(app_code(&error), &error),
+            Err(ExchangeError::Request(error)) => Ended::failed(conversion_code(&error), &error),
         }
     }
 }

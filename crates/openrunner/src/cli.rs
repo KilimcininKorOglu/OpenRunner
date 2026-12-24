@@ -21,6 +21,9 @@ pub const SETTINGS: &str = "settings";
 pub const SET: &str = "set";
 pub const WEB_PASSWORD: &str = "web-password";
 pub const MCP_TOKEN: &str = "mcp-token";
+/// The two words of the command `app connect`.
+pub const APP: &str = "app";
+pub const CONNECT: &str = "connect";
 
 /// Flags every command takes; `OpenRunner` has
 /// no `--commit` or `--check`.
@@ -67,7 +70,7 @@ const UPDATE_OPTIONS: [&str; 4] = ["check", "version", "bin-link", "force"];
 pub const REGISTRATION: &str = "registration";
 
 /// The commands and their options, in the order they are tested.
-const COMMANDS: [(&str, &[&str]); 12] = [
+const COMMANDS: [(&str, &[&str]); 14] = [
     (CONFIGURE, &CONFIGURE_OPTIONS),
     (REMOVE, &REMOVE_OPTIONS),
     (RUN, &RUN_OPTIONS),
@@ -80,6 +83,8 @@ const COMMANDS: [(&str, &[&str]); 12] = [
     (SET, &[REGISTRATION]),
     (WEB_PASSWORD, &[]),
     (MCP_TOKEN, &[]),
+    (APP, &[]),
+    (CONNECT, &[]),
 ];
 
 /// The usage text of the commands `OpenRunner` has.
@@ -97,6 +102,7 @@ Commands:
  openrunner set           Changes a setting in the config file and in the running service
  openrunner web-password  Asks for a password and prints its config line for the web interface
  openrunner mcp-token     Makes a token for MCP clients and prints its config line
+ openrunner app connect   Connects this server with a GitHub App of its own in your account
 
 Options:
  --help     Prints the help for each command

@@ -684,12 +684,7 @@ async fn a_client_connects_a_github_app_with_the_text_that_the_owner_brings() {
             let manifest = carried["manifest"].as_str().unwrap();
             let manifest: Value = serde_json::from_str(manifest).unwrap();
             assert_eq!(manifest["redirect_url"], PAGE);
-            let (_, state) = carried["action"]
-                .as_str()
-                .unwrap()
-                .split_once("?state=")
-                .unwrap();
-            state.to_owned()
+            carried["state"].as_str().unwrap().to_owned()
         };
         let finish = |text: String| json!({ "answer": text });
         let old = state().await;

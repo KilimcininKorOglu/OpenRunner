@@ -39,6 +39,14 @@ pub struct ConnectedApp {
     pub owner: String,
 }
 
+impl ConnectedApp {
+    /// The address where the owner chooses the repositories of the App.
+    #[must_use]
+    pub fn install(&self) -> String {
+        format!("https://github.com/apps/{}/installations/new", self.slug)
+    }
+}
+
 /// The file. It has no `Debug`, so that the key reaches no log.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

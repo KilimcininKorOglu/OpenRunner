@@ -1,6 +1,6 @@
 # CLI Reference
 
-OpenRunner provides twelve subcommands: `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, and `mcp-token`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
+OpenRunner provides thirteen subcommands: `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, `mcp-token`, and `app connect`. Option names are matched case-insensitively. For any argument repeated on the command line, the first value wins.
 
 ## Global Options
 
@@ -209,6 +209,20 @@ sudo -u openrunner openrunner mcp-token
 ```
 
 The token goes to standard error and the line goes to standard output. The token is shown only this one time, and the config file holds only its hash. See [Turning On the MCP Server](web-interface.md#turning-on-the-mcp-server).
+
+## `openrunner app connect`
+
+Connects this server with a GitHub App of its own in your GitHub account. The command has no options.
+
+```sh
+sudo -u openrunner openrunner app connect
+```
+
+The command prints an address. Open it in a browser on any computer: the [page](connect.md) sends the request of the server to GitHub, and you confirm the App there. The page then shows a text. Enter it at the question of the command. The command gets the App and its key from GitHub, keeps them in `<data_dir>/github-app.json` (mode `0600`), and prints the address where you choose the repositories of the App.
+
+The address and the text are good for one hour and for one use. A server keeps one App, so the command refuses a server that has one. The exit code is `1` when the server got no App. GitHub registers the App before the command gets it: when the command fails after you confirmed, delete the new App on GitHub (Settings, Developer settings, GitHub Apps) before you start again.
+
+The Registrations page of the web interface connects the App with one button, without this command.
 
 ## Environment Inputs (`ACTIONS_RUNNER_INPUT_*`)
 

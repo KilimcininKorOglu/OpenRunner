@@ -49,7 +49,7 @@ pub enum AppLink {
 impl AppLink {
     fn of(app: ConnectedApp) -> Self {
         Self::Connected {
-            install: format!("https://github.com/apps/{}/installations/new", app.slug),
+            install: app.install(),
             slug: app.slug,
             owner: app.owner,
         }

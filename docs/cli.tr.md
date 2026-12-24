@@ -1,6 +1,6 @@
 # CLI Referansı
 
-OpenRunner on iki alt komut sunar: `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password` ve `mcp-token`. Seçenek adları büyük/küçük harf duyarsız eşleştirilir. Aynı argüman birden fazla kez verilirse ilk değer geçerli olur.
+OpenRunner on üç alt komut sunar: `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, `mcp-token` ve `app connect`. Seçenek adları büyük/küçük harf duyarsız eşleştirilir. Aynı argüman birden fazla kez verilirse ilk değer geçerli olur.
 
 ## Genel Seçenekler
 
@@ -209,6 +209,20 @@ sudo -u openrunner openrunner mcp-token
 ```
 
 Token standard error'a, satır standard output'a yazılır. Token yalnızca bu bir kez gösterilir ve config dosyasında yalnızca hash'i durur. Ayrıntılar: [MCP Server'ı Açma](web-interface.tr.md#mcp-server-acma).
+
+## `openrunner app connect`
+
+Bu sunucuyu, GitHub hesabınızda kendisine ait bir GitHub App'e bağlar. Komutun seçeneği yoktur.
+
+```sh
+sudo -u openrunner openrunner app connect
+```
+
+Komut bir adres yazdırır. Adresi herhangi bir bilgisayarın tarayıcısında açın: [sayfa](connect.tr.md) sunucunun isteğini GitHub'a gönderir ve App'i orada onaylarsınız. Sayfa ardından bir metin gösterir. Bu metni komutun sorusuna girin. Komut App'i ve anahtarını GitHub'dan alır, `<data_dir>/github-app.json` dosyasında (`0600` izniyle) saklar ve App'in repolarını seçeceğiniz adresi yazdırır.
+
+Adres ve metin bir saat geçerlidir ve bir kez kullanılır. Bir sunucu tek bir App tutar, bu yüzden komut App'i olan sunucuyu reddeder. Sunucu App alamadığında exit code `1` olur. GitHub, App'i komut onu almadan önce kaydeder: onayınızdan sonra komut başarısız olursa, yeniden başlamadan önce yeni App'i GitHub'da silin (Settings, Developer settings, GitHub Apps).
+
+Web arayüzünün Kayıtlar sayfası App'i bu komut olmadan, tek düğmeyle bağlar.
 
 ## Environment Girişleri (`ACTIONS_RUNNER_INPUT_*`)
 

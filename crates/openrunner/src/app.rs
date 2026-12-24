@@ -59,7 +59,7 @@ use crate::settings::SettingsStore;
 use crate::settings_command::{self, SetError};
 use crate::setup::{CurrentSettings, JobSettings};
 use crate::updates::{Download, Looks, Updates};
-use crate::{jit, job, job_images, mcp, reload, token, update, web};
+use crate::{app_connect, jit, job, job_images, mcp, reload, token, update, web};
 
 /// The directory under the data directory where each job writes its log
 /// blocks until they are uploaded.
@@ -206,6 +206,9 @@ fn dispatch<T: Terminal + 'static>(
             command.into_terminal(),
         );
     }
+    if line.has_command(cli::APP) && line.has_command(cli::CONNECT) {
+        return connect_app(&env, config_path, terminal);
+    }
     inspect(&line, &env, config_path, terminal)
 }
 
@@ -233,6 +236,21 @@ fn inspect<T: Terminal>(
         return use_settings(line, env, config_path, terminal);
     }
     make_secret(line, terminal)
+}
+
+/// `app connect`: the exit code tells whether the server has its App now.
+fn connect_app<T: Terminal>(
+    env: &[(String, String)],
+    config_path: &Path,
+    mut terminal: T,
+) -> Result<u8, AppError> {
+    let config = load_config(config_path, env)?;
+    let machine = host::detect(&config)?.default_name;
+    let (_, client, _) = client(env, &mut terminal)?;
+    let apps = AppStore::new(&config.data_dir);
+    let api = Api::github();
+    let connect = app_connect::connect(&api, &client, &apps, &machine, &mut terminal);
+    Ok(exit_code(runtime()?.block_on(connect)?))
 }
 
 /// `settings` and `set`.

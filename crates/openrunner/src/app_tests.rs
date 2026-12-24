@@ -12,6 +12,7 @@ use wiremock::ResponseTemplate;
 use super::*;
 use crate::command::PromptError;
 use crate::configure::tests as adding;
+use crate::github_app::tests::connect_example;
 use crate::history::Limits;
 use crate::operation::tests::{Machine, addition};
 use crate::registrations::StoreError;
@@ -187,6 +188,35 @@ fn without_a_known_command_the_usage_is_printed_and_the_run_fails() {
             "This command does not recognize the command-line input arguments: 'warmup'. For usage refer to: openrunner --help"
         ]
     );
+}
+
+/// `app connect` is one command of two words, and a server keeps one App.
+#[test]
+fn app_connect_refuses_a_server_with_an_app_and_needs_both_words() {
+    let (dir, path) = config();
+    let data = dir.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    connect_example(&data);
+    let before = fs::read(data.join("github-app.json")).unwrap();
+    let terminal = Recorder::default();
+
+    let code = run(
+        words(&["app", "connect"]),
+        Vec::new(),
+        &path,
+        terminal.clone(),
+    );
+
+    assert_eq!(code.unwrap(), TERMINATED_ERROR);
+    assert_eq!(terminal.errors(), ["This server has a GitHub App already."]);
+    assert_eq!(terminal.output(), "");
+    assert_eq!(fs::read(data.join("github-app.json")).unwrap(), before);
+    for alone in ["app", "connect"] {
+        let (result, terminal) = run_with(&[alone], Vec::new());
+        assert_eq!(result.unwrap(), TERMINATED_ERROR);
+        assert_eq!(terminal.output(), cli::USAGE);
+        assert_eq!(terminal.errors(), Vec::<String>::new());
+    }
 }
 
 #[test]

@@ -265,11 +265,7 @@ async fn only_the_answer_to_the_form_of_this_server_starts_the_connection() {
     let carried = link.strip_prefix(PAGE).unwrap().strip_prefix('#').unwrap();
     let carried = URL_SAFE_NO_PAD.decode(carried).unwrap();
     let carried: serde_json::Value = serde_json::from_slice(&carried).unwrap();
-    let (_, state) = carried["action"]
-        .as_str()
-        .unwrap()
-        .split_once("?state=")
-        .unwrap();
+    let state = carried["state"].as_str().unwrap();
     let started = manager
         .finish_connect(created("0123456789abcdef", state))
         .unwrap();

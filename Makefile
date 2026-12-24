@@ -28,7 +28,7 @@ test: icu
 
 # The scripts of the web interface; needs Node.js 22.7 or later and no package.
 web-test:
-	node --test crates/openrunner/web/tests/page.test.js
+	node --test crates/openrunner/web/tests/page.test.js crates/openrunner/web/tests/connect_page.test.js
 
 fmt-check:
 	cargo fmt --all --check
