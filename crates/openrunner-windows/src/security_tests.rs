@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::grants;
+use super::{current_user, grants};
 use crate::readers::other_reader;
 
 const USERS: &str = "S-1-5-32-545";
@@ -45,7 +45,30 @@ fn secret(dir: &Path) -> PathBuf {
 fn reader(path: &Path) -> Option<String> {
     let (owner, list) = grants(&File::open(path).unwrap()).unwrap();
     assert!(owner.starts_with("S-1-"), "{owner}");
-    other_reader(&owner, list.as_deref())
+    other_reader(&[&owner], list.as_deref())
+}
+
+#[test]
+fn the_account_of_the_process_is_the_one_the_system_tool_names() {
+    let told = Command::new("whoami").arg("/user").output().unwrap();
+    let told = String::from_utf8_lossy(&told.stdout).into_owned();
+    let user = current_user().unwrap();
+    assert!(user.starts_with("S-1-5-"), "{user}");
+    assert!(told.split_whitespace().any(|word| word == user), "{told}");
+}
+
+#[test]
+fn a_new_file_of_the_user_is_open_to_no_account_but_the_own_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain");
+    fs::write(&path, b"x").unwrap();
+    let (owner, list) = grants(&File::open(&path).unwrap()).unwrap();
+    let user = current_user().unwrap();
+    assert_eq!(
+        other_reader(&[&owner, &user], list.as_deref()),
+        None,
+        "{owner} {user} {list:?}"
+    );
 }
 
 /// The access list of `path` as the tool of the system prints it.

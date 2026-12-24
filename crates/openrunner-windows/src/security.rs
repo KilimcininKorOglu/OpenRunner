@@ -7,14 +7,15 @@ use std::mem::offset_of;
 use std::os::windows::io::AsRawHandle;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
-    OWNER_SECURITY_INFORMATION, PSID,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::readers::Grant;
 
@@ -109,6 +110,57 @@ fn grant(list: *const ACL, index: u32) -> io::Result<Option<Grant>> {
         rights,
         inherit_only: header.AceFlags & INHERIT_ONLY != 0,
     }))
+}
+
+/// An open handle of the system, closed when it is dropped.
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: the handle is open and nothing else closes it.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The account that runs this process, as its security identifier in text
+/// form.
+///
+/// # Errors
+///
+/// The system does not tell the account of the process.
+pub fn current_user() -> io::Result<String> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the call takes nothing and only names the own process.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: the handle of the own process is always valid, and `token` is
+    // writable.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = Handle(token);
+    // The answer is a small record and the identifier it points to, which is
+    // at most 68 bytes long. The buffer has the alignment of the record.
+    let mut answer = [0_u64; 32];
+    let size = u32::try_from(size_of_val(&answer)).map_err(io::Error::other)?;
+    let mut filled = 0;
+    // SAFETY: the token is open, the buffer is writable and has the size
+    // that is given, and `filled` is writable.
+    let read = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            answer.as_mut_ptr().cast(),
+            size,
+            &raw mut filled,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call filled the buffer with a record of this type.
+    let user = unsafe { answer.as_ptr().cast::<TOKEN_USER>().read() };
+    // The identifier points into `answer`, which is still alive.
+    text(user.User.Sid)
 }
 
 /// The security identifier `account` in text form.

@@ -26,11 +26,12 @@ pub struct Grant {
     pub inherit_only: bool,
 }
 
-/// The first account that `grants` lets read a file of `owner` and that may
-/// not read a secret file. A file without a list (`None`) is open to
-/// everyone; a file with an empty list is open to no one.
+/// The first account that `grants` lets read a file and that may not read a
+/// secret file. `own` holds the accounts of the file itself: its owner and
+/// the account that runs this process. A file without a list (`None`) is
+/// open to everyone; a file with an empty list is open to no one.
 #[must_use]
-pub fn other_reader(owner: &str, grants: Option<&[Grant]>) -> Option<String> {
+pub fn other_reader(own: &[&str], grants: Option<&[Grant]>) -> Option<String> {
     let Some(grants) = grants else {
         return Some(EVERYONE.to_owned());
     };
@@ -38,7 +39,7 @@ pub fn other_reader(owner: &str, grants: Option<&[Grant]>) -> Option<String> {
         .iter()
         .filter(|grant| !grant.inherit_only && grant.rights & READS != 0)
         .map(|grant| grant.account.as_str())
-        .find(|account| *account != owner && !TRUSTED.contains(account))
+        .find(|account| !own.contains(account) && !TRUSTED.contains(account))
         .map(str::to_owned)
 }
 

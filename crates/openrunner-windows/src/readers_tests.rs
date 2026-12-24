@@ -33,7 +33,7 @@ fn the_owner_the_service_and_the_managing_accounts_may_read() {
         grant(ADMINISTRATORS, FULL),
         grant(NETWORK_SERVICE, GENERIC_READ_OF_A_FILE),
     ];
-    assert_eq!(other_reader(OWNER, Some(&grants)), None);
+    assert_eq!(other_reader(&[OWNER], Some(&grants)), None);
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn a_group_of_users_that_may_read_is_named() {
     for group in [USERS, AUTHENTICATED_USERS, EVERYONE] {
         let grants = [grant(SYSTEM, FULL), grant(group, GENERIC_READ_OF_A_FILE)];
         assert_eq!(
-            other_reader(OWNER, Some(&grants)).as_deref(),
+            other_reader(&[OWNER], Some(&grants)).as_deref(),
             Some(group),
             "{group}"
         );
@@ -52,10 +52,24 @@ fn a_group_of_users_that_may_read_is_named() {
 fn another_user_that_may_read_is_named_and_the_owner_is_not() {
     let grants = [grant(ANOTHER_USER, GENERIC_READ_OF_A_FILE)];
     assert_eq!(
-        other_reader(OWNER, Some(&grants)).as_deref(),
+        other_reader(&[OWNER], Some(&grants)).as_deref(),
         Some(ANOTHER_USER)
     );
-    assert_eq!(other_reader(ANOTHER_USER, Some(&grants)), None);
+    assert_eq!(other_reader(&[ANOTHER_USER], Some(&grants)), None);
+}
+
+#[test]
+fn the_account_that_runs_the_process_may_read_a_file_of_the_administrators() {
+    let grants = [
+        grant(SYSTEM, FULL),
+        grant(ADMINISTRATORS, FULL),
+        grant(OWNER, FULL),
+    ];
+    assert_eq!(other_reader(&[ADMINISTRATORS, OWNER], Some(&grants)), None);
+    assert_eq!(
+        other_reader(&[ADMINISTRATORS, ANOTHER_USER], Some(&grants)).as_deref(),
+        Some(OWNER)
+    );
 }
 
 #[test]
@@ -63,7 +77,7 @@ fn each_right_that_reads_the_data_counts() {
     for rights in [0x1, GENERIC_READ, GENERIC_ALL, FULL] {
         let grants = [grant(USERS, rights)];
         assert_eq!(
-            other_reader(OWNER, Some(&grants)).as_deref(),
+            other_reader(&[OWNER], Some(&grants)).as_deref(),
             Some(USERS),
             "{rights:#x}"
         );
@@ -73,7 +87,7 @@ fn each_right_that_reads_the_data_counts() {
 #[test]
 fn a_right_that_does_not_read_the_data_does_not_count() {
     let grants = [grant(USERS, WRITE_DATA)];
-    assert_eq!(other_reader(OWNER, Some(&grants)), None);
+    assert_eq!(other_reader(&[OWNER], Some(&grants)), None);
 }
 
 #[test]
@@ -83,11 +97,11 @@ fn an_entry_that_is_only_handed_on_does_not_count() {
         rights: FULL,
         inherit_only: true,
     }];
-    assert_eq!(other_reader(OWNER, Some(&grants)), None);
+    assert_eq!(other_reader(&[OWNER], Some(&grants)), None);
 }
 
 #[test]
 fn a_file_without_a_list_is_open_to_everyone_and_an_empty_list_to_no_one() {
-    assert_eq!(other_reader(OWNER, None).as_deref(), Some(EVERYONE));
-    assert_eq!(other_reader(OWNER, Some(&[])), None);
+    assert_eq!(other_reader(&[OWNER], None).as_deref(), Some(EVERYONE));
+    assert_eq!(other_reader(&[OWNER], Some(&[])), None);
 }
