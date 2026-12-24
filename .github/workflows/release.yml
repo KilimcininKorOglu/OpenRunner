@@ -126,6 +126,8 @@ jobs:
             deploy/package/build.sh "$version" "$arch" "dist/openrunner-linux-$arch" dist
           done
           deploy/package/test.sh "$version" dist
+      - name: Build the Homebrew archive
+        run: deploy/homebrew/build.sh dist/openrunner-darwin-arm64 dist
       - name: Install minisign
         run: |
           sudo apt-get update -qq
@@ -164,3 +166,30 @@ jobs:
             dist/* \
             --title "$GITHUB_REF_NAME" \
             --notes-file "$notes"
+
+  # A job of its own, so it can run again without a second release.
+  homebrew:
+    name: Update the Homebrew tap
+    needs: release
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Write the cask of this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "${DEPLOY_KEY:-}"
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$work/key")
+          gh api meta --jq '.ssh_keys[] | "github.com \(.)"' > "$work/known_hosts"
+          gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" \
+            -p openrunner-darwin-arm64.tar.gz -D "$work"
+          export GIT_SSH_COMMAND="ssh -i $work/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$work/known_hosts"
+          deploy/homebrew/publish.sh "${GITHUB_REF_NAME#v}" "$work/openrunner-darwin-arm64.tar.gz" \
+            git@github.com:KilimcininKorOglu/homebrew-tap.git
