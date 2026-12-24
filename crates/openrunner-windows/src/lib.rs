@@ -5,6 +5,8 @@
 
 pub mod environment;
 #[cfg(windows)]
+pub mod identity;
+#[cfg(windows)]
 pub mod process;
 pub mod readers;
 #[cfg(windows)]
