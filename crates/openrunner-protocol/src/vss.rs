@@ -71,12 +71,14 @@ const DNS_ERROR: &str = "dns error";
 
 /// `ENETRESET` and `EHOSTDOWN`, which are retried and which the
 /// standard library maps to no `ErrorKind` (Linux `asm-generic/errno.h`,
-/// macOS `sys/errno.h`).
+/// macOS `sys/errno.h`, Windows `winsock2.h`).
 #[cfg(target_os = "linux")]
 const UNMAPPED_TRANSIENT: &[i32] = &[102, 112];
 #[cfg(target_os = "macos")]
 const UNMAPPED_TRANSIENT: &[i32] = &[52, 64];
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+const UNMAPPED_TRANSIENT: &[i32] = &[10052, 10064];
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 const UNMAPPED_TRANSIENT: &[i32] = &[];
 
 /// The wait before attempt `attempt + 1`: ten seconds plus

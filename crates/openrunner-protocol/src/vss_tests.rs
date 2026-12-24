@@ -384,7 +384,10 @@ async fn a_client_timeout_is_not_tried_again() {
 
 // is_transient_io: the transient socket error list.
 
-/// `ENETRESET` and `EHOSTDOWN` from `sys/errno.h` and `asm-generic/errno.h`.
+/// `ENETRESET` and `EHOSTDOWN` from `sys/errno.h` and `asm-generic/errno.h`,
+/// `WSAENETRESET` and `WSAEHOSTDOWN` from `winsock2.h`.
+#[cfg(windows)]
+const RESET_AND_HOST_DOWN: [i32; 2] = [10052, 10064];
 #[cfg(target_os = "macos")]
 const RESET_AND_HOST_DOWN: [i32; 2] = [52, 64];
 #[cfg(target_os = "linux")]
