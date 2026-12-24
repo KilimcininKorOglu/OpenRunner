@@ -782,6 +782,28 @@ async fn a_failed_connection_tells_why_and_keeps_no_app() {
     }
 }
 
+/// An answer may come without a code. The log line must tell that in plain
+/// words.
+#[tokio::test(flavor = "current_thread")]
+async fn a_connection_without_a_code_is_told_in_a_line_that_can_be_read() {
+    let tls = TlsMock::start().await;
+    let machine = connecting(&tls, tls.url("/"));
+
+    let started = machine.operations.connect(String::new());
+    let ended = machine.carried_out(started).await;
+
+    assert_eq!(
+        (ended.state, ended.code),
+        (State::Failed, Some("github_failed"))
+    );
+    let log = machine.logged();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].contains("the code is not one of GitHub"), "{log:?}");
+    assert!(!log[0].contains("***"), "{log:?}");
+    assert!(!app_file(&machine).exists());
+    assert_eq!(adding::calls(&tls).await, Vec::<String>::new());
+}
+
 /// The code is good for one exchange, and a second App would take the place
 /// of the key that the registrations of the first one need.
 #[tokio::test(flavor = "current_thread")]

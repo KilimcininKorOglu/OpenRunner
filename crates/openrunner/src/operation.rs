@@ -213,8 +213,11 @@ impl Task {
     /// `text` without the token, which the answer of a server may repeat.
     fn without_secret(&self, text: &str) -> String {
         match &self.secret {
-            Some((_, secret)) => text.replace(secret.expose(), "***"),
-            None => text.to_owned(),
+            // An empty secret is found between all letters of a text.
+            Some((_, secret)) if !secret.expose().is_empty() => {
+                text.replace(secret.expose(), "***")
+            }
+            _ => text.to_owned(),
         }
     }
 }
