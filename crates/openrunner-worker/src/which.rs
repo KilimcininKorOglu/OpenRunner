@@ -216,5 +216,6 @@ fn full_path(cwd: &str, path: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 #[path = "which_tests.rs"]
 mod tests;

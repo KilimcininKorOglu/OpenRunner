@@ -1,5 +1,4 @@
 use std::fs::{self, File};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -114,10 +113,14 @@ async fn ensure_node_downloads_verifies_extracts_and_reuses_cache() {
         panic!("first ensure_node");
     };
     assert_eq!(bin, externals.join("node24/bin/node"));
-    let Ok(meta) = fs::metadata(&bin) else {
-        panic!("bin metadata");
-    };
-    assert_ne!(meta.permissions().mode() & 0o111, 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = fs::metadata(&bin) else {
+            panic!("bin metadata");
+        };
+        assert_ne!(meta.permissions().mode() & 0o111, 0);
+    }
 
     let Ok(cached) = ensure_node(&externals, &spec, &client, &locks, |_| Duration::ZERO).await
     else {

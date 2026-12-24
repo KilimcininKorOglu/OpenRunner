@@ -2,8 +2,7 @@
 //! documentation. The processes are this test program itself, because the
 //! environment of a program of the system cannot be read on macOS.
 
-use std::os::unix::process::ExitStatusExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use super::*;
@@ -37,8 +36,8 @@ impl Running {
         Self(command.spawn().unwrap())
     }
 
-    fn pid(&self) -> Pid {
-        Pid::from_child(&self.0)
+    fn pid(&self) -> u32 {
+        self.0.id()
     }
 
     fn runs(&mut self) -> bool {
@@ -53,6 +52,35 @@ impl Drop for Running {
     }
 }
 
+/// Whether `status` is the one of a process that was ended at once: the
+/// signal 9, or on Windows the exit code -1.
+fn ended_at_once(status: ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(9)
+    }
+    #[cfg(windows)]
+    {
+        status.code() == Some(-1)
+    }
+}
+
+/// The name an orphan of this test program has.
+fn own_name() -> String {
+    let program = std::env::current_exe().unwrap();
+    if cfg!(windows) {
+        return program.file_stem().unwrap().to_str().unwrap().to_owned();
+    }
+    let program = program.file_name().unwrap().to_str().unwrap();
+    // macOS keeps 15 bytes of a name.
+    if cfg!(target_os = "macos") {
+        program[..15].to_owned()
+    } else {
+        program.to_owned()
+    }
+}
+
 #[test]
 fn only_the_processes_with_the_id_of_the_job_are_found_and_ended() {
     let mut orphan = Running::start(Some(ID));
@@ -63,10 +91,10 @@ fn only_the_processes_with_the_id_of_the_job_are_found_and_ended() {
         Running::start(None),
     ];
     let found = find(ID).unwrap();
-    let pids: Vec<Pid> = found.iter().map(|found| found.pid).collect();
+    let pids: Vec<u32> = found.iter().map(|found| found.pid).collect();
     assert_eq!(pids, [orphan.pid()]);
     found[0].end().unwrap();
-    assert_eq!(orphan.0.wait().unwrap().signal(), Some(9));
+    assert!(ended_at_once(orphan.0.wait().unwrap()));
     assert!(others.iter_mut().all(Running::runs));
     assert_eq!(find(ID).unwrap(), []);
     // The process is gone, and its end is still no error.
@@ -76,17 +104,9 @@ fn only_the_processes_with_the_id_of_the_job_are_found_and_ended() {
 #[test]
 fn an_orphan_has_the_name_of_its_program() {
     let orphan = Running::start(Some(NAMED));
-    let program = std::env::current_exe().unwrap();
-    let program = program.file_name().unwrap().to_str().unwrap();
-    // macOS keeps 15 bytes of a name.
-    let name = if cfg!(target_os = "macos") {
-        &program[..15]
-    } else {
-        program
-    };
     let expected = Orphan {
         pid: orphan.pid(),
-        name: name.to_owned(),
+        name: own_name(),
     };
     assert_eq!(find(NAMED).unwrap(), [expected]);
 }
@@ -129,6 +149,5 @@ fn a_line_of_the_listing_counts_only_with_the_whole_variable() {
     ]
     .join("\n");
     let found = system::pids(listing.as_bytes(), &entry).unwrap();
-    let found: Vec<i32> = found.iter().map(|pid| pid.as_raw_nonzero().get()).collect();
     assert_eq!(found, [7, 12345]);
 }

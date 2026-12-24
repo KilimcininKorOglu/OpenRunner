@@ -2,9 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -468,7 +467,7 @@ fn write_extra_lib_entry<R: Read>(
         }
         .into());
     }
-    fs::set_permissions(&dest, fs::Permissions::from_mode(0o644))?;
+    crate::modes::set(&dest, 0o644)?;
     Ok(())
 }
 
@@ -480,7 +479,7 @@ fn replace_dir(staging: &Path, target: &Path) -> io::Result<()> {
 }
 
 fn create_dir_0755(path: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o755).create(path)
+    crate::modes::create_dir_all(path, 0o755)
 }
 
 /// Parses stdout lines from the container libc probe command.

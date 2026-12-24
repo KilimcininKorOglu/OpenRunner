@@ -507,7 +507,7 @@ async fn end_orphans<S: Sender>(
         Err(error) => return timeline.debug(step, &error),
     };
     for orphan in found {
-        let pid = orphan.pid.as_raw_nonzero();
+        let pid = orphan.pid;
         let text = format!("Terminate orphan process: pid ({pid}) ({})", orphan.name);
         timeline.output(step, &text)?;
         if let Err(error) = end_orphan(&orphan) {
@@ -539,7 +539,7 @@ async fn find_orphans(id: &str) -> Result<Vec<Orphan>, String> {
 }
 
 fn end_orphan(orphan: &Orphan) -> Result<(), String> {
-    let pid = orphan.pid.as_raw_nonzero();
+    let pid = orphan.pid;
     orphan
         .end()
         .map_err(|error| format!("Process {pid} could not be ended: {error}"))

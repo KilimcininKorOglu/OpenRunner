@@ -1,11 +1,14 @@
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+use super::clean_temp;
 use super::{
-    NAME_LIMIT, PrepareError, cgroup, check_workspace_empty, clean_temp, enforces, foreign_owned,
-    init_temp, is_dir_empty, mount, set_up, workspace, workspace_name,
+    NAME_LIMIT, PrepareError, cgroup, check_workspace_empty, enforces, foreign_owned, init_temp,
+    is_dir_empty, mount, set_up, workspace, workspace_name,
 };
 use crate::container::Directories;
 
@@ -14,8 +17,15 @@ fn directories(root: &Path) -> Directories {
 }
 
 /// The effective user id of the test process.
+#[cfg(unix)]
 fn own_uid() -> u32 {
     rustix::process::geteuid().as_raw()
+}
+
+/// A process on Windows has no user id, and the walk asks for none.
+#[cfg(windows)]
+fn own_uid() -> u32 {
+    0
 }
 
 fn temp_dir() -> tempfile::TempDir {
@@ -33,6 +43,7 @@ fn a_missing_path_has_no_foreign_entry() {
 
 /// The walk reaches a file two levels down: the tree is the test user's, and
 /// any other user finds it foreign.
+#[cfg(unix)]
 #[test]
 fn a_tree_is_foreign_only_to_another_user() {
     let dir = temp_dir();
@@ -43,6 +54,7 @@ fn a_tree_is_foreign_only_to_another_user() {
 }
 
 /// A directory the walk cannot list counts as foreign, so its owner is restored.
+#[cfg(unix)]
 #[test]
 fn a_directory_that_cannot_be_listed_counts_as_foreign() {
     let dir = temp_dir();
@@ -56,6 +68,7 @@ fn a_directory_that_cannot_be_listed_counts_as_foreign() {
 
 /// A symlink is an entry of its own: the walk does not enter the directory
 /// it points to, here one the walk could not list.
+#[cfg(unix)]
 #[test]
 fn the_walk_does_not_follow_a_symlink() {
     let (dir, outside) = (temp_dir(), temp_dir());
@@ -176,6 +189,7 @@ fn a_work_directory_that_cannot_be_made_fails_the_set_up() {
 
 /// A directory above work that does not list fails the set up with the
 /// permission text.
+#[cfg(unix)]
 #[test]
 fn a_directory_above_work_that_cannot_be_read_fails_the_set_up() {
     let root = tempfile::tempdir().unwrap();
@@ -270,6 +284,28 @@ fn every_cgroup_read_error_fails_the_step() {
     );
 }
 
+/// A file with the read-only mark of Windows cannot be removed while it has
+/// the mark, so the clearing takes the mark away first.
+#[cfg(windows)]
+#[test]
+fn init_temp_removes_a_file_and_a_directory_with_the_read_only_mark() {
+    let root = tempfile::tempdir().unwrap();
+    let temp = root.path().join("_temp");
+    let nested = temp.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let marked = nested.join("readonly.txt");
+    fs::write(&marked, b"stale").unwrap();
+    for path in [&marked, &nested] {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+    init_temp(&temp).unwrap();
+    assert!(temp.is_dir());
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
 #[test]
 fn init_and_clean_temp_clear_nested_and_readonly_files_without_following_symlinks() {
     let Ok(root) = tempfile::tempdir() else {

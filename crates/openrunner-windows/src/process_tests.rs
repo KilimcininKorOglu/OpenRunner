@@ -1,0 +1,126 @@
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use super::{end, list, variable};
+use crate::tree::{Listed, ending_order};
+
+const NAME: &str = "OPENRUNNER_TEST_VARIABLE";
+
+/// A command shell with the variable `NAME` that waits for a program it
+/// started.
+fn waiting(shell: &str, value: &str) -> Child {
+    Command::new(shell)
+        .args(["/D", "/C", "ping -n 60 127.0.0.1 >NUL"])
+        .env(NAME, value)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// The shell that runs as a 32-bit process.
+fn narrow_shell() -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("SysWOW64\\cmd.exe")
+}
+
+/// The program that `shell` started, once it runs.
+fn started_by(shell: &Child) -> Listed {
+    let limit = Instant::now() + Duration::from_secs(20);
+    loop {
+        let found = list()
+            .unwrap()
+            .into_iter()
+            .find(|process| process.parent == shell.id() && process.name != "conhost");
+        match found {
+            Some(process) => return process,
+            None => assert!(Instant::now() < limit, "the shell started no program"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Ends `shell` and the processes below it.
+fn stop(mut shell: Child) {
+    for pid in ending_order(shell.id(), &list().unwrap()) {
+        end(pid).unwrap();
+    }
+    shell.wait().unwrap();
+}
+
+#[test]
+fn list_has_this_process_with_its_short_name() {
+    let name = std::env::current_exe().unwrap();
+    let name = name.file_stem().unwrap().to_str().unwrap();
+    let listed = list().unwrap();
+    let this = listed
+        .iter()
+        .find(|process| process.pid == std::process::id())
+        .unwrap();
+    assert_eq!(this.name, name);
+    assert!(listed.iter().any(|process| process.pid == this.parent));
+}
+
+#[test]
+fn variable_of_a_started_process_is_read() {
+    let shell = waiting("cmd.exe", "a value = with signs");
+    let read = variable(shell.id(), NAME);
+    let lower = variable(shell.id(), &NAME.to_lowercase());
+    let missing = variable(shell.id(), "OPENRUNNER_TEST_MISSING");
+    stop(shell);
+    assert_eq!(read.unwrap().as_deref(), Some("a value = with signs"));
+    assert_eq!(lower.unwrap().as_deref(), Some("a value = with signs"));
+    assert_eq!(missing.unwrap(), None);
+}
+
+#[test]
+fn variable_of_a_32_bit_process_is_read() {
+    let shell = waiting(narrow_shell().to_str().unwrap(), "narrow");
+    let read = variable(shell.id(), NAME);
+    stop(shell);
+    assert_eq!(read.unwrap().as_deref(), Some("narrow"));
+}
+
+#[test]
+fn variable_of_a_process_of_the_system_is_refused() {
+    // The process 4 is the kernel, which no user may open.
+    assert!(variable(4, "PATH").is_err());
+    assert!(variable(4, NAME).is_err());
+}
+
+#[test]
+fn end_stops_the_process_and_no_other() {
+    let mut first = waiting("cmd.exe", "first");
+    let mut second = waiting("cmd.exe", "second");
+    let left = started_by(&first);
+    end(first.id()).unwrap();
+    let code = first.wait().unwrap().code();
+    let other = second.try_wait();
+    // The handle of the test still keeps the ended process.
+    let again = end(first.id());
+    let id = first.id();
+    drop(first);
+    let gone = end(id);
+    let orphan = end(left.pid);
+    stop(second);
+    assert_eq!(code, Some(-1));
+    assert!(other.unwrap().is_none());
+    again.unwrap();
+    gone.unwrap();
+    orphan.unwrap();
+}
+
+#[test]
+fn ending_order_of_the_list_has_the_program_a_shell_started() {
+    let shell = waiting("cmd.exe", "tree");
+    let program = started_by(&shell);
+    let order = ending_order(shell.id(), &list().unwrap());
+    let root = shell.id();
+    stop(shell);
+    assert!(program.name.eq_ignore_ascii_case("ping"), "{program:?}");
+    assert!(order.contains(&program.pid));
+    assert_eq!(order.last(), Some(&root));
+    let left = list().unwrap();
+    assert!(!left.iter().any(|process| process.pid == program.pid));
+}

@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
@@ -41,6 +42,7 @@ fn rejects_hostile_cache_keys() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn stores_hits_and_materializes_action_with_hardlink_and_completed_marker() {
     let Ok(dir) = tempdir() else {
@@ -167,6 +169,7 @@ fn lru_eviction_respects_active_pins_and_tool_cache_idle_guard() {
     assert!(manager.cached_action_dir(&k3).is_some());
 }
 
+#[cfg(unix)]
 fn write_tool_entry(entry: &Path, last_used: &[u8]) {
     write_sample_action(entry, &[b't'; 80]);
     if let Err(err) = fs::write(marker_path(entry, ".last_used"), last_used) {
@@ -174,6 +177,7 @@ fn write_tool_entry(entry: &Path, last_used: &[u8]) {
     }
 }
 
+#[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {
     if let Err(err) = fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
         panic!("chmod {}: {err}", path.display());
@@ -183,6 +187,7 @@ fn set_mode(path: &Path, mode: u32) {
 // Source: the cache cap. An entry the service cannot delete (here: its parent
 // is not writable, as with a directory another user owns) still takes disk
 // space, so it must stay counted and be reported, and the next entry goes.
+#[cfg(unix)]
 #[test]
 fn eviction_counts_and_reports_an_entry_it_cannot_remove() {
     let Ok(dir) = tempdir() else {

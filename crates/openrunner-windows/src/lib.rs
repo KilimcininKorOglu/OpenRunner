@@ -1,0 +1,9 @@
+//! The Windows system calls of the project.
+//!
+//! The rules for what the calls return are plain functions that every system
+//! compiles and tests. The calls themselves exist on Windows only.
+
+pub mod environment;
+#[cfg(windows)]
+pub mod process;
+pub mod tree;

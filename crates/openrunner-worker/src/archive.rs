@@ -3,7 +3,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use aws_lc_rs::digest::{Context, SHA256};
@@ -230,8 +229,7 @@ fn remove_existing_non_dir(path: &Path) -> Result<(), ArchiveError> {
 }
 
 fn set_mode(path: &Path, mode: u32, extra: u32) -> io::Result<()> {
-    let sanitized = (mode & 0o777) | extra;
-    fs::set_permissions(path, fs::Permissions::from_mode(sanitized))
+    crate::modes::set(path, (mode & 0o777) | extra)
 }
 
 fn extract_dir(dest_root: &Path, rel: &[OsString], mode: u32) -> Result<(), ArchiveError> {
@@ -305,7 +303,7 @@ fn extract_symlink<R: Read>(
     validate_symlink_target(&link_name, rel.len().saturating_sub(1))?;
     let target = target_location(dest_root, rel)?;
     remove_existing_non_dir(&target)?;
-    std::os::unix::fs::symlink(&link_name, &target)?;
+    crate::modes::symlink(&link_name, &target)?;
     Ok(())
 }
 

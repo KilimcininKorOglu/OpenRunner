@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -76,6 +77,7 @@ impl Dir {
         }
     }
 
+    #[cfg(unix)]
     fn mode(&self, mode: u32) {
         fs::set_permissions(&self.0, fs::Permissions::from_mode(mode))
             .expect("set the test directory mode");
@@ -315,6 +317,7 @@ async fn a_kept_step_log_stays_after_its_upload_and_the_job_log_goes() {
     dir.remove();
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_block_file_that_cannot_be_removed_is_reported_and_the_upload_stands() {
     // A failed delete after a successful upload is only reported.

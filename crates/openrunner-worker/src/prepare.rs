@@ -4,10 +4,10 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::container::Directories;
+use crate::modes;
 
 /// The longest repository name taken as a directory name: GitHub allows
 /// 100 characters.
@@ -122,7 +122,7 @@ pub fn init_temp(temp: &Path) -> Result<(), PrepareError> {
 
 /// Whether `path` or an entry under it has another owner than `uid`. Symlinks
 /// are not followed. An entry that cannot be read counts as foreign; a
-/// missing entry does not.
+/// missing entry does not. On Windows no entry has another owner.
 #[must_use]
 pub fn foreign_owned(path: &Path, uid: u32) -> bool {
     let mut pending = vec![path.to_path_buf()];
@@ -132,7 +132,7 @@ pub fn foreign_owned(path: &Path, uid: u32) -> bool {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(_) => return true,
         };
-        if meta.uid() != uid {
+        if !owned_by(&meta, uid) {
             return true;
         }
         if !meta.is_dir() {
@@ -151,6 +151,18 @@ pub fn foreign_owned(path: &Path, uid: u32) -> bool {
     false
 }
 
+#[cfg(unix)]
+fn owned_by(meta: &fs::Metadata, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.uid() == uid
+}
+
+/// A file on Windows has no user id, so none has another owner.
+#[cfg(windows)]
+fn owned_by(_meta: &fs::Metadata, _uid: u32) -> bool {
+    true
+}
+
 /// Removes all contents inside `temp` without following symlinks or deleting `temp` itself.
 pub fn clean_temp(temp: &Path) {
     let Ok(meta) = fs::symlink_metadata(temp) else {
@@ -159,7 +171,7 @@ pub fn clean_temp(temp: &Path) {
     if !meta.is_dir() {
         return;
     }
-    make_writable(temp, true);
+    make_writable(temp);
     remove_dir_contents(temp);
 }
 
@@ -177,29 +189,18 @@ fn remove_entry(path: &Path) {
         return;
     };
     if meta.file_type().is_symlink() || !meta.is_dir() {
-        make_writable(path, false);
+        make_writable(path);
         let _ = fs::remove_file(path);
         return;
     }
-    make_writable(path, true);
+    make_writable(path);
     remove_dir_contents(path);
     let _ = fs::remove_dir(path);
 }
 
-fn make_writable(path: &Path, is_dir: bool) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() {
-        return;
-    }
-    let mut perms = meta.permissions();
-    let mode = perms.mode();
-    let extra = if is_dir { 0o700 } else { 0o200 };
-    if mode & extra != extra {
-        perms.set_mode(mode | extra);
-        let _ = fs::set_permissions(path, perms);
-    }
+/// An entry that stays as it is fails at its removal.
+fn make_writable(path: &Path) {
+    let _ = modes::make_writable(path);
 }
 
 /// Whether `SELinux` enforces, from the read of `/sys/fs/selinux/enforce`:

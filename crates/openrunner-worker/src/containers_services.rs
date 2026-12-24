@@ -1,7 +1,6 @@
 //! Service container initialization, registry authentication, and healthcheck helpers.
 
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -54,9 +53,7 @@ impl Drop for TempDockerConfig {
 
 pub(super) fn create_config_dir(base: &Path, suffix: &str) -> Result<PathBuf, ContainerError> {
     let path = base.join(format!(".docker_{suffix}"));
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    builder.create(&path).map_err(|error| {
+    crate::modes::create_dir_all(&path, 0o700).map_err(|error| {
         ContainerError::Mount(format!(
             "Failed to create directory to store registry client credentials: {error}"
         ))

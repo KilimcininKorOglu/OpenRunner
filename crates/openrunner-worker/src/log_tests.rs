@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -218,6 +219,7 @@ fn an_existing_block_file_is_kept() {
     dir.remove();
 }
 
+#[cfg(unix)]
 #[test]
 fn block_files_are_readable_by_the_owner_only() {
     // A block holds job output; the plan keeps job files private.

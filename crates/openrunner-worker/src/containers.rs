@@ -275,17 +275,22 @@ pub struct ToolsOwner<'a> {
 
 /// The tool cache `dir` with this process's effective ids, or `None` when
 /// the process runs as root or not on Linux.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn tools_owner(dir: &Path) -> Option<ToolsOwner<'_>> {
     let uid = rustix::process::geteuid().as_raw();
-    if !cfg!(target_os = "linux") || uid == 0 {
-        return None;
-    }
-    Some(ToolsOwner {
+    (uid != 0).then(|| ToolsOwner {
         dir,
         uid,
         gid: rustix::process::getegid().as_raw(),
     })
+}
+
+/// No tool cache gets another owner on a system that is not Linux.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn tools_owner(_dir: &Path) -> Option<ToolsOwner<'_>> {
+    None
 }
 
 /// "Stop containers".
@@ -712,5 +717,6 @@ async fn has_foreign_entry(dir: &Path, uid: u32) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 #[path = "containers_tests.rs"]
 mod tests;

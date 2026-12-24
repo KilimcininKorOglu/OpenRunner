@@ -512,7 +512,7 @@ fn copy_tree_entry(
 fn copy_symlink(cache_root: &Path, src: &Path, dst: &Path, depth: usize) -> Result<(), CacheError> {
     let link_target = fs::read_link(src)?;
     validate_cached_symlink(cache_root, src, &link_target, depth)?;
-    std::os::unix::fs::symlink(link_target, dst)?;
+    crate::modes::symlink(&link_target, dst)?;
     Ok(())
 }
 

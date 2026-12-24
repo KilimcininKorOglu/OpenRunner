@@ -1,5 +1,8 @@
-use std::fs::{self, File};
+#[cfg(unix)]
+use std::fs;
+use std::fs::File;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -74,6 +77,7 @@ fn append_bytes(builder: &mut Builder<GzEncoder<File>>, path: &str, data: &[u8],
     }
 }
 
+#[cfg(unix)]
 fn append_dir(builder: &mut Builder<GzEncoder<File>>, path: &str, mode: u32) {
     let mut header = Header::new_gnu();
     header.set_size(0);
@@ -100,6 +104,7 @@ fn append_link(
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn extracts_with_strip_top_dir_pax_header_and_exec_bits() {
     let Ok(dir) = tempdir() else {

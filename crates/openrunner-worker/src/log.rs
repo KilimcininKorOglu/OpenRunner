@@ -7,7 +7,6 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -150,10 +149,7 @@ impl PagingLog {
         self.blocks += 1;
         self.block_bytes = 0;
         let path = self.dir.join(format!("{}.{}", self.record_id, self.blocks));
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        let file = crate::modes::owner_only(OpenOptions::new().write(true).create_new(true))
             .open(&path)?;
         let mut writer = BufWriter::new(file);
         writer.write_all(BOM)?;

@@ -10,20 +10,21 @@
 //! A process gets the environment it is given, `GITHUB_ACTIONS=true`, and
 //! `CI=true` unless the environment has `CI`. Its standard input is closed.
 //! On Linux its OOM score is `PIPELINE_JOB_OOMSCOREADJ` when that
-//! holds an integer from -1000 to 1000, else 500. Each line of its output
+//! holds an integer from -1000 to 1000, else 500. On Windows it gets a
+//! console of its own that shows no window. Each line of its output
 //! goes to the caller as the line ends; when both streams have lines, the
 //! standard error lines go first. Once the process exited, its streams get
 //! a wait to close, and output after that wait is not read.
 
 use std::future::Future;
 use std::io;
-use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
 use std::task::{Context, Waker};
 use std::time::Duration;
 
+#[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdout};
@@ -32,6 +33,10 @@ use crate::output::LineReader;
 
 /// The bytes one read of an output stream takes at most.
 const READ_SIZE: usize = 4096;
+
+/// The creation flag that gives a process a console without a window.
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The output stream of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,12 +162,22 @@ pub async fn run_with_stdin(
     if cancel.is_some_and(Cancel::fired) {
         return Ok(Ended::Canceled);
     }
-    Ok(Ended::Exited(
-        status
-            .code()
-            .or_else(|| status.signal().map(|signal| 128 + signal))
-            .unwrap_or_else(|| status.into_raw()),
-    ))
+    Ok(Ended::Exited(exit_code(status)))
+}
+
+#[cfg(unix)]
+fn exit_code(status: ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .unwrap_or_else(|| status.into_raw())
+}
+
+/// Every process that ended on Windows has an exit code.
+#[cfg(windows)]
+fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(-1)
 }
 
 async fn write_stdin(
@@ -189,7 +204,8 @@ async fn write_stdin(
 ///
 /// With a `cancel` that fires, the process gets SIGINT, SIGTERM after
 /// `waits.interrupt` and SIGKILL after `waits.terminate`, each only while
-/// it runs, and the run ends as [`Ended::Canceled`] once it exited.
+/// it runs, and the run ends as [`Ended::Canceled`] once it exited. On
+/// Windows the process and every process below it end at once.
 ///
 /// # Errors
 ///
@@ -220,6 +236,8 @@ fn spawn(command: &Command<'_>) -> Result<Child, ProcessError> {
     if !command.env.iter().any(|(name, _)| name == "CI") {
         process.env("CI", "true");
     }
+    #[cfg(windows)]
+    process.creation_flags(NO_WINDOW);
     // The wait for the exit closes the standard input.
     let child = process
         .spawn()
@@ -318,6 +336,7 @@ async fn exit(
 
 /// SIGINT, then SIGTERM, then SIGKILL, each after the wait of the one
 /// before ran out.
+#[cfg(unix)]
 async fn stop(child: &mut Child, waits: Waits) -> io::Result<ExitStatus> {
     for (signal, wait) in [
         (Signal::INT, waits.interrupt),
@@ -337,12 +356,49 @@ async fn stop(child: &mut Child, waits: Waits) -> io::Result<ExitStatus> {
 }
 
 /// Whether `signal` was sent to `child`.
+#[cfg(unix)]
 fn signalled(child: &Child, signal: Signal) -> bool {
     child
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw)
         .is_some_and(|pid| kill_process(pid, signal).is_ok())
+}
+
+/// Ends `child` and every process below it.
+#[cfg(windows)]
+async fn stop(child: &mut Child, _waits: Waits) -> io::Result<ExitStatus> {
+    let Some(root) = child.id() else {
+        return child.wait().await;
+    };
+    // The list of the processes is read off the runtime thread.
+    let ended = tokio::task::spawn_blocking(move || end_tree(root))
+        .await
+        .map_err(io::Error::from)
+        .flatten();
+    if ended.is_err() {
+        child.start_kill()?;
+    }
+    child.wait().await
+}
+
+/// Ends every process below `root`, each after the ones it started, and
+/// then `root`.
+///
+/// # Errors
+///
+/// The processes could not be listed, or `root` could not be ended. A
+/// process below it that cannot be ended stays.
+#[cfg(windows)]
+fn end_tree(root: u32) -> io::Result<()> {
+    use openrunner_windows::{process, tree};
+
+    let listed = process::list()?;
+    let mut ended = Ok(());
+    for pid in tree::ending_order(root, &listed) {
+        ended = process::end(pid);
+    }
+    ended
 }
 
 /// One output stream and its lines.
@@ -475,5 +531,10 @@ fn quote(chars: &[char], at: &mut usize, argument: &mut String, quoted: &mut boo
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 #[path = "process_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "process_split_tests.rs"]
+mod split_tests;

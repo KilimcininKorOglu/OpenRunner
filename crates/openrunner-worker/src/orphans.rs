@@ -4,12 +4,11 @@
 //! the job, and its children inherit it. A process that has this id once the
 //! steps ended is an orphan of the job. A process with an empty or another
 //! value stays. A process whose environment this user may not read is not
-//! found; on macOS this holds for the programs of the system.
+//! found; on macOS this holds for the programs of the system. On Windows the
+//! case of the letters in the name of the variable and in the id does not
+//! count.
 
 use std::io;
-
-use rustix::io::Errno;
-use rustix::process::{Pid, Signal, getpid, kill_process};
 
 /// The variable with the id of the job.
 pub const VARIABLE: &str = "RUNNER_TRACKING_ID";
@@ -17,23 +16,20 @@ pub const VARIABLE: &str = "RUNNER_TRACKING_ID";
 /// A process that still runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Orphan {
-    pub pid: Pid,
+    pub pid: u32,
     /// The name of its program.
     pub name: String,
 }
 
 impl Orphan {
-    /// Ends the process, and no other one, with SIGKILL.
+    /// Ends the process, and no other one, at once.
     ///
     /// # Errors
     ///
-    /// The signal could not be sent. A process that already ended is no
+    /// The process could not be ended. A process that already ended is no
     /// error.
     pub fn end(&self) -> io::Result<()> {
-        match kill_process(self.pid, Signal::KILL) {
-            Ok(()) | Err(Errno::SRCH) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+        system::end(self.pid)
     }
 }
 
@@ -43,13 +39,30 @@ impl Orphan {
 ///
 /// The processes could not be listed.
 pub fn find(id: &str) -> io::Result<Vec<Orphan>> {
-    let mut found = system::holders(&format!("{VARIABLE}={id}"))?;
-    found.retain(|orphan| orphan.pid != getpid());
+    let mut found = system::holders(id)?;
+    found.retain(|orphan| orphan.pid != std::process::id());
     Ok(found)
 }
 
-fn parse_pid(text: &str) -> Option<Pid> {
-    text.parse().ok().and_then(Pid::from_raw)
+#[cfg(unix)]
+fn parse_pid(text: &str) -> Option<u32> {
+    text.parse::<u32>().ok().filter(|pid| *pid != 0)
+}
+
+/// Sends SIGKILL to the process `pid`.
+#[cfg(unix)]
+fn kill(pid: u32) -> io::Result<()> {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    match kill_process(pid, Signal::KILL) {
+        Ok(()) | Err(Errno::SRCH) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -59,10 +72,13 @@ mod system {
     use std::io;
     use std::path::Path;
 
-    use super::{Orphan, parse_pid};
+    use super::{Orphan, VARIABLE, parse_pid};
 
-    /// The processes with the variable `entry` (`NAME=value`).
-    pub(super) fn holders(entry: &str) -> io::Result<Vec<Orphan>> {
+    pub(super) use super::kill as end;
+
+    /// The processes whose variable is `id`.
+    pub(super) fn holders(id: &str) -> io::Result<Vec<Orphan>> {
+        let entry = format!("{VARIABLE}={id}");
         let mut found = Vec::new();
         for file in fs::read_dir("/proc")? {
             let file = file?;
@@ -70,7 +86,7 @@ mod system {
                 continue;
             };
             let process = file.path();
-            if has(&process, entry) {
+            if has(&process, &entry) {
                 let name = name(&process);
                 found.push(Orphan { pid, name });
             }
@@ -118,16 +134,17 @@ mod system {
     use std::io::{self, BufRead, BufReader, Read};
     use std::process::{Command, Stdio};
 
-    use rustix::process::Pid;
+    use super::{Orphan, VARIABLE, parse_pid};
 
-    use super::{Orphan, parse_pid};
+    pub(super) use super::kill as end;
 
     const PS: &str = "/bin/ps";
     /// The bytes of a process name.
     const NAME_LENGTH: usize = 15;
 
-    /// The processes with the variable `entry` (`NAME=value`).
-    pub(super) fn holders(entry: &str) -> io::Result<Vec<Orphan>> {
+    /// The processes whose variable is `id`.
+    pub(super) fn holders(id: &str) -> io::Result<Vec<Orphan>> {
+        let entry = format!("{VARIABLE}={id}");
         let mut listing = Command::new(PS)
             .args(["-AEww", "-o", "pid=,command="])
             .env_clear()
@@ -136,7 +153,7 @@ mod system {
             .stderr(Stdio::null())
             .spawn()?;
         let pids = match listing.stdout.take() {
-            Some(lines) => pids(lines, entry),
+            Some(lines) => pids(lines, &entry),
             None => Ok(Vec::new()),
         };
         let ended = listing.wait()?;
@@ -157,7 +174,7 @@ mod system {
     /// The first word of each line that has the word `entry`. A line is one
     /// process: its id, its arguments and its variables, with every line
     /// break in them escaped.
-    pub(super) fn pids(lines: impl Read, entry: &str) -> io::Result<Vec<Pid>> {
+    pub(super) fn pids(lines: impl Read, entry: &str) -> io::Result<Vec<u32>> {
         let mut found = Vec::new();
         for line in BufReader::new(lines).split(b'\n') {
             let line = line?;
@@ -172,16 +189,46 @@ mod system {
         Ok(found)
     }
 
-    fn name(pid: Pid) -> io::Result<Option<String>> {
-        let id = pid.as_raw_nonzero().to_string();
+    fn name(pid: u32) -> io::Result<Option<String>> {
         let shown = Command::new(PS)
-            .args(["-o", "ucomm=", "-p", &id])
+            .args(["-o", "ucomm=", "-p", &pid.to_string()])
             .env_clear()
             .output()?;
         let name = String::from_utf8_lossy(&shown.stdout);
         let name = name.trim_end();
         let cut = name.floor_char_boundary(NAME_LENGTH);
         Ok((!name.is_empty()).then(|| name[..cut].to_owned()))
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use std::io;
+
+    use openrunner_windows::environment::same_text;
+    use openrunner_windows::process;
+
+    use super::{Orphan, VARIABLE};
+
+    pub(super) use openrunner_windows::process::end;
+
+    /// The processes whose variable is `id`.
+    pub(super) fn holders(id: &str) -> io::Result<Vec<Orphan>> {
+        let mut found = Vec::new();
+        for listed in process::list()? {
+            // The variables of a process that ended or that this user may
+            // not open cannot be read.
+            let Ok(Some(value)) = process::variable(listed.pid, VARIABLE) else {
+                continue;
+            };
+            if same_text(&value, id) {
+                found.push(Orphan {
+                    pid: listed.pid,
+                    name: listed.name,
+                });
+            }
+        }
+        Ok(found)
     }
 }
 

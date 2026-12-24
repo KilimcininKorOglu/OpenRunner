@@ -13,6 +13,7 @@ mod line_pattern;
 pub mod log;
 pub mod mask;
 pub mod matcher;
+mod modes;
 pub mod node;
 pub mod orphans;
 pub mod output;
