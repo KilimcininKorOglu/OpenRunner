@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for library in ["icui18n", "icuuc", "icudata"] {
         println!("cargo:rustc-link-lib=static={library}");
     }
-    println!("cargo:rustc-link-lib={}", cxx_runtime()?);
+    println!("cargo:rustc-link-lib={}", system_library()?);
     Ok(())
 }
 
@@ -43,14 +43,19 @@ fn icu_dir() -> Result<PathBuf, Box<dyn Error>> {
     if let Some(dir) = env::var_os("OPENRUNNER_ICU_DIR") {
         return Ok(PathBuf::from(dir));
     }
-    let home = env::var_os("HOME").ok_or("HOME is not set; set OPENRUNNER_ICU_DIR")?;
-    Ok(PathBuf::from(home).join(".cache/openrunner-icu"))
+    let home = env::home_dir().ok_or("no home directory; set OPENRUNNER_ICU_DIR")?;
+    Ok(home.join(".cache/openrunner-icu"))
 }
 
 /// Refuses archives that are missing or that another script or filter built.
 fn check_build(tools: &Path, dir: &Path, target: &str) -> Result<(), Box<dyn Error>> {
-    let advice = format!("run tools/icu/build.sh {target}");
-    if !dir.join("lib/libicudata.a").is_file() {
+    let (script, data) = if target.ends_with("-windows-msvc") {
+        ("build-msvc.sh", "lib/icudata.lib")
+    } else {
+        ("build.sh", "lib/libicudata.a")
+    };
+    let advice = format!("run tools/icu/{script} {target}");
+    if !dir.join(data).is_file() {
         return Err(format!("no ICU archives in {}; {advice}", dir.display()).into());
     }
     for file in ["build.sh", "filter.json"] {
@@ -66,14 +71,17 @@ fn check_build(tools: &Path, dir: &Path, target: &str) -> Result<(), Box<dyn Err
     Ok(())
 }
 
-/// The C++ runtime the archives need: libstdc++ where the system compiler is
-/// GCC (Linux with glibc), libc++ for Apple clang and for zig (musl).
-fn cxx_runtime() -> Result<&'static str, Box<dyn Error>> {
+/// The library of the system the archives need. It is the C++ runtime:
+/// libstdc++ where the system compiler is GCC (Linux with glibc), libc++ for
+/// Apple clang and for zig (musl). The libraries of Visual C++ name their
+/// runtime themselves, and the time zone code reads the registry.
+fn system_library() -> Result<&'static str, Box<dyn Error>> {
     let os = env::var("CARGO_CFG_TARGET_OS")?;
     let target_env = env::var("CARGO_CFG_TARGET_ENV")?;
     match (os.as_str(), target_env.as_str()) {
         ("linux", "gnu") => Ok("stdc++"),
         ("linux", "musl") | ("macos", _) => Ok("c++"),
+        ("windows", "msvc") => Ok("advapi32"),
         _ => Err(format!("no ICU build is defined for {os} {target_env}").into()),
     }
 }

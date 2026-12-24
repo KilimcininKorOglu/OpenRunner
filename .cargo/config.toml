@@ -1,0 +1,4 @@
+# The Windows binary holds the C runtime, so it starts on a machine without the
+# Visual C++ redistributable.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

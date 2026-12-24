@@ -1,0 +1,3 @@
+# Every checkout has the bytes of the repository: the tests compare fixtures
+# byte for byte, and Git for Windows would change their line endings.
+* -text
