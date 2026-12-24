@@ -308,6 +308,38 @@ fn a_color_code_stays_in_the_line_that_the_pattern_reads() {
     assert_eq!(issue.log_override.as_deref(), Some(line));
 }
 
+/// An annotation holds line and column numbers of 32 bits with a sign.
+#[test]
+fn a_line_or_column_number_over_32_bits_is_dropped() {
+    let config = r#"{"problemMatcher":[{"owner":"m","pattern":[
+        {"regexp":"^(\\d+):(\\d+): (.*)$","line":1,"column":2,"message":3}
+    ]}]}"#;
+    let mut set = MatcherSet::default();
+    let config = IssueMatchersConfig::parse_json(config).unwrap();
+    set.add_config(&config).unwrap();
+    let ctx = MatchContext {
+        container: None,
+        workspace: "/w",
+        server_url: "https://github.com",
+        repository: "owner/repo",
+    };
+    let largest = set.match_line("2147483647:2147483647: broken", &ctx);
+    let issue = largest.issue.unwrap();
+    assert_eq!(issue.start_line, 2_147_483_647);
+    assert_eq!(issue.start_column, 2_147_483_647);
+    assert!(largest.debug.is_empty(), "{:?}", largest.debug);
+
+    let larger = set.match_line("2147483648:2147483648: broken", &ctx);
+    let issue = larger.issue.unwrap();
+    assert_eq!((issue.start_line, issue.end_line), (0, 0));
+    assert_eq!((issue.start_column, issue.end_column), (0, 0));
+    let expected = [
+        "Unable to parse line number '2147483648'",
+        "Unable to parse column number '2147483648'",
+    ];
+    assert_eq!(larger.debug, expected);
+}
+
 /// Whether `pattern` finds something in `line`.
 fn finds(pattern: &str, line: &str) -> bool {
     let found = LinePattern::new(pattern).unwrap().captures(line).unwrap();

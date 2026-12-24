@@ -564,9 +564,9 @@ fn parse_uint_field(raw: Option<&str>, kind: &str, debug: &mut Vec<String>) -> i
         return 0;
     };
     if text.bytes().all(|b| b.is_ascii_digit())
-        && let Ok(parsed) = text.parse::<i64>()
+        && let Ok(parsed) = text.parse::<i32>()
     {
-        return parsed;
+        return i64::from(parsed);
     }
     debug.push(format!("Unable to parse {kind} '{text}'"));
     0

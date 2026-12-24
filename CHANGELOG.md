@@ -12,6 +12,7 @@
 
 ### Fixed
 - In the pattern of a problem matcher, `\d`, `\w`, `\s` and `\b` follow the rules of the official runner and no longer accept digits, letters and spaces outside ASCII. `[` inside a set is a plain character, and `[a-z-[aeiou]]` takes the second set away from the first.
+- A problem matcher drops a line or column number above 2147483647, as the official runner does.
 - When a problem matcher finds a line but its message is empty or its severity is unknown, the next matcher gets the line.
 - `actions/setup-dotnet` and other actions whose problem matcher looks ahead or behind in its pattern run. Earlier versions failed the step with "look-around, including look-ahead and look-behind, is not supported".
 
