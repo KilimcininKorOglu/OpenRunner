@@ -244,7 +244,7 @@ fn a_pattern_that_backtracks_without_end_is_removed_and_the_others_stay() {
         server_url: "https://github.com",
         repository: "owner/repo",
     };
-    let line = format!("{}!", "a".repeat(5000));
+    let line = format!("{}!", "a".repeat(3000));
     let resolved = set.match_line(&line, &ctx);
     assert_eq!(resolved.warnings.len(), 1, "{:?}", resolved.warnings);
     assert!(resolved.warnings[0].starts_with("Removing issue matcher 'endless'."));

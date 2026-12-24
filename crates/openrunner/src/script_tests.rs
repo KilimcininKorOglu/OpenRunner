@@ -1595,7 +1595,7 @@ async fn a_matcher_that_backtracks_without_end_goes_with_a_warning_and_the_line_
     let ws = setup_matcher_repo(&fixture, &mut contexts);
     let endless = r#"{"problemMatcher":[{"owner":"endless","pattern":[{"regexp":"^((a|aa)+)(?<!a)$","message":1}]}]}"#;
     assert!(fs::write(ws.join("endless.json"), endless).is_ok());
-    let line = "a".repeat(5000);
+    let line = "a".repeat(3000);
     fixture.answer("run", &format!("::add-matcher::endless.json\n{line}\n"), 0);
     let mut job_state = job(&body);
     let mut sink = DebugLines::default();

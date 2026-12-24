@@ -12,7 +12,7 @@ use fancy_regex::{Error, RegexBuilder};
 const BACKTRACK_LIMIT: usize = 100_000;
 /// The longest line in bytes that a backtracking pattern searches. One step
 /// can read the rest of the line, so the steps alone do not bound the time.
-const BACKTRACK_LINE: usize = 16 * 1024;
+const BACKTRACK_LINE: usize = 4 * 1024;
 
 /// A compiled pattern.
 pub(crate) enum LinePattern {
