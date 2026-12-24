@@ -105,14 +105,33 @@ impl Pending {
         Ok(form)
     }
 
+    /// Whether `state` is the secret of the form that is out. Another
+    /// answer and one that comes too late end that form.
+    #[must_use]
+    pub fn holds(&self, state: &str) -> bool {
+        let mut out = self.0.borrow_mut();
+        let fits = out.as_ref().is_some_and(|(secret, since)| {
+            since.elapsed() < STATE_LIFE
+                && verify_slices_are_equal(secret.as_bytes(), state.as_bytes()).is_ok()
+        });
+        if !fits {
+            *out = None;
+        }
+        fits
+    }
+
+    /// Ends the form that is out, when its answer is used.
+    pub fn end(&self) {
+        self.0.take();
+    }
+
     /// Whether `state` is the secret of the form that is out. Every call
     /// ends that form.
     #[must_use]
     pub fn close(&self, state: &str) -> bool {
-        self.0.take().is_some_and(|(secret, since)| {
-            since.elapsed() < STATE_LIFE
-                && verify_slices_are_equal(secret.as_bytes(), state.as_bytes()).is_ok()
-        })
+        let fits = self.holds(state);
+        self.end();
+        fits
     }
 }
 

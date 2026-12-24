@@ -10,6 +10,8 @@ export function told({ kind, name, state, code, on_github: left }) {
     // The one on GitHub may be gone, and then no token is right.
     kind === "remove" && code === "token_refused" && t("operation.only_files"),
     left && t("operation.on_github", left),
+    // GitHub made the App before it gave the code.
+    kind === "connect" && state === "failed" && t("app.left"),
   ];
   return texts.filter(Boolean).join(" ");
 }

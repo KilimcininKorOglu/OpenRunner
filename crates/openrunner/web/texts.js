@@ -52,7 +52,7 @@ export const TEXTS = {
     "error.long_label": "A label can have 256 characters at most.",
     "error.app_connected": "This server has a GitHub App already.",
     "error.wrong_state":
-      "The answer of GitHub is not for a connection that this server started in the last hour. Start again with Connect to GitHub.",
+      "The answer of GitHub is not for a connection that this server started in the last hour. If your GitHub account shows the new App under Settings > Developer settings > GitHub Apps, delete it there. Then start again with Connect to GitHub.",
     "error.setting": "Setting: {setting}.",
     "error.other": "The server had an error ({code}). Its log has the details.",
     "status.machine": "Machine",
@@ -201,6 +201,9 @@ export const TEXTS = {
     "app.connected": "The GitHub App {slug} of {owner} is connected.",
     "app.install": "Choose the repositories on GitHub",
     "app.broken": "The server cannot use the file of its GitHub App: {reason}",
+    "app.waiting": "The answer of GitHub waits until the running operation is done.",
+    "app.left":
+      "If your GitHub account shows the new App under Settings > Developer settings > GitHub Apps, delete it there before you start again.",
     "token": "Token",
     "token.kind": "Kind of token",
     "token.registration": "Registration token",
@@ -357,7 +360,7 @@ export const TEXTS = {
     "error.long_label": "Bir label en çok 256 karakter olabilir.",
     "error.app_connected": "Bu sunucunun zaten bir GitHub App'i var.",
     "error.wrong_state":
-      "GitHub'ın cevabı, bu sunucunun son bir saatte başlattığı bir bağlantıya ait değil. GitHub'a bağlan düğmesiyle yeniden başlayın.",
+      "GitHub'ın cevabı, bu sunucunun son bir saatte başlattığı bir bağlantıya ait değil. GitHub hesabınızda Settings > Developer settings > GitHub Apps altında yeni App görünüyorsa onu oradan silin. Ardından GitHub'a bağlan düğmesiyle yeniden başlayın.",
     "error.setting": "Ayar: {setting}.",
     "error.other": "Sunucuda bir hata oluştu ({code}). Ayrıntılar servisin log'unda yazar.",
     "status.machine": "Makine",
@@ -508,6 +511,9 @@ export const TEXTS = {
     "app.connected": "{owner} hesabındaki {slug} adlı GitHub App bağlı.",
     "app.install": "Repoları GitHub'da seç",
     "app.broken": "Sunucu, GitHub App dosyasını kullanamıyor: {reason}",
+    "app.waiting": "GitHub'ın cevabı, süren işlem bitene kadar bekliyor.",
+    "app.left":
+      "GitHub hesabınızda Settings > Developer settings > GitHub Apps altında yeni App görünüyorsa, yeniden başlamadan önce onu oradan silin.",
     "token": "Token",
     "token.kind": "Token türü",
     "token.registration": "Registration token",

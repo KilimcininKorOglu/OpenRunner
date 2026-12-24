@@ -207,18 +207,22 @@ impl Manager {
     }
 
     /// Starts to take the App that GitHub `created` from the form of this
-    /// server. The form is good for one answer.
+    /// server. The form is good for one answer that starts the operation:
+    /// GitHub takes the code for an hour, so an answer that came while
+    /// nothing could start is good again later.
     ///
     /// # Errors
     ///
     /// Fails when the answer does not belong to the form that is out, the
     /// process waits for its restart or the operation cannot start.
     pub fn finish_connect(&self, created: Created) -> Result<Operation, OperationError> {
-        if !self.connecting.close(&created.state) {
+        if !self.connecting.holds(&created.state) {
             return Err(OperationError::State);
         }
         self.check_not_restarting()?;
-        self.operations.connect(created.code)
+        let started = self.operations.connect(created.code)?;
+        self.connecting.end();
+        Ok(started)
     }
 
     fn github_app(&self) -> AppLink {

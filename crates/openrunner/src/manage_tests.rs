@@ -17,7 +17,7 @@ use crate::history::tests::empty_record;
 use crate::history::{Limits, Recorder};
 use crate::job::{Canceller, Stop};
 use crate::listener::tests::hosting;
-use crate::operation::tests::offline;
+use crate::operation::tests::{addition, offline};
 use crate::operation::{Kind, State, Worker};
 use crate::settings::tests::store;
 use crate::setup::JobSettings;
@@ -279,6 +279,27 @@ async fn only_the_answer_to_the_form_of_this_server_starts_the_connection() {
     );
     assert_eq!(started.name, "github-app");
     assert_eq!(manager.operation(), Some(started));
+}
+
+/// GitHub takes the code for one hour, and the App is in the account of the
+/// owner by then: an answer that comes while nothing can start must not be
+/// lost.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_that_could_not_start_the_connection_is_good_again() {
+    let root = TempDir::new().unwrap();
+    let (manager, _worker) = manager(root.path());
+    let form = manager.start_connect("https://runner.example.com").unwrap();
+    let running = manager
+        .add_registration(addition(&serde_json::json!({})))
+        .unwrap();
+
+    for _ in 0..2 {
+        let answer = created("0123456789abcdef", &state_of(&form));
+        let refused = manager.finish_connect(answer);
+        assert!(matches!(refused, Err(OperationError::Busy)), "{refused:?}");
+    }
+    assert_eq!(manager.operation(), Some(running));
+    assert!(!root.path().join("github-app.json").exists());
 }
 
 #[test]

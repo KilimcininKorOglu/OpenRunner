@@ -503,7 +503,10 @@ test("the reader is told how each operation goes and why it failed", () => {
     const text = TEXTS.en[`operation.code.${code}`];
     assert.ok(text && toldInEnglish({ code }).endsWith(text), code);
   }
-  for (const kind of ["add", "remove", "update", "connect"]) {
+  for (const state of ["running", "done", "failed"]) {
+    assert.ok(toldInEnglish({ kind: "connect", state }).startsWith(TEXTS.en[`operation.connect.${state}`]));
+  }
+  for (const kind of ["add", "remove", "update"]) {
     for (const state of ["running", "done", "failed"]) {
       const text = TEXTS.en[`operation.${kind}.${state}`].replace("{name}", "a");
       assert.equal(toldInEnglish({ kind, state }), text);
@@ -514,6 +517,15 @@ test("the reader is told how each operation goes and why it failed", () => {
 // Only the reader can remove what GitHub alone has, and no token helps to
 // remove what GitHub does not have any more.
 test("the reader is told what only they can do", () => {
+  // GitHub registers an App before the server gets its key.
+  const connect = (state, code) => toldInEnglish({ kind: "connect", state, code });
+  for (const code of ["code_refused", "github_unreachable", "internal"]) {
+    assert.ok(connect("failed", code).endsWith(TEXTS.en["app.left"]), code);
+  }
+  for (const state of ["running", "done"]) {
+    assert.ok(!connect(state, null).includes(TEXTS.en["app.left"]), state);
+  }
+  assert.ok(!toldInEnglish({ kind: "add" }).includes(TEXTS.en["app.left"]));
   const left = toldInEnglish({ code: "not_saved", on_github: { name: "runner-1", id: 36 } });
   assert.match(left, /runner-1.*36/);
   const refused = (kind) => toldInEnglish({ kind, code: "token_refused" });

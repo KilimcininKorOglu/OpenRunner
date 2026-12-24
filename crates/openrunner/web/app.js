@@ -19,6 +19,10 @@ const MENU = [
   ["#/system", "menu.system"],
 ];
 
+/** The answer of GitHub is given again each 2 s, for 5 minutes at most. */
+const ANSWER_WAIT = 2000;
+const ANSWER_TRIES = 150;
+
 const app = document.getElementById("app");
 const notice = el("p", { class: "notice", role: "alert", hidden: true });
 
@@ -316,17 +320,39 @@ function frame(user) {
 async function enter(user) {
   const answer = created;
   created = null;
-  let refused = null;
-  if (answer) {
-    try {
-      await post("/api/github-app/created", answer);
-    } catch (error) {
-      refused = error.code;
-    }
-  }
   frame(user);
+  if (!answer) {
+    return;
+  }
+  const refused = await give(answer);
+  if (refused === "signed_out") {
+    created = answer;
+    loginPage();
+    return;
+  }
   lasting = refused && errorText(refused);
   say(lasting);
+}
+
+/**
+ * Gives the `answer` of GitHub to the server. Another operation of the
+ * server only delays it, because the code stays good for an hour. Resolves
+ * to the code of the refusal, or to null.
+ */
+async function give(answer) {
+  for (let left = ANSWER_TRIES; ; left -= 1) {
+    try {
+      await post("/api/github-app/created", answer);
+      return null;
+    } catch (error) {
+      if (error.code !== "operation_runs" || left === 0) {
+        return error.code;
+      }
+      lasting = t("app.waiting");
+      say(lasting);
+      await new Promise((resolve) => setTimeout(resolve, ANSWER_WAIT));
+    }
+  }
 }
 
 async function start() {
