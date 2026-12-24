@@ -2,6 +2,7 @@
 //! registrations from one process.
 
 pub mod access;
+mod action_downloads;
 pub mod action_exec;
 pub mod actions;
 pub mod app;

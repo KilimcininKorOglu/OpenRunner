@@ -16,6 +16,7 @@ use tar::{Archive, Entry, EntryType};
 use tokio::sync::Mutex;
 
 use crate::archive::{ArchiveError, DEFAULT_MAX_EXTRACT_BYTES, extract_tar_gz, sha256_file};
+use crate::blocking::off_thread;
 use crate::process::{self, Cancel, Command, Ended, Stream, Waits};
 
 const MAX_NODE_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
@@ -322,7 +323,8 @@ async fn install_from_archive(
         source,
     })?;
 
-    let actual = sha256_file(archive_path)?;
+    let archive = archive_path.to_path_buf();
+    let actual = off_thread(move || sha256_file(&archive)).await?;
     if !actual.eq_ignore_ascii_case(spec.sha256) {
         return Err(NodeError::ChecksumMismatch {
             dir_name: spec.dir_name.to_owned(),
@@ -331,12 +333,17 @@ async fn install_from_archive(
         });
     }
 
-    extract_tar_gz(
-        archive_path,
-        staging,
-        spec.strip_top_dir,
-        DEFAULT_MAX_EXTRACT_BYTES,
-    )?;
+    let (archive, unpacked) = (archive_path.to_path_buf(), staging.to_path_buf());
+    let strip_top_dir = spec.strip_top_dir;
+    off_thread(move || {
+        extract_tar_gz(
+            &archive,
+            &unpacked,
+            strip_top_dir,
+            DEFAULT_MAX_EXTRACT_BYTES,
+        )
+    })
+    .await?;
     if !staging.join("bin").join("node").is_file() {
         return Err(NodeError::MissingBinary {
             dir_name: spec.dir_name.to_owned(),

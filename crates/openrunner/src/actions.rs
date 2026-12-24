@@ -8,13 +8,13 @@ use openrunner_protocol::github::Secret;
 use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference};
 use openrunner_protocol::launch::{
-    ActionDownloadInfo, ActionReference, DownloadAuth, LaunchService, basic_credentials,
+    ActionDownloadInfo, ActionReference, LaunchService, basic_credentials,
 };
 use openrunner_protocol::run_service::AcquiredJob;
 use openrunner_template::{
     ActionManifest, ActionRuns, CompositeRuns, CompositeStepKind, DockerRuns, parse_action_manifest,
 };
-use openrunner_worker::archive::{DEFAULT_MAX_EXTRACT_BYTES, extract_tar_gz};
+use openrunner_worker::blocking::off_thread;
 use openrunner_worker::cache::{ActionCacheKey, CacheLease, materialize_action};
 use openrunner_worker::container::Directories;
 use openrunner_worker::log::LogError;
@@ -23,6 +23,7 @@ use openrunner_worker::queue::Sender;
 use openrunner_worker::timeline::{StepRun, Timeline};
 use reqwest::Client;
 
+use crate::action_downloads::{ActionSource, ArchiveAccess, Downloads};
 use crate::action_exec::without_outputs;
 use crate::contexts;
 use crate::display_name::StepDisplayName;
@@ -37,7 +38,6 @@ pub const ACTIONS_DIR: &str = "_actions";
 pub(crate) const PREPARE_ACTIONS: &str = "Prepare all required actions";
 const LAUNCH_ENDPOINT_VAR: &str = "system.github.launch_endpoint";
 const USE_BEARER_CODELOAD_VAR: &str = "actions_use_bearer_token_for_codeload";
-const MAX_ACTION_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_COMPOSITE_DEPTH: usize = 10;
 
 /// Resolved action directory and parsed manifest ready for execution.
@@ -458,13 +458,6 @@ fn launch_config(
     Ok((launch, access))
 }
 
-/// How the archives of the actions of a job are downloaded.
-struct ArchiveAccess {
-    /// The token of the job, for an action that comes without one.
-    token: Option<Secret>,
-    use_bearer: bool,
-}
-
 trait PrepLogger {
     fn output(&mut self, msg: &str) -> Result<(), PrepareActionError>;
     fn debug(&mut self, msg: &str) -> Result<(), PrepareActionError>;
@@ -568,12 +561,17 @@ async fn prepare_level(
         )
         .await?;
         let mut next_level = Vec::new();
+        let source = ActionSource {
+            client,
+            settings,
+            access,
+        };
+        let mut downloads = start_downloads(source, &level, resolved_cache, store);
         for item in level {
             download_and_inspect(
                 out,
-                client,
-                settings,
-                access,
+                source,
+                &mut downloads,
                 &item,
                 cur_depth,
                 resolved_cache,
@@ -630,9 +628,8 @@ async fn resolve_batch(
 )]
 async fn download_and_inspect(
     out: &mut dyn PrepLogger,
-    client: &Client,
-    settings: &JobSettings,
-    access: &ArchiveAccess,
+    source: ActionSource<'_>,
+    downloads: &mut Downloads<'_>,
     item: &PendingRepoRef,
     depth: usize,
     resolved_cache: &HashMap<String, ActionDownloadInfo>,
@@ -650,7 +647,7 @@ async fn download_and_inspect(
         &item.reference.git_ref,
     )
     .map_err(PrepareActionError::Step)?;
-    ensure_materialized(out, client, settings, access, item, info, &repo_dest, store).await?;
+    ensure_materialized(out, source, downloads, item, info, &repo_dest, store).await?;
 
     let action_dir = match item.reference.path.as_deref().filter(|p| !p.is_empty()) {
         Some(rel) => join_safe_rel(&repo_dest, rel).map_err(PrepareActionError::Step)?,
@@ -691,12 +688,54 @@ fn inspect_nested_actions(
     collect_composite_uses(store, reference, &comp.steps, next_level)
 }
 
-#[expect(clippy::too_many_arguments, reason = "action materialization helper")]
+/// Starts the downloads of the actions of `level` that are neither in the
+/// work directory nor in the cache, and pins all actions of `level`. An
+/// action that cannot be used is left out; its turn tells why.
+fn start_downloads<'a>(
+    source: ActionSource<'a>,
+    level: &[PendingRepoRef],
+    resolved_cache: &'a HashMap<String, ActionDownloadInfo>,
+    store: &mut ActionStore,
+) -> Downloads<'a> {
+    let mut seen = HashSet::new();
+    let mut wanted = Vec::new();
+    for item in level {
+        let Some(info) = resolved_cache.get(&item.lookup_key.to_ascii_lowercase()) else {
+            continue;
+        };
+        let Ok(key) = ActionCacheKey::new(&info.resolved_name_with_owner, &info.resolved_sha)
+        else {
+            continue;
+        };
+        store.lease.pin(&key);
+        if needs_download(source.settings, &store.actions_dir, item, info, &key)
+            && seen.insert(key.clone())
+        {
+            wanted.push((key, info));
+        }
+    }
+    Downloads::new(source, &store.actions_dir, wanted)
+}
+
+fn needs_download(
+    settings: &JobSettings,
+    actions_dir: &Path,
+    item: &PendingRepoRef,
+    info: &ActionDownloadInfo,
+    key: &ActionCacheKey,
+) -> bool {
+    let reference = &item.reference;
+    let dest = join_repo_dest(actions_dir, &reference.name_with_owner, &reference.git_ref);
+    let is_there = |dest: PathBuf| {
+        is_already_materialized(&dest, &sidecar_path(&dest, ".sha"), &info.resolved_sha)
+    };
+    dest.is_ok_and(|dest| !is_there(dest)) && settings.cache.cached_action_dir(key).is_none()
+}
+
 async fn ensure_materialized(
     out: &mut dyn PrepLogger,
-    client: &Client,
-    settings: &JobSettings,
-    access: &ArchiveAccess,
+    source: ActionSource<'_>,
+    downloads: &mut Downloads<'_>,
     item: &PendingRepoRef,
     info: &ActionDownloadInfo,
     repo_dest: &Path,
@@ -704,7 +743,6 @@ async fn ensure_materialized(
 ) -> Result<(), PrepareActionError> {
     let cache_key = ActionCacheKey::new(&info.resolved_name_with_owner, &info.resolved_sha)
         .map_err(|e| PrepareActionError::Step(e.to_string()))?;
-    store.lease.pin(&cache_key);
     let sha_marker = sidecar_path(repo_dest, ".sha");
     if is_already_materialized(repo_dest, &sha_marker, &info.resolved_sha) {
         out.debug(&format!(
@@ -717,21 +755,17 @@ async fn ensure_materialized(
     }
 
     log_download(out, &item.reference, info)?;
-    let cached_dir = match settings.cache.cached_action_dir(&cache_key) {
-        Some(dir) => dir,
-        None => {
-            download_into_cache(
-                client,
-                settings,
-                access,
-                info,
-                &cache_key,
-                &store.actions_dir,
-            )
-            .await?
-        }
+    let fetched = match downloads.take(&cache_key).await {
+        Some(fetched) => fetched,
+        None => match source.settings.cache.cached_action_dir(&cache_key) {
+            Some(dir) => Ok(dir),
+            None => source.fetch(info, &cache_key, &store.actions_dir).await,
+        },
     };
-    materialize_action(&cached_dir, repo_dest)
+    let cached_dir = fetched.map_err(PrepareActionError::Step)?;
+    let dest = repo_dest.to_path_buf();
+    off_thread(move || materialize_action(&cached_dir, &dest))
+        .await
         .map_err(|e| PrepareActionError::Step(e.to_string()))?;
     fs::write(&sha_marker, &info.resolved_sha)
         .map_err(|e| PrepareActionError::Step(e.to_string()))?;
@@ -749,65 +783,6 @@ fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
     let mut os = base.as_os_str().to_os_string();
     os.push(suffix);
     PathBuf::from(os)
-}
-
-async fn download_into_cache(
-    client: &Client,
-    settings: &JobSettings,
-    access: &ArchiveAccess,
-    info: &ActionDownloadInfo,
-    cache_key: &ActionCacheKey,
-    actions_dir: &Path,
-) -> Result<PathBuf, PrepareActionError> {
-    let tmp_root = actions_dir.join(".tmp");
-    fs::create_dir_all(&tmp_root).map_err(|e| PrepareActionError::Step(e.to_string()))?;
-    let id = new_guid().map_err(|e| PrepareActionError::Step(e.to_string()))?;
-    let tar_path = tmp_root.join(format!("{id}.tar.gz"));
-    let extract_dir = tmp_root.join(format!("{id}-unpack"));
-    let res = download_and_extract(
-        client,
-        settings,
-        access,
-        info,
-        cache_key,
-        &tar_path,
-        &extract_dir,
-    )
-    .await;
-    let _ = fs::remove_file(&tar_path);
-    let _ = fs::remove_dir_all(&extract_dir);
-    res
-}
-
-async fn download_and_extract(
-    client: &Client,
-    settings: &JobSettings,
-    access: &ArchiveAccess,
-    info: &ActionDownloadInfo,
-    cache_key: &ActionCacheKey,
-    tar_path: &Path,
-    extract_dir: &Path,
-) -> Result<PathBuf, PrepareActionError> {
-    let auth = DownloadAuth {
-        token: info.token.as_ref().or(access.token.as_ref()),
-        use_bearer_for_codeload: access.use_bearer,
-    };
-    openrunner_protocol::launch::download_tarball(
-        client,
-        &info.tar_url,
-        auth,
-        tar_path,
-        MAX_ACTION_ARCHIVE_BYTES,
-        settings.pause,
-    )
-    .await
-    .map_err(|e| PrepareActionError::Step(e.to_string()))?;
-    extract_tar_gz(tar_path, extract_dir, true, DEFAULT_MAX_EXTRACT_BYTES)
-        .map_err(|e| PrepareActionError::Step(e.to_string()))?;
-    settings
-        .cache
-        .store_extracted(cache_key, extract_dir)
-        .map_err(|e| PrepareActionError::Step(e.to_string()))
 }
 
 fn log_download(

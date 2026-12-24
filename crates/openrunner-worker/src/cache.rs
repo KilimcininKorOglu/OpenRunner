@@ -1,7 +1,7 @@
 //! Shared action and tool caches with job pinning and LRU eviction.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -9,6 +9,9 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tokio::sync::Mutex;
+
+use crate::blocking::off_thread;
 use crate::prepare::clean_temp;
 
 /// Default cache cap: 10 GiB.
@@ -84,6 +87,8 @@ fn validate_segment(seg: &str) -> Result<&str, CacheError> {
 #[derive(Clone, Debug)]
 pub struct CacheManager {
     inner: Rc<RefCell<CacheState>>,
+    /// Held by the eviction that runs.
+    evicting: Rc<Mutex<()>>,
 }
 
 #[derive(Debug)]
@@ -118,6 +123,7 @@ impl CacheManager {
                 pinned_actions: HashMap::new(),
                 clock,
             })),
+            evicting: Rc::default(),
         }
     }
 
@@ -197,38 +203,100 @@ impl CacheManager {
     }
 
     /// Runs LRU eviction across unpinned action entries (and tool cache entries when idle).
+    /// The disk is read and entries are deleted on the blocking pool, one eviction at a time.
     ///
     /// # Errors
     ///
     /// Returns [`CacheError::Io`] when walking fails, and
     /// [`CacheError::NotRemoved`] with the entries that still exist after
     /// removal; their size still counts against the cap.
-    pub fn evict_if_needed(&self) -> Result<(), CacheError> {
-        let (actions_dir, tools_dir, max_bytes, active_jobs, pinned_keys) = {
+    pub async fn evict_if_needed(&self) -> Result<(), CacheError> {
+        let _turn = self.evicting.lock().await;
+        let (actions_dir, tools_dir) = {
             let state = self.inner.borrow();
-            let pinned: HashSet<PathBuf> = state
-                .pinned_actions
-                .keys()
-                .map(|k| k.entry_dir(&state.actions_dir))
-                .collect();
-            (
-                state.actions_dir.clone(),
-                state.tools_dir.clone(),
-                state.max_bytes,
-                state.active_jobs,
-                pinned,
-            )
+            let tools_dir = (state.active_jobs == 0).then(|| state.tools_dir.clone());
+            (state.actions_dir.clone(), tools_dir)
         };
-        let mut entries = collect_action_entries(&actions_dir, &pinned_keys)?;
-        if active_jobs == 0 {
-            entries.extend(collect_tool_entries(&tools_dir)?);
+        let collect = move || collect_entries(&actions_dir, tools_dir.as_deref());
+        let mut entries = VecDeque::from(off_thread(collect).await?);
+        let mut stuck = Vec::new();
+        loop {
+            let taken = self.take_oldest(&mut entries, &mut stuck);
+            if taken.is_empty() {
+                break;
+            }
+            let (gone, left) =
+                off_thread(move || Ok::<_, CacheError>(remove_entries(taken))).await?;
+            self.remove_empty_parents(&gone);
+            stuck.extend(left);
         }
-        let kept = evict_oldest(&mut entries, max_bytes);
-        if kept.is_empty() {
+        if stuck.is_empty() {
             Ok(())
         } else {
-            Err(CacheError::NotRemoved(kept))
+            Err(CacheError::NotRemoved(
+                stuck.into_iter().map(|item| item.path).collect(),
+            ))
         }
+    }
+
+    /// Takes the least recently used of `entries` out of the cache until the
+    /// rest fits the limit. An entry that cannot be moved goes to `stuck`,
+    /// whose size counts too.
+    ///
+    /// Jobs start while the disk is read, so this looks again at what they
+    /// use. It does not wait, so no job can begin to use an entry between
+    /// that look and the move.
+    fn take_oldest(
+        &self,
+        entries: &mut VecDeque<CacheItem>,
+        stuck: &mut Vec<CacheItem>,
+    ) -> Vec<CacheItem> {
+        let state = self.inner.borrow();
+        let pinned = state.pinned_dirs();
+        let is_free = |item: &CacheItem| {
+            if item.is_tool {
+                state.active_jobs == 0
+            } else {
+                !pinned.contains(&item.path)
+            }
+        };
+        entries.retain(is_free);
+        let counted = entries
+            .iter()
+            .chain(stuck.iter().filter(|item| is_free(item)));
+        let mut total: u64 = counted.map(|item| item.bytes).sum();
+        let mut taken = Vec::new();
+        while total > state.max_bytes {
+            let Some(item) = entries.pop_front() else {
+                break;
+            };
+            if let Some(path) = set_aside(&item) {
+                total = total.saturating_sub(item.bytes);
+                taken.push(CacheItem { path, ..item });
+            } else {
+                stuck.push(item);
+            }
+        }
+        taken
+    }
+
+    /// Removes the directories that `gone` leaves empty; those of a tool only
+    /// while no job runs, which may be installing one there.
+    fn remove_empty_parents(&self, gone: &[CacheItem]) {
+        let is_idle = self.inner.borrow().active_jobs == 0;
+        for item in gone.iter().filter(|item| is_idle || !item.is_tool) {
+            for parent in &item.parent_roots {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+    }
+}
+
+impl CacheState {
+    /// The entries of the actions that running jobs use.
+    fn pinned_dirs(&self) -> HashSet<PathBuf> {
+        let keys = self.pinned_actions.keys();
+        keys.map(|key| key.entry_dir(&self.actions_dir)).collect()
     }
 }
 
@@ -258,12 +326,12 @@ impl Drop for CacheLease {
                 }
             }
         }
-        drop(state);
-        let _ = self.manager.evict_if_needed();
     }
 }
 
 struct CacheItem {
+    /// An entry of the tool cache, else an action.
+    is_tool: bool,
     path: PathBuf,
     sidecars: Vec<PathBuf>,
     parent_roots: Vec<PathBuf>,
@@ -271,54 +339,75 @@ struct CacheItem {
     last_used_ns: u128,
 }
 
-/// Removes the least recently used entries until the total fits `max_bytes`.
-/// An entry that still exists after removal keeps its size in the total and
-/// is returned.
-fn evict_oldest(entries: &mut [CacheItem], max_bytes: u64) -> Vec<PathBuf> {
-    let mut total: u64 = entries.iter().map(|item| item.bytes).sum();
-    let mut kept = Vec::new();
-    if total <= max_bytes {
-        return kept;
+/// What an entry that left the cache has at the end of its name, with a
+/// number behind it.
+const SET_ASIDE: &str = ".evicted";
+
+/// Renames the entry, so that no job finds it any more, and removes its
+/// markers. Returns its path, or none when it cannot be renamed.
+fn set_aside(item: &CacheItem) -> Option<PathBuf> {
+    if is_set_aside(&item.path) {
+        return Some(item.path.clone());
     }
-    entries.sort_by_key(|item| item.last_used_ns);
-    for item in entries {
-        if total <= max_bytes {
-            break;
-        }
-        remove_tree(&item.path);
-        if fs::symlink_metadata(&item.path).is_ok() {
-            kept.push(item.path.clone());
-            continue;
-        }
-        for sidecar in &item.sidecars {
-            let _ = fs::remove_file(sidecar);
-        }
-        for parent in &item.parent_roots {
-            let _ = fs::remove_dir(parent);
-        }
-        total = total.saturating_sub(item.bytes);
+    let aside = (0..=u32::MAX)
+        .map(|number| marker_path(&item.path, &format!("{SET_ASIDE}{number}")))
+        .find(|path| fs::symlink_metadata(path).is_err())?;
+    match fs::rename(&item.path, &aside) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return None,
     }
-    kept
+    for sidecar in &item.sidecars {
+        let _ = fs::remove_file(sidecar);
+    }
+    Some(aside)
 }
 
-fn collect_action_entries(
+fn is_set_aside(path: &Path) -> bool {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|name| name.rsplit_once(SET_ASIDE))
+        .is_some_and(|(_, number)| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// Deletes `taken`; returns the entries that are gone and those that still
+/// exist.
+fn remove_entries(taken: Vec<CacheItem>) -> (Vec<CacheItem>, Vec<CacheItem>) {
+    taken.into_iter().partition(|item| {
+        remove_tree(&item.path);
+        fs::symlink_metadata(&item.path).is_err()
+    })
+}
+
+/// The entries of the cache, the least recently used first. What an earlier
+/// eviction could not delete comes before all others.
+fn collect_entries(
     actions_dir: &Path,
-    pinned: &HashSet<PathBuf>,
+    tools_dir: Option<&Path>,
 ) -> Result<Vec<CacheItem>, CacheError> {
+    let mut entries = collect_action_entries(actions_dir)?;
+    if let Some(tools_dir) = tools_dir {
+        entries.extend(collect_tool_entries(tools_dir)?);
+    }
+    entries.sort_by_key(|item| (!is_set_aside(&item.path), item.last_used_ns));
+    Ok(entries)
+}
+
+fn collect_action_entries(actions_dir: &Path) -> Result<Vec<CacheItem>, CacheError> {
     let mut items = Vec::new();
     for repo_dir in child_dirs(actions_dir)? {
         if is_temp_dir(&repo_dir) {
             continue;
         }
         for entry_dir in child_dirs(&repo_dir)? {
-            if pinned.contains(&entry_dir) {
-                continue;
-            }
             let completed = marker_path(&entry_dir, ".completed");
             let last_used = marker_path(&entry_dir, ".last_used");
             let bytes = dir_size(&entry_dir).saturating_add(file_size(&completed));
             let last_used_ns = read_last_used(&last_used).unwrap_or_else(|| mtime_ns(&entry_dir));
             items.push(CacheItem {
+                is_tool: false,
                 path: entry_dir,
                 sidecars: vec![completed, last_used],
                 parent_roots: vec![repo_dir.clone()],
@@ -351,6 +440,7 @@ fn collect_tool_dir_entries(tool_dir: &Path, items: &mut Vec<CacheItem>) -> Resu
                 .or_else(|| complete.is_file().then(|| mtime_ns(&complete)))
                 .unwrap_or_else(|| mtime_ns(&arch_dir));
             items.push(CacheItem {
+                is_tool: true,
                 path: arch_dir,
                 sidecars: vec![complete, last_used],
                 parent_roots: vec![version_dir.clone(), tool_dir.to_path_buf()],

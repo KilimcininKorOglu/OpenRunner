@@ -1,6 +1,7 @@
 //! Runs the steps of a job.
 
 pub mod archive;
+pub mod blocking;
 pub mod cache;
 pub mod container;
 pub mod containers;
