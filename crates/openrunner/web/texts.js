@@ -427,7 +427,7 @@ export const TEXTS = {
     "settings.default": "Genel ayarla aynı",
     "settings.no_limit": "Sınır yok",
     "settings.extra_env":
-      "Bu kaydın job'larına verilen environment variable'lar. Her satıra bir AD=değer yazılır. Container içindeki adımlar bunları almaz. Bu sayfayı açabilen herkes değerleri görür.",
+      "Bu kaydın işlerine verilen environment variable'lar. Her satıra bir AD=değer yazılır. Container içindeki adımlar bunları almaz. Bu sayfayı açabilen herkes değerleri görür.",
     "settings.no_names": "Hiç kayıt yok.",
     "settings.locked":
       "Bu değeri bir environment variable belirliyor. Bu yüzden değer buradan değiştirilemez.",
