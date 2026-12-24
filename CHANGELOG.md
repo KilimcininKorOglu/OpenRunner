@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.3.0] - 2026-12-24
+
+### Added
+- Local cache server. With `cache_server = true`, the jobs keep the caches of `actions/cache`, `setup-node`, Docker builds with `type=gha` and similar tools on the disk of the server and not at GitHub. No workflow change is needed. It is off by default. `cache_server_max_size` (default 20 GB) limits the caches of all repositories together, and a registration can have its own `cache_server` value. The first jobs after the change find no cache.
+- `max_concurrent_jobs` limits the jobs that run at the same time on the whole server, over all registrations. The other jobs wait in the queue of GitHub. A registration that waits longer than 30 seconds shows as offline on GitHub until there is space.
+- `min_free_disk` stops new jobs while the disk of the data directory or of Docker has less free space than this value.
+- `openrunner settings` lists the settings, and `openrunner set` changes one. A running service uses the change at once.
+- `openrunner list` shows the registrations on the machine, also while the service is stopped. `openrunner status` shows what the running service does.
+- `openrunner doctor` looks for what keeps the machine from running jobs: the settings, the data directory, the service, Docker, SELinux, the connection to GitHub and each registration.
+- With `auto_update = true` the service looks for a new version once a day and installs it. The running jobs end before the restart. It is off by default.
+- With `log_format = "json"` each line of the service log is one JSON object. The lines about the start and the end of a job have the job and its result in their own fields.
+
+### Changed
+- When a job on the host ends, "Complete job" ends the programs that the job started and that still run. A program that must continue to run, for example one that starts with `nohup ... &`, has to start with `RUNNER_TRACKING_ID=""` in front of the command. On macOS, the programs of the system, such as `/bin/sleep`, are not found and continue to run.
+- On macOS, the service and its jobs run without the processor and disk limits of a background process. An existing install gets this after one run of the new `deploy/install-macos.sh`.
+
+### Fixed
+- `actions/cache/save`, `actions/cache/restore` and other actions whose script or Dockerfile lies above the directory of the action run. Earlier versions refused them.
+- A job on the host can open more files at the same time. Earlier versions kept the low limit of the service manager (256 on macOS, 1024 on Linux), so large builds and tests failed with "Too many open files".
+- An error in `config.toml` no longer writes the wrong line to the service log, because that line can hold the hash of a password.
+- A second run of `deploy/install-macos.sh` no longer fails with "Bootstrap failed: 5" and leaves the service stopped.
+- A live log connection that GitHub closed and that the service opened again is a warning in the service log and no longer an error.
+
 ## [1.2.1] - 2026-12-23
 
 ### Added
