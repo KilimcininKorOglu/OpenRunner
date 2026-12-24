@@ -3,12 +3,14 @@ name: openrunner
 description: >
   Moves the GitHub Actions jobs of the current repository onto a self-hosted
   OpenRunner runner (github.com/KilimcininKorOglu/OpenRunner). It scans every
-  workflow and the test code, measures the runner server over SSH when the user
-  has a connection, tells the user what breaks in container mode and in host mode
-  before the user picks one, then changes the workflow files for that mode and,
-  with the user's approval, registers the repository, sets the execution mode,
-  adds parallel registrations and applies the change to the running service. Without
-  SSH it lists the server commands in the report. Use it whenever the user runs
+  workflow and the test code, reads which runners the repository has on GitHub,
+  measures the runner server over SSH when the user gives a connection, tells the
+  user what breaks in container mode and in host mode before the user picks one,
+  then changes the workflow files for that mode and, with the user's approval,
+  registers the repository, sets the execution mode, adds parallel registrations
+  and applies the change to the running service. On a server that is connected
+  with its GitHub App, the user chooses the repository on GitHub and no command
+  runs on the server. Without SSH it lists the server commands in the report. Use it whenever the user runs
   /openrunner, mentions OpenRunner, wants CI on their own or a self-hosted
   runner, says GitHub Actions minutes, billing or a spending limit block the
   builds ("dakika bitti", "faturalama engeli", "kendi runner'ımda çalışsın",
@@ -18,7 +20,7 @@ description: >
 license: MIT
 metadata:
   author: KilimcininKorOglu
-  version: "1.1.0"
+  version: "1.2.0"
   category: devops
 argument-hint: ""
 ---
@@ -101,16 +103,24 @@ Build this table, one row per job:
 
 Also count the jobs of the widest stage: the largest number of jobs that can run at the same time after their `needs` are met. Step 4 uses it to size the parallel registrations. A matrix built at run time (`fromJson(needs.<job>.outputs.<name>)`) has no size in the file: count it from what the producing job reads, for example the files it lists.
 
-## Step 3: Measure the server
+## Step 3: Find the runner, then measure the server
 
-Ask the user with AskUserQuestion whether this machine has an SSH connection to the OpenRunner server. List up to three host aliases from `~/.ssh/config` (`awk '/^Host /{print $2}' ~/.ssh/config`) as options, plus "No SSH connection". The user can type another alias.
+Do not look for the server yourself. A host alias in `~/.ssh/config` says nothing about where OpenRunner runs: the server can be this computer, a machine at home, or a host under any name. GitHub knows which runners the repository has, so read that first:
 
-With a host alias:
+```sh
+gh api repos/OWNER/REPO/actions/runners --jq '.runners[] | {name, status, busy, labels: [.labels[].name]}'
+```
+
+- **The repository has a runner** with the label of the server (default `openrunner`): the move needs no new registration. Record its name and status.
+- **The repository has no such runner**: one must be added in Step 6. Tell the user the two ways (facts 33): on a server with version 1.5.0 or later that is connected with its GitHub App, the user chooses the repository for that App on GitHub and the server adds the registration itself; on every version, a registration is added on the server with a token.
+
+Then ask the user with AskUserQuestion whether you may measure the server over SSH. The options are "No SSH" and "Over SSH", and for the second one the user types the host name. Do not offer names from `~/.ssh/config`. The measurement makes the report exact (mode, image, missing commands), and the move works without it.
+
+With a host name:
 
 1. Run the connection test (`references/server.md`, section 1). If it fails, show the error line and continue on the no-SSH path.
 2. Run the read-only inventory (section 2).
 3. Probe every command from the Step 2 table in the job image and, as the service user, on the host (section 3).
-4. Read the GitHub side: `gh api repos/OWNER/REPO/actions/runners --jq '.runners[] | {name, status, busy, labels: [.labels[].name]}'`.
 
 Stop when OpenRunner is not installed on the server, and point the user to the Quick Start (https://openrunner.keremgok.tr/getting-started/). Installing OpenRunner is not part of this skill.
 
@@ -173,6 +183,12 @@ With SSH, ask once with AskUserQuestion and list every change: the config lines 
 4. Verify: `active`, a "Listening for Jobs" line for each new registration (after an update or a restart, for each registration of the server), and every registration of this repository `online` on GitHub. On failure, restore the backup as section 7 shows and report.
 
 Without SSH, put the same commands into the report as a numbered list, with `OWNER/REPO`, the registration names and the config lines filled in. The registration command keeps the `gh api ... | ssh ...` form so the token never appears on a screen.
+
+Through the GitHub App of the server (version 1.5.0 or later, facts 33), no command runs on the server:
+
+1. Give the user the address `https://github.com/settings/installations` and ask them to open **Configure** next to the App of the server (its name starts with `openrunner-`) and to add this repository to the chosen repositories. With "All repositories" there is nothing to do.
+2. Wait for the runner with a bounded loop of at most 7 minutes, because the server reads the choice every 5 minutes: repeat the `gh api repos/OWNER/REPO/actions/runners` call of Step 3 every 20 seconds until a runner with the label of the server is `online`. When none appears, say so and name what to check on the server: `openrunner status` shows the App and its last read, and the service log names the reason.
+3. The server adds one registration for the repository, with the name `<server>-<repository>`. More registrations for parallel jobs, the values of a `[registrations.<name>]` section and, for a public repository, the entry in `fork_pull_requests_disabled` (facts 12) are still changes on the server: make them over SSH with the approval above, or put them into the report as commands (`openrunner set`, or the Settings page of the web interface).
 
 ## Step 7: Verify with a real run
 
