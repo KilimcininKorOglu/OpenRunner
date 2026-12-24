@@ -217,6 +217,67 @@ fn a_zero_exponent_is_refused() {
     ));
 }
 
+/// `der` between the PEM lines of an RSA private key (RFC 7468 section 2),
+/// with 64 characters in a line.
+fn rsa_pem(der: &[u8], line_end: &str) -> String {
+    let body = BASE64.encode(der);
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect();
+    format!(
+        "-----BEGIN {PEM_LABEL}-----{line_end}{}{line_end}-----END {PEM_LABEL}-----{line_end}",
+        lines.join(line_end)
+    )
+}
+
+fn rfc_key_der() -> Vec<u8> {
+    private_key_der(&test_key::parameters())
+}
+
+#[test]
+fn a_pem_key_gives_the_rs256_signature_of_rfc_7515_appendix_a2() {
+    for line_end in ["\n", "\r\n"] {
+        let key = RunnerKey::from_rsa_pem(&rsa_pem(&rfc_key_der(), line_end)).unwrap();
+        let signature = key
+            .sign(SigningAlgorithm::Rs256, test_key::SIGNING_INPUT.as_bytes())
+            .unwrap();
+        assert_eq!(signature, test_key::decode(test_key::SIGNATURE));
+        assert_eq!(key.public_key().modulus, test_key::decode(test_key::N));
+    }
+}
+
+#[test]
+fn text_that_is_not_one_rsa_pem_key_is_refused() {
+    let pem = rsa_pem(&rfc_key_der(), "\n");
+    let truncated = rfc_key_der();
+    let truncated = &truncated[..truncated.len() - 1];
+    let mut longer = rfc_key_der();
+    longer.push(0);
+    let cases = [
+        String::new(),
+        "not a key".to_owned(),
+        // The PEM lines of another structure.
+        pem.replace("RSA PRIVATE KEY", "PRIVATE KEY"),
+        pem.replace("RSA PRIVATE KEY", "CERTIFICATE"),
+        format!("{pem}{pem}"),
+        format!("{pem}more text"),
+        format!("more text\n{pem}"),
+        pem.replacen('M', "!", 1),
+        rsa_pem(truncated, "\n"),
+        rsa_pem(&longer, "\n"),
+        rsa_pem(&[], "\n"),
+    ];
+    for text in cases {
+        assert!(
+            matches!(RunnerKey::from_rsa_pem(&text), Err(KeyError::NotPem)),
+            "{} characters",
+            text.len()
+        );
+    }
+}
+
 #[test]
 fn debug_output_never_shows_key_parts() {
     // RFC 7515 A.2 `d` starts with "Eq5x", the bytes 18, 174, 113.

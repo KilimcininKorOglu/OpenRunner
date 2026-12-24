@@ -53,6 +53,21 @@ pub enum KeyError {
     PartTooLong,
     #[error("signing with the RSA key failed")]
     Sign,
+    #[error("the text is not one RSA private key between its PEM lines")]
+    NotPem,
+}
+
+/// The label in the first and the last PEM line of an `RSAPrivateKey`
+/// (RFC 7468 section 2).
+pub(crate) const PEM_LABEL: &str = "RSA PRIVATE KEY";
+
+/// What is between the two PEM lines with `label`, or none when `pem` is
+/// not one such block.
+fn pem_body<'a>(pem: &'a str, label: &str) -> Option<&'a str> {
+    let body = pem.trim().strip_prefix("-----BEGIN ")?;
+    let body = body.strip_prefix(label)?.strip_prefix("-----")?;
+    let body = body.strip_suffix("-----")?.strip_suffix(label)?;
+    body.strip_suffix("-----END ")
 }
 
 /// The JWT signature algorithms in use.
@@ -154,6 +169,21 @@ impl RunnerKey {
         Ok(Self { pair, parameters })
     }
 
+    /// The key of a PEM text that holds one `RSAPrivateKey`
+    /// (RFC 8017 appendix A.1.2) and nothing else.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a text with other PEM lines, a body that is not base64 or not
+    /// that structure, and every key that [`Self::from_parameters`] refuses.
+    pub fn from_rsa_pem(pem: &str) -> Result<Self, KeyError> {
+        let body = pem_body(pem, PEM_LABEL).ok_or(KeyError::NotPem)?;
+        let text: String = body.split_ascii_whitespace().collect();
+        let der = BASE64.decode(text).map_err(|_| KeyError::NotPem)?;
+        let parts = rsa_private_key_parts(&der).map_err(|_| KeyError::NotPem)?;
+        Self::from_parameters(padded(parts)?)
+    }
+
     #[must_use]
     pub fn parameters(&self) -> &RsaParameters {
         &self.parameters
@@ -217,8 +247,12 @@ fn private_key_der(parameters: &RsaParameters) -> Vec<u8> {
 /// two CRT exponents and the CRT coefficient (RFC 8017 appendix A.1.2) half
 /// as long, rounded up.
 fn parameters_from_pkcs8(pkcs8: &[u8]) -> Result<RsaParameters, KeyError> {
-    let [modulus, exponent, d, p, q, dp, dq, inverse_q] =
-        rsa_private_key_parts(private_key_info(pkcs8)?)?;
+    padded(rsa_private_key_parts(private_key_info(pkcs8)?)?)
+}
+
+/// The parts of an `RSAPrivateKey` at their fixed widths.
+fn padded(parts: [&[u8]; 8]) -> Result<RsaParameters, KeyError> {
+    let [modulus, exponent, d, p, q, dp, dq, inverse_q] = parts;
     let full = modulus.len();
     let half = full.div_ceil(2);
     Ok(RsaParameters {

@@ -206,7 +206,7 @@ pub enum TokenKind {
 }
 
 impl TokenKind {
-    fn path(self) -> &'static str {
+    pub(crate) fn path(self) -> &'static str {
         match self {
             Self::Registration => "registration-token",
             Self::Remove => "remove-token",
@@ -241,8 +241,8 @@ pub struct Tenant {
 }
 
 #[derive(Deserialize)]
-struct TokenAnswer {
-    token: Option<String>,
+pub(crate) struct TokenAnswer {
+    pub(crate) token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -369,7 +369,7 @@ fn tenant_from(endpoint: &Url, answer: TenantAnswer) -> Result<Tenant, RequestEr
     })
 }
 
-fn non_empty(
+pub(crate) fn non_empty(
     endpoint: &Url,
     value: Option<String>,
     reason: &'static str,

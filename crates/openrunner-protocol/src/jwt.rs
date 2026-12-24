@@ -55,7 +55,50 @@ pub fn client_assertion(
         "nbf": not_before,
         "exp": not_before.saturating_add(ASSERTION_LIFETIME.as_secs()),
     });
-    let signing_input = format!("{}.{}", encode(&header), encode(&claims));
+    signed(key, algorithm, &header, &claims)
+}
+
+/// How long an App assertion is valid after `now`.
+pub const APP_ASSERTION_LIFETIME: Duration = Duration::from_mins(9);
+
+/// How long before `now` an App assertion says it was issued, so that a
+/// clock that runs fast does not make it one of the future.
+const APP_ASSERTION_BACKDATE: Duration = Duration::from_mins(1);
+
+/// A signed assertion that a GitHub App with `client_id` makes about itself.
+///
+/// The header is `{"alg": "RS256", "typ": "JWT"}`. The claims are `iss` set
+/// to the client id, and `iat` and `exp` in Unix seconds.
+///
+/// # Errors
+///
+/// Fails when the clock is before 1970 or when signing fails.
+pub fn app_assertion(
+    key: &RunnerKey,
+    client_id: &str,
+    now: SystemTime,
+) -> Result<String, AssertionError> {
+    let now = now
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| AssertionError::Clock)?
+        .as_secs();
+    let algorithm = SigningAlgorithm::Rs256;
+    let header = json!({ "alg": algorithm.name(), "typ": "JWT" });
+    let claims = json!({
+        "iat": now.saturating_sub(APP_ASSERTION_BACKDATE.as_secs()),
+        "exp": now.saturating_add(APP_ASSERTION_LIFETIME.as_secs()),
+        "iss": client_id,
+    });
+    signed(key, algorithm, &header, &claims)
+}
+
+fn signed(
+    key: &RunnerKey,
+    algorithm: SigningAlgorithm,
+    header: &Value,
+    claims: &Value,
+) -> Result<String, AssertionError> {
+    let signing_input = format!("{}.{}", encode(header), encode(claims));
     let signature = key.sign(algorithm, signing_input.as_bytes())?;
     Ok(format!(
         "{signing_input}.{}",

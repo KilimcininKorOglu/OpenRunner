@@ -124,6 +124,45 @@ fn an_rs256_assertion_verifies_with_pkcs1_only() {
     assert!(!verifies(&RSA_PSS_2048_8192_SHA256, &token));
 }
 
+// app_assertion. Source: GitHub Docs, "Generating a JSON Web Token (JWT) for
+// a GitHub App": RS256; `iat` 60 seconds in the past; `exp` no more than 10
+// minutes into the future; `iss` the client ID.
+
+const APP_CLIENT_ID: &str = "Iv23liEXAMPLEexample";
+
+#[test]
+fn an_app_assertion_names_rs256_and_verifies_with_pkcs1_only() {
+    let token = app_assertion(&key(), APP_CLIENT_ID, now()).unwrap();
+    let header = object(&parts(&token)[0]);
+    assert_eq!(header.len(), 2);
+    assert_eq!(header["alg"], "RS256");
+    assert_eq!(header["typ"], "JWT");
+    assert!(verifies(&RSA_PKCS1_2048_8192_SHA256, &token));
+    assert!(!verifies(&RSA_PSS_2048_8192_SHA256, &token));
+}
+
+#[test]
+fn an_app_assertion_is_issued_a_minute_ago_and_ends_within_ten_minutes() {
+    let token = app_assertion(&key(), APP_CLIENT_ID, now()).unwrap();
+    let claims = object(&parts(&token)[1]);
+    let mut names: Vec<&str> = claims.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["exp", "iat", "iss"]);
+    assert_eq!(claims["iss"], APP_CLIENT_ID);
+    assert_eq!(claims["iat"], Value::from(NOW_SECS - 60));
+    let end = claims["exp"].as_u64().unwrap();
+    assert!(end > NOW_SECS && end <= NOW_SECS + 600, "{end}");
+}
+
+#[test]
+fn an_app_assertion_with_a_clock_before_1970_is_refused() {
+    let before = UNIX_EPOCH - Duration::from_secs(1);
+    assert!(matches!(
+        app_assertion(&key(), APP_CLIENT_ID, before),
+        Err(AssertionError::Clock)
+    ));
+}
+
 #[test]
 fn a_clock_before_1970_is_refused() {
     let before = UNIX_EPOCH - Duration::from_secs(1);
