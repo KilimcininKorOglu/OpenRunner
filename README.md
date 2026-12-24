@@ -27,12 +27,12 @@ Browse the full documentation site at **https://openrunner.keremgok.tr/** or rea
 | [Quick Start](docs/getting-started.md)                                 | Download, signature verification, service setup, registration, and smoke workflow                                                                                               |
 | [Installation](docs/installation.md)                                   | Release artifacts, `.deb` and `.rpm` packages, Homebrew, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, and source builds                                     |
 | [CLI Reference](docs/cli.md)                                           | `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, `mcp-token`, compatibility flags, and `ACTIONS_RUNNER_INPUT_*` |
-| [Configuration](docs/configuration.md)                                 | `config.toml`, `OPENRUNNER_*` overrides, per-registration limits, proxies, and HTTP tuning                                                                                      |
+| [Configuration](docs/configuration.md)                                 | `config.toml`, `OPENRUNNER_*` overrides, per-registration limits and environment variables, proxies, and HTTP tuning                                                            |
 | [Web Interface and MCP](docs/web-interface.md)                         | Managing the service from a browser or an AI client, SSH tunnel, reverse proxy, and MCP tools                                                                                   |
 | [Execution Modes](docs/execution-modes.md)                             | `auto`, `host`, and `container` behavior, Docker-less hosts, and Node.js `externals`                                                                                            |
 | [Job Images](docs/job-images.md)                                       | Images with the common build tools and one language each, their tags, and fixed versions                                                                                        |
 | [Security and Hooks](docs/security-and-hooks.md)                       | Fork PR blocking, `0600` permissions, masking, TLS, `systemd` hardening, and job hooks                                                                                          |
-| [Observability and Maintenance](docs/observability-and-maintenance.md) | Prometheus `/metrics`, startup crash cleanup, shared caches, and diagnostic logs                                                                                                |
+| [Observability and Maintenance](docs/observability-and-maintenance.md) | Prometheus `/metrics`, startup crash cleanup, shared caches, removal of old Docker images, and diagnostic logs                                                                  |
 | [Updating and Troubleshooting](docs/updating-and-troubleshooting.md)   | Signed `openrunner update`, service restarts, and common issue fixes                                                                                                            |
 | [Benchmarks](docs/benchmarks.md)                                       | Side-by-side idle memory, testbed workflows, and production Go repo comparison                                                                                                  |
 | [Runner Protocol](docs/protocol.md)                                    | HTTP/WebSocket protocol specification backed by source references and scrubbed captures                                                                                         |
@@ -61,6 +61,16 @@ minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDa
 ```
 
 ### Linux (`systemd`)
+
+A `.deb` or `.rpm` package installs OpenRunner and starts the service:
+
+```sh
+sudo apt install ./openrunner_<version>_amd64.deb      # Debian, Ubuntu
+sudo dnf install ./openrunner-<version>-1.x86_64.rpm   # RHEL, AlmaLinux, Fedora
+sudo -u openrunner openrunner configure --unattended --url <url> --token <token> --registration <name>
+```
+
+With the install script:
 
 ```sh
 sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <version> --apply

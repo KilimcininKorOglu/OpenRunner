@@ -27,12 +27,12 @@ Tam dokümantasyon sitesini **https://openrunner.keremgok.tr/tr/** adresinden ok
 | [Hızlı Başlangıç](docs/getting-started.tr.md)                           | İndirme, imza doğrulama, servis kurulumu, kayıt ekleme ve test workflow                                                                                                       |
 | [Kurulum](docs/installation.tr.md)                                      | Release dosyaları, `.deb` ve `.rpm` paketleri, Homebrew, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh` ve kaynaktan build                                   |
 | [CLI Referansı](docs/cli.tr.md)                                         | `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, `mcp-token`, uyumluluk flag'leri ve `ACTIONS_RUNNER_INPUT_*` |
-| [Yapılandırma](docs/configuration.tr.md)                                | `config.toml`, `OPENRUNNER_*` değişkenleri, kayıt bazlı sınırlar, proxy ve HTTP ayarları                                                                                      |
+| [Yapılandırma](docs/configuration.tr.md)                                | `config.toml`, `OPENRUNNER_*` değişkenleri, kayıt bazlı sınırlar ve ortam değişkenleri, proxy ve HTTP ayarları                                                                |
 | [Web Arayüzü ve MCP](docs/web-interface.tr.md)                          | Servisi tarayıcıdan veya yapay zekâ istemcisinden yönetme, SSH tüneli, reverse proxy ve MCP tool'ları                                                                         |
 | [Çalışma Modları](docs/execution-modes.tr.md)                           | `auto`, `host` ve `container` davranışları, Docker olmayan makineler ve Node.js `externals`                                                                                   |
 | [Job Image'ları](docs/job-images.tr.md)                                 | Sık kullanılan araçları içeren image'lar, dillere özel image'lar, tag'ler ve sabit sürümler                                                                                   |
 | [Güvenlik ve Hook'lar](docs/security-and-hooks.tr.md)                   | Fork PR engelleme, `0600` izinleri, maskeleme, TLS, `systemd` sertleştirme ve job hook'ları                                                                                   |
-| [Gözlemlenebilirlik ve Bakım](docs/observability-and-maintenance.tr.md) | Prometheus `/metrics`, açılış crash temizliği, ortak cache'ler ve tanılama logları                                                                                            |
+| [Gözlemlenebilirlik ve Bakım](docs/observability-and-maintenance.tr.md) | Prometheus `/metrics`, açılış crash temizliği, ortak cache'ler, eski Docker image'larının silinmesi ve tanılama logları                                                       |
 | [Güncelleme ve Sorun Giderme](docs/updating-and-troubleshooting.tr.md)  | İmzalı `openrunner update`, servis yeniden başlatma ve yaygın hata çözümleri                                                                                                  |
 | [Performans Karşılaştırmaları](docs/benchmarks.tr.md)                   | Yan yana boşta bellek, test repository'si ve gerçek Go servis repository'si karşılaştırması                                                                                   |
 | [Runner Protokolü](docs/protocol.tr.md)                                 | Kaynak referansları ve temizlenmiş kayıtlarla desteklenen HTTP/WebSocket protokolü                                                                                            |
@@ -61,6 +61,16 @@ minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDa
 ```
 
 ### Linux (`systemd`)
+
+`.deb` veya `.rpm` paketi OpenRunner'ı kurar ve servisi başlatır:
+
+```sh
+sudo apt install ./openrunner_<sürüm>_amd64.deb      # Debian, Ubuntu
+sudo dnf install ./openrunner-<sürüm>-1.x86_64.rpm   # RHEL, AlmaLinux, Fedora
+sudo -u openrunner openrunner configure --unattended --url <url> --token <token> --registration <ad>
+```
+
+Kurulum script'i ile:
 
 ```sh
 sudo deploy/install.sh --binary ./openrunner-linux-x64 --version <sürüm> --apply
