@@ -563,3 +563,148 @@ fn an_unexpected_input_is_named_beside_the_valid_ones() {
         "Unexpected input(s) 'foo', valid inputs are ['bar', 'baz']"
     );
 }
+
+type Arrivals = std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>;
+
+/// Serves the actions `org/{name}@v1`, each archive after `delay`; an archive
+/// of `missing` is not there. Returns when each archive was asked for.
+async fn mount_slow_mocks(
+    tls: &TlsMock,
+    root: &Path,
+    names: &[&str],
+    missing: &str,
+    delay: std::time::Duration,
+) -> Arrivals {
+    let arrivals = Arrivals::default();
+    let manifest = "name: Slow\nruns:\n  using: node24\n  main: main.js\n";
+    let tarball = build_action_tarball(root, &[("action.yml", manifest)]);
+    let mut actions = serde_json::Map::new();
+    for (index, name) in names.iter().enumerate() {
+        let tar_path = format!("/tar/{name}.tgz");
+        let info = json!({
+            "name": format!("org/{name}"),
+            "resolved_name": format!("org/{name}"),
+            "resolved_sha": format!("{index:040}"),
+            "version": "v1",
+            "tar_url": tls.url(&tar_path),
+            "zip_url": null
+        });
+        actions.insert(format!("org/{name}@v1"), info);
+        let answer = if *name == missing {
+            ResponseTemplate::new(404)
+        } else {
+            ResponseTemplate::new(200).set_body_bytes(tarball.clone())
+        };
+        Mock::given(method("GET"))
+            .and(path(tar_path))
+            .respond_with({
+                let (answer, arrivals) = (answer.set_delay(delay), Arrivals::clone(&arrivals));
+                move |_: &wiremock::Request| {
+                    arrivals.lock().unwrap().push(std::time::Instant::now());
+                    answer.clone()
+                }
+            })
+            .mount(tls.server())
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path(
+            "/launch/actions/build/22222222-2222-2222-2222-222222222222/jobs/33333333-3333-3333-3333-333333333333/runnerresolve/actions",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "actions": actions })))
+        .mount(tls.server())
+        .await;
+    arrivals
+}
+
+/// Prepares one step for each of `names`; returns the result and the names in
+/// the download lines of the log.
+async fn prepare_named(h: &mut TestHarness, root: &Path, names: &[&str]) -> (bool, Vec<String>) {
+    let template = h.body.steps[0].clone();
+    h.body.steps = names
+        .iter()
+        .map(|name| Step {
+            reference: StepReference::Repository {
+                name: Some(format!("org/{name}")),
+                git_ref: Some("v1".to_owned()),
+                repository_type: Some("GitHub".to_owned()),
+                path: None,
+            },
+            ..template.clone()
+        })
+        .collect();
+    let dirs = work_dirs(h, root, "runner1");
+    let mut timeline = new_timeline(h);
+    let mut step = timeline
+        .step("55555555-5555-5555-5555-555555555555", SET_UP_JOB)
+        .unwrap();
+    let steps = h.body.steps.iter();
+    let display_names: Vec<_> = steps.map(StepDisplayName::new).collect();
+    let prepared = prepare_actions(
+        &mut timeline,
+        &mut step,
+        &h.client,
+        &h.settings,
+        &h.job,
+        &h.body,
+        &dirs,
+        &h.body.steps,
+        &display_names,
+    )
+    .await;
+    assert!(timeline.complete(step, TaskResult::Succeeded).is_ok());
+    // After a failure, an archive that is being unpacked goes a little later.
+    let tmp = dirs.work.join(ACTIONS_DIR).join(".tmp");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while fs::read_dir(&tmp).unwrap().count() > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a download left files"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let log: String = fs::read_dir(&h.pages)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|file| file.to_string_lossy().contains("55555555"))
+        .map(|file| fs::read_to_string(file).unwrap())
+        .collect();
+    let logged = log.lines().filter_map(|line| {
+        let (_, rest) = line.split_once("Download action repository 'org/")?;
+        rest.split_once('@').map(|(name, _)| name.to_owned())
+    });
+    (prepared.is_ok(), logged.collect())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn actions_are_downloaded_at_the_same_time_and_logged_in_their_order() {
+    let root = TempDir::new().unwrap();
+    let tls = TlsMock::start().await;
+    let names = ["one", "two", "three", "four"];
+    let delay = std::time::Duration::from_secs(2);
+    let arrivals = mount_slow_mocks(&tls, root.path(), &names, "", delay).await;
+    let mut h = new_harness(root.path(), &tls, "org/one", "v1");
+
+    let (is_ok, logged) = prepare_named(&mut h, root.path(), &names).await;
+
+    assert!(is_ok);
+    assert_eq!(logged, names);
+    // The last one is asked for before the first one is answered.
+    let arrivals = arrivals.lock().unwrap();
+    assert_eq!(arrivals.len(), names.len());
+    assert!(arrivals[names.len() - 1] - arrivals[0] < delay);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_download_ends_the_log_at_its_action() {
+    let root = TempDir::new().unwrap();
+    let tls = TlsMock::start().await;
+    let names = ["one", "two", "three"];
+    mount_slow_mocks(&tls, root.path(), &names, "two", std::time::Duration::ZERO).await;
+    let mut h = new_harness(root.path(), &tls, "org/one", "v1");
+
+    let (is_ok, logged) = prepare_named(&mut h, root.path(), &names).await;
+
+    assert!(!is_ok);
+    assert_eq!(logged, ["one", "two"]);
+}
