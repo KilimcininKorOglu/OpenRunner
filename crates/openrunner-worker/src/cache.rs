@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
 use crate::blocking::off_thread;
+use crate::modes;
 use crate::prepare::clean_temp;
 
 /// Default cache cap: 10 GiB.
@@ -217,7 +218,8 @@ impl CacheManager {
             let tools_dir = (state.active_jobs == 0).then(|| state.tools_dir.clone());
             (state.actions_dir.clone(), tools_dir)
         };
-        let collect = move || collect_entries(&actions_dir, tools_dir.as_deref());
+        let evicted = self.evicted_dir();
+        let collect = move || collect_entries(&evicted, &actions_dir, tools_dir.as_deref());
         let mut entries = VecDeque::from(off_thread(collect).await?);
         let mut stuck = Vec::new();
         loop {
@@ -239,6 +241,10 @@ impl CacheManager {
         }
     }
 
+    fn evicted_dir(&self) -> PathBuf {
+        self.inner.borrow().actions_dir.with_file_name(EVICTED)
+    }
+
     /// Takes the least recently used of `entries` out of the cache until the
     /// rest fits the limit. An entry that cannot be moved goes to `stuck`,
     /// whose size counts too.
@@ -251,6 +257,7 @@ impl CacheManager {
         entries: &mut VecDeque<CacheItem>,
         stuck: &mut Vec<CacheItem>,
     ) -> Vec<CacheItem> {
+        let evicted = self.evicted_dir();
         let state = self.inner.borrow();
         let pinned = state.pinned_dirs();
         let is_free = |item: &CacheItem| {
@@ -270,7 +277,7 @@ impl CacheManager {
             let Some(item) = entries.pop_front() else {
                 break;
             };
-            if let Some(path) = set_aside(&item) {
+            if let Some(path) = set_aside(&item, &evicted) {
                 total = total.saturating_sub(item.bytes);
                 taken.push(CacheItem { path, ..item });
             } else {
@@ -339,19 +346,25 @@ struct CacheItem {
     last_used_ns: u128,
 }
 
-/// What an entry that left the cache has at the end of its name, with a
-/// number behind it.
-const SET_ASIDE: &str = ".evicted";
+/// The directory beside those of the caches for what leaves them.
+const EVICTED: &str = "evicted";
 
-/// Renames the entry, so that no job finds it any more, and removes its
-/// markers. Returns its path, or none when it cannot be renamed.
-fn set_aside(item: &CacheItem) -> Option<PathBuf> {
-    if is_set_aside(&item.path) {
+/// Moves the entry to `evicted`, so that no job finds it any more, and removes
+/// its markers. Returns its path, or none when it cannot be moved.
+///
+/// Containers can write to the tool cache, and one may start while entries are
+/// deleted. No container has `evicted`, so none can put a link in the way of
+/// the delete.
+fn set_aside(item: &CacheItem, evicted: &Path) -> Option<PathBuf> {
+    if item.path.starts_with(evicted) {
         return Some(item.path.clone());
     }
+    modes::create_dir_all(evicted, 0o700).ok()?;
     let aside = (0..=u32::MAX)
-        .map(|number| marker_path(&item.path, &format!("{SET_ASIDE}{number}")))
+        .map(|number| evicted.join(number.to_string()))
         .find(|path| fs::symlink_metadata(path).is_err())?;
+    // A directory that is not writable cannot move to another parent.
+    let _ = modes::make_writable(&item.path);
     match fs::rename(&item.path, &aside) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -363,13 +376,17 @@ fn set_aside(item: &CacheItem) -> Option<PathBuf> {
     Some(aside)
 }
 
-fn is_set_aside(path: &Path) -> bool {
-    path.file_name()
-        .and_then(OsStr::to_str)
-        .and_then(|name| name.rsplit_once(SET_ASIDE))
-        .is_some_and(|(_, number)| {
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-        })
+/// What earlier evictions could not delete.
+fn collect_evicted(evicted: &Path) -> Result<Vec<CacheItem>, CacheError> {
+    let left = child_dirs(evicted)?.into_iter().map(|path| CacheItem {
+        is_tool: false,
+        bytes: dir_size(&path),
+        path,
+        sidecars: Vec::new(),
+        parent_roots: Vec::new(),
+        last_used_ns: 0,
+    });
+    Ok(left.collect())
 }
 
 /// Deletes `taken`; returns the entries that are gone and those that still
@@ -384,14 +401,16 @@ fn remove_entries(taken: Vec<CacheItem>) -> (Vec<CacheItem>, Vec<CacheItem>) {
 /// The entries of the cache, the least recently used first. What an earlier
 /// eviction could not delete comes before all others.
 fn collect_entries(
+    evicted: &Path,
     actions_dir: &Path,
     tools_dir: Option<&Path>,
 ) -> Result<Vec<CacheItem>, CacheError> {
-    let mut entries = collect_action_entries(actions_dir)?;
+    let mut entries = collect_evicted(evicted)?;
+    entries.extend(collect_action_entries(actions_dir)?);
     if let Some(tools_dir) = tools_dir {
         entries.extend(collect_tool_entries(tools_dir)?);
     }
-    entries.sort_by_key(|item| (!is_set_aside(&item.path), item.last_used_ns));
+    entries.sort_by_key(|item| item.last_used_ns);
     Ok(entries)
 }
 
