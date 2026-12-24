@@ -977,6 +977,9 @@ fn emit_matcher_issue(rt: &mut OutputRuntime<'_, '_>, escaped: &str) -> bool {
         repository: &repository,
     };
     let resolved = rt.job.matchers.match_line(escaped, &ctx);
+    for text in resolved.warnings {
+        rt.log.warning(&text);
+    }
     for msg in resolved.debug {
         rt.log.debug(&msg);
     }

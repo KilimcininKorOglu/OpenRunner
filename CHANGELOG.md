@@ -9,6 +9,9 @@
 - When a newer version of a job image arrives, OpenRunner removes the old version after the job, so old versions no longer fill the disk. It removes only images that a job used, and never one that has a tag or that a container uses.
 - A server without `default_image` uses the `full` job image and no longer `ubuntu:24.04`. It downloads about 700 MB when it needs the image for the first time. `default_image = "ubuntu:24.04"` brings the old image back. A server that sets `default_image` keeps its image.
 
+### Fixed
+- `actions/setup-dotnet` and other actions whose problem matcher looks ahead or behind in its pattern run. Earlier versions failed the step with "look-around, including look-ahead and look-behind, is not supported".
+
 ## [1.3.0] - 2026-12-24
 
 ### Added

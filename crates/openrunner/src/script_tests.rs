@@ -1588,6 +1588,26 @@ async fn workflow_commands_add_and_remove_problem_matchers() {
 }
 
 #[tokio::test]
+async fn a_matcher_that_backtracks_without_end_goes_with_a_warning_and_the_line_stays() {
+    let fixture = fixture();
+    let body = body(|_| {});
+    let mut contexts = fixture.contexts(&body);
+    let ws = setup_matcher_repo(&fixture, &mut contexts);
+    let endless = r#"{"problemMatcher":[{"owner":"endless","pattern":[{"regexp":"^((a|aa)+)(?<!a)$","message":1}]}]}"#;
+    assert!(fs::write(ws.join("endless.json"), endless).is_ok());
+    let line = "a".repeat(5000);
+    fixture.answer("run", &format!("::add-matcher::endless.json\n{line}\n"), 0);
+    let mut job_state = job(&body);
+    let mut sink = DebugLines::default();
+    let ran = run_with_log(&fixture, &mut job_state, &mut contexts, &mut sink).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded);
+    assert!(!ran.command_failed && job_state.matchers.is_empty());
+    let warned = "##[warning]Removing issue matcher 'endless'.";
+    assert!(sink.lines.iter().any(|text| text.starts_with(warned)));
+    assert!(sink.lines.contains(&line));
+}
+
+#[tokio::test]
 async fn workflow_commands_remove_matcher_by_file_and_fail_on_invalid_matcher() {
     let fixture = fixture();
     let body = body(|_| {});

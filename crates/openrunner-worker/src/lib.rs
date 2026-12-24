@@ -9,6 +9,7 @@ pub mod event;
 pub mod feed;
 pub mod file_commands;
 pub mod format;
+mod line_pattern;
 pub mod log;
 pub mod mask;
 pub mod matcher;

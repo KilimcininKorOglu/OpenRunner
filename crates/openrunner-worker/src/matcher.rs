@@ -6,10 +6,10 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use openrunner_protocol::run_service::AnnotationLevel;
-use regex::{Captures, Regex};
 use serde::{Deserialize, Deserializer};
 
 use crate::container::JobContainer;
+use crate::line_pattern::LinePattern;
 use crate::timeline::Issue;
 
 const DEFAULT_SERVER_URL: &str = "https://github.com";
@@ -91,8 +91,18 @@ pub enum MatcherError {
     Regex {
         pattern: String,
         #[source]
-        source: regex::Error,
+        source: Box<fancy_regex::Error>,
     },
+}
+
+/// How a search in a line ended.
+type Searched<T> = Result<Option<T>, Box<fancy_regex::Error>>;
+
+fn compile(pattern: &str) -> Result<LinePattern, MatcherError> {
+    LinePattern::new(pattern).map_err(|source| MatcherError::Regex {
+        pattern: pattern.to_owned(),
+        source,
+    })
 }
 
 impl IssueMatchersConfig {
@@ -179,11 +189,7 @@ impl IssuePatternConfig {
         if self.is_loop && self.message.is_none() {
             return Err(MatcherError::LoopMissingMessage);
         }
-        let regex = Regex::new(&self.regexp).map_err(|source| MatcherError::Regex {
-            pattern: self.regexp.clone(),
-            source,
-        })?;
-        let groups = regex.captures_len();
+        let groups = compile(&self.regexp)?.groups();
         let fields = [
             ("file", self.file),
             ("line", self.line),
@@ -248,15 +254,12 @@ struct CompiledPattern {
     message: Option<usize>,
     from_path: Option<usize>,
     is_loop: bool,
-    regex: Regex,
+    regex: LinePattern,
 }
 
 impl CompiledPattern {
     fn from_config(cfg: &IssuePatternConfig) -> Result<Self, MatcherError> {
-        let regex = Regex::new(&cfg.regexp).map_err(|source| MatcherError::Regex {
-            pattern: cfg.regexp.clone(),
-            source,
-        })?;
+        let regex = compile(&cfg.regexp)?;
         Ok(Self {
             file: to_group_index(cfg.file),
             line: to_group_index(cfg.line),
@@ -270,7 +273,7 @@ impl CompiledPattern {
         })
     }
 
-    fn extract(&self, base: Option<&IssueMatch>, caps: &Captures<'_>) -> IssueMatch {
+    fn extract(&self, base: Option<&IssueMatch>, caps: &[&str]) -> IssueMatch {
         IssueMatch {
             file: pick_field(base.and_then(|b| b.file.as_ref()), caps, self.file),
             line: pick_field(base.and_then(|b| b.line.as_ref()), caps, self.line),
@@ -291,19 +294,12 @@ fn to_group_index(value: Option<i64>) -> Option<usize> {
     value.and_then(|idx| usize::try_from(idx).ok())
 }
 
-fn pick_field(
-    existing: Option<&String>,
-    caps: &Captures<'_>,
-    index: Option<usize>,
-) -> Option<String> {
+fn pick_field(existing: Option<&String>, caps: &[&str], index: Option<usize>) -> Option<String> {
     if let Some(val) = existing {
         return Some(val.clone());
     }
-    let idx = index?;
-    Some(
-        caps.get(idx)
-            .map_or_else(String::new, |m| m.as_str().to_owned()),
-    )
+    let group = caps.get(index?).copied();
+    Some(group.unwrap_or_default().to_owned())
 }
 
 struct CompiledMatcher {
@@ -347,18 +343,17 @@ impl CompiledMatcher {
         found
     }
 
-    fn match_line(&mut self, line: &str) -> Option<IssueMatch> {
+    /// Fails when a pattern backtracks over the limit on this line.
+    fn match_line(&mut self, line: &str) -> Searched<IssueMatch> {
         if self.patterns.len() == 1 {
             let pat = &self.patterns[0];
-            return pat
-                .regex
-                .captures(line)
-                .map(|caps| self.with_defaults(pat.extract(None, &caps)));
+            let caps = pat.regex.captures(line)?;
+            return Ok(caps.map(|caps| self.with_defaults(pat.extract(None, &caps))));
         }
         self.match_multiline(line)
     }
 
-    fn match_multiline(&mut self, line: &str) -> Option<IssueMatch> {
+    fn match_multiline(&mut self, line: &str) -> Searched<IssueMatch> {
         let last = self.patterns.len() - 1;
         for idx in (0..self.patterns.len()).rev() {
             let running = if idx > 0 {
@@ -369,11 +364,11 @@ impl CompiledMatcher {
             if idx > 0 && running.is_none() {
                 continue;
             }
-            if let Some(found) = self.step_pattern(idx, last, line, running) {
-                return Some(found);
+            if let Some(found) = self.step_pattern(idx, last, line, running)? {
+                return Ok(Some(found));
             }
         }
-        None
+        Ok(None)
     }
 
     fn step_pattern(
@@ -382,12 +377,12 @@ impl CompiledMatcher {
         last: usize,
         line: &str,
         running: Option<IssueMatch>,
-    ) -> Option<IssueMatch> {
+    ) -> Searched<IssueMatch> {
         let pat = &self.patterns[idx];
-        let Some(caps) = pat.regex.captures(line) else {
+        let Some(caps) = pat.regex.captures(line)? else {
             let clear_slot = if idx == last { idx - 1 } else { idx };
             self.state[clear_slot] = None;
-            return None;
+            return Ok(None);
         };
         let next = pat.extract(running.as_ref(), &caps);
         if idx == last {
@@ -396,10 +391,10 @@ impl CompiledMatcher {
             if preserve {
                 self.state[idx - 1] = running;
             }
-            return Some(self.with_defaults(next));
+            return Ok(Some(self.with_defaults(next)));
         }
         self.state[idx] = Some(next);
-        None
+        Ok(None)
     }
 }
 
@@ -419,6 +414,8 @@ pub struct MatchContext<'a> {
 
 /// Outcome of converting a matched output line into a structured [`Issue`].
 pub struct ResolvedLine {
+    /// One text for each matcher that this line removed.
+    pub warnings: Vec<String>,
     pub debug: Vec<String>,
     pub issue: Option<Issue>,
 }
@@ -468,31 +465,49 @@ impl MatcherSet {
     }
 
     /// Strips ANSI color sequences and evaluates active matchers in order.
-    /// When any matcher matches, all other matchers are reset.
+    /// When any matcher matches, all other matchers are reset. A matcher whose
+    /// pattern backtracks over the limit is removed.
     #[must_use]
     pub fn match_line(&mut self, raw_line: &str, ctx: &MatchContext<'_>) -> ResolvedLine {
-        let mut debug = Vec::new();
+        let mut resolved = ResolvedLine {
+            warnings: Vec::new(),
+            debug: Vec::new(),
+            issue: None,
+        };
         if self.matchers.is_empty() {
-            return ResolvedLine { debug, issue: None };
+            return resolved;
         }
         let stripped = strip_ansi(raw_line);
-        let mut matched = None;
-        for (idx, matcher) in self.matchers.iter_mut().enumerate() {
-            if let Some(found) = matcher.match_line(&stripped) {
-                matched = Some((idx, found));
-                break;
-            }
-        }
-        let Some((winner, found)) = matched else {
-            return ResolvedLine { debug, issue: None };
+        let Some((winner, found)) = self.first_match(&stripped, &mut resolved.warnings) else {
+            return resolved;
         };
         for (idx, matcher) in self.matchers.iter_mut().enumerate() {
             if idx != winner {
                 matcher.reset();
             }
         }
-        let issue = convert_match(&found, &stripped, ctx, &mut debug);
-        ResolvedLine { debug, issue }
+        resolved.issue = convert_match(&found, &stripped, ctx, &mut resolved.debug);
+        resolved
+    }
+
+    /// The first matcher that `line` completes, by its place.
+    fn first_match(
+        &mut self,
+        line: &str,
+        warnings: &mut Vec<String>,
+    ) -> Option<(usize, IssueMatch)> {
+        let mut idx = 0;
+        while let Some(matcher) = self.matchers.get_mut(idx) {
+            match matcher.match_line(line) {
+                Ok(Some(found)) => return Some((idx, found)),
+                Ok(None) => idx += 1,
+                Err(error) => {
+                    let owner = self.matchers.remove(idx).owner;
+                    warnings.push(format!("Removing issue matcher '{owner}'. Error: {error}"));
+                }
+            }
+        }
+        None
     }
 }
 

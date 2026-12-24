@@ -195,6 +195,76 @@ fn multiline_loop_ansi_strip_from_path_and_repo_guard_work_end_to_end() {
     assert!(set.is_empty());
 }
 
+/// The matcher that the setup action of a compiler adds, as it is published.
+const LOOK_BEHIND: &str = r#"{"problemMatcher":[{"owner":"csc","pattern":[{
+    "regexp":"^\\s*(?:\\d+>\\s*)?([^\\s].*)\\((\\d+)(?:,(\\d+))?(?:,\\d+)*\\):\\s+(error|warning)\\s+([a-zA-Z]+(?<!MSB)\\d*):\\s*(.*?)\\s+\\[(.*?)\\]$",
+    "file":1,"line":2,"column":3,"severity":4,"code":5,"message":6,"fromPath":7
+}]}]}"#;
+
+/// The match of `line` by the only matcher of `config`.
+fn found(config: &str, line: &str) -> Option<IssueMatch> {
+    let config = IssueMatchersConfig::parse_json(config).unwrap();
+    let mut matcher = CompiledMatcher::from_config(&config.matchers[0]).unwrap();
+    matcher.match_line(line).unwrap()
+}
+
+#[test]
+fn a_pattern_that_looks_behind_reads_the_fields_of_a_compiler_error() {
+    let text = |value: &str| Some(value.to_owned());
+    let line = "    20>/w/some/SomeFile.cs(8,2): error CS1014: A get or set accessor expected [/w/some/Some.csproj]";
+    let expected = IssueMatch {
+        file: text("/w/some/SomeFile.cs"),
+        line: text("8"),
+        column: text("2"),
+        severity: text("error"),
+        code: text("CS1014"),
+        message: text("A get or set accessor expected"),
+        from_path: text("/w/some/Some.csproj"),
+    };
+    assert_eq!(found(LOOK_BEHIND, line), Some(expected));
+    // The code that the pattern looks behind for is no error of the compiler.
+    let other = line.replace("CS1014", "MSB3644");
+    assert_eq!(found(LOOK_BEHIND, &other), None);
+}
+
+#[test]
+fn a_pattern_that_backtracks_without_end_is_removed_and_the_others_stay() {
+    let (_tmp, workspace, container) = repo_fixture();
+    let config = r#"{"problemMatcher":[
+        {"owner":"plain","pattern":[{"regexp":"^(a+)!$","message":1}]},
+        {"owner":"endless","pattern":[{"regexp":"^((a|aa)+)(?<!a)$","message":1}]}
+    ]}"#;
+    let mut set = MatcherSet::default();
+    let config = IssueMatchersConfig::parse_json(config).unwrap();
+    set.add_config(&config).unwrap();
+    let workspace = workspace.to_string_lossy().into_owned();
+    let ctx = MatchContext {
+        container: Some(&container),
+        workspace: &workspace,
+        server_url: "https://github.com",
+        repository: "owner/repo",
+    };
+    let line = format!("{}!", "a".repeat(5000));
+    let resolved = set.match_line(&line, &ctx);
+    assert_eq!(resolved.warnings.len(), 1, "{:?}", resolved.warnings);
+    assert!(resolved.warnings[0].starts_with("Removing issue matcher 'endless'."));
+    assert!(resolved.issue.is_some());
+    let next = set.match_line(&line, &ctx);
+    assert!(next.warnings.is_empty() && next.issue.is_some());
+}
+
+#[test]
+fn a_backtracking_pattern_leaves_a_very_long_line_and_stays() {
+    let backtracking =
+        r#"{"problemMatcher":[{"owner":"m","pattern":[{"regexp":"(?<!x)(b)$","message":1}]}]}"#;
+    let linear = backtracking.replace("(?<!x)", "");
+    // Few enough characters that the limit of the steps does not end it.
+    let line = format!("{}b", "a".repeat(20_000));
+    assert_eq!(found(backtracking, &line), None);
+    assert!(found(backtracking, "ab").is_some());
+    assert!(found(&linear, &line).is_some());
+}
+
 #[test]
 fn winning_matcher_resets_other_multiline_matchers() {
     let (_tmp, workspace, container) = repo_fixture();
