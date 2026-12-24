@@ -40,6 +40,10 @@ fi
 test "$HOME" = /github/home
 test "$(id -u)" = 0
 test "$ImageOS" = ubuntu24
+if [ -n "${AGENT_TOOLSDIRECTORY:-}" ]; then
+  echo "AGENT_TOOLSDIRECTORY leads away from the tool cache of the server" >&2
+  exit 1
+fi
 sudo -n true
 git --version
 gh --version | head -n 1

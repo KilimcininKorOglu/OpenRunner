@@ -86,7 +86,9 @@ RUN set -eu; \
 
 FROM ghcr.io/catthehacker/ubuntu:act-24.04@sha256:b16070ea8c32ec0059f729a9951fbfe0377db4666ffcb6958eafb6b9741c5d39 AS full
 LABEL org.opencontainers.image.source="https://github.com/KilimcininKorOglu/OpenRunner"
-ENV DEBIAN_FRONTEND=noninteractive YARN_VERSION=1.22.22
+# The base leads some setup actions to a directory that ends with the container.
+# Without the variable they use the tool cache of the server.
+ENV DEBIAN_FRONTEND=noninteractive YARN_VERSION=1.22.22 AGENT_TOOLSDIRECTORY=
 RUN apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
