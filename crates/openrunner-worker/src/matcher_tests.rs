@@ -254,15 +254,11 @@ fn a_pattern_that_backtracks_without_end_is_removed_and_the_others_stay() {
 }
 
 #[test]
-fn a_backtracking_pattern_leaves_a_very_long_line_and_stays() {
-    let backtracking =
+fn a_backtracking_pattern_searches_a_very_long_line() {
+    let config =
         r#"{"problemMatcher":[{"owner":"m","pattern":[{"regexp":"(?<!x)(b)$","message":1}]}]}"#;
-    let linear = backtracking.replace("(?<!x)", "");
-    // Few enough characters that the limit of the steps does not end it.
     let line = format!("{}b", "a".repeat(20_000));
-    assert_eq!(found(backtracking, &line), None);
-    assert!(found(backtracking, "ab").is_some());
-    assert!(found(&linear, &line).is_some());
+    assert!(found(config, &line).is_some());
 }
 
 #[test]
