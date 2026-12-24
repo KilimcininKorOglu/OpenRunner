@@ -10,13 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use rustix::fs::{Access, access};
 use tokio::sync::watch;
 
 use crate::app::lookup;
 use crate::cli;
 use crate::config::{Config, ConfigError};
-use crate::files::{FileId, file_id};
+use crate::files::{FileId, can_make_files, file_id};
 
 /// The wait between two looks at the link.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(5);
@@ -220,7 +219,7 @@ fn check_addresses(next: &Config, held: &[u16]) -> Result<(), StartError> {
 /// Fails unless files can be listed and made in the directory `path`.
 fn usable_dir(path: &Path) -> io::Result<()> {
     fs::read_dir(path)?;
-    Ok(access(path, Access::WRITE_OK | Access::EXEC_OK)?)
+    can_make_files(path)
 }
 
 /// Restarts the process for its admin.

@@ -11,7 +11,6 @@ use std::time::Duration;
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use rustix::fs::{Access, access};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio::sync::{mpsc, oneshot};
@@ -702,7 +701,7 @@ fn revision(text: &str) -> String {
 /// Whether a new file can take the place of `path`.
 fn is_writable(path: &Path) -> bool {
     path.parent()
-        .is_some_and(|dir| access(dir, Access::WRITE_OK | Access::EXEC_OK).is_ok())
+        .is_some_and(|dir| files::can_make_files(dir).is_ok())
 }
 
 fn registrations_of(config: &Config, names: Vec<String>) -> Vec<RegistrationView> {

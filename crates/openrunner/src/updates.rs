@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use openrunner_protocol::http::HttpError;
 use reqwest::Client;
-use rustix::fs::{Access, access};
 
 use crate::command::Silent;
+use crate::files::can_make_files;
 use crate::settings::SettingsStore;
 use crate::update::{self, Options, RELEASE_PUBLIC_KEY, UpdateError};
 
@@ -145,7 +145,7 @@ impl Updates {
 
 /// Whether files can be made in the directory `path`.
 fn is_writable(path: &Path) -> bool {
-    access(path, Access::WRITE_OK | Access::EXEC_OK).is_ok()
+    can_make_files(path).is_ok()
 }
 
 #[cfg(test)]

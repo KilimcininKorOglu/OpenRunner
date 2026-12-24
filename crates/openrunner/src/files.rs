@@ -68,6 +68,19 @@ pub(crate) fn file_id(path: &Path) -> io::Result<FileId> {
     file_state(path).map(|state| (state.0, state.1))
 }
 
+/// Fails unless files can be made in the directory `dir`.
+#[cfg(unix)]
+pub(crate) fn can_make_files(dir: &Path) -> io::Result<()> {
+    use rustix::fs::{Access, access};
+    Ok(access(dir, Access::WRITE_OK | Access::EXEC_OK)?)
+}
+
+/// Fails unless files can be made in the directory `dir`.
+#[cfg(windows)]
+pub(crate) fn can_make_files(dir: &Path) -> io::Result<()> {
+    openrunner_windows::dirs::may_add_files(dir)
+}
+
 /// The [`FileId`] of `path`, its size, and the time of its last change in
 /// seconds and the rest in nanoseconds. A new owner or mode moves that time
 /// too.
