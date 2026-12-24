@@ -105,7 +105,7 @@ fn parses_validates_and_rejects_hostile_matcher_configs() {
 }
 
 #[test]
-fn multiline_loop_ansi_strip_from_path_and_repo_guard_work_end_to_end() {
+fn multiline_loop_from_path_and_repo_guard_work_end_to_end() {
     let (tmp, workspace, container) = repo_fixture();
     assert!(fs::create_dir_all(workspace.join("sub").join("src")).is_ok());
     assert!(
@@ -148,8 +148,8 @@ fn multiline_loop_ansi_strip_from_path_and_repo_guard_work_end_to_end() {
     let mut set_from = MatcherSet::default();
     assert!(set_from.add_config(&cfg_with_from).is_ok());
 
-    let header = "\x1b[36mFILE src/lib.rs\x1b[0m";
-    let first_err = "  \x1b[31m12:4 unused\x1b[0m";
+    let header = "FILE src/lib.rs";
+    let first_err = "  12:4 unused";
     let second_err = "  18:9 dead code";
     assert!(set_from.match_line(header, &ctx).issue.is_none());
 
@@ -282,6 +282,30 @@ fn a_match_without_an_issue_leaves_the_line_to_the_next_matcher() {
     let resolved = set.match_line("E: broken", &ctx);
     assert_eq!(resolved.issue.unwrap().message, "broken");
     assert_eq!(resolved.debug.len(), 2, "{:?}", resolved.debug);
+}
+
+#[test]
+fn a_color_code_stays_in_the_line_that_the_pattern_reads() {
+    let config =
+        r#"{"problemMatcher":[{"owner":"m","pattern":[{"regexp":"^E: (.*)$","message":1}]}]}"#;
+    let mut set = MatcherSet::default();
+    let config = IssueMatchersConfig::parse_json(config).unwrap();
+    set.add_config(&config).unwrap();
+    let ctx = MatchContext {
+        container: None,
+        workspace: "/w",
+        server_url: "https://github.com",
+        repository: "owner/repo",
+    };
+    assert!(
+        set.match_line("\x1b[31mE: red\x1b[0m", &ctx)
+            .issue
+            .is_none()
+    );
+    let line = "E: \x1b[31mred\x1b[0m";
+    let issue = set.match_line(line, &ctx).issue.unwrap();
+    assert_eq!(issue.message, "\x1b[31mred\x1b[0m");
+    assert_eq!(issue.log_override.as_deref(), Some(line));
 }
 
 #[test]

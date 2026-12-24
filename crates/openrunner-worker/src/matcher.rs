@@ -1,6 +1,5 @@
 //! Problem matcher config parser, multiline regex state machine, and issue path resolver.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -464,18 +463,16 @@ impl MatcherSet {
         removed
     }
 
-    /// Strips ANSI color sequences and evaluates the active matchers in order
-    /// until one gives an issue. Each match resets all other matchers. A
-    /// matcher whose pattern backtracks over the limit is removed.
+    /// Evaluates the active matchers in order until one gives an issue. Each
+    /// match resets all other matchers. A matcher whose pattern backtracks
+    /// over the limit is removed.
     #[must_use]
-    pub fn match_line(&mut self, raw_line: &str, ctx: &MatchContext<'_>) -> ResolvedLine {
+    pub fn match_line(&mut self, line: &str, ctx: &MatchContext<'_>) -> ResolvedLine {
         let mut resolved = ResolvedLine {
             warnings: Vec::new(),
             debug: Vec::new(),
             issue: None,
         };
-        let stripped = strip_ansi(raw_line);
-        let line = &*stripped;
         let mut idx = 0;
         while let Some(matcher) = self.matchers.get_mut(idx) {
             match matcher.match_line(line) {
@@ -506,30 +503,6 @@ impl MatcherSet {
             }
         }
     }
-}
-
-/// Strips CSI SGR escape sequences (`ESC [ <digits/;>* m?`) from `line`.
-#[must_use]
-pub fn strip_ansi(line: &str) -> Cow<'_, str> {
-    if !line.contains("\x1b[") {
-        return Cow::Borrowed(line);
-    }
-    let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    while let Some(rel) = line[i..].find("\x1b[") {
-        out.push_str(&line[i..i + rel]);
-        let mut j = i + rel + 2;
-        while matches!(bytes.get(j), Some(b'0'..=b'9' | b';')) {
-            j += 1;
-        }
-        if bytes.get(j) == Some(&b'm') {
-            j += 1;
-        }
-        i = j;
-    }
-    out.push_str(&line[i..]);
-    Cow::Owned(out)
 }
 
 fn convert_match(

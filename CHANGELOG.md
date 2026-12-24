@@ -8,6 +8,7 @@
 ### Changed
 - When a newer version of a job image arrives, OpenRunner removes the old version after the job, so old versions no longer fill the disk. It removes only images that a job used, and never one that has a tag or that a container uses.
 - A server without `default_image` uses the `full` job image and no longer `ubuntu:24.04`. It downloads about 700 MB when it needs the image for the first time. `default_image = "ubuntu:24.04"` brings the old image back. A server that sets `default_image` keeps its image.
+- Problem matchers read a log line with its color codes, as the official runner does. A matcher whose pattern does not allow for color codes no longer finds an error in a colored line. Turn the colors of the tool off to get its annotations.
 
 ### Fixed
 - When a problem matcher finds a line but its message is empty or its severity is unknown, the next matcher gets the line.

@@ -1909,7 +1909,7 @@ async fn problem_matcher_emits_repo_annotation_and_tagged_raw_line_end_to_end() 
 
     let mut execs = core::array::from_fn::<_, 7, _>(|_| ok_exec());
     execs[0] = ExecSpec {
-        out: "::add-matcher::warn.json\n\x1b[33msrc/lib.rs:11:5: unused item\x1b[0m\n",
+        out: "::add-matcher::warn.json\nsrc/lib.rs:11:5: unused item\n",
         code: 0,
         hold: false,
         late: false,

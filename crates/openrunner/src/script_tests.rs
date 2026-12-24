@@ -1556,7 +1556,7 @@ async fn workflow_commands_add_and_remove_problem_matchers() {
         concat!(
             "::add-matcher::/__w/repo/repo/matcher.json\n",
             "IN src/mod.rs\n",
-            "\x1b[33m  7:2 unused var\x1b[0m\n",
+            "  7:2 unused var\n",
             "::remove-matcher owner=lint-tool::\n",
             "  9:1 plain after remove\n",
         ),
