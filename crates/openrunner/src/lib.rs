@@ -41,6 +41,7 @@ pub mod manage;
 mod mcp;
 mod mcp_tools;
 pub mod metrics;
+#[cfg(unix)]
 mod open_files;
 pub mod operation;
 pub mod password;

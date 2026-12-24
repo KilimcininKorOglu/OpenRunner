@@ -39,6 +39,7 @@ use crate::list::{self, ListError};
 use crate::listener::{Host, Identity};
 use crate::manage::Manager;
 use crate::metrics::{self, Metrics};
+#[cfg(unix)]
 use crate::open_files;
 use crate::operation::{END_LIMIT, GitHub, Operations, Worker, operations};
 use crate::password::{self, PasswordError};
@@ -476,6 +477,8 @@ fn run_registrations<T: Terminal + 'static>(
         Rc::clone(&log_format),
         SystemTime::now,
     )));
+    // Only these systems start a service with a low limit.
+    #[cfg(unix)]
     if let Err(error) = open_files::raise_limit() {
         let line = format!("The limit of open files stays as it is: {error}");
         terminal.borrow_mut().log(LogLevel::Warn, &line)?;
