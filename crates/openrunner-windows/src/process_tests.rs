@@ -41,6 +41,19 @@ fn started_by(shell: &Child) -> Listed {
     }
 }
 
+/// Whether the process `pid` leaves the list. An ended process stays in it
+/// for a moment.
+fn leaves_the_list(pid: u32) -> bool {
+    let limit = Instant::now() + Duration::from_secs(20);
+    while list().unwrap().iter().any(|process| process.pid == pid) {
+        if Instant::now() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
 /// Ends `shell` and the processes below it.
 fn stop(mut shell: Child) {
     for pid in ending_order(shell.id(), &list().unwrap()) {
@@ -121,6 +134,5 @@ fn ending_order_of_the_list_has_the_program_a_shell_started() {
     assert!(program.name.eq_ignore_ascii_case("ping"), "{program:?}");
     assert!(order.contains(&program.pid));
     assert_eq!(order.last(), Some(&root));
-    let left = list().unwrap();
-    assert!(!left.iter().any(|process| process.pid == program.pid));
+    assert!(leaves_the_list(program.pid));
 }
