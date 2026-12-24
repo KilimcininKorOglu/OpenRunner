@@ -236,7 +236,12 @@ fn an_entry_that_a_job_takes_while_the_disk_is_read_stays() {
     }
     let tool = manager.tools_dir().join("node/20.0.0/x64");
     write_tool_entry(&tool, b"100");
-    let read = collect_entries(&manager.actions_dir(), Some(&manager.tools_dir())).unwrap();
+    let read = collect_entries(
+        &manager.evicted_dir(),
+        &manager.actions_dir(),
+        Some(&manager.tools_dir()),
+    )
+    .unwrap();
     assert_eq!(read.len(), 3);
 
     // The job starts after the read and before the choice.
@@ -256,7 +261,7 @@ async fn an_eviction_deletes_first_what_an_earlier_one_left() {
     let manager = full_manager(dir.path());
     manager.set_max_bytes(100);
     let kept = manager.tools_dir().join("node/20.0.0/x64");
-    let left = manager.tools_dir().join("node/20.0.0/arm64.evicted0");
+    let left = manager.evicted_dir().join("0");
     write_tool_entry(&kept, b"100");
     write_sample_action(&left, &[b't'; 80]);
 
@@ -282,4 +287,24 @@ async fn evictions_at_the_same_time_count_an_entry_once() {
     assert!(!tools.join("node/1.0.0").exists());
     assert!(tools.join("node/2.0.0/x64").exists());
     assert!(tools.join("node/3.0.0/x64").exists());
+}
+
+// Containers can write to the tool cache, so nothing is deleted inside it.
+#[test]
+fn an_evicted_tool_leaves_the_directory_that_containers_have() {
+    let dir = tempdir().unwrap();
+    let manager = full_manager(dir.path());
+    let tool = manager.tools_dir().join("go/1.0.0/x64");
+    write_tool_entry(&tool, b"100");
+    #[cfg(unix)]
+    set_mode(&tool, 0o555);
+    let mut entries = VecDeque::from(collect_tool_entries(&manager.tools_dir()).unwrap());
+
+    let taken = manager.take_oldest(&mut entries, &mut Vec::new());
+
+    assert!(!tool.exists());
+    assert_eq!(taken.len(), 1);
+    assert!(taken[0].path.starts_with(manager.evicted_dir()));
+    assert!(!taken[0].path.starts_with(manager.tools_dir()));
+    assert!(taken[0].path.join("index.js").exists());
 }
