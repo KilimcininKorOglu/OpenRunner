@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { aboutApp, answerOf, giveAnswer } from "../github_app.js";
+import { aboutApp, aboutRead, answerOf, giveAnswer } from "../github_app.js";
 import { summaryReader } from "../job.js";
 import { LineReader, Outline, styled } from "../log_lines.js";
 import { markdown } from "../markdown.js";
@@ -605,6 +605,28 @@ test("a new GitHub App is offered only to a server without one", () => {
   assert.equal(aboutApp({ state: "none" }, { state: "failed" }).canConnect, true);
   const broken = aboutApp({ state: "broken", reason: "why" }, null);
   assert.deepEqual([broken.about, broken.values.reason, broken.canConnect], ["app.broken", "why", false]);
+});
+
+test("the last read of the repositories of the App is told, also when it failed", () => {
+  const app = { state: "connected", slug: "example-app", owner: "example-owner", install: "" };
+  assert.equal(aboutRead(app), null);
+  assert.equal(aboutRead({ state: "none" }), null);
+  // A status of another state must not be read as a read of the App.
+  assert.equal(aboutRead({ state: "broken", reason: "why", read: { at: "t", repositories: 1 } }), null);
+  const at = "2026-01-02T03:04:05.000Z";
+  assert.deepEqual(aboutRead({ ...app, read: { at, repositories: 0, failure: null } }), {
+    about: "app.read",
+    values: { at, count: 0 },
+  });
+  assert.deepEqual(aboutRead({ ...app, read: { at, repositories: null, failure: "<b>401</b>" } }), {
+    about: "app.read_failed",
+    values: { at, reason: "<b>401</b>" },
+  });
+  for (const language of ["en", "tr"]) {
+    for (const key of ["app.read", "app.read_failed", "settings.about.github_app_sync"]) {
+      assert.ok(TEXTS[language][key], `${language} ${key}`);
+    }
+  }
 });
 
 test("a new version is offered only where the service can install it", () => {

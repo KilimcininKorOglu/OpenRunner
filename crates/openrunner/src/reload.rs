@@ -148,6 +148,8 @@ pub struct InUse {
     pub log_format: Rc<Cell<LogFormat>>,
     /// Told only of a change.
     pub auto_update: watch::Sender<bool>,
+    /// Told only of a change.
+    pub github_app_sync: watch::Sender<bool>,
     /// What the registrations that this process adds tell about the machine.
     pub host: Rc<RefCell<Host>>,
 }
@@ -356,6 +358,10 @@ impl Reloader {
         self.in_use.auto_update.send_if_modified(|is_on| {
             let was_on = std::mem::replace(is_on, next.auto_update);
             was_on != next.auto_update
+        });
+        self.in_use.github_app_sync.send_if_modified(|is_on| {
+            let was_on = std::mem::replace(is_on, next.github_app_sync);
+            was_on != next.github_app_sync
         });
         self.in_use.host.borrow_mut().label.clone_from(&next.label);
         let started = &self.config;

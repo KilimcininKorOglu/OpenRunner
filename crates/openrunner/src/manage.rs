@@ -4,10 +4,13 @@
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
+use openrunner_protocol::github::Secret;
 use openrunner_protocol::timestamp::millisecond_utc;
 use serde::Serialize;
+use tokio::sync::oneshot;
 
 use crate::app_connect::{Created, Form, Pending};
+use crate::app_sync::{LastRead, Seen as AppRead};
 use crate::gate::{Gate, Hold};
 use crate::github_app::ConnectedApp;
 use crate::history::History;
@@ -15,7 +18,8 @@ use crate::history_reader::{Cursor, JobDetail, JobPage, LogPart, ReadError, Summ
 use crate::list::{NONE, columns};
 use crate::listener::Host;
 use crate::live::{Link, Live, Seen};
-use crate::operation::{Addition, Operation, OperationError, Operations, Removal};
+use crate::operation::{Addition, Operation, OperationError, Operations, Outcome, Removal};
+use crate::registrations::Registrations;
 use crate::restart::{RestartError, Restarter};
 use crate::serve::one_line;
 use crate::settings::{SettingsChange, SettingsError, SettingsStore, SettingsView};
@@ -41,34 +45,55 @@ pub enum AppLink {
         owner: String,
         /// Where the owner picks the repositories of the App.
         install: String,
+        /// The last time the process read those repositories; none before
+        /// the first time and in a process that does not read them.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        read: Option<LastRead>,
     },
     /// The file of the App cannot be used.
     Broken { reason: String },
 }
 
 impl AppLink {
-    fn of(app: ConnectedApp) -> Self {
+    fn of(app: ConnectedApp, read: Option<LastRead>) -> Self {
         Self::Connected {
             install: app.install(),
             slug: app.slug,
             owner: app.owner,
+            read,
         }
     }
 
-    /// The line of the status about the App; none without an App.
+    /// The lines of the status about the App; none without an App.
     fn text(&self) -> Option<String> {
         match self {
             Self::None => None,
-            Self::Connected { slug, owner, .. } => Some(format!(
-                "The GitHub App {} of {} is connected.\n",
+            Self::Connected {
+                slug, owner, read, ..
+            } => Some(format!(
+                "The GitHub App {} of {} is connected.\n{}",
                 one_line(slug),
-                one_line(owner)
+                one_line(owner),
+                read.as_ref().map_or_default(read_text)
             )),
             Self::Broken { reason } => Some(format!(
                 "The GitHub App cannot be used: {}.\n",
                 one_line(reason)
             )),
         }
+    }
+}
+
+/// The line of the status about the last read of the repositories.
+fn read_text(read: &LastRead) -> String {
+    let at = one_line(&read.at);
+    match (&read.failure, read.repositories) {
+        (Some(failure), _) => format!(
+            "Its repositories were not read at {at}: {}.\n",
+            one_line(failure)
+        ),
+        (None, Some(count)) => format!("It may see {count} repositories, read at {at}.\n"),
+        (None, None) => String::new(),
     }
 }
 
@@ -149,6 +174,8 @@ pub struct Manager {
     settings: Rc<SettingsStore>,
     operations: Operations,
     connecting: Pending,
+    /// The last read of the repositories of the GitHub App.
+    app_read: AppRead,
 }
 
 impl Manager {
@@ -174,7 +201,59 @@ impl Manager {
             settings,
             operations,
             connecting: Pending::default(),
+            app_read: AppRead::default(),
         }
+    }
+
+    /// Where the one that reads the repositories of the GitHub App tells
+    /// of its last read.
+    #[must_use]
+    pub fn app_read(&self) -> AppRead {
+        Rc::clone(&self.app_read)
+    }
+
+    /// The name of this machine.
+    #[must_use]
+    pub fn machine(&self) -> &str {
+        &self.machine
+    }
+
+    /// The registrations of this machine.
+    #[must_use]
+    pub fn registrations(&self) -> &Registrations {
+        self.operations.store()
+    }
+
+    /// Starts to add the registration `name` for `url` with a registration
+    /// `token`, without telling the admin of it. It takes over the
+    /// registration of that name that GitHub still lists only when that one
+    /// has the number `replace`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the process waits for its restart or another operation
+    /// runs.
+    pub fn add_quietly(
+        &self,
+        url: &str,
+        name: &str,
+        token: Secret,
+        replace: Option<u64>,
+    ) -> Result<oneshot::Receiver<Outcome>, OperationError> {
+        self.check_not_restarting()?;
+        self.operations.add_quietly(url, name, token, replace)
+    }
+
+    /// Starts to delete the files of the registration `name`, without
+    /// telling the admin of it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the process waits for its restart or another operation
+    /// runs.
+    pub fn close_quietly(&self, name: &str) -> Result<oneshot::Receiver<Outcome>, OperationError> {
+        self.check_not_restarting()?;
+        self.operations.close_quietly(name)
     }
 
     /// The form that registers a GitHub App for this server, for the page
@@ -242,7 +321,7 @@ impl Manager {
     fn github_app(&self) -> AppLink {
         match self.operations.apps().app() {
             Ok(None) => AppLink::None,
-            Ok(Some(app)) => AppLink::of(app),
+            Ok(Some(app)) => AppLink::of(app, self.app_read.borrow().clone()),
             Err(error) => AppLink::Broken {
                 reason: error.to_string(),
             },

@@ -92,6 +92,9 @@ pub struct Configure<T> {
     pub host: Host,
     /// The registration directory name; the name on GitHub when absent.
     pub registration: Option<String>,
+    /// The number on GitHub of the one registration that may be replaced;
+    /// any one when absent.
+    pub replace_only: Option<u64>,
     /// The retries of the pipelines connection.
     pub policy: vss::Policy,
     /// Turns each pipelines retry wait into the time slept; tests sleep zero.
@@ -282,7 +285,9 @@ impl<T: Terminal> Configure<T> {
         };
         self.command
             .write_line("A runner exists with the same name")?;
-        if self.command.get_replace()? {
+        let number = S::number(&existing);
+        let is_allowed = self.replace_only.is_none_or(|only| only == number);
+        if is_allowed && self.command.get_replace()? {
             let agent = self.new_agent(name, labels, key)?;
             let result = self.submit(server, pool, &agent, Some(&existing)).await;
             return self.settle(
@@ -490,6 +495,9 @@ trait Server {
     /// A registration the name search found.
     type Existing;
 
+    /// The number of `existing` on GitHub.
+    fn number(existing: &Self::Existing) -> u64;
+
     async fn pools(&self, client: &Client) -> Result<Vec<Pool>, RequestError>;
 
     async fn find(
@@ -518,6 +526,10 @@ struct PipelinesServer(Pipelines);
 
 impl Server for PipelinesServer {
     type Existing = ExistingAgent;
+
+    fn number(existing: &ExistingAgent) -> u64 {
+        existing.id
+    }
 
     async fn pools(&self, client: &Client) -> Result<Vec<Pool>, RequestError> {
         self.0.pools(client).await
@@ -560,6 +572,10 @@ struct AdminServer {
 
 impl Server for AdminServer {
     type Existing = ExistingRunner;
+
+    fn number(existing: &ExistingRunner) -> u64 {
+        existing.id
+    }
 
     async fn pools(&self, client: &Client) -> Result<Vec<Pool>, RequestError> {
         self.api.runner_groups(client, &self.url, &self.token).await

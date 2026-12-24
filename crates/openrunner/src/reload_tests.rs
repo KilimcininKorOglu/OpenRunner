@@ -58,6 +58,7 @@ struct Service {
     log_level: Rc<Cell<LogLevel>>,
     log_format: Rc<Cell<LogFormat>>,
     auto_update: watch::Sender<bool>,
+    github_app_sync: watch::Sender<bool>,
     host: Rc<RefCell<Host>>,
     log: Rc<RefCell<Console>>,
     /// The changes the last started process sent.
@@ -85,6 +86,7 @@ impl Service {
             log_level: Rc::new(Cell::new(LogLevel::Info)),
             log_format: Rc::new(Cell::new(LogFormat::Text)),
             auto_update: watch::Sender::new(false),
+            github_app_sync: watch::Sender::new(true),
             host: Rc::new(RefCell::new(host())),
             log: Rc::default(),
             changes: RefCell::default(),
@@ -122,6 +124,7 @@ impl Service {
             log_level: Rc::clone(&self.log_level),
             log_format: Rc::clone(&self.log_format),
             auto_update: self.auto_update.clone(),
+            github_app_sync: self.github_app_sync.clone(),
             host: Rc::clone(&self.host),
         };
         let (asks, requests) = mpsc::channel(1);
@@ -366,6 +369,28 @@ async fn a_changed_auto_update_is_told_once_without_a_restart() {
         })
         .await;
     assert_eq!(service.logged("Settings reloaded: auto_update."), 1);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_changed_github_app_sync_is_told_once_without_a_restart() {
+    let service = Service::new(Some(""), &[]);
+    let mut told = service.github_app_sync.subscribe();
+    service
+        .while_running(async {
+            service.write("github_app_sync = false");
+            sleep(NOTICED).await;
+            assert!(told.has_changed().unwrap());
+            assert!(!*told.borrow_and_update());
+            service.write("github_app_sync = false\nlog_level = \"debug\"");
+            sleep(NOTICED).await;
+            assert!(!told.has_changed().unwrap());
+            // Without the key it is on.
+            service.write("");
+            sleep(NOTICED).await;
+            assert!(*told.borrow_and_update());
+        })
+        .await;
+    assert_eq!(service.logged("Settings reloaded: github_app_sync."), 1);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

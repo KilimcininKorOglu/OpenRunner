@@ -560,6 +560,120 @@ async fn removable(config: &str) -> (TlsMock, Machine) {
     (tls, machine)
 }
 
+/// The page shows the admin the operation that the admin started. What the
+/// service does for itself runs alone as well, and leaves that one shown.
+#[tokio::test(flavor = "current_thread")]
+async fn an_operation_of_the_service_runs_alone_and_is_not_the_one_shown() {
+    let tls = TlsMock::start().await;
+    adding::pipelines(&tls).await;
+    // GitHub still lists a registration of this name from an earlier time.
+    let found = adding::answer(adding::body(adding::EXISTING));
+    adding::mount(&tls, "GET", adding::SEARCH, found).await;
+    let at = format!("{}/36", adding::POOL_AGENTS);
+    let replaced = adding::answer(adding::body(adding::REPLACE));
+    adding::mount(&tls, "PUT", &at, replaced).await;
+    let machine = Machine::new(&tls, "");
+    removing::registration(&machine.data(), "repo-a", &removing::settings(false));
+    let local = || removal(json!({ "registration": "repo-a", "local": true }));
+    let token = || Secret::new(REGISTRATION_TOKEN.to_owned());
+    machine
+        .while_serving(async {
+            machine.operations.remove(local()).unwrap();
+            let shown = machine.end().await;
+            assert_eq!(shown, done(1, Kind::Remove, "repo-a"));
+
+            // The one that GitHub lists has the number 36.
+            let quiet = machine.operations.add_quietly(URL, NAME, token(), Some(36));
+            let quiet = quiet.unwrap();
+            let other = machine
+                .operations
+                .add(addition(&json!({ "name": "other" })));
+            assert!(matches!(other, Err(OperationError::Busy)));
+            let second = machine.operations.close_quietly(NAME);
+            assert!(matches!(second, Err(OperationError::Busy)));
+            let added = Outcome {
+                state: State::Done,
+                code: None,
+                failure: None,
+            };
+            assert_eq!(quiet.await.unwrap(), added);
+            assert_eq!(machine.registrations(), [NAME]);
+            assert_eq!(machine.operations.current(), Some(shown.clone()));
+
+            let closed = machine.operations.close_quietly(NAME).unwrap();
+            assert_eq!(closed.await.unwrap().state, State::Done);
+            assert_eq!(machine.registrations(), Vec::<String>::new());
+            assert_eq!(machine.operations.current(), Some(shown));
+            // The next operation of the admin has the next number.
+            let next = machine.operations.add(addition(&json!({}))).unwrap();
+            assert_eq!(next.id, 2);
+        })
+        .await;
+    let calls = adding::calls(&tls).await;
+    assert_eq!(calls.last(), Some(&format!("PUT {at}")));
+    assert_eq!(machine.logged(), Vec::<String>::new());
+}
+
+/// The one that started it writes about the failure, once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_operation_of_the_service_tells_why_without_the_token() {
+    let tls = TlsMock::start().await;
+    let text = format!("wrong: {REGISTRATION_TOKEN}");
+    let refused = ResponseTemplate::new(404).set_body_string(text);
+    adding::mount(&tls, "POST", TENANT_CALL, refused).await;
+    let machine = Machine::new(&tls, "");
+    let token = Secret::new(REGISTRATION_TOKEN.to_owned());
+    let quiet = machine.operations.add_quietly(URL, NAME, token, None);
+    let quiet = quiet.unwrap();
+    let ended = async {
+        let outcome = quiet.await.unwrap();
+        assert_eq!(machine.operations.current(), None);
+        // The admin can start an operation again.
+        machine.operations.add(addition(&json!({}))).unwrap();
+        outcome
+    };
+    let outcome = machine.while_serving(ended).await;
+    assert_eq!(
+        (outcome.state, outcome.code),
+        (State::Failed, Some("token_refused"))
+    );
+    let failure = outcome.failure.unwrap();
+    assert!(!failure.contains(REGISTRATION_TOKEN), "{failure}");
+    assert!(!failure.contains('\n'), "{failure}");
+    assert_eq!(machine.registrations(), Vec::<String>::new());
+    assert_eq!(machine.logged(), Vec::<String>::new());
+}
+
+/// A registration of this name that GitHub lists may be the one of another
+/// machine, which would serve no more after a replacement.
+#[tokio::test(flavor = "current_thread")]
+async fn an_operation_of_the_service_replaces_only_the_one_with_the_given_number() {
+    // GitHub lists the name with the number 36. Without a number nothing is
+    // replaced, and with another number the one listed is not the one that
+    // was meant.
+    for replace in [None, Some(35)] {
+        let tls = TlsMock::start().await;
+        adding::pipelines(&tls).await;
+        let found = adding::answer(adding::body(adding::EXISTING));
+        adding::mount(&tls, "GET", adding::SEARCH, found).await;
+        let machine = Machine::new(&tls, "");
+        let token = Secret::new(REGISTRATION_TOKEN.to_owned());
+        let quiet = machine.operations.add_quietly(URL, NAME, token, replace);
+        let quiet = quiet.unwrap();
+        let outcome = machine.while_serving(async { quiet.await.unwrap() }).await;
+        assert_eq!(
+            (outcome.state, outcome.code),
+            (State::Failed, Some("taken_on_github")),
+            "{replace:?}"
+        );
+        let calls = adding::calls(&tls).await;
+        let changes = calls.iter().filter(|call| !call.starts_with("GET "));
+        // The token exchange is the one request that is no read.
+        assert_eq!(changes.count(), 1, "{replace:?} {calls:?}");
+        assert_eq!(machine.registrations(), Vec::<String>::new());
+    }
+}
+
 fn with_token() -> Removal {
     removal(json!({ "registration": "repo-a", "token": REMOVE_TOKEN }))
 }

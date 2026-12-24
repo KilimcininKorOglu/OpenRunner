@@ -223,10 +223,32 @@ fn the_status_tells_which_github_app_the_server_has() {
         slug: "example-app".to_owned(),
         owner: "example-owner".to_owned(),
         install: "https://github.com/apps/example-app/installations/new".to_owned(),
+        read: None,
     };
     assert_eq!(status.github_app, connected);
     let line = "The GitHub App example-app of example-owner is connected.";
     assert!(lines(&status).contains(&line.to_owned()), "{status:?}");
+    assert!(!status.text().contains("repositories"), "{status:?}");
+
+    // The one that reads the repositories of the App tells of each read.
+    manager.app_read().replace(Some(LastRead {
+        at: "2026-01-02T03:04:05.000Z".to_owned(),
+        repositories: Some(3),
+        failure: None,
+    }));
+    let line = "It may see 3 repositories, read at 2026-01-02T03:04:05.000Z.";
+    assert!(lines(&manager.status()).contains(&line.to_owned()));
+    manager.app_read().replace(Some(LastRead {
+        at: "2026-01-02T03:09:05.000Z".to_owned(),
+        repositories: None,
+        failure: Some("GitHub answered 401\nmore".to_owned()),
+    }));
+    let status = manager.status();
+    // A line break of the failure must not start a line of its own.
+    let line =
+        "Its repositories were not read at 2026-01-02T03:09:05.000Z: GitHub answered 401\\nmore.";
+    assert!(lines(&status).contains(&line.to_owned()), "{status:?}");
+    manager.app_read().replace(None);
 
     fs::write(root.path().join("github-app.json"), "{}").unwrap();
     let status = manager.status();

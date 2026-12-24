@@ -9,6 +9,7 @@ pub mod app;
 pub mod app_connect;
 pub mod app_listen;
 pub mod app_page;
+pub mod app_sync;
 pub mod auth_migration;
 pub mod auto_update;
 pub mod cache_server;

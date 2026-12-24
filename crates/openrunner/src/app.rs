@@ -1,6 +1,7 @@
 //! The process: the command line, the environment and the command.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
 use std::net::SocketAddr;
@@ -25,6 +26,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::LocalSet;
 
 use crate::access::Access;
+use crate::app_sync::{AppSync, Live, Marks, Pace, Source};
 use crate::auto_update::AutoUpdate;
 use crate::cache_server::{CacheServer, CacheServing};
 use crate::cli::{self, CommandLine, NotText};
@@ -445,6 +447,7 @@ fn configure<T: Terminal>(
     let command = CommandSettings::new(line.args, line.flags, env, terminal);
     let configure = Configure {
         registration: command.get_registration(),
+        replace_only: None,
         command,
         api: Api::github(),
         client,
@@ -561,12 +564,14 @@ fn start_serving<T: Terminal + 'static>(
     let host = runner_host(&config, env, &proxies, policy, &listen)?;
     let machine = Rc::new(RefCell::new(host::detect(&config)?));
     let (auto_update, updates_itself) = watch::channel(may_update(jit_config, &config));
+    let (github_app_sync, syncs_app) = watch::channel(config.github_app_sync);
     let in_use = InUse {
         jobs: host.jobs.clone(),
         access: Rc::clone(&listen.access),
         log_level,
         log_format,
         auto_update,
+        github_app_sync,
         host: Rc::clone(&machine),
     };
     let check = StartCheck::new(config_path, config_file.is_some(), &config, env);
@@ -591,6 +596,14 @@ fn start_serving<T: Terminal + 'static>(
         Rc::clone(&settings),
         download(env, proxies),
     ));
+    // Only the process that follows the registrations opens and closes
+    // them for the GitHub App.
+    let app_sync = followed.as_ref().map(|_| AppFollowing {
+        api: Api::github(),
+        apps: AppStore::new(&config.data_dir),
+        marks: Marks::new(&config.data_dir),
+        is_on: syncs_app,
+    });
     let (operations, worker) = operations(
         github,
         store,
@@ -600,6 +613,7 @@ fn start_serving<T: Terminal + 'static>(
         Rc::clone(&updates),
     );
     let watched = Watched {
+        app_sync,
         installed: installed.as_ref(),
         start_check: installed.as_ref().map(|_| check),
         settings,
@@ -776,8 +790,52 @@ struct Watched<'a> {
     updates: Rc<Updates>,
     /// Whether the process installs a new version without a request.
     updates_itself: watch::Receiver<bool>,
+    /// There in the process that keeps the registrations of the GitHub App.
+    app_sync: Option<AppFollowing>,
     reloader: Option<Reloader>,
     changes: Option<Changes>,
+}
+
+/// What the registrations of the GitHub App are kept with.
+struct AppFollowing {
+    api: Api,
+    apps: AppStore,
+    marks: Marks,
+    /// The setting `github_app_sync`.
+    is_on: watch::Receiver<bool>,
+}
+
+/// Keeps the registrations of the GitHub App in step with its repositories;
+/// a process without `following` never does.
+async fn follow_app<T: Terminal>(
+    following: Option<AppFollowing>,
+    manager: Rc<Manager>,
+    client: &reqwest::Client,
+    clock: fn() -> SystemTime,
+    terminal: &Rc<RefCell<T>>,
+) -> io::Result<()> {
+    let Some(following) = following else {
+        return Ok(());
+    };
+    let sync = AppSync {
+        store: manager.registrations().clone(),
+        marks: following.marks,
+        machine: manager.machine().to_owned(),
+        is_on: following.is_on,
+        seen: manager.app_read(),
+        clock,
+        told: BTreeSet::new(),
+        work: Live {
+            source: Source {
+                api: following.api,
+                client: client.clone(),
+                apps: following.apps,
+                clock,
+            },
+            manager,
+        },
+    };
+    sync.follow(Pace::USUAL, terminal).await
 }
 
 /// Follows the registrations of `store`; a JIT config leaves the store
@@ -928,6 +986,13 @@ fn serve_until_stopped<T: Terminal + 'static>(
         // these two go with the watching.
         let asked = Rc::clone(&manager);
         let status = move || asked.status().text();
+        let app_sync = follow_app(
+            watched.app_sync,
+            Rc::clone(&manager),
+            client,
+            jobs.clock,
+            terminal,
+        );
         let auto_update = AutoUpdate {
             manager: Rc::clone(&manager),
             updates: watched.updates,
@@ -961,6 +1026,7 @@ fn serve_until_stopped<T: Terminal + 'static>(
                 prune_history(history, jobs.clock, terminal),
                 jobs.gate.follow(&jobs.env, terminal),
                 auto_update.follow(Looks::DAILY, terminal),
+                Box::pin(app_sync),
             )
             .map(|_| ())
         });

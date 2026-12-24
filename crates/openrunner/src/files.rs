@@ -27,8 +27,8 @@ pub enum FileError {
     Io { path: PathBuf, source: io::Error },
     #[error("{path}: not a regular file")]
     NotRegular { path: PathBuf },
-    #[error("{path}: larger than {MAX_FILE_BYTES} bytes")]
-    TooLarge { path: PathBuf },
+    #[error("{path}: larger than {limit} bytes")]
+    TooLarge { path: PathBuf, limit: u64 },
     #[error("{path}: other users can read it (mode {mode:o}); run `chmod 600 {path}`")]
     Shared { path: PathBuf, mode: u32 },
     #[error(
@@ -131,13 +131,26 @@ fn io_error(path: &Path, source: io::Error) -> FileError {
 /// larger than [`MAX_FILE_BYTES`], is not UTF-8, or is [`Access::Private`] and
 /// grants any permission to group or others.
 pub fn read_text(path: &Path, access: Access) -> Result<String, FileError> {
+    read_text_within(path, access, MAX_FILE_BYTES)
+}
+
+/// [`read_text`] for a file of at most `limit` bytes.
+///
+/// # Errors
+///
+/// Fails as [`read_text`] does, with `limit` as the largest size.
+pub(crate) fn read_text_within(
+    path: &Path,
+    access: Access,
+    limit: u64,
+) -> Result<String, FileError> {
     let file = open_checked(path, access)?;
     let mut bytes = Vec::new();
     // One byte past the limit tells a file that grew after the metadata check.
-    file.take(MAX_FILE_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| io_error(path, e))?;
-    text_from_bytes(path, bytes)
+    text_within(path, bytes, limit)
 }
 
 /// [`read_text`], with `None` when `path` does not exist.
@@ -160,9 +173,14 @@ pub fn read_text_if_present(path: &Path, access: Access) -> Result<Option<String
 ///
 /// Fails when `bytes` is larger than [`MAX_FILE_BYTES`] or is not UTF-8.
 pub(crate) fn text_from_bytes(path: &Path, bytes: Vec<u8>) -> Result<String, FileError> {
-    if bytes.len() as u64 > MAX_FILE_BYTES {
+    text_within(path, bytes, MAX_FILE_BYTES)
+}
+
+fn text_within(path: &Path, bytes: Vec<u8>, limit: u64) -> Result<String, FileError> {
+    if bytes.len() as u64 > limit {
         return Err(FileError::TooLarge {
             path: path.to_path_buf(),
+            limit,
         });
     }
     let text = String::from_utf8(bytes).map_err(|_| FileError::NotUtf8 {

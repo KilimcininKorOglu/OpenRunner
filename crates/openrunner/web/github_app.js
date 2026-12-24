@@ -3,7 +3,7 @@
 import { post, report } from "./api.js";
 import { el } from "./dom.js";
 import { isRunning } from "./operation.js";
-import { errorText, t } from "./texts.js";
+import { dateTime, errorText, t } from "./texts.js";
 
 /**
  * What GitHub sent the browser back with in the query `search` of the
@@ -29,6 +29,22 @@ export function aboutApp(app, operation) {
     return { about: "app.broken", values: { reason: app.reason }, install: null, canConnect: false };
   }
   return { about: "app.none", values: {}, install: null, canConnect: !isRunning(operation) };
+}
+
+/**
+ * What the reader is told about the last time the server read the
+ * repositories of the App `app`: the text and its values, with the time as
+ * the server gave it. Null while there was no read.
+ */
+export function aboutRead(app) {
+  const read = app.state === "connected" ? app.read : null;
+  if (!read) {
+    return null;
+  }
+  if (read.failure) {
+    return { about: "app.read_failed", values: { at: read.at, reason: read.failure } };
+  }
+  return { about: "app.read", values: { at: read.at, count: read.repositories } };
 }
 
 /**
@@ -64,6 +80,7 @@ function send({ action, manifest }) {
 /** The part of the page about the App; `update` shows a new status. */
 export function appView() {
   const about = el("p", {});
+  const read = el("p", { hidden: true });
   const failure = el("p", { class: "failure", role: "alert", hidden: true });
   const connect = async () => {
     failure.hidden = true;
@@ -91,6 +108,7 @@ export function appView() {
     { class: "action" },
     el("h2", {}, t("app.title")),
     about,
+    read,
     button,
     link,
     failure,
@@ -98,6 +116,11 @@ export function appView() {
   const update = (app, operation) => {
     const told = aboutApp(app, operation);
     about.textContent = t(told.about, told.values);
+    const last = aboutRead(app);
+    read.hidden = !last;
+    if (last) {
+      read.textContent = t(last.about, { ...last.values, at: dateTime(last.values.at) });
+    }
     button.hidden = app.state !== "none";
     button.disabled = !told.canConnect;
     link.hidden = !told.install;

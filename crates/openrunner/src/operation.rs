@@ -3,7 +3,7 @@
 //! request may take, so the work runs beside the serving, one operation at a
 //! time, and its state can be read meanwhile and afterwards.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Display;
 use std::io;
 use std::rc::Rc;
@@ -15,7 +15,7 @@ use openrunner_protocol::pipelines::AgentError;
 use openrunner_protocol::vss;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::app_connect::{ExchangeError, exchange};
 use crate::command::{CommandSettings, PromptError, Silent, Terminal, are_labels};
@@ -186,6 +186,15 @@ impl Current {
     }
 }
 
+/// How an operation that the service started for itself ended.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub state: State,
+    pub code: Option<&'static str>,
+    /// What failed, in one line and without the token.
+    pub failure: Option<String>,
+}
+
 /// The work of one operation. The one on a registration has the arguments
 /// and flags of a command.
 struct Task {
@@ -195,6 +204,12 @@ struct Task {
     secret: Option<(&'static str, Secret)>,
     args: Vec<(&'static str, String)>,
     flags: Vec<&'static str>,
+    /// Who waits for the end of an operation that the service started for
+    /// itself. Such an operation is not the one that the admin is told of.
+    reply: Option<oneshot::Sender<Outcome>>,
+    /// The number on GitHub of the one registration that an addition may
+    /// replace; any one when absent.
+    replace_only: Option<u64>,
 }
 
 impl Task {
@@ -239,6 +254,8 @@ pub struct Operations {
     default_name: String,
     updates: Rc<Updates>,
     current: Current,
+    /// Whether an operation runs that the service started for itself.
+    quiet: Rc<Cell<bool>>,
     tasks: mpsc::UnboundedSender<Task>,
 }
 
@@ -252,6 +269,7 @@ pub struct Worker {
     settings: Rc<SettingsStore>,
     updates: Rc<Updates>,
     current: Current,
+    quiet: Rc<Cell<bool>>,
     tasks: mpsc::UnboundedReceiver<Task>,
 }
 
@@ -270,12 +288,14 @@ pub fn operations(
 ) -> (Operations, Worker) {
     let (tasks, received) = mpsc::unbounded_channel();
     let current = Current::default();
+    let quiet = Rc::new(Cell::new(false));
     let operations = Operations {
         store: store.clone(),
         apps: apps.clone(),
         default_name: host.borrow().default_name.clone(),
         updates: Rc::clone(&updates),
         current: current.clone(),
+        quiet: Rc::clone(&quiet),
         tasks,
     };
     let worker = Worker {
@@ -286,6 +306,7 @@ pub fn operations(
         settings,
         updates,
         current,
+        quiet,
         tasks: received,
     };
     (operations, worker)
@@ -343,6 +364,8 @@ impl Operations {
                 .filter_map(|(name, value)| Some((name, value?)))
                 .collect(),
             flags: set(&flags),
+            reply: None,
+            replace_only: None,
         })
     }
 
@@ -368,6 +391,8 @@ impl Operations {
             secret,
             args: vec![("registration", name)],
             flags: set(&[("unattended", true), ("local", removal.local)]),
+            reply: None,
+            replace_only: None,
         })
     }
 
@@ -388,6 +413,8 @@ impl Operations {
             secret: None,
             args: Vec::new(),
             flags: Vec::new(),
+            reply: None,
+            replace_only: None,
         })
     }
 
@@ -413,15 +440,85 @@ impl Operations {
             secret: Some(("code", Secret::new(code))),
             args: Vec::new(),
             flags: Vec::new(),
+            reply: None,
+            replace_only: None,
         })
+    }
+
+    /// The registrations that the operations work on.
+    #[must_use]
+    pub fn store(&self) -> &Registrations {
+        &self.store
+    }
+
+    /// Starts to add the registration `name` for `url` with a registration
+    /// `token` that the service asked for itself. The registration of that
+    /// name that GitHub still lists for `url` is taken over only when it
+    /// has the number `replace`, so the caller gives the number of one that
+    /// this machine closed, and makes sure that this machine has no
+    /// registration `name`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another operation runs.
+    pub fn add_quietly(
+        &self,
+        url: &str,
+        name: &str,
+        token: Secret,
+        replace: Option<u64>,
+    ) -> Result<oneshot::Receiver<Outcome>, OperationError> {
+        self.start_quietly(Task {
+            kind: Kind::Add,
+            name: name.to_owned(),
+            secret: Some(("token", token)),
+            args: vec![("url", url.to_owned()), ("name", name.to_owned())],
+            flags: set(&[("unattended", true), ("replace", replace.is_some())]),
+            reply: None,
+            replace_only: replace,
+        })
+    }
+
+    /// Starts to delete the files of the registration `name`. GitHub is not
+    /// asked.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another operation runs.
+    pub fn close_quietly(&self, name: &str) -> Result<oneshot::Receiver<Outcome>, OperationError> {
+        self.start_quietly(Task {
+            kind: Kind::Remove,
+            name: name.to_owned(),
+            secret: None,
+            args: vec![("registration", name.to_owned())],
+            flags: vec!["unattended", "local"],
+            reply: None,
+            replace_only: None,
+        })
+    }
+
+    /// Whether an operation runs, of the admin or of the service.
+    fn is_busy(&self) -> bool {
+        let last = self.current.get();
+        self.quiet.get() || last.is_some_and(|last| last.state == State::Running)
+    }
+
+    /// Starts an operation that the admin is not told of: the last
+    /// operation of the admin stays the one that is shown.
+    fn start_quietly(&self, mut task: Task) -> Result<oneshot::Receiver<Outcome>, OperationError> {
+        if self.is_busy() {
+            return Err(OperationError::Busy);
+        }
+        let (reply, ended) = oneshot::channel();
+        task.reply = Some(reply);
+        self.tasks.send(task).map_err(|_| OperationError::Ended)?;
+        self.quiet.set(true);
+        Ok(ended)
     }
 
     fn start(&self, task: Task) -> Result<Operation, OperationError> {
         let last = self.current.get();
-        if last
-            .as_ref()
-            .is_some_and(|last| last.state == State::Running)
-        {
+        if self.is_busy() {
             return Err(OperationError::Busy);
         }
         let operation = Operation {
@@ -506,13 +603,26 @@ impl Worker {
     ///
     /// Fails when a line cannot be written to `terminal`.
     pub async fn run<T: Terminal>(mut self, terminal: &Rc<RefCell<T>>) -> io::Result<()> {
-        while let Some(task) = self.tasks.recv().await {
+        while let Some(mut task) = self.tasks.recv().await {
             let ended = match task.kind {
                 Kind::Add => Box::pin(self.add(&task)).await,
                 Kind::Remove => Box::pin(self.remove(&task)).await,
                 Kind::Update => Box::pin(self.update(&task)).await,
                 Kind::Connect => Box::pin(self.connect(&task)).await,
             };
+            if let Some(reply) = task.reply.take() {
+                self.quiet.set(false);
+                let failure = ended.failure.as_deref();
+                // Nobody waits any more when the service ends.
+                reply
+                    .send(Outcome {
+                        state: ended.state,
+                        code: ended.code,
+                        failure: failure.map(|failure| one_line(&task.without_secret(failure))),
+                    })
+                    .ok();
+                continue;
+            }
             if let Some(operation) = self.current.0.borrow_mut().as_mut() {
                 operation.state = ended.state;
                 operation.code = ended.code;
@@ -540,6 +650,7 @@ impl Worker {
             store: self.store.clone(),
             host: self.host.borrow().clone(),
             registration: Some(task.name.clone()),
+            replace_only: task.replace_only,
             policy: self.github.policy,
             pause: self.github.pause,
         };

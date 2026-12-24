@@ -314,7 +314,7 @@ fn a_file_larger_than_the_disk_limit_is_refused() {
     let limit = usize::try_from(MAX_FILE_BYTES).unwrap();
     let error = decode(&with_file(RUNNER_FILE, &vec![b' '; limit + 1])).unwrap_err();
     assert!(
-        matches!(&error, RegistrationError::File(FileError::TooLarge { path }) if path == Path::new("--jitconfig/.runner")),
+        matches!(&error, RegistrationError::File(FileError::TooLarge { path, .. }) if path == Path::new("--jitconfig/.runner")),
         "{error}"
     );
 }

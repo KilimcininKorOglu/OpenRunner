@@ -102,7 +102,7 @@ impl AutoUpdate {
 }
 
 /// Waits until `signal` changes to true. Without a sender it never does.
-async fn turned_on(signal: &mut watch::Receiver<bool>) {
+pub(crate) async fn turned_on(signal: &mut watch::Receiver<bool>) {
     while signal.changed().await.is_ok() {
         if *signal.borrow_and_update() {
             return;

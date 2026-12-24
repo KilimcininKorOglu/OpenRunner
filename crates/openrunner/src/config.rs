@@ -257,6 +257,9 @@ pub struct Config {
     pub mcp_token_hash: Option<TokenHash>,
     /// Whether a serving process installs a new version without a request.
     pub auto_update: bool,
+    /// Whether a serving process opens and closes registrations for the
+    /// repositories of its GitHub App.
+    pub github_app_sync: bool,
     /// Base URL for release metadata queries during `update`.
     pub update_url: String,
     /// Symlink path replaced atomically by `update`.
@@ -301,6 +304,7 @@ struct FileValues {
     web_admin_password_hash: Option<String>,
     mcp_token_hash: Option<String>,
     auto_update: Option<bool>,
+    github_app_sync: Option<bool>,
     update_url: Option<String>,
     bin_link: Option<String>,
 }
@@ -376,8 +380,11 @@ impl Config {
             pick("execution_mode", file.execution_mode.clone(), origin, env),
             ExecutionPolicy::Auto,
         )?;
+        let github_app_sync = file.github_app_sync.map(|is_on| is_on.to_string());
+        let github_app_sync = pick("github_app_sync", github_app_sync, origin, env);
         let own = parse_registration_settings(file.registrations, origin, env)?;
         Ok(Self {
+            github_app_sync: parse_switch_or(github_app_sync, true)?,
             data_dir: core.data_dir,
             reported_version: core.reported_version,
             log_level: core.log_level,
@@ -493,11 +500,18 @@ fn parse_update_settings(
 }
 
 /// A setting that is off when it is missing.
-fn parse_switch((key, raw): (&'static str, Raw)) -> Result<bool, ConfigError> {
-    let value = raw.value.as_deref().unwrap_or("false");
-    value
-        .parse()
-        .map_err(|_| invalid(key, &raw, "must be true or false"))
+fn parse_switch(picked: (&'static str, Raw)) -> Result<bool, ConfigError> {
+    parse_switch_or(picked, false)
+}
+
+/// A switch that is `default` while nothing sets it.
+fn parse_switch_or((key, raw): (&'static str, Raw), default: bool) -> Result<bool, ConfigError> {
+    match raw.value.as_deref() {
+        None => Ok(default),
+        Some(value) => value
+            .parse()
+            .map_err(|_| invalid(key, &raw, "must be true or false")),
+    }
 }
 
 /// The settings of the HTTP servers, each off or unset when it is empty.
@@ -1338,6 +1352,7 @@ mod tests {
                 web_admin_password_hash: None,
                 mcp_token_hash: None,
                 auto_update: false,
+                github_app_sync: true,
                 update_url: DEFAULT_UPDATE_URL.to_owned(),
                 bin_link: PathBuf::from(DEFAULT_BIN_LINK),
             }
@@ -1524,6 +1539,25 @@ mod tests {
             let env = env_of(&[("OPENRUNNER_LOG_FORMAT", bad)]);
             let error = Config::load(&path, true, &env).unwrap_err();
             assert_eq!(error.key(), Some("log_format"), "{bad:?}");
+        }
+    }
+
+    /// The registrations of the GitHub App follow its repositories unless
+    /// the owner turns that off, in the file or with the variable.
+    #[test]
+    fn github_app_sync_is_on_until_it_is_turned_off() {
+        let (_dir, path) = config_file("");
+        assert!(Config::load(&path, true, &no_env).unwrap().github_app_sync);
+        let env = env_of(&[("OPENRUNNER_GITHUB_APP_SYNC", "false")]);
+        assert!(!Config::load(&path, true, &env).unwrap().github_app_sync);
+        let (_dir, path) = config_file("github_app_sync = false\n");
+        assert!(!Config::load(&path, true, &no_env).unwrap().github_app_sync);
+        let env = env_of(&[("OPENRUNNER_GITHUB_APP_SYNC", "true")]);
+        assert!(Config::load(&path, true, &env).unwrap().github_app_sync);
+        for bad in ["", "0", "no", "False", "off"] {
+            let env = env_of(&[("OPENRUNNER_GITHUB_APP_SYNC", bad)]);
+            let error = Config::load(&path, true, &env).unwrap_err();
+            assert_eq!(error.key(), Some("github_app_sync"), "{bad:?}");
         }
     }
 

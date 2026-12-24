@@ -189,6 +189,8 @@ export const TEXTS = {
     "settings.about.label": "The label that a new registration gets.",
     "settings.about.auto_update":
       "Installs a new version without asking you. The service looks for one once a day and restarts with it after the running jobs.",
+    "settings.about.github_app_sync":
+      "Adds a registration for each repository that you choose for the GitHub App of the server, and removes the registration from this server when you choose the repository no more. Registrations that you added yourself stay as they are.",
     "settings.about.update_url": "The address that has the new versions.",
     "registrations.none": "There is no registration. Add one with the form below.",
     "registrations.add": "Add a registration",
@@ -199,6 +201,8 @@ export const TEXTS = {
       "This server has no GitHub App. GitHub asks you to create one for this server in your account.",
     "app.connect": "Connect to GitHub",
     "app.connected": "The GitHub App {slug} of {owner} is connected.",
+    "app.read": "It may see {count} repositories. Last read: {at}.",
+    "app.read_failed": "The server could not read its repositories ({at}): {reason}",
     "app.install": "Choose the repositories on GitHub",
     "app.broken": "The server cannot use the file of its GitHub App: {reason}",
     "app.waiting": "The answer of GitHub waits until the running operation is done.",
@@ -499,6 +503,8 @@ export const TEXTS = {
     "settings.about.label": "Yeni kayıtlara eklenen label.",
     "settings.about.auto_update":
       "Yeni sürümü size sormadan otomatik yükler. Servis günde bir kez yeni sürüm olup olmadığına bakar ve çalışan işler bitince yeni sürümle yeniden başlar.",
+    "settings.about.github_app_sync":
+      "Sunucunun GitHub App'i için seçtiğiniz her repoya bir kayıt ekler. Bir repoyu seçimden çıkardığınızda o reponun kaydını bu sunucudan kaldırır. Kendi eklediğiniz kayıtlara dokunmaz.",
     "settings.about.update_url": "Yeni sürümlerin bulunduğu adres.",
     "registrations.none": "Hiç kayıt yok. Aşağıdaki formla kayıt ekleyin.",
     "registrations.add": "Kayıt ekle",
@@ -509,6 +515,8 @@ export const TEXTS = {
       "Bu sunucunun GitHub App'i yok. GitHub, hesabınızda bu sunucu için bir App oluşturmanızı ister.",
     "app.connect": "GitHub'a bağlan",
     "app.connected": "{owner} hesabındaki {slug} adlı GitHub App bağlı.",
+    "app.read": "App {count} repoyu görebiliyor. Son okuma: {at}.",
+    "app.read_failed": "Sunucu, App'in repolarını okuyamadı ({at}): {reason}",
     "app.install": "Repoları GitHub'da seç",
     "app.broken": "Sunucu, GitHub App dosyasını kullanamıyor: {reason}",
     "app.waiting": "GitHub'ın cevabı, süren işlem bitene kadar bekliyor.",
