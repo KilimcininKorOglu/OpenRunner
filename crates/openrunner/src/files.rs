@@ -1,7 +1,8 @@
 //! Bounded reads and atomic, private writes for settings and credential files.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,9 +11,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 
 /// Mode of every file `OpenRunner` writes.
+#[cfg(unix)]
 const PRIVATE_MODE: u32 = 0o600;
 
 /// Permission bits that let a group or other users touch a file.
+#[cfg(unix)]
 const SHARED_BITS: u32 = 0o077;
 
 /// UTF-8 byte order mark.
@@ -28,6 +31,10 @@ pub enum FileError {
     TooLarge { path: PathBuf },
     #[error("{path}: other users can read it (mode {mode:o}); run `chmod 600 {path}`")]
     Shared { path: PathBuf, mode: u32 },
+    #[error(
+        "{path}: the account {account} can read it; run `icacls \"{path}\" /reset` to give it the access list of its directory, and check that list"
+    )]
+    Readable { path: PathBuf, account: String },
     #[error("{path}: not UTF-8 text")]
     NotUtf8 { path: PathBuf },
     #[error("{cause}; the temporary file {temp} could not be removed: {cleanup}")]
@@ -41,7 +48,8 @@ pub enum FileError {
 /// Whether a file must be private to its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
-    /// Holds a secret: the read fails unless the mode grants nothing to group or others.
+    /// Holds a secret: the read fails when the file lets an account read it
+    /// that is neither its owner nor one that manages the machine.
     Private,
     /// Holds no secret.
     Shared,
@@ -116,14 +124,38 @@ fn open_checked(path: &Path, access: Access) -> Result<File, FileError> {
     let file = File::open(path).map_err(|e| io_error(path, e))?;
     let meta = file.metadata().map_err(|e| io_error(path, e))?;
     regular(path, &meta)?;
-    let mode = meta.permissions().mode() & 0o777;
-    if access == Access::Private && mode & SHARED_BITS != 0 {
-        return Err(FileError::Shared {
-            path: path.to_path_buf(),
-            mode,
-        });
+    if access == Access::Private {
+        private(path, &file, &meta)?;
     }
     Ok(file)
+}
+
+/// Fails when the mode of the file grants anything to group or others.
+#[cfg(unix)]
+fn private(path: &Path, _file: &File, meta: &fs::Metadata) -> Result<(), FileError> {
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & SHARED_BITS == 0 {
+        return Ok(());
+    }
+    Err(FileError::Shared {
+        path: path.to_path_buf(),
+        mode,
+    })
+}
+
+/// Fails when the access list of the file lets an account read it that is
+/// neither its owner nor one that manages the machine.
+#[cfg(windows)]
+fn private(path: &Path, file: &File, _meta: &fs::Metadata) -> Result<(), FileError> {
+    let (owner, grants) =
+        openrunner_windows::security::grants(file).map_err(|e| io_error(path, e))?;
+    match openrunner_windows::readers::other_reader(&owner, grants.as_deref()) {
+        None => Ok(()),
+        Some(account) => Err(FileError::Readable {
+            path: path.to_path_buf(),
+            account,
+        }),
+    }
 }
 
 fn regular(path: &Path, meta: &fs::Metadata) -> Result<(), FileError> {
@@ -136,20 +168,27 @@ fn regular(path: &Path, meta: &fs::Metadata) -> Result<(), FileError> {
     }
 }
 
-/// Creates `dir` with mode 0700, and its missing parents like it.
+/// Creates `dir` with mode 0700, and its missing parents like it. On Windows
+/// a new directory takes the access list of the one it is in.
 ///
 /// # Errors
 ///
 /// Fails when a directory cannot be created.
 pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(dir)
 }
 
-/// Writes `contents` to `path` with mode 0600, atomically.
+/// Writes `contents` to `path` with mode 0600, atomically. On Windows the
+/// file takes the access list of its directory.
 ///
 /// The data goes to a new file in the same directory, which is synced and then
-/// renamed over `path`; the directory is synced last. A reader sees the old
-/// file or the new one, never a part of either.
+/// renamed over `path`; the directory is synced last, where the system can
+/// sync one. A reader sees the old file or the new one, never a part of
+/// either.
 ///
 /// # Errors
 ///
@@ -168,6 +207,7 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), FileError> {
 /// # Errors
 ///
 /// Fails as [`write_private`] does, and when the owner cannot be set.
+#[cfg(unix)]
 pub fn write_private_for_owner(path: &Path, contents: &[u8]) -> Result<(), FileError> {
     write_atomic(path, contents, |file| {
         // Only root can give a file away.
@@ -182,6 +222,17 @@ pub fn write_private_for_owner(path: &Path, contents: &[u8]) -> Result<(), FileE
         };
         fchown(file, Some(owner.uid()), Some(owner.gid()))
     })
+}
+
+/// [`write_private`]: the access list of the directory decides who reads
+/// the file, whoever wrote it.
+///
+/// # Errors
+///
+/// Fails as [`write_private`] does.
+#[cfg(windows)]
+pub fn write_private_for_owner(path: &Path, contents: &[u8]) -> Result<(), FileError> {
+    write_private(path, contents)
 }
 
 /// Writes the new file, lets `prepare` change it and puts it at `path`.
@@ -199,9 +250,7 @@ fn write_atomic(
     let temp = temp_path(path);
     let result = write_new(&temp, contents, prepare).and_then(|()| {
         fs::rename(&temp, path).map_err(|e| io_error(path, e))?;
-        File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| io_error(dir, e))
+        sync_dir(dir)
     });
     let Err(cause) = result else {
         return Ok(());
@@ -218,17 +267,31 @@ fn write_atomic(
     }
 }
 
+/// Makes the new name in `dir` durable.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> Result<(), FileError> {
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| io_error(dir, e))
+}
+
+/// A directory cannot be opened as a file here, so nothing is synced.
+#[cfg(windows)]
+#[expect(clippy::unnecessary_wraps, reason = "the other systems can fail here")]
+fn sync_dir(_dir: &Path) -> Result<(), FileError> {
+    Ok(())
+}
+
 fn write_new(
     temp: &Path,
     contents: &[u8],
     prepare: impl FnOnce(&File) -> io::Result<()>,
 ) -> Result<(), FileError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(PRIVATE_MODE)
-        .open(temp)
-        .map_err(|e| io_error(temp, e))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(PRIVATE_MODE);
+    let mut file = options.open(temp).map_err(|e| io_error(temp, e))?;
     file.write_all(contents).map_err(|e| io_error(temp, e))?;
     prepare(&file).map_err(|e| io_error(temp, e))?;
     file.sync_all().map_err(|e| io_error(temp, e))
@@ -244,6 +307,7 @@ fn temp_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

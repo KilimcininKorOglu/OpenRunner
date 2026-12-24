@@ -998,6 +998,7 @@ dependencies = [
  "openrunner-protocol",
  "openrunner-template",
  "openrunner-testkit",
+ "openrunner-windows",
  "openrunner-worker",
  "reqwest",
  "rpassword",
