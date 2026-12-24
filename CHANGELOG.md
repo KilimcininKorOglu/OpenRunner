@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.4.0] - 2026-12-24
 
 ### Added
 - `.deb` and `.rpm` packages for Linux `x64` and `arm64`. One command installs OpenRunner and starts the service. `openrunner update`, the web interface and `auto_update` install later versions as before. A removal keeps the registrations and the settings, and `apt purge` deletes them.

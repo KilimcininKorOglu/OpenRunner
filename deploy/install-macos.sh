@@ -4,7 +4,7 @@ set -euo pipefail
 APPLY=0
 NO_LAUNCHCTL=0
 BINARY=""
-VERSION="1.3.0"
+VERSION="1.4.0"
 CONFIG_DIR="${HOME}/.config/openrunner"
 DATA_DIR="${HOME}/.local/share/openrunner"
 BIN_LINK="${HOME}/.local/bin/openrunner"
@@ -38,7 +38,7 @@ and LaunchAgent plist for macOS. Runs in dry-run mode unless --apply is passed.
 Options:
   --apply              Apply changes to the system (default: dry-run)
   --binary PATH        Path to the compiled openrunner binary (required)
-  --version VERSION    Version directory name (default: 1.3.0)
+  --version VERSION    Version directory name (default: 1.4.0)
   --config-dir DIR     Configuration directory (default: $HOME/.config/openrunner)
   --data-dir DIR       Data directory (default: $HOME/.local/share/openrunner)
   --bin-link PATH      Symlink path (default: $HOME/.local/bin/openrunner)
