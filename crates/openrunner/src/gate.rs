@@ -10,8 +10,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use rustix::fs::statvfs;
-use rustix::io::Errno;
 use serde::Serialize;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -309,15 +307,27 @@ fn docker_dirs(lines: &[String]) -> Result<Vec<PathBuf>, String> {
 /// The bytes that a process without privileges can still write on the disk of
 /// `path`, or of the directory where it will be.
 fn free_space(path: &Path) -> io::Result<u64> {
-    let mut found = Err(Errno::NOENT);
+    let mut found = Err(io::ErrorKind::NotFound.into());
     for path in path.ancestors() {
-        found = statvfs(path);
-        if !matches!(found, Err(Errno::NOENT)) {
+        found = free_on(path);
+        if !matches!(&found, Err(error) if error.kind() == io::ErrorKind::NotFound) {
             break;
         }
     }
-    let disk = found?;
+    found
+}
+
+/// The free space of the disk that the directory `path` is on.
+#[cfg(unix)]
+fn free_on(path: &Path) -> io::Result<u64> {
+    let disk = rustix::fs::statvfs(path)?;
     Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
+}
+
+/// The free space of the disk that the directory `path` is on.
+#[cfg(windows)]
+fn free_on(path: &Path) -> io::Result<u64> {
+    openrunner_windows::disk::free_bytes(path)
 }
 
 /// `bytes` in gigabytes with one digit after the point.
