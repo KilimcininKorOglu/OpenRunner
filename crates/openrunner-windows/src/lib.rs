@@ -6,4 +6,7 @@
 pub mod environment;
 #[cfg(windows)]
 pub mod process;
+pub mod readers;
+#[cfg(windows)]
+pub mod security;
 pub mod tree;

@@ -1,0 +1,78 @@
+//! Each file gets a list of its own first, so the result does not depend on
+//! the directory of the user who runs the tests.
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::grants;
+use crate::readers::other_reader;
+
+const USERS: &str = "S-1-5-32-545";
+
+/// Changes the access list of `path` with the tool of the system.
+fn change(path: &Path, arguments: &[&str]) {
+    let changed = Command::new("icacls")
+        .arg(path)
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(changed.status.success(), "{changed:?}");
+}
+
+/// A file in `dir` that only its owner, the system, the administrators and
+/// the network service may read.
+fn secret(dir: &Path) -> PathBuf {
+    let path = dir.join("secret");
+    fs::write(&path, b"x").unwrap();
+    change(
+        &path,
+        &[
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-3-4:F",
+            "*S-1-5-18:F",
+            "*S-1-5-32-544:F",
+            "*S-1-5-20:R",
+        ],
+    );
+    path
+}
+
+fn reader(path: &Path) -> Option<String> {
+    let (owner, list) = grants(&File::open(path).unwrap()).unwrap();
+    assert!(owner.starts_with("S-1-"), "{owner}");
+    other_reader(&owner, list.as_deref())
+}
+
+#[test]
+fn a_file_of_the_trusted_accounts_is_open_to_no_other_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = secret(dir.path());
+    assert_eq!(reader(&path), None);
+}
+
+#[test]
+fn a_file_that_the_users_group_may_read_names_the_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = secret(dir.path());
+    change(&path, &["/grant", "*S-1-5-32-545:R"]);
+    assert_eq!(reader(&path).as_deref(), Some(USERS));
+    assert_eq!(fs::read(&path).unwrap(), b"x");
+}
+
+#[test]
+fn a_right_to_write_alone_opens_the_file_to_no_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = secret(dir.path());
+    change(&path, &["/grant", "*S-1-5-32-545:(WD)"]);
+    assert_eq!(reader(&path), None);
+}
+
+#[test]
+fn a_denied_account_is_no_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = secret(dir.path());
+    change(&path, &["/deny", "*S-1-5-32-546:R"]);
+    assert_eq!(reader(&path), None);
+}

@@ -1,0 +1,47 @@
+//! Who may read a file, by the access list the file has.
+//!
+//! A secret file may be read by its owner, by the account of the service and
+//! by the accounts that manage the machine. Any other account that the list
+//! lets read makes the file open to others.
+
+/// The accounts that may read a secret file beside its owner: the system,
+/// the network service, the administrators and the owner rights.
+const TRUSTED: [&str; 4] = ["S-1-5-18", "S-1-5-20", "S-1-5-32-544", "S-1-3-4"];
+
+/// The account that stands for every user.
+pub const EVERYONE: &str = "S-1-1-0";
+
+/// The rights that let an account read the data of a file: the read right
+/// itself, the generic read and the generic all.
+const READS: u32 = 0x1 | 0x8000_0000 | 0x1000_0000;
+
+/// An entry of an access list that allows rights to an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grant {
+    /// The account as its security identifier in text form.
+    pub account: String,
+    pub rights: u32,
+    /// Whether the entry is only handed on to the files of a directory and
+    /// does not hold for the object itself.
+    pub inherit_only: bool,
+}
+
+/// The first account that `grants` lets read a file of `owner` and that may
+/// not read a secret file. A file without a list (`None`) is open to
+/// everyone; a file with an empty list is open to no one.
+#[must_use]
+pub fn other_reader(owner: &str, grants: Option<&[Grant]>) -> Option<String> {
+    let Some(grants) = grants else {
+        return Some(EVERYONE.to_owned());
+    };
+    grants
+        .iter()
+        .filter(|grant| !grant.inherit_only && grant.rights & READS != 0)
+        .map(|grant| grant.account.as_str())
+        .find(|account| *account != owner && !TRUSTED.contains(account))
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+#[path = "readers_tests.rs"]
+mod tests;
