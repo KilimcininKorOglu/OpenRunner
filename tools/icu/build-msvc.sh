@@ -5,7 +5,8 @@
 # Usage: tools/icu/build-msvc.sh RUST_TARGET
 #
 # Runs in the bash of MSYS2 with the environment of the Visual C++ compiler
-# for the target (vcvarsall.bat) and with python3 and make on PATH. The machine
+# for the target (vcvarsall.bat), with python3 on PATH and with the make of
+# MSYS2, since a make built for Windows does not know its paths. The machine
 # has to run programs of the target, because the data step runs the ICU tools.
 # The release, its digests, the filter and the output directory are those of
 # build.sh.
@@ -40,7 +41,9 @@ src=$root/src-$release/icu/source
 build=$root/build-$target
 
 current() {
-    cmp -s "$here/build.sh" "$out/build.sh" && cmp -s "$here/filter.json" "$out/filter.json"
+    for file in build-msvc.sh build.sh filter.json; do
+        cmp -s "$here/$file" "$out/$file" || return 1
+    done
 }
 if [ -f "$out/lib/icudata.lib" ] && current; then
     exit 0
@@ -68,6 +71,9 @@ logged() {
     log=$1
     shift
     if ! "$@" > "$log" 2>&1; then
+        # A parallel build goes on after its first error.
+        awk '/[Ee]rror/ && shown++ < 40' "$log" >&2
+        echo "the end of the log:" >&2
         tail -n 60 "$log" >&2
         echo "failed; the whole log is $log" >&2
         exit 1
@@ -91,11 +97,16 @@ cd "$build"
 logged configure.log env CC=cl CXX=cl CFLAGS="$flags" CXXFLAGS="$flags -std:c++17" \
     "$src/configure" --build="$system" --host="$system" \
     --enable-static --disable-shared --disable-tests --disable-samples --disable-extras \
-    --disable-layoutex --disable-icuio --with-data-packaging=static --prefix="$build/installed"
-logged make.log make -j"$(nproc)"
-logged install.log make install
-cp "$build/installed/lib/sicuin.lib" "$out/lib/icui18n.lib"
-cp "$build/installed/lib/sicuuc.lib" "$out/lib/icuuc.lib"
-cp "$build/installed/lib/sicudt.lib" "$out/lib/icudata.lib"
-cp "$here/build.sh" "$here/filter.json" "$out/"
+    --disable-layoutex --disable-icuio --with-data-packaging=static
+logged make.log /usr/bin/make -j"$(nproc)"
+# With this compiler "make install" installs the empty stub of the data library.
+ls -l lib
+if [ "$(stat -c %s lib/sicudt.lib)" -lt 100000 ]; then
+    echo "sicudt.lib holds no data" >&2
+    exit 1
+fi
+cp lib/sicuin.lib "$out/lib/icui18n.lib"
+cp lib/sicuuc.lib "$out/lib/icuuc.lib"
+cp lib/sicudt.lib "$out/lib/icudata.lib"
+cp "$here/build-msvc.sh" "$here/build.sh" "$here/filter.json" "$out/"
 echo "ICU for $target: $out"

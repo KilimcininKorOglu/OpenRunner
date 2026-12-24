@@ -47,6 +47,13 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      - name: Show the native build tools
+        shell: cmd
+        run: |
+          where nasm
+          where clang-cl
+          clang-cl --version
+          exit /b 0
       - name: Restore the ICU libraries
         id: icu
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -63,7 +70,7 @@ jobs:
           set MSYS2_PATH_TYPE=inherit
           set CHERE_INVOKING=1
           set MSYSTEM=MSYS
-          C:\msys64\usr\bin\bash.exe -lc "command -v make || pacman -Sy --noconfirm make"
+          C:\msys64\usr\bin\bash.exe -lc "[ -x /usr/bin/make ] || pacman -Sy --noconfirm make"
           if errorlevel 1 exit /b 1
           C:\msys64\usr\bin\bash.exe -lc "tools/icu/build-msvc.sh ${{ matrix.target }}"
       - name: Save the ICU libraries
@@ -72,5 +79,7 @@ jobs:
         with:
           path: .icu/${{ matrix.target }}
           key: ${{ steps.icu.outputs.cache-primary-key }}
-      - name: Test the ported crates
-        run: cargo test --no-fail-fast -p openrunner-icu -p openrunner-expr -p openrunner-template -p openrunner-protocol
+      - name: Test the ICU crate
+        run: cargo test --no-fail-fast -p openrunner-icu
+      - name: Test the other ported crates
+        run: cargo test --no-fail-fast -p openrunner-expr -p openrunner-template -p openrunner-protocol

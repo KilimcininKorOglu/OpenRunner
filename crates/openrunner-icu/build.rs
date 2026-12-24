@@ -15,18 +15,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let tools = manifest.join("../../tools/icu");
     let target = env::var("TARGET")?;
     let dir = icu_dir()?.join(&target);
+    let recipe = Recipe::of(&target);
 
     println!("cargo:rerun-if-env-changed=OPENRUNNER_ICU_DIR");
-    println!(
-        "cargo:rerun-if-changed={}",
-        tools.join("build.sh").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        tools.join("filter.json").display()
-    );
+    for file in recipe.files {
+        println!("cargo:rerun-if-changed={}", tools.join(file).display());
+    }
     println!("cargo:rerun-if-changed={}", dir.join("build.sh").display());
-    check_build(&tools, &dir, &target)?;
+    recipe.check(&tools, &dir, &target)?;
 
     println!(
         "cargo:rustc-link-search=native={}",
@@ -47,28 +43,49 @@ fn icu_dir() -> Result<PathBuf, Box<dyn Error>> {
     Ok(home.join(".cache/openrunner-icu"))
 }
 
-/// Refuses archives that are missing or that another script or filter built.
-fn check_build(tools: &Path, dir: &Path, target: &str) -> Result<(), Box<dyn Error>> {
-    let (script, data) = if target.ends_with("-windows-msvc") {
-        ("build-msvc.sh", "lib/icudata.lib")
-    } else {
-        ("build.sh", "lib/libicudata.a")
-    };
-    let advice = format!("run tools/icu/{script} {target}");
-    if !dir.join(data).is_file() {
-        return Err(format!("no ICU archives in {}; {advice}", dir.display()).into());
-    }
-    for file in ["build.sh", "filter.json"] {
-        let built = fs::read(dir.join(file)).unwrap_or_default();
-        if built != fs::read(tools.join(file))? {
-            return Err(format!(
-                "the ICU archives in {} were built by another {file}; {advice}",
-                dir.display()
-            )
-            .into());
+/// How the archives of a target are built.
+struct Recipe {
+    /// What the archives come from, the script to run first. The build leaves
+    /// a copy of each beside the archives.
+    files: &'static [&'static str],
+    /// The data archive, which the build writes last.
+    data: &'static str,
+}
+
+impl Recipe {
+    fn of(target: &str) -> Self {
+        if target.ends_with("-windows-msvc") {
+            Self {
+                files: &["build-msvc.sh", "build.sh", "filter.json"],
+                data: "lib/icudata.lib",
+            }
+        } else {
+            Self {
+                files: &["build.sh", "filter.json"],
+                data: "lib/libicudata.a",
+            }
         }
     }
-    Ok(())
+
+    /// Refuses archives that are missing or that another script or filter
+    /// built.
+    fn check(&self, tools: &Path, dir: &Path, target: &str) -> Result<(), Box<dyn Error>> {
+        let advice = format!("run tools/icu/{} {target}", self.files[0]);
+        if !dir.join(self.data).is_file() {
+            return Err(format!("no ICU archives in {}; {advice}", dir.display()).into());
+        }
+        for file in self.files {
+            let built = fs::read(dir.join(file)).unwrap_or_default();
+            if built != fs::read(tools.join(file))? {
+                return Err(format!(
+                    "the ICU archives in {} were built by another {file}; {advice}",
+                    dir.display()
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The library of the system the archives need. It is the C++ runtime:
