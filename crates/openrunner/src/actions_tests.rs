@@ -528,24 +528,29 @@ async fn prepare_actions_reuses_same_sha_marker_and_refreshes_on_new_sha() {
 }
 
 #[test]
-fn node_stage_refuses_script_paths_escaping_action_dir_and_formats_empty_valid_inputs() {
-    let Ok(root) = TempDir::new() else {
-        panic!("tempdir");
-    };
-    let action_dir = root.path().join("act");
-    assert!(fs::create_dir_all(&action_dir).is_ok());
-    let outside = root.path().join("secret.js");
-    assert!(fs::write(&outside, "secret").is_ok());
-    for bad in ["../secret.js", "/etc/passwd", "sub/../../secret.js"] {
-        let checked = crate::action_exec::resolve_node_script_path(&action_dir, bad);
-        assert!(checked.is_err(), "must refuse {bad}: {checked:?}");
-    }
-    let inside = action_dir.join("dist/index.js");
-    assert!(fs::create_dir_all(action_dir.join("dist")).is_ok());
-    assert!(fs::write(&inside, "ok").is_ok());
-    let ok = crate::action_exec::resolve_node_script_path(&action_dir, "dist/index.js");
-    assert!(ok.is_ok(), "{ok:?}");
+fn an_action_in_a_subdirectory_uses_the_files_of_its_repository() {
+    use crate::action_exec::{resolve_action_file_path, resolve_node_script_path};
 
+    let root = TempDir::new().unwrap();
+    let action_dir = root.path().join("save");
+    fs::create_dir_all(action_dir.join("dist")).unwrap();
+    fs::create_dir_all(root.path().join("dist")).unwrap();
+    for file in ["dist/shared.js", "save/dist/own.js", "Dockerfile"] {
+        fs::write(root.path().join(file), file).unwrap();
+    }
+    let text = |path: Result<PathBuf, String>| fs::read_to_string(path.unwrap()).unwrap();
+    let script = |path: &str| resolve_node_script_path(&action_dir, path);
+    assert_eq!(text(script("../dist/shared.js")), "dist/shared.js");
+    assert_eq!(text(script("dist/own.js")), "save/dist/own.js");
+    let dockerfile = resolve_action_file_path(&action_dir, "../Dockerfile", "Dockerfile");
+    assert_eq!(text(dockerfile), "Dockerfile");
+    for bad in ["", "../dist/none.js", "../dist"] {
+        assert!(script(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn an_unexpected_input_is_named_beside_the_valid_ones() {
     assert_eq!(
         crate::action_exec::format_unexpected_inputs(&["foo".to_owned()], &[]),
         "Unexpected input(s) 'foo', valid inputs are []"

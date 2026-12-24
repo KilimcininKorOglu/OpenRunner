@@ -1,7 +1,6 @@
 //! Executes action steps (`node*`, `docker`, and `composite`) in the job lifecycle.
 
-use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use openrunner_protocol::guid::{RandomError, new_guid};
@@ -736,7 +735,7 @@ async fn ensure_container_libc(
     detected
 }
 
-/// Resolves `rel_script` inside `action_dir` and rejects paths escaping the action directory.
+/// The script `rel_script` of the action in `action_dir`.
 pub(crate) fn resolve_node_script_path(
     action_dir: &Path,
     rel_script: &str,
@@ -747,7 +746,8 @@ pub(crate) fn resolve_node_script_path(
     resolve_action_file_path(action_dir, rel_script, "Node.js action script")
 }
 
-/// Resolves `rel_path` inside `action_dir` and rejects paths escaping the action directory.
+/// The file `rel_path` of the action in `action_dir`. The path may leave that
+/// directory, because the actions of one repository share files.
 pub(crate) fn resolve_action_file_path(
     action_dir: &Path,
     rel_path: &str,
@@ -756,34 +756,12 @@ pub(crate) fn resolve_action_file_path(
     if rel_path.is_empty() {
         return Err(format!("Missing path for {kind}"));
     }
-    let rel = Path::new(rel_path);
-    if rel.components().any(|comp| {
-        matches!(
-            comp,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        )
-    }) {
-        return Err(format!("{kind} path '{rel_path}' escapes action directory"));
-    }
-    let candidate = action_dir.join(rel);
+    let candidate = action_dir.join(rel_path);
     if !candidate.is_file() {
         return Err(format!(
             "Can't find '{}' in action directory '{}'",
             rel_path,
             action_dir.display()
-        ));
-    }
-    let canon_root = fs::canonicalize(action_dir).map_err(|e| {
-        format!(
-            "Failed to resolve action directory '{}': {e}",
-            action_dir.display()
-        )
-    })?;
-    let canon_file = fs::canonicalize(&candidate)
-        .map_err(|e| format!("Failed to resolve {kind} '{}': {e}", candidate.display()))?;
-    if !canon_file.starts_with(&canon_root) {
-        return Err(format!(
-            "{kind} path '{rel_path}' resolves outside action directory"
         ));
     }
     Ok(candidate)
