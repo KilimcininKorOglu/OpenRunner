@@ -11,6 +11,7 @@
 - Problem matchers read a log line with its color codes, as the official runner does. A matcher whose pattern does not allow for color codes no longer finds an error in a colored line. Turn the colors of the tool off to get its annotations.
 
 ### Fixed
+- In the pattern of a problem matcher, `\d`, `\w`, `\s` and `\b` follow the rules of the official runner and no longer accept digits, letters and spaces outside ASCII. `[` inside a set is a plain character, and `[a-z-[aeiou]]` takes the second set away from the first.
 - When a problem matcher finds a line but its message is empty or its severity is unknown, the next matcher gets the line.
 - `actions/setup-dotnet` and other actions whose problem matcher looks ahead or behind in its pattern run. Earlier versions failed the step with "look-around, including look-ahead and look-behind, is not supported".
 

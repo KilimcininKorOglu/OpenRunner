@@ -308,6 +308,49 @@ fn a_color_code_stays_in_the_line_that_the_pattern_reads() {
     assert_eq!(issue.log_override.as_deref(), Some(line));
 }
 
+/// Whether `pattern` finds something in `line`.
+fn finds(pattern: &str, line: &str) -> bool {
+    let found = LinePattern::new(pattern).unwrap().captures(line).unwrap();
+    found.is_some()
+}
+
+/// The answers were read from the regex engine whose rules the patterns
+/// follow. A look-behind that always holds picks the backtracking engine.
+#[test]
+fn the_character_classes_hold_only_ascii_in_both_engines() {
+    let cases = [
+        (r"^\d$", "7", true),
+        (r"^\d$", "\u{663}", false),
+        (r"^[\d]$", "\u{663}", false),
+        (r"^\D$", "\u{663}", true),
+        (r"^[^\d]$", "\u{663}", true),
+        (r"^\w$", "_", true),
+        (r"^\w$", "\u{e9}", false),
+        (r"^\w$", "\u{130}", true),
+        (r"^[\W]$", "\u{e9}", true),
+        (r"^[\w-.]+$", "a-b.c", true),
+        (r"^\s$", "\u{b}", true),
+        (r"^\s$", "\u{a0}", false),
+        (r"^\S$", "\u{a0}", true),
+        (r"\bx", "\u{e9}x", true),
+        (r"\Bx", "\u{e9}x", false),
+        (r"\Bx", "ax", true),
+        (r"\u{e9}\b", "\u{e9}", false),
+        (r"^\\d$", r"\d", true),
+        (r"^[[]$", "[", true),
+        (r"^[]\d]+$", "]1", true),
+        (r"^[^]\d]$", "]", false),
+        (r"^[\w-[aeiou]]$", "b", true),
+        (r"^[\w-[aeiou]]$", "a", false),
+    ];
+    for (pattern, line, expected) in cases {
+        let pattern = pattern.replace(r"\u{e9}", "\u{e9}");
+        assert_eq!(finds(&pattern, line), expected, "{pattern} {line:?}");
+        let looks = format!("(?<!~){pattern}");
+        assert_eq!(finds(&looks, line), expected, "{looks} {line:?}");
+    }
+}
+
 #[test]
 fn winning_matcher_resets_other_multiline_matchers() {
     let (_tmp, workspace, container) = repo_fixture();
