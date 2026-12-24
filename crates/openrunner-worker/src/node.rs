@@ -323,16 +323,36 @@ async fn install_from_archive(
         source,
     })?;
 
+    verify_checksum(spec, archive_path).await?;
+    unpack(spec, archive_path, staging).await?;
+    if let Some(extra) = spec.extra_lib {
+        install_extra_shared_lib(spec.dir_name, &extra, client, pause, apk_path, staging).await?;
+    }
+    fs::write(staging.join(MARKER), spec.marker())?;
+    replace_dir(staging, target)?;
+    Ok(())
+}
+
+/// Refuses an archive whose SHA-256 is not the one of `spec`.
+async fn verify_checksum(spec: &NodeBundleSpec, archive_path: &Path) -> Result<(), NodeError> {
     let archive = archive_path.to_path_buf();
     let actual = off_thread(move || sha256_file(&archive)).await?;
-    if !actual.eq_ignore_ascii_case(spec.sha256) {
-        return Err(NodeError::ChecksumMismatch {
-            dir_name: spec.dir_name.to_owned(),
-            expected: spec.sha256.to_owned(),
-            actual,
-        });
+    if actual.eq_ignore_ascii_case(spec.sha256) {
+        return Ok(());
     }
+    Err(NodeError::ChecksumMismatch {
+        dir_name: spec.dir_name.to_owned(),
+        expected: spec.sha256.to_owned(),
+        actual,
+    })
+}
 
+/// Unpacks the archive into `staging` and refuses one without its program.
+async fn unpack(
+    spec: &NodeBundleSpec,
+    archive_path: &Path,
+    staging: &Path,
+) -> Result<(), NodeError> {
     let (archive, unpacked) = (archive_path.to_path_buf(), staging.to_path_buf());
     let strip_top_dir = spec.strip_top_dir;
     off_thread(move || {
@@ -344,17 +364,12 @@ async fn install_from_archive(
         )
     })
     .await?;
-    if !staging.join("bin").join("node").is_file() {
-        return Err(NodeError::MissingBinary {
-            dir_name: spec.dir_name.to_owned(),
-        });
+    if staging.join("bin").join("node").is_file() {
+        return Ok(());
     }
-    if let Some(extra) = spec.extra_lib {
-        install_extra_shared_lib(spec.dir_name, &extra, client, pause, apk_path, staging).await?;
-    }
-    fs::write(staging.join(MARKER), spec.marker())?;
-    replace_dir(staging, target)?;
-    Ok(())
+    Err(NodeError::MissingBinary {
+        dir_name: spec.dir_name.to_owned(),
+    })
 }
 
 async fn install_extra_shared_lib(
