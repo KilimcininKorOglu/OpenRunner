@@ -89,8 +89,8 @@ fn stores_hits_and_materializes_action_with_hardlink_and_completed_marker() {
     );
 }
 
-#[test]
-fn lru_eviction_respects_active_pins_and_tool_cache_idle_guard() {
+#[tokio::test]
+async fn lru_eviction_respects_active_pins_and_tool_cache_idle_guard() {
     let Ok(dir) = tempdir() else {
         panic!("tempdir");
     };
@@ -134,7 +134,7 @@ fn lru_eviction_respects_active_pins_and_tool_cache_idle_guard() {
     lease.pin(&k2);
 
     // Total is 240 > 170; active job protects pinned actions and tool cache.
-    if let Err(err) = manager.evict_if_needed() {
+    if let Err(err) = manager.evict_if_needed().await {
         panic!("evict active: {err}");
     }
     assert!(manager.cached_action_dir(&k1).is_some());
@@ -142,9 +142,10 @@ fn lru_eviction_respects_active_pins_and_tool_cache_idle_guard() {
     assert!(tool_entry.exists());
 
     // cached_action_dir touched k1 and k2 to ~1700000040s, so k1/k2 are older than tool (1800000000s):
-    // touching k1 again makes k2 older; dropping lease evicts oldest until <= 170 (80 + 80 = 160).
+    // touching k1 again makes k2 older; the eviction after the job takes the oldest until <= 170 (80 + 80 = 160).
     let _ = manager.cached_action_dir(&k1);
     drop(lease);
+    manager.evict_if_needed().await.unwrap();
     assert_eq!(manager.cached_action_dir(&k2), None);
     assert!(manager.cached_action_dir(&k1).is_some());
     assert!(tool_entry.exists());
@@ -161,7 +162,7 @@ fn lru_eviction_respects_active_pins_and_tool_cache_idle_guard() {
     if let Err(err) = manager.store_extracted(&k3, &s3) {
         panic!("store k3: {err}");
     }
-    if let Err(err) = manager.evict_if_needed() {
+    if let Err(err) = manager.evict_if_needed().await {
         panic!("evict idle: {err}");
     }
     assert!(!tool_entry.exists());
@@ -169,7 +170,6 @@ fn lru_eviction_respects_active_pins_and_tool_cache_idle_guard() {
     assert!(manager.cached_action_dir(&k3).is_some());
 }
 
-#[cfg(unix)]
 fn write_tool_entry(entry: &Path, last_used: &[u8]) {
     write_sample_action(entry, &[b't'; 80]);
     if let Err(err) = fs::write(marker_path(entry, ".last_used"), last_used) {
@@ -188,8 +188,8 @@ fn set_mode(path: &Path, mode: u32) {
 // is not writable, as with a directory another user owns) still takes disk
 // space, so it must stay counted and be reported, and the next entry goes.
 #[cfg(unix)]
-#[test]
-fn eviction_counts_and_reports_an_entry_it_cannot_remove() {
+#[tokio::test]
+async fn eviction_counts_and_reports_an_entry_it_cannot_remove() {
     let Ok(dir) = tempdir() else {
         panic!("tempdir");
     };
@@ -206,7 +206,7 @@ fn eviction_counts_and_reports_an_entry_it_cannot_remove() {
     write_tool_entry(&next, b"200");
     set_mode(&tools.join("go/1.0.0"), 0o555);
 
-    let result = manager.evict_if_needed();
+    let result = manager.evict_if_needed().await;
     set_mode(&tools.join("go/1.0.0"), 0o755);
 
     match result {
@@ -215,4 +215,71 @@ fn eviction_counts_and_reports_an_entry_it_cannot_remove() {
     }
     assert!(stuck.exists());
     assert!(!next.exists());
+}
+
+/// A manager over `root` whose limit no entry fits.
+fn full_manager(root: &Path) -> CacheManager {
+    let (actions, tools) = (root.join("actions"), root.join("tools"));
+    CacheManager::with_clock(actions, tools, 10, test_clock)
+}
+
+#[test]
+fn an_entry_that_a_job_takes_while_the_disk_is_read_stays() {
+    let dir = tempdir().unwrap();
+    let manager = full_manager(dir.path());
+    let used = ActionCacheKey::new("actions/used", "sha1").unwrap();
+    let unused = ActionCacheKey::new("actions/unused", "sha2").unwrap();
+    for key in [&used, &unused] {
+        let staging = dir.path().join("staging");
+        write_sample_action(&staging, &[b'a'; 80]);
+        manager.store_extracted(key, &staging).unwrap();
+    }
+    let tool = manager.tools_dir().join("node/20.0.0/x64");
+    write_tool_entry(&tool, b"100");
+    let read = collect_entries(&manager.actions_dir(), Some(&manager.tools_dir())).unwrap();
+    assert_eq!(read.len(), 3);
+
+    // The job starts after the read and before the choice.
+    let mut lease = manager.begin_job();
+    lease.pin(&used);
+    let taken = manager.take_oldest(&mut VecDeque::from(read), &mut Vec::new());
+
+    assert_eq!(taken.len(), 1);
+    assert!(manager.cached_action_dir(&used).is_some());
+    assert_eq!(manager.cached_action_dir(&unused), None);
+    assert!(tool.exists());
+}
+
+#[tokio::test]
+async fn an_eviction_deletes_first_what_an_earlier_one_left() {
+    let dir = tempdir().unwrap();
+    let manager = full_manager(dir.path());
+    manager.set_max_bytes(100);
+    let kept = manager.tools_dir().join("node/20.0.0/x64");
+    let left = manager.tools_dir().join("node/20.0.0/arm64.evicted0");
+    write_tool_entry(&kept, b"100");
+    write_sample_action(&left, &[b't'; 80]);
+
+    manager.evict_if_needed().await.unwrap();
+
+    assert!(kept.exists());
+    assert!(!left.exists());
+}
+
+#[tokio::test]
+async fn evictions_at_the_same_time_count_an_entry_once() {
+    let dir = tempdir().unwrap();
+    let manager = full_manager(dir.path());
+    manager.set_max_bytes(170);
+    let tools = manager.tools_dir();
+    for (version, used) in [("1.0.0", b"100"), ("2.0.0", b"200"), ("3.0.0", b"300")] {
+        write_tool_entry(&tools.join("node").join(version).join("x64"), used);
+    }
+
+    let (first, second) = tokio::join!(manager.evict_if_needed(), manager.evict_if_needed());
+
+    assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+    assert!(!tools.join("node/1.0.0").exists());
+    assert!(tools.join("node/2.0.0/x64").exists());
+    assert!(tools.join("node/3.0.0/x64").exists());
 }
