@@ -5,7 +5,7 @@
 
 use std::convert::Infallible;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -51,6 +51,8 @@ struct Flow {
     client: Client,
     apps: AppStore,
     ended: mpsc::UnboundedSender<Ended>,
+    /// Gets a word each time a page asks for its style.
+    styled: mpsc::UnboundedSender<()>,
 }
 
 /// The command `app connect` for the server `machine`: writes the address
@@ -83,7 +85,8 @@ pub async fn connect<T: Terminal>(
     let names = local_names(address);
     let pending = Pending::default();
     let start = pending.open_page(machine, &format!("http://{}", names[0]))?;
-    let (ended, mut end) = mpsc::unbounded_channel();
+    let (ended, end) = mpsc::unbounded_channel();
+    let (styled, style) = mpsc::unbounded_channel();
     let flow = Rc::new(Flow {
         pending,
         names,
@@ -91,9 +94,11 @@ pub async fn connect<T: Terminal>(
         client: client.clone(),
         apps: apps.clone(),
         ended,
+        styled,
     });
+    let mut ends = Ends { end, styled: style };
     terminal.write(&invitation(&start, address.port()))?;
-    let served = tokio::time::timeout(STATE_LIFE, serve(&listener, &flow, &mut end)).await;
+    let served = tokio::time::timeout(STATE_LIFE, serve(&listener, &flow, &mut ends)).await;
     Ok(tell(served.ok(), terminal)?)
 }
 
@@ -109,32 +114,65 @@ fn invitation(start: &str, port: u16) -> String {
     )
 }
 
-/// Serves the pages until the code of the App was exchanged.
-async fn serve(
-    listener: &TcpListener,
-    flow: &Rc<Flow>,
-    end: &mut mpsc::UnboundedReceiver<Ended>,
-) -> Ended {
+/// What the connections tell the command.
+struct Ends {
+    end: mpsc::UnboundedReceiver<Ended>,
+    styled: mpsc::UnboundedReceiver<()>,
+}
+
+/// Serves the pages until the code of the App was exchanged and the browser
+/// has the page that tells so.
+async fn serve(listener: &TcpListener, flow: &Rc<Flow>, ends: &mut Ends) -> Ended {
     let mut connections = JoinSet::new();
     let ended = loop {
         tokio::select! {
-            Some(ended) = end.recv() => break ended,
+            Some(ended) = ends.end.recv() => break ended,
             Some(_) = connections.join_next() => {}
             accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
-                match accepted {
-                    Ok((stream, _)) => {
-                        connections.spawn_local(serve_connection(stream, Rc::clone(flow)));
-                    }
-                    // The next connection may fail at once too.
-                    Err(_) => tokio::time::sleep(ACCEPT_WAIT).await,
-                }
+                admit(accepted, &mut connections, flow).await;
             }
         }
     };
-    // The browser reads the page that tells the end.
-    let answered = async { while connections.join_next().await.is_some() {} };
-    tokio::time::timeout(LAST_ANSWER, answered).await.ok();
+    // The style that the pages before the end asked for.
+    while ends.styled.try_recv().is_ok() {}
+    let last = last_page(listener, flow, &mut ends.styled, &mut connections);
+    tokio::time::timeout(LAST_ANSWER, last).await.ok();
     ended
+}
+
+/// Serves the browser that reads the page that tells the end: that page
+/// asks for its style on a connection of its own.
+async fn last_page(
+    listener: &TcpListener,
+    flow: &Rc<Flow>,
+    styled: &mut mpsc::UnboundedReceiver<()>,
+    connections: &mut JoinSet<()>,
+) {
+    loop {
+        tokio::select! {
+            Some(()) = styled.recv() => break,
+            Some(_) = connections.join_next() => {}
+            accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
+                admit(accepted, connections, flow).await;
+            }
+        }
+    }
+    while connections.join_next().await.is_some() {}
+}
+
+/// Serves the connection that was accepted.
+async fn admit(
+    accepted: io::Result<(TcpStream, SocketAddr)>,
+    connections: &mut JoinSet<()>,
+    flow: &Rc<Flow>,
+) {
+    match accepted {
+        Ok((stream, _)) => {
+            connections.spawn_local(serve_connection(stream, Rc::clone(flow)));
+        }
+        // The next connection may fail at once too.
+        Err(_) => tokio::time::sleep(ACCEPT_WAIT).await,
+    }
 }
 
 /// Answers one request of the connection and closes it.
@@ -156,6 +194,8 @@ async fn serve_connection(stream: TcpStream, flow: Rc<Flow>) {
 
 async fn answer(request: &Request<Incoming>, flow: &Flow) -> Answer {
     let mut answer = if is_ours(request, flow) && request.uri().path() == STYLE_PATH {
+        // The receiver is gone only when the command ends.
+        flow.styled.send(()).ok();
         app_page::style()
     } else {
         let (status, told) = told(request, flow).await;

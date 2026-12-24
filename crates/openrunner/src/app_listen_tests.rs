@@ -186,6 +186,11 @@ async fn the_command_keeps_the_app_that_github_sent_the_browser_back_with() {
 
         let state = browser.state().await;
         let answer = shown(browser.get(&Browser::created(CODE, &state))).await;
+        // The page that tells the end asks for its style after the command
+        // has its answer.
+        let (status, style) = shown(browser.get("/github-app/page.css")).await;
+        assert_eq!(status, 200);
+        assert!(style.contains("font"), "{style}");
         (browser.origin().to_owned(), answer)
     })
     .await;
@@ -276,6 +281,7 @@ async fn a_request_that_is_not_the_answer_to_the_form_changes_nothing() {
         let named = browser.get(start).header(header::HOST, &local);
         assert_eq!(shown(named).await.0, 200);
         assert_eq!(shown(browser.get(&right)).await.0, 200);
+        assert_eq!(shown(browser.get("/github-app/page.css")).await.0, 200);
     })
     .await;
 
@@ -301,7 +307,10 @@ async fn a_refused_code_keeps_no_app_and_names_the_one_at_github() {
 
         let (connected, admin, page) = command(&github, async |browser| {
             let state = browser.state().await;
-            shown(browser.get(&Browser::created(CODE, &state))).await
+            let page = shown(browser.get(&Browser::created(CODE, &state))).await;
+            let (status, _) = shown(browser.get("/github-app/page.css")).await;
+            assert_eq!(status, 200);
+            page
         })
         .await;
 
