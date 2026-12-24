@@ -25,7 +25,7 @@ Browse the full documentation site at **https://openrunner.keremgok.tr/** or rea
 |------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | [Overview](docs/index.md)                                              | Capabilities, supported platforms, and documentation map                                                                                                                        |
 | [Quick Start](docs/getting-started.md)                                 | Download, signature verification, service setup, registration, and smoke workflow                                                                                               |
-| [Installation](docs/installation.md)                                   | Release artifacts, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, and source builds                                                                           |
+| [Installation](docs/installation.md)                                   | Release artifacts, `.deb` and `.rpm` packages, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, and source builds                                               |
 | [CLI Reference](docs/cli.md)                                           | `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, `mcp-token`, compatibility flags, and `ACTIONS_RUNNER_INPUT_*` |
 | [Configuration](docs/configuration.md)                                 | `config.toml`, `OPENRUNNER_*` overrides, per-registration limits, proxies, and HTTP tuning                                                                                      |
 | [Web Interface and MCP](docs/web-interface.md)                         | Managing the service from a browser or an AI client, SSH tunnel, reverse proxy, and MCP tools                                                                                   |
@@ -50,7 +50,7 @@ Workflow compatibility was compared with `actions/runner` at commit `d1eb12d4b11
 
 ## Quick Start
 
-Static Linux binaries (`openrunner-linux-x64` and `openrunner-linux-arm64`), the Apple Silicon macOS binary (`openrunner-darwin-arm64`), `SHA256SUMS`, and `.minisig` signatures are published on GitHub Releases.
+Static Linux binaries (`openrunner-linux-x64` and `openrunner-linux-arm64`), the Apple Silicon macOS binary (`openrunner-darwin-arm64`), `.deb` and `.rpm` packages for Linux, `SHA256SUMS`, and `.minisig` signatures are published on GitHub Releases.
 
 Verify downloads with `minisign` using the embedded public key, then install and register:
 

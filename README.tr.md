@@ -25,7 +25,7 @@ Tam dokümantasyon sitesini **https://openrunner.keremgok.tr/tr/** adresinden ok
 |-------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | [Genel Bakış](docs/index.tr.md)                                         | Özellikler, desteklenen platformlar ve dokümantasyon haritası                                                                                                                 |
 | [Hızlı Başlangıç](docs/getting-started.tr.md)                           | İndirme, imza doğrulama, servis kurulumu, kayıt ekleme ve test workflow                                                                                                       |
-| [Kurulum](docs/installation.tr.md)                                      | Release dosyaları, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh` ve kaynaktan build                                                                         |
+| [Kurulum](docs/installation.tr.md)                                      | Release dosyaları, `.deb` ve `.rpm` paketleri, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh` ve kaynaktan build                                             |
 | [CLI Referansı](docs/cli.tr.md)                                         | `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, `mcp-token`, uyumluluk flag'leri ve `ACTIONS_RUNNER_INPUT_*` |
 | [Yapılandırma](docs/configuration.tr.md)                                | `config.toml`, `OPENRUNNER_*` değişkenleri, kayıt bazlı sınırlar, proxy ve HTTP ayarları                                                                                      |
 | [Web Arayüzü ve MCP](docs/web-interface.tr.md)                          | Servisi tarayıcıdan veya yapay zekâ istemcisinden yönetme, SSH tüneli, reverse proxy ve MCP tool'ları                                                                         |
@@ -50,7 +50,7 @@ Workflow uyumluluğu `actions/runner` commit `d1eb12d4b115c301201de27d667284e1a8
 
 ## Hızlı Başlangıç
 
-Statik Linux binary'leri (`openrunner-linux-x64` ve `openrunner-linux-arm64`), Apple Silicon macOS binary'si (`openrunner-darwin-arm64`), `SHA256SUMS` ve `.minisig` imzaları GitHub Releases sayfasında yayınlanır.
+Statik Linux binary'leri (`openrunner-linux-x64` ve `openrunner-linux-arm64`), Apple Silicon macOS binary'si (`openrunner-darwin-arm64`), Linux için `.deb` ve `.rpm` paketleri, `SHA256SUMS` ve `.minisig` imzaları GitHub Releases sayfasında yayınlanır.
 
 İndirilen dosyaları gömülü public key üzerinden `minisign` ile doğrulayıp kurun ve kayıt ekleyin:
 

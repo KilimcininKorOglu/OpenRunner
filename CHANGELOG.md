@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- `.deb` and `.rpm` packages for Linux `x64` and `arm64`. One command installs OpenRunner and starts the service. `openrunner update`, the web interface and `auto_update` install later versions as before. A removal keeps the registrations and the settings, and `apt purge` deletes them.
 - Job images with the common build tools for `x64` and `arm64`: `ghcr.io/kilimcininkoroglu/openrunner-job` with the tags `full`, `go`, `rust`, `node`, `python`, `php`, `java` (also for Kotlin), `dotnet` and `swift`.
 - `extra_env` under `[registrations.<name>]` gives the jobs of one registration environment variables of their own, as the `.env` file of the official runner does. A registration can also get a hook of its own this way. The web interface, MCP and `openrunner set` can change it, and no restart is needed.
 

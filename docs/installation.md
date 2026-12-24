@@ -6,14 +6,16 @@ OpenRunner ships prebuilt release binaries for Linux and Apple Silicon macOS, de
 
 Each GitHub Release publishes:
 
-| File                          | Target          | Notes                                      |
-|-------------------------------|-----------------|--------------------------------------------|
-| `openrunner-linux-x64`        | Linux `x86_64`  | Static `musl` ELF binary                   |
-| `openrunner-linux-arm64`      | Linux `aarch64` | Static `musl` ELF binary                   |
-| `openrunner-darwin-arm64`     | macOS `arm64`   | Apple Silicon 64-bit Mach-O binary         |
-| `openrunner-<target>.minisig` | Signature       | Minisign signature for each binary         |
-| `SHA256SUMS`                  | Checksums       | SHA-256 digests for all published binaries |
-| `SHA256SUMS.minisig`          | Signature       | Minisign signature for `SHA256SUMS`        |
+| File                                                                      | Target                  | Notes                                                               |
+|---------------------------------------------------------------------------|-------------------------|---------------------------------------------------------------------|
+| `openrunner-linux-x64`                                                    | Linux `x86_64`          | Static `musl` ELF binary                                            |
+| `openrunner-linux-arm64`                                                  | Linux `aarch64`         | Static `musl` ELF binary                                            |
+| `openrunner-darwin-arm64`                                                 | macOS `arm64`           | Apple Silicon 64-bit Mach-O binary                                  |
+| `openrunner_<version>_amd64.deb`, `openrunner_<version>_arm64.deb`        | Debian, Ubuntu          | Package with the binary, the install script, and the `systemd` unit |
+| `openrunner-<version>-1.x86_64.rpm`, `openrunner-<version>-1.aarch64.rpm` | RHEL, AlmaLinux, Fedora | The same content as an RPM package                                  |
+| `<file>.minisig`                                                          | Signature               | Minisign signature for each binary and package                      |
+| `SHA256SUMS`                                                              | Checksums               | SHA-256 digests for all published binaries and packages             |
+| `SHA256SUMS.minisig`                                                      | Signature               | Minisign signature for `SHA256SUMS`                                 |
 
 ### Verifying Downloads
 
@@ -25,7 +27,52 @@ sha256sum -c SHA256SUMS --ignore-missing
 minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
 ```
 
-On macOS, replace `sha256sum` with `shasum -a 256` and replace `openrunner-linux-x64` with `openrunner-darwin-arm64`.
+On macOS, replace `sha256sum` with `shasum -a 256` and replace `openrunner-linux-x64` with `openrunner-darwin-arm64`. To verify a package, use its file name in place of the binary.
+
+## Linux Packages (`.deb` and `.rpm`)
+
+A package needs no other file. Download the one for your distribution and architecture, verify it, and install it:
+
+```sh
+sudo apt install ./openrunner_<version>_amd64.deb
+sudo dnf install ./openrunner-<version>-1.x86_64.rpm
+```
+
+The package sets up the same user, directories, symlinks, and SELinux labels as [`deploy/install.sh`](#what-deployinstallsh-does). It then starts the service and enables it at boot. The service waits until you add the first registration:
+
+```sh
+sudo -u openrunner openrunner configure --unattended --url https://github.com/<org>/<repo> --token <token> --registration <name>
+```
+
+The packages have no `apt` or `dnf` repository and no GPG signature. The `minisign` signature proves their origin.
+
+- **Updates**: `openrunner update`, the web interface, and `auto_update` work as in every other installation. They replace the binary and not the package, so `dpkg -l` and `rpm -q` keep showing the version of the package you installed.
+- **Installing a newer package**: The running service lets its jobs end and then restarts itself on the new version. A service that you stopped stays stopped. A package never replaces a newer installed version.
+- **Existing `deploy/install.sh` installation**: You can install the package over it. Registrations and settings stay. The package removes `/etc/systemd/system/openrunner.service` when it is the same as its own unit, and keeps a unit that you changed.
+- **Docker**: Install Docker first, so that the `openrunner` user gets into the `docker` group. If you install it later, see [Troubleshooting](updating-and-troubleshooting.md).
+- **`sudo` for host jobs**: The package holds the install script. This command turns on the option that [Host Jobs with `sudo`](#host-jobs-with-sudo) describes:
+
+  ```sh
+  sudo /usr/lib/openrunner/install.sh --binary /usr/local/bin/openrunner --version "$(sudo openrunner --version)" --unit-dir /usr/lib/systemd/system --host-sudo --apply
+  sudo systemctl restart openrunner
+  ```
+
+### Removing a Package
+
+The removal stops the service and its running jobs:
+
+```sh
+sudo apt remove openrunner
+sudo dnf remove openrunner
+```
+
+Registrations, keys, settings, caches, and the job history stay in `/var/lib/openrunner` and `/etc/openrunner`, and a later installation uses them again. To delete them too, run `sudo apt purge openrunner`. An RPM package has no purge, so delete them by hand:
+
+```sh
+sudo rm -r /var/lib/openrunner /etc/openrunner
+```
+
+Remove the registrations from GitHub first, with `openrunner remove` or on the **Runners** page. Otherwise GitHub lists them as offline.
 
 ## Linux (`systemd`)
 
@@ -165,6 +212,14 @@ make musl
 ```
 
 `make musl` requires `cargo-zigbuild` and the pinned `zig` version specified by `zig_pin` in `tools/icu/build.sh` (`uv tool install ziglang==<zig_pin>`, or point `ZIG_PYTHON` to a Python environment with that package). Always use the pinned Zig version, because newer Zig allocators for musl retain freed heap pages and cause RSS growth across jobs.
+
+### Linux Packages
+
+```sh
+make packages
+```
+
+`make packages` puts the binaries of `make musl` into `.deb` and `.rpm` files below `target/packages`. It then installs, reinstalls, and removes the packages for your architecture in Ubuntu and AlmaLinux containers, so it needs Docker. It downloads `nfpm` in a pinned version and checks its SHA-256.
 
 ### Apple Silicon macOS Release Binary
 

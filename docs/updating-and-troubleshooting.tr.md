@@ -21,6 +21,8 @@ Mevcut flag'ler:
 
 macOS `LaunchAgent` kurulumlarında `update` komutunun kullanıcı `data_dir` ve `bin_link` yollarını okuması için `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` ayarını verin.
 
+`.deb` veya `.rpm` paketiyle yapılan kurulumda da aynı komutlar kullanılır. Komutlar binary'yi değiştirir, pakete dokunmaz. Bu yüzden paket yöneticisi kurulu paketin sürümünü göstermeye devam eder.
+
 ### İmza ve Binary Doğrulama Zinciri
 
 `bin_link` değişmeden önce `openrunner update` şu adımların tamamını doğrular:

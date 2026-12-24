@@ -8,6 +8,9 @@ This guide gets an OpenRunner instance installed, registered, and executing jobs
 - `minisign` installed to verify release signatures before running the downloaded binary.
 - Optional: Docker if your workflows use `container:`, `services:`, or Docker/Dockerfile actions. Plain jobs run directly on the host without Docker under the default `auto` execution mode.
 
+!!! tip "Debian, Ubuntu, RHEL, AlmaLinux, and Fedora"
+    Each release also has `.deb` and `.rpm` packages. One command installs OpenRunner and starts the service, and you continue with [step 3](#3-add-a-registration). See [Linux Packages](installation.md#linux-packages-deb-and-rpm).
+
 ## 1. Download and Verify the Release Binary
 
 Download the binary matching your host architecture (`openrunner-linux-x64`, `openrunner-linux-arm64`, or `openrunner-darwin-arm64`), its `.minisig` signature file, `SHA256SUMS`, and `SHA256SUMS.minisig` from the repository Releases page.

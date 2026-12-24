@@ -6,14 +6,16 @@ OpenRunner; Linux ve Apple Silicon macOS için önceden derlenmiş release binar
 
 Her GitHub Release aşağıdaki dosyaları yayınlar:
 
-| Dosya                         | Hedef           | Notlar                                       |
-|-------------------------------|-----------------|----------------------------------------------|
-| `openrunner-linux-x64`        | Linux `x86_64`  | Statik `musl` ELF binary                     |
-| `openrunner-linux-arm64`      | Linux `aarch64` | Statik `musl` ELF binary                     |
-| `openrunner-darwin-arm64`     | macOS `arm64`   | Apple Silicon 64-bit Mach-O binary           |
-| `openrunner-<target>.minisig` | İmza            | Her binary için `minisign` imzası            |
-| `SHA256SUMS`                  | Checksum        | Yayınlanan tüm binary'lerin SHA-256 özetleri |
-| `SHA256SUMS.minisig`          | İmza            | `SHA256SUMS` dosyasının `minisign` imzası    |
+| Dosya                                                                 | Hedef                   | Notlar                                                           |
+|-----------------------------------------------------------------------|-------------------------|------------------------------------------------------------------|
+| `openrunner-linux-x64`                                                | Linux `x86_64`          | Statik `musl` ELF binary                                         |
+| `openrunner-linux-arm64`                                              | Linux `aarch64`         | Statik `musl` ELF binary                                         |
+| `openrunner-darwin-arm64`                                             | macOS `arm64`           | Apple Silicon 64-bit Mach-O binary                               |
+| `openrunner_<sürüm>_amd64.deb`, `openrunner_<sürüm>_arm64.deb`        | Debian, Ubuntu          | Binary'yi, kurulum script'ini ve `systemd` unit'ini içeren paket |
+| `openrunner-<sürüm>-1.x86_64.rpm`, `openrunner-<sürüm>-1.aarch64.rpm` | RHEL, AlmaLinux, Fedora | Aynı içeriğin RPM paketi                                         |
+| `<dosya>.minisig`                                                     | İmza                    | Her binary ve paket için `minisign` imzası                       |
+| `SHA256SUMS`                                                          | Checksum                | Yayınlanan tüm binary'lerin ve paketlerin SHA-256 özetleri       |
+| `SHA256SUMS.minisig`                                                  | İmza                    | `SHA256SUMS` dosyasının `minisign` imzası                        |
 
 ### İndirilen Dosyaları Doğrulama
 
@@ -25,7 +27,52 @@ sha256sum -c SHA256SUMS --ignore-missing
 minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
 ```
 
-macOS üzerinde `sha256sum` yerine `shasum -a 256` kullanın ve `openrunner-linux-x64` yerine `openrunner-darwin-arm64` verin.
+macOS üzerinde `sha256sum` yerine `shasum -a 256` kullanın ve `openrunner-linux-x64` yerine `openrunner-darwin-arm64` verin. Bir paketi doğrulamak için binary adının yerine paketin dosya adını yazın.
+
+## Linux Paketleri (`.deb` ve `.rpm`)
+
+Paketle kurulumda başka dosya gerekmez. Dağıtımınıza ve mimarinize uygun paketi indirin, doğrulayın ve kurun:
+
+```sh
+sudo apt install ./openrunner_<sürüm>_amd64.deb
+sudo dnf install ./openrunner-<sürüm>-1.x86_64.rpm
+```
+
+Paket; kullanıcıyı, dizinleri, symlink'leri ve SELinux etiketlerini [`deploy/install.sh`](#deployinstallsh-neler-yapar) ile aynı şekilde kurar. Ardından servisi başlatır ve sunucu açılışında çalışacak şekilde etkinleştirir. Servis siz ilk kaydı ekleyene kadar bekler:
+
+```sh
+sudo -u openrunner openrunner configure --unattended --url https://github.com/<org>/<repo> --token <token> --registration <ad>
+```
+
+Paketler için `apt` veya `dnf` deposu ve GPG imzası yoktur. Paketin kaynağını `minisign` imzası kanıtlar.
+
+- **Güncelleme**: `openrunner update`, web arayüzü ve `auto_update` diğer kurulumlardaki gibi çalışır. Paketi değil binary'yi değiştirirler. Bu yüzden `dpkg -l` ve `rpm -q` kurduğunuz paketin sürümünü göstermeye devam eder.
+- **Yeni paket kurma**: Çalışan servis job'larının bitmesini bekler, sonra kendini yeni sürümle yeniden başlatır. Durdurduğunuz servis durmuş kalır. Paket, kurulu olan daha yeni bir sürümü değiştirmez.
+- **Mevcut `deploy/install.sh` kurulumu**: Paketi bunun üzerine kurabilirsiniz. Kayıtlar ve ayarlar kalır. Paket, kendi unit'iyle aynı olan `/etc/systemd/system/openrunner.service` dosyasını siler. Değiştirdiğiniz bir unit'i korur.
+- **Docker**: `openrunner` kullanıcısının `docker` grubuna eklenmesi için önce Docker'ı kurun. Docker'ı sonra kurarsanız [Sorun Giderme](updating-and-troubleshooting.tr.md) sayfasına bakın.
+- **Host job'ları için `sudo`**: Kurulum script'i paketin içindedir. [Host Job'larında `sudo`](#host-joblarnda-sudo) bölümünde anlatılan seçeneği şu komutla açarsınız:
+
+  ```sh
+  sudo /usr/lib/openrunner/install.sh --binary /usr/local/bin/openrunner --version "$(sudo openrunner --version)" --unit-dir /usr/lib/systemd/system --host-sudo --apply
+  sudo systemctl restart openrunner
+  ```
+
+### Paketi Kaldırma
+
+Kaldırma işlemi servisi ve çalışan job'ları durdurur:
+
+```sh
+sudo apt remove openrunner
+sudo dnf remove openrunner
+```
+
+Kayıtlar, anahtarlar, ayarlar, cache'ler ve job geçmişi `/var/lib/openrunner` ve `/etc/openrunner` dizinlerinde kalır. Sonraki kurulum bunları yeniden kullanır. Bunları da silmek için `sudo apt purge openrunner` komutunu verin. RPM paketlerinde purge yoktur, dizinleri elle silin:
+
+```sh
+sudo rm -r /var/lib/openrunner /etc/openrunner
+```
+
+Kayıtları önce GitHub'dan kaldırın. Bunu `openrunner remove` ile veya **Runners** sayfasında yaparsınız. Kaldırmazsanız GitHub onları çevrimdışı olarak listeler.
 
 ## Linux (`systemd`)
 
@@ -165,6 +212,14 @@ make musl
 ```
 
 `make musl` hedefi için `cargo-zigbuild` ve `tools/icu/build.sh` içindeki `zig_pin` sürümü gerekir (`uv tool install ziglang==<zig_pin>`, veya bu paketi taşıyan python yolunu `ZIG_PYTHON` ile verin). Mutlaka sabitlenen Zig sürümünü kullanın; çünkü daha yeni Zig sürümlerinin musl hedeflerine verdiği malloc boşaltılan heap sayfalarını geri tutar ve runner belleği her job sonrasında büyür.
+
+### Linux Paketlerini Derleme
+
+```sh
+make packages
+```
+
+`make packages`, `make musl` binary'lerini `target/packages` altında `.deb` ve `.rpm` dosyalarına koyar. Ardından kendi mimarinizin paketlerini Ubuntu ve AlmaLinux container'larında kurar, yeniden kurar ve kaldırır. Bu yüzden Docker gerekir. `nfpm` aracını sabit bir sürümde indirir ve SHA-256 değerini denetler.
 
 ### Apple Silicon macOS Release Binary'si
 

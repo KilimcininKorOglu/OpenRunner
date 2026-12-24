@@ -21,6 +21,8 @@ Available flags:
 
 On macOS `LaunchAgent` installs, ensure `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` is exported so `update` reads your user `data_dir` and `bin_link`.
 
+An installation from a `.deb` or `.rpm` package uses the same commands. They replace the binary and leave the package as it is, so the package manager keeps showing the version of the installed package.
+
 ### Signature and Binary Verification Chain
 
 Before touching `bin_link`, `openrunner update` performs every check below:
