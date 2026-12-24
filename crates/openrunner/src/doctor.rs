@@ -491,6 +491,16 @@ pub fn label(path: &Path) -> io::Result<String> {
     Ok(label.trim_end_matches('\0').to_owned())
 }
 
+/// No file has a `SELinux` label on this system.
+///
+/// # Errors
+///
+/// Always.
+#[cfg(windows)]
+pub fn label(_: &Path) -> io::Result<String> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 #[cfg(test)]
 #[path = "doctor_tests.rs"]
 mod tests;
