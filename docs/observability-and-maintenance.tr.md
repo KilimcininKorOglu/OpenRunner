@@ -42,7 +42,7 @@ scrape_configs:
 
 OpenRunner daemon'u job çalışırken beklenmedik biçimde durursa, kayıt sorgulamaları başlamadan önce açılış cleanup'ı çalışır:
 
-1. `<data_dir>/pages` altında kalmış log yükleme bloklarını temizler. `<data_dir>/externals` altındaki `node20`, `node20_alpine` ve `node20_darwin` dizinlerini siler, çünkü artık hiçbir action bu runtime'ları kullanmaz. Silinemeyen bir dizin açılışta bir uyarı yazar.
+1. `<data_dir>/pages` altında kalmış log yükleme bloklarını ve `<data_dir>/actions-cache/uploads` altındaki yarım yüklemeleri temizler. `<data_dir>/externals` altındaki `node20`, `node20_alpine` ve `node20_darwin` dizinlerini siler, çünkü artık hiçbir action bu runtime'ları kullanmaz. Silinemeyen bir dizin açılışta bir uyarı yazar.
 2. `<data_dir>/registrations/` altındaki her kaydı tarar:
    - Kaydın etkin `execution_mode` ayarı `auto` veya `container` ise eski container'ları ve Docker ağlarını kaldırır.
    - `<data_dir>/work/<kayıt>` altındaki artık `_temp` klasörlerini ve çalışma dizinlerini temizler.
@@ -63,6 +63,8 @@ Aynı `data_dir` dizinini paylaşan tüm kayıtlar indirilen action'ları (`<dat
 - Kullanım `cache_max_size` sınırını aştığında OpenRunner bütçe içinde kalmak için en eski girdileri siler.
 - Silinemeyen bir girdi toplam boyutta kalır ve silme işlemi sonraki girdiyle devam eder. Step debug log açıksa (`ACTIONS_STEP_DEBUG`) job logunda `cache entries could not be removed: <yollar>` debug satırı görünür.
 - Container job'ları tool cache içine sahibi `root` olan girdiler yazabilir. OpenRunner bu girdileri servis kullanıcısına geri verir. Böylece silme işlemi bu girdileri de silebilir ([Tool Cache Sahipliği](execution-modes.tr.md#tool-cache-sahipligi) bölümüne bakın).
+
+`actions/cache` ve benzeri araçların cache'leri bu dizinde değildir. Bu cache'ler GitHub'da veya [yerel cache sunucusu](configuration.tr.md#dependency-cachelerini-sunucuda-tutma) açıksa bu sunucuda durur. Yerel cache sunucusunun boyut sınırı ayrıdır.
 
 ## İş Geçmişi
 

@@ -178,9 +178,9 @@ sudo -u openrunner openrunner set fork_pull_requests_disabled repo-a,repo-b
 sudo -u openrunner openrunner set execution_mode container --registration repo-a
 ```
 
-| Option                  | Type   | Description                                                                                                   |
-|-------------------------|--------|---------------------------------------------------------------------------------------------------------------|
-| `--registration <name>` | String | Change `cpus`, `memory`, or `execution_mode` only for this registration; the value `""` removes the own value |
+| Option                  | Type   | Description                                                                                                                   |
+|-------------------------|--------|-------------------------------------------------------------------------------------------------------------------------------|
+| `--registration <name>` | String | Change `cpus`, `memory`, `execution_mode`, or `cache_server` only for this registration; the value `""` removes the own value |
 
 The command keeps the comments and the other lines of the file. It refuses a wrong value, a setting that an environment variable sets, and a change with which the service could not start. The file then stays as it is, and the exit code is `1`. The exit code is also `1` when a running service did not take the change.
 

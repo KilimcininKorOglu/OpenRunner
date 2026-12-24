@@ -178,9 +178,9 @@ sudo -u openrunner openrunner set fork_pull_requests_disabled repo-a,repo-b
 sudo -u openrunner openrunner set execution_mode container --registration repo-a
 ```
 
-| Seçenek               | Tür   | Açıklama                                                                                                                 |
-|-----------------------|-------|--------------------------------------------------------------------------------------------------------------------------|
-| `--registration <ad>` | Metin | `cpus`, `memory` veya `execution_mode` ayarını yalnızca bu kayıt için değiştirir; `""` değeri kaydın kendi ayarını siler |
+| Seçenek               | Tür   | Açıklama                                                                                                                                 |
+|-----------------------|-------|------------------------------------------------------------------------------------------------------------------------------------------|
+| `--registration <ad>` | Metin | `cpus`, `memory`, `execution_mode` veya `cache_server` ayarını yalnızca bu kayıt için değiştirir; `""` değeri kaydın kendi ayarını siler |
 
 Komut dosyadaki yorumları ve diğer satırları korur. Hatalı değeri, bir environment variable'ın belirlediği ayarı ve servisin başlayamayacağı bir değişikliği reddeder. Bu durumda dosya olduğu gibi kalır ve çıkış kodu `1` olur. Çalışan servis değişikliği almadıysa çıkış kodu yine `1` olur.
 

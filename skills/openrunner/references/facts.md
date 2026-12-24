@@ -16,10 +16,10 @@ Do not tell the user an OpenRunner behavior that is not in this file and that yo
 ## Configuration
 
 7. `config.toml` path: `/etc/openrunner/config.toml` on Linux systemd installs, `$HOME/.config/openrunner/config.toml` on macOS LaunchAgent installs, or `OPENRUNNER_CONFIG`. Docs: `configuration.md`.
-8. Every key can be overridden by `OPENRUNNER_<KEY>` in the service environment, and the environment always wins over the file. `OPENRUNNER_REGISTRATION_EXECUTION_MODES` and `OPENRUNNER_REGISTRATION_LIMITS` replace every matching `[registrations.*]` entry of the file. Docs: `configuration.md`. So read the unit's `Environment=` before you edit the file.
+8. Every key can be overridden by `OPENRUNNER_<KEY>` in the service environment, and the environment always wins over the file. `OPENRUNNER_REGISTRATION_EXECUTION_MODES`, `OPENRUNNER_REGISTRATION_LIMITS` and, in versions after 1.2.1, `OPENRUNNER_REGISTRATION_CACHE_SERVERS` replace every matching `[registrations.*]` entry of the file. Docs: `configuration.md`. So read the unit's `Environment=` before you edit the file.
 9. Unknown TOML keys are ignored without an error. Docs: `configuration.md`. A misspelled key therefore does nothing; verify the effect after the change is applied.
 10. In TOML, a key written after a table header (`[registrations.x]`) belongs to that table. Global keys must stay above the first table header. TOML specification.
-11. Per-registration overrides: `[registrations.<name>]` with `execution_mode`, `cpus` and `memory`. `cpus` and `memory` go to `docker create --cpus` and `--memory`, so they limit container jobs only. Docs: `configuration.md`.
+11. Per-registration overrides: `[registrations.<name>]` with `execution_mode`, `cpus`, `memory` and, in versions after 1.2.1, `cache_server` (fact 28). `cpus` and `memory` go to `docker create --cpus` and `--memory`, so they limit container jobs only. Docs: `configuration.md`.
 12. `fork_pull_requests_disabled = ["<registration>", ...]` makes a job from a fork pull request fail in "Set up job" before any step. Docs: `security-and-hooks.md`.
 13. `metrics_listen = "ip:port"` exposes `/metrics`; the gauge `openrunner_jobs_running` counts the running jobs of all registrations. Docs: `observability-and-maintenance.md`.
 
@@ -48,3 +48,7 @@ Do not tell the user an OpenRunner behavior that is not in this file and that yo
 
 26. On an AlmaLinux 9 server reached as root, `sudo -u openrunner openrunner ...` failed with `command not found`, because sudo's `secure_path` does not contain `/usr/local/bin`. The full path `/usr/local/bin/openrunner` worked. Measured.
 27. GitHub rejected new GitHub-hosted jobs on an account with "recent account payments have failed", while jobs on a self-hosted OpenRunner registration of the same account started and passed. Measured once, on 2026-12-20.
+
+## Dependency caches
+
+28. By default `actions/cache`, `setup-node`, Docker builds with `type=gha` and similar tools keep their caches at GitHub. In versions after 1.2.1, `cache_server = true` keeps them on the server for the jobs of all registrations, and `cache_server = false` under `[registrations.<name>]` leaves one registration at GitHub. `cache_server_max_size` (default 20 GiB) limits the caches of all repositories together. No workflow change and no restart is needed. The first jobs after the change find no cache, and jobs on other servers or on GitHub-hosted machines do not share these caches. On macOS, a `type=gha` build of a host job cannot reach them. Docs: `configuration.md`, "Keeping the Dependency Caches on the Server". Measured: a host job, a job in `node:24`, `setup-node` and a `type=gha` build saved and restored their caches on a Linux arm64 server.

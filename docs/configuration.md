@@ -23,6 +23,8 @@ Every TOML key can be overridden by an uppercase environment variable named `OPE
 | `log_level`                   | `OPENRUNNER_LOG_LEVEL`                   | `info`                                                               | `error`, `warn`, `info`, `debug`, or `trace`                                                                                                                                                              |
 | `log_format`                  | `OPENRUNNER_LOG_FORMAT`                  | `text`                                                               | `text`, or `json` for [one JSON object per line](observability-and-maintenance.md#json-format)                                                                                                            |
 | `cache_max_size`              | `OPENRUNNER_CACHE_MAX_SIZE`              | `10 GiB`                                                             | Non-negative integer byte count or size string (`B`, `KB`/`KIB`, `MB`/`MIB`, `GB`/`GIB`, `TB`/`TIB`)                                                                                                      |
+| `cache_server`                | `OPENRUNNER_CACHE_SERVER`                | `false`                                                              | `true` or `false`; `true` [keeps the caches of `actions/cache` and similar tools on this server](#keeping-the-dependency-caches-on-the-server)                                                            |
+| `cache_server_max_size`       | `OPENRUNNER_CACHE_SERVER_MAX_SIZE`       | `20 GiB`                                                             | Size limit of these caches for all repositories together, in the same form as `cache_max_size`                                                                                                            |
 | `max_concurrent_jobs`         | `OPENRUNNER_MAX_CONCURRENT_JOBS`         | `0`                                                                  | Jobs that may run at the same time on the whole server, over all registrations; `0` is [no limit](#limiting-the-jobs-of-the-server)                                                                       |
 | `min_free_disk`               | `OPENRUNNER_MIN_FREE_DISK`               | `0`                                                                  | Free disk space that a [new job needs](#limiting-the-jobs-of-the-server), in the same form as `cache_max_size`; `0` turns the check off                                                                   |
 | `fork_pull_requests_disabled` | `OPENRUNNER_FORK_PULL_REQUESTS_DISABLED` | `[]`                                                                 | Array of registration names in TOML, or comma-separated names in env (empty env clears the list)                                                                                                          |
@@ -41,7 +43,7 @@ Every TOML key can be overridden by an uppercase environment variable named `OPE
 
 ## Per-Registration Overrides
 
-You can restrict container CPU and memory resources or override `execution_mode` for individual registrations using `[registrations.<name>]` sections in `config.toml`:
+You can restrict container CPU and memory resources or override `execution_mode` and `cache_server` for individual registrations using `[registrations.<name>]` sections in `config.toml`:
 
 ```toml
 [registrations.repo-a]
@@ -58,13 +60,15 @@ Constraints for resource limits:
 - `cpus`: Positive integer, float, or decimal string (passed to `docker create --cpus`).
 - `memory`: Positive number with unit suffix (`B`, `K`/`KB`/`KIB`, `M`/`MB`/`MIB`, `G`/`GB`/`GIB`, `T`/`TB`/`TIB`; passed to `docker create --memory`).
 - `execution_mode`: `auto`, `host`, or `container`.
+- `cache_server`: `true` or `false`, for the [local cache server](#keeping-the-dependency-caches-on-the-server).
 
 When using environment variables instead of TOML:
 
 - `OPENRUNNER_REGISTRATION_LIMITS="<reg>:cpus=<n>;memory=<size>,<reg2>:memory=<size>"`
 - `OPENRUNNER_REGISTRATION_EXECUTION_MODES="<reg>=<auto|host|container>,<reg2>=host"`
+- `OPENRUNNER_REGISTRATION_CACHE_SERVERS="<reg>=<true|false>,<reg2>=false"`
 
-Setting either environment variable replaces all matching entries from `config.toml` (an empty value clears the map).
+Setting one of these environment variables replaces all matching entries from `config.toml` (an empty value clears the map).
 
 ## Limiting the Jobs of the Server
 
@@ -88,11 +92,45 @@ A job that has to wait stays in the queue of GitHub:
 
 You can change both settings without a restart, for example with [`openrunner set`](cli.md#openrunner-set). A lower limit does not stop a running job.
 
+## Keeping the Dependency Caches on the Server
+
+`actions/cache`, `setup-node`, `setup-go`, Docker builds with `type=gha`, and similar tools normally store their caches at GitHub. OpenRunner can keep these caches on the disk of the server instead. The workflows stay as they are. The local cache server is off by default:
+
+```toml
+cache_server = true
+cache_server_max_size = "20GB"
+
+[registrations.repo-a]
+cache_server = false
+```
+
+- **`cache_server`** turns the local cache server on for the jobs of all registrations. A registration with its own value uses that value. In the example, the jobs of `repo-a` keep their caches at GitHub.
+- **`cache_server_max_size`** is one limit for the caches of all repositories together. When a new cache needs space, the caches that were not used for the longest time go first. A cache that is larger than the limit is not saved.
+
+The two places do not share their caches:
+
+- After you turn the local cache server on or off, the first jobs find no cache and make a new one.
+- Each server has its own caches. A repository whose jobs run on several servers, or also on machines of GitHub, has separate caches in each place.
+- The cache list of the repository on GitHub does not show the local caches.
+
+The access rules of GitHub stay in force. A job reads the caches of its own branch and of the default branch, and a pull request cannot write the caches of the default branch. Each repository sees only its own caches.
+
+The local cache server is not reachable from other machines. It listens on the bridge address of Docker (`172.17.0.1` on most servers) or, without Docker and on macOS, on `127.0.0.1`. The system chooses the port. Every process and container on the server can connect to the port, but only an address with the secret of a running job opens it. Each job gets its own secret. The secret ends with the job, and the job log masks it. A firewall on the server must let containers reach the bridge address.
+
+In these cases a job uses the caches at GitHub although `cache_server` is on:
+
+- The server cannot start, for example because Docker does not answer, or GitHub gave the job no cache permissions. The service log shows a warning that begins with `The job does not use the local cache server`.
+- The process runs with `--jitconfig`.
+
+On macOS, a Docker build with `type=gha` in a job that runs on the host cannot reach the local cache server, because the build runs in the virtual machine of Docker. Set `cache_server = false` for a registration with such builds.
+
+The caches are in `<data_dir>/actions-cache/`. They stay there when you turn the local cache server off. To delete them, stop the service and remove this directory.
+
 ## Applying Changes to a Running Service
 
 A running service checks its config file every 5 seconds. It reads a changed file as soon as the file stays unchanged for one second. To apply a change at once, run [`openrunner reload`](cli.md#openrunner-reload). [`openrunner set`](cli.md#openrunner-set) changes a setting and applies it in one step.
 
-- **Applied without a restart**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `max_concurrent_jobs`, `min_free_disk`, `cache_max_size`, `history_max_days`, `history_max_size`, `log_level`, `log_format`, `auto_update`, `update_url`, `web_url`, `web_admin_user`, `web_admin_password_hash`, `mcp_token_hash`, and all `[registrations.<name>]` sections. Jobs that start after the reload use the new values. A running job keeps the values it started with, except for the shared `cache_max_size`. A changed `log_level` or `log_format` holds for the next line of the service log. When `auto_update` is turned on, the service looks for a new version at once. A changed `update_url` holds for the next look for a new version and the next update. A changed username or password ends every open session of the web interface.
+- **Applied without a restart**: `default_image`, `execution_mode`, `fork_pull_requests_disabled`, `max_concurrent_jobs`, `min_free_disk`, `cache_max_size`, `cache_server`, `cache_server_max_size`, `history_max_days`, `history_max_size`, `log_level`, `log_format`, `auto_update`, `update_url`, `web_url`, `web_admin_user`, `web_admin_password_hash`, `mcp_token_hash`, and all `[registrations.<name>]` sections. Jobs that start after the reload use the new values. A running job keeps the values it started with, except for the shared limits `cache_max_size` and `cache_server_max_size`. A changed `log_level` or `log_format` holds for the next line of the service log. When `auto_update` is turned on, the service looks for a new version at once. A changed `update_url` holds for the next look for a new version and the next update. A changed username or password ends every open session of the web interface.
 - **Applied after a restart**: `data_dir`, `bin_link`, `metrics_listen`, `web_listen`, `reported_version`, and every environment variable. The service log names a changed key of this group.
 - **Read when a registration is added**: `label`. The next `openrunner configure`, or the next registration added in the web interface, uses the new value.
 
@@ -123,6 +161,8 @@ auto_update = false
 max_concurrent_jobs = 4
 min_free_disk = "10GB"
 cache_max_size = "10GB"
+cache_server = true
+cache_server_max_size = "20GB"
 fork_pull_requests_disabled = ["public-repo"]
 metrics_listen = "127.0.0.1:9090"
 
@@ -143,7 +183,7 @@ OpenRunner reads standard proxy environment variables when present:
 - `http_proxy` or `HTTP_PROXY`
 - `no_proxy` or `NO_PROXY`
 
-Lowercase variable names take precedence over uppercase names when both are set. Loopback addresses always bypass the proxy, and proxy credentials in URLs are masked in logs. `ALL_PROXY` / `all_proxy` is intentionally ignored.
+Lowercase variable names take precedence over uppercase names when both are set. Loopback addresses always bypass the proxy, and proxy credentials in URLs are masked in logs. A job that uses the [local cache server](#keeping-the-dependency-caches-on-the-server) gets the address of that server in its `no_proxy`. `ALL_PROXY` / `all_proxy` is intentionally ignored.
 
 ## HTTP Retry and Timeout Tuning
 

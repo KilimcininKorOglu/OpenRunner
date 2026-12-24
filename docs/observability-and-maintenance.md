@@ -42,7 +42,7 @@ scrape_configs:
 
 If the OpenRunner daemon stops unexpectedly while jobs are running, startup crash cleanup runs before registration polling begins:
 
-1. Clears leftover log upload blocks under `<data_dir>/pages`. Removes the directories `node20`, `node20_alpine`, and `node20_darwin` under `<data_dir>/externals`, because no action uses these runtimes any more. A directory that cannot be removed prints a startup warning.
+1. Clears leftover log upload blocks under `<data_dir>/pages` and incomplete uploads under `<data_dir>/actions-cache/uploads`. Removes the directories `node20`, `node20_alpine`, and `node20_darwin` under `<data_dir>/externals`, because no action uses these runtimes any more. A directory that cannot be removed prints a startup warning.
 2. Scans each configured registration under `<data_dir>/registrations/`:
    - Removes leftover per-registration stale containers and networks when the registration's effective `execution_mode` is `auto` or `container`.
    - Cleans stale `_temp` folders and workspaces under `<data_dir>/work/<registration>`.
@@ -63,6 +63,8 @@ All registrations sharing a `data_dir` reuse downloaded actions (`<data_dir>/cac
 - When usage exceeds `cache_max_size`, OpenRunner evicts the oldest entries to stay within the configured budget.
 - An entry that eviction cannot delete stays in the size total, and eviction goes on with the next entry. With step debug logging on (`ACTIONS_STEP_DEBUG`), the job log shows the debug line `cache entries could not be removed: <paths>`.
 - Container jobs can write `root`-owned entries into the tool cache. OpenRunner gives them back to the service user so eviction can delete them (see [Tool Cache Owner](execution-modes.md#tool-cache-owner)).
+
+The caches of `actions/cache` and similar tools are not in this directory. They stay at GitHub, or on this server with the [local cache server](configuration.md#keeping-the-dependency-caches-on-the-server), which has its own size limit.
 
 ## Job History
 
