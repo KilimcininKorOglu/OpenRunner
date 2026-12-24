@@ -543,7 +543,8 @@ async fn a_one_time_registration_ends_no_process_that_tries_another_one_again() 
     registration.settings.options.ephemeral = true;
     let registrations = vec![(name, registration), broken(&tls, "b")];
     let (exit, process) = follow(&tls, registrations, async |process| {
-        while process.store.dir("a").exists() {
+        // "a" leaves the table when its task has ended, after its directory.
+        while process.store.dir("a").exists() || process.seen().len() > 1 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         process.remove("b");
