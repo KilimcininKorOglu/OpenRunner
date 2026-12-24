@@ -1,5 +1,6 @@
-# The job images of OpenRunner. Each published tag is one target of this file:
-# go, rust, node, python and full.
+# The job images of OpenRunner. Each target is one image: go, rust, node, python,
+# php, java, dotnet, swift and full. build.sh puts the latest package updates on
+# top as a layer of their own, so a server downloads only that layer each week.
 #
 # A job runs with HOME=/github/home, a directory of the server. So every tool
 # lives outside of the home directory of the build.
@@ -83,6 +84,69 @@ RUN set -eu; \
     echo "$sum  /tmp/uv.tar.gz" | sha256sum -c -; \
     tar -C /usr/local/bin --strip-components=1 --no-same-owner -xzf /tmp/uv.tar.gz; \
     rm /tmp/uv.tar.gz
+
+FROM common AS php
+# A job runs as root, and Composer turns its plugins off for root without this.
+ENV COMPOSER_VERSION=2.11.4 COMPOSER_ALLOW_SUPERUSER=1
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        php-bcmath php-cli php-curl php-gd php-intl php-mbstring php-mysql \
+        php-pgsql php-sqlite3 php-xml php-zip \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    sum=564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de; \
+    curl -fsSL -o /usr/local/bin/composer "https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar"; \
+    echo "$sum  /usr/local/bin/composer" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/composer
+
+FROM common AS java
+# Java takes the home directory from the user database and not from HOME, so
+# Gradle and Maven are told to keep their files in the home directory of the job.
+ENV GRADLE_VERSION=9.9.4 MAVEN_VERSION=3.10.3 JAVA_HOME=/usr/local/java GRADLE_USER_HOME=/github/home/.gradle
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openjdk-25-jdk-headless \
+    && ln -s "/usr/lib/jvm/java-25-openjdk-$(dpkg --print-architecture)" /usr/local/java \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    maven=7d3df2acfb4fd2a6e0e2bd19509e336484cc7c205e6c26bdba4cf5656a6513ee64d97e8de0350eb484b8e905c9b4b0058b9a14086293fed788599b593a3c16ff; \
+    gradle=b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b; \
+    curl -fsSL -o /tmp/maven.tar.gz "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"; \
+    echo "$maven  /tmp/maven.tar.gz" | sha512sum -c -; \
+    curl -fsSL -o /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"; \
+    echo "$gradle  /tmp/gradle.zip" | sha256sum -c -; \
+    tar -C /usr/local --no-same-owner -xzf /tmp/maven.tar.gz; \
+    unzip -q /tmp/gradle.zip -d /usr/local; \
+    ln -s "/usr/local/apache-maven-${MAVEN_VERSION}/bin/mvn" /usr/local/bin/mvn; \
+    ln -s "/usr/local/gradle-${GRADLE_VERSION}/bin/gradle" /usr/local/bin/gradle; \
+    echo 'MAVEN_OPTS="-Duser.home=$HOME $MAVEN_OPTS"' > /etc/mavenrc; \
+    rm /tmp/maven.tar.gz /tmp/gradle.zip
+
+FROM common AS dotnet
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends dotnet-sdk-10.0 \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM common AS swift
+ENV SWIFT_VERSION=6.4.4
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        binutils libc6-dev libcurl4-openssl-dev libedit2 libgcc-13-dev libncurses-dev \
+        libpython3-dev libsqlite3-0 libstdc++-13-dev libxml2-dev libz3-dev pkg-config zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) suffix=; sum=d43c5cd756284117b617ffc7a2bfa262073c2777eb13c26ef5f2fc68b6e28ef6 ;; \
+        arm64) suffix=-aarch64; sum=7c3c966b31d94e26f526cf47d930b2915f7c1019e1090a84051b02eae689c211 ;; \
+        *) echo "unsupported architecture" >&2; exit 1 ;; \
+    esac; \
+    release="swift-${SWIFT_VERSION}-RELEASE"; \
+    curl -fsSL -o /tmp/swift.tar.gz "https://download.swift.org/swift-${SWIFT_VERSION}-release/ubuntu2404${suffix}/${release}/${release}-ubuntu24.04${suffix}.tar.gz"; \
+    echo "$sum  /tmp/swift.tar.gz" | sha256sum -c -; \
+    mkdir /usr/local/swift; \
+    tar -C /usr/local/swift --strip-components=1 --no-same-owner -xzf /tmp/swift.tar.gz; \
+    rm /tmp/swift.tar.gz
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/swift/usr/bin
 
 FROM ghcr.io/catthehacker/ubuntu:act-24.04@sha256:b16070ea8c32ec0059f729a9951fbfe0377db4666ffcb6958eafb6b9741c5d39 AS full
 LABEL org.opencontainers.image.source="https://github.com/KilimcininKorOglu/OpenRunner"

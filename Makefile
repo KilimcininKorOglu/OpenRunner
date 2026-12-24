@@ -10,7 +10,9 @@ LIZARD_EXCLUDE := --exclude 'tools/capture/.venv/*'
 # build and cargo-zigbuild, which tries `python -m ziglang` before `zig`, use it.
 ZIG_PYTHON ?= $(shell uv tool dir)/ziglang/bin/python
 
-IMAGES ?= go rust node python full
+IMAGES ?= go rust node python php java dotnet swift full
+# A published package that the job images take their unchanged layers from.
+IMAGE_PACKAGE ?=
 
 .PHONY: icu build test web-test fmt-check clippy lint complexity capture-check musl images check
 
@@ -46,9 +48,8 @@ capture-check:
 musl:
 	for target in $(MUSL_TARGETS); do ZIG="$(ZIG_PYTHON) -m ziglang" tools/icu/build.sh $$target && CARGO_ZIGBUILD_PYTHON_PATH="$(ZIG_PYTHON)" $(CARGO) zigbuild --release --target $$target || exit 1; done
 
-# Builds and checks the job images for the architecture of this machine. The
-# classic builder proves that the file needs no BuildKit.
+# Builds and checks the job images for the architecture of this machine.
 images:
-	for name in $(IMAGES); do DOCKER_BUILDKIT=0 docker build --target $$name -t openrunner-job:$$name images && images/test.sh $$name openrunner-job:$$name || exit 1; done
+	for name in $(IMAGES); do images/build.sh $$name $(IMAGE_PACKAGE) && images/test.sh $$name openrunner-job:$$name || exit 1; done
 
 check: lint test web-test complexity capture-check

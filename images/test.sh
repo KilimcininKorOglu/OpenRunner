@@ -2,11 +2,11 @@
 # Checks a job image the way a job uses it: as its default user, with
 # HOME=/github/home on an empty directory of the host.
 #
-# Usage: images/test.sh go|rust|node|python|full IMAGE
+# Usage: images/test.sh go|rust|node|python|php|java|dotnet|swift|full IMAGE
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
-  echo "usage: $0 go|rust|node|python|full IMAGE" >&2
+  echo "usage: $0 go|rust|node|python|php|java|dotnet|swift|full IMAGE" >&2
   exit 2
 fi
 target=$1
@@ -20,6 +20,10 @@ case "$target" in
   rust) tools="rustup rustc cargo cargo-clippy rustfmt gcc musl-gcc pkg-config" ;;
   node) tools="node npm npx yarn pnpm" ;;
   python) tools="python python3 pip pipx uv gcc" ;;
+  php) tools="php composer" ;;
+  java) tools="java javac jar mvn gradle" ;;
+  dotnet) tools="dotnet" ;;
+  swift) tools="swift swiftc clang pkg-config" ;;
   full) tools="gcc g++ cmake ninja shellcheck sqlite3 psql mysql minisign node npm yarn python3 docker wget yq" ;;
   *) echo "unknown target: $target" >&2; exit 2 ;;
 esac
@@ -81,6 +85,42 @@ case "$target" in
     python -c 'import six'
     python -m venv venv
     venv/bin/python -m pip --version
+    ;;
+  php)
+    php --version
+    for extension in bcmath curl gd intl mbstring mysqli pdo_mysql pdo_pgsql pdo_sqlite pgsql sqlite3 xml zip; do
+      php -r "exit(extension_loaded('$extension') ? 0 : 1);" \
+        || { echo "missing extension: $extension" >&2; exit 1; }
+    done
+    composer --version
+    composer require --quiet --no-interaction psr/log
+    php -r 'require "vendor/autoload.php"; exit(interface_exists("Psr\Log\LoggerInterface") ? 0 : 1);'
+    ;;
+  java)
+    java --version
+    test -x "$JAVA_HOME/bin/javac"
+    printf 'public class Hello { public static void main(String[] a) { System.out.println("built"); } }\n' > Hello.java
+    javac Hello.java
+    java Hello | grep -qx built
+    # Both tools keep their downloads in the home directory of the job, the
+    # path that workflows cache.
+    mvn --version
+    test "$(mvn -q help:evaluate -Dexpression=settings.localRepository -DforceStdout)" = /github/home/.m2/repository
+    touch settings.gradle
+    gradle --no-daemon --quiet help >/dev/null
+    test -d /github/home/.gradle
+    ;;
+  dotnet)
+    dotnet --version
+    dotnet new console --output hello >/dev/null
+    dotnet run --project hello | grep -qx 'Hello, World!'
+    ;;
+  swift)
+    swift --version
+    mkdir hello
+    cd hello
+    swift package init --type executable --name hello >/dev/null
+    swift run --quiet | grep -qx 'Hello, world!'
     ;;
   full)
     printf 'int main(void) { return 0; }\n' > main.c

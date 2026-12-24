@@ -28,7 +28,7 @@ concurrency:
 
 env:
   PACKAGE: ghcr.io/kilimcininkoroglu/openrunner-job
-  IMAGES: go rust node python full
+  IMAGES: go rust node python php java dotnet swift full
 
 jobs:
   build:
@@ -50,9 +50,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and check the images
-        run: make images IMAGES="$IMAGES"
+        run: make images IMAGES="$IMAGES" IMAGE_PACKAGE="$PACKAGE"
       - name: Show the sizes
-        run: docker images openrunner-job
+        run: docker info --format '{{.Driver}}' && docker images openrunner-job && df -h /
       - name: Push the images of this architecture
         if: github.ref_name == 'main'
         env:
@@ -65,6 +65,9 @@ jobs:
             docker tag "openrunner-job:$name" "$PACKAGE:$name-$SUFFIX"
             docker push --quiet "$PACKAGE:$name-$SUFFIX"
           done
+          # The next runs build on these, so their layers stay the same.
+          docker images --format '{{.Repository}}:{{.Tag}}' "$PACKAGE" \
+            | grep ':tools-' | xargs -n 1 docker push --quiet
 
   publish:
     name: Move the tags
