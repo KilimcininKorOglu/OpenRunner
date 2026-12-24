@@ -136,6 +136,28 @@ async fn serve(tls: &TlsMock, steps: &[Value], variables: &[(&str, &str)]) {
     blobs(tls, 201).await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_value_of_the_workflow_wins_over_the_one_of_the_registration() {
+    let tls = TlsMock::start().await;
+    let place = Place::new();
+    let mut step = script_step("01", "show", "success()", "echo \"got $SHARED $OWN\"");
+    step["environment"] = json!({
+        "type": 2,
+        "map": [{ "Key": { "type": 0, "lit": "SHARED" }, "Value": { "type": 0, "lit": "workflow" } }]
+    });
+    serve(&tls, &[step], &[]).await;
+    let mut settings = place.settings();
+    let own = [("SHARED", "registration"), ("OWN", "own")];
+    let own = own.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    settings.registration_extra_env = BTreeMap::from([("runner".to_owned(), BTreeMap::from(own))]);
+    run_job(&tls, hosting(settings)).await;
+    let log = job_log(&tls).await;
+    assert!(
+        log.iter().any(|line| line.contains("got workflow own")),
+        "{log:#?}"
+    );
+}
+
 /// A registration cannot turn the clean-up off with its own variables.
 #[tokio::test(flavor = "current_thread")]
 async fn the_variables_of_a_registration_do_not_release_the_processes() {
