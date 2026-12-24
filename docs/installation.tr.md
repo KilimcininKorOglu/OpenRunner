@@ -13,6 +13,7 @@ Her GitHub Release aşağıdaki dosyaları yayınlar:
 | `openrunner-darwin-arm64`                                             | macOS `arm64`           | Apple Silicon 64-bit Mach-O binary                               |
 | `openrunner_<sürüm>_amd64.deb`, `openrunner_<sürüm>_arm64.deb`        | Debian, Ubuntu          | Binary'yi, kurulum script'ini ve `systemd` unit'ini içeren paket |
 | `openrunner-<sürüm>-1.x86_64.rpm`, `openrunner-<sürüm>-1.aarch64.rpm` | RHEL, AlmaLinux, Fedora | Aynı içeriğin RPM paketi                                         |
+| `openrunner-darwin-arm64.tar.gz`                                      | macOS `arm64`           | [Homebrew](#homebrew) cask'ının kurduğu dosyalar                 |
 | `<dosya>.minisig`                                                     | İmza                    | Her binary ve paket için `minisign` imzası                       |
 | `SHA256SUMS`                                                          | Checksum                | Yayınlanan tüm binary'lerin ve paketlerin SHA-256 özetleri       |
 | `SHA256SUMS.minisig`                                                  | İmza                    | `SHA256SUMS` dosyasının `minisign` imzası                        |
@@ -152,6 +153,39 @@ sudo systemctl restart openrunner
 ```
 
 ## macOS (Apple Silicon, `LaunchAgent`)
+
+Mac'e OpenRunner iki yolla kurulur: Homebrew ile veya kurulum script'i ile. İkisi de aynı dizinleri kullanır.
+
+### Homebrew
+
+Tek komut OpenRunner'ı kurar ve servisi başlatır:
+
+```sh
+brew install --cask KilimcininKorOglu/tap/openrunner
+```
+
+Servis her oturum açılışında da başlar. Siz ilk kaydı ekleyene kadar bekler:
+
+```sh
+openrunner configure --unattended --url https://github.com/<org>/<repo> --token <token> --registration <ad>
+```
+
+Homebrew'un kurduğu `openrunner` komutu, `OPENRUNNER_CONFIG` ayarlı değilse `$HOME/.config/openrunner/config.toml` dosyasını kullanır.
+
+- **Güncelleme**: `brew upgrade openrunner`, `openrunner update`, web arayüzü ve `auto_update` yeni sürümü kurar. Çalışan servis job'larının bitmesini bekler, sonra kendini yeniden başlatır. Durdurduğunuz servis durmuş kalır.
+- **Homebrew'un gösterdiği sürüm**: `openrunner update`, web arayüzü ve `auto_update` cask'ı değil binary'yi değiştirir. Bu yüzden `brew list --versions` bir sonraki `brew upgrade` komutuna kadar eski sürümü gösterir. Homebrew, kurulu olan daha yeni bir sürümü değiştirmez.
+- **Mevcut `deploy/install-macos.sh` kurulumu**: Cask'ı bunun üzerine kurabilirsiniz. Kayıtlar ve ayarlar kalır. Cask, başka dizinler kullanan bir kurulumu reddeder.
+- **Karantina**: Binary'de Apple Developer imzası yoktur. Cask kendi dosyalarındaki karantina işaretini kaldırır, çünkü macOS bu işaret varken servisi başlatmaz. Homebrew önce indirilen dosyanın SHA-256 değerini denetler.
+
+Kaldırma işlemi servisi ve çalışan job'ları durdurur:
+
+```sh
+brew uninstall openrunner
+```
+
+Kayıtlar, anahtarlar, ayarlar, cache'ler ve job geçmişi `$HOME/.local/share/openrunner` ve `$HOME/.config/openrunner` dizinlerinde kalır. Sonraki kurulum bunları yeniden kullanır. Bunları ve logları da Çöp Sepeti'ne taşımak için `brew uninstall --zap openrunner` komutunu verin. Kayıtları önce GitHub'dan kaldırın. Bunu `openrunner remove` ile veya **Runners** sayfasında yaparsınız. Kaldırmazsanız GitHub onları çevrimdışı olarak listeler.
+
+### Kurulum Script'i
 
 OpenRunner'ı kullanıcı `LaunchAgent` servisi olarak kurmak için `deploy/install-macos.sh` script'ini kullanın. Script `--apply` verilmedikçe dry-run çalışır.
 

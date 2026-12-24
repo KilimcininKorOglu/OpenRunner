@@ -25,7 +25,7 @@ Tam dokümantasyon sitesini **https://openrunner.keremgok.tr/tr/** adresinden ok
 |-------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | [Genel Bakış](docs/index.tr.md)                                         | Özellikler, desteklenen platformlar ve dokümantasyon haritası                                                                                                                 |
 | [Hızlı Başlangıç](docs/getting-started.tr.md)                           | İndirme, imza doğrulama, servis kurulumu, kayıt ekleme ve test workflow                                                                                                       |
-| [Kurulum](docs/installation.tr.md)                                      | Release dosyaları, `.deb` ve `.rpm` paketleri, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh` ve kaynaktan build                                             |
+| [Kurulum](docs/installation.tr.md)                                      | Release dosyaları, `.deb` ve `.rpm` paketleri, Homebrew, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh` ve kaynaktan build                                   |
 | [CLI Referansı](docs/cli.tr.md)                                         | `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, `mcp-token`, uyumluluk flag'leri ve `ACTIONS_RUNNER_INPUT_*` |
 | [Yapılandırma](docs/configuration.tr.md)                                | `config.toml`, `OPENRUNNER_*` değişkenleri, kayıt bazlı sınırlar, proxy ve HTTP ayarları                                                                                      |
 | [Web Arayüzü ve MCP](docs/web-interface.tr.md)                          | Servisi tarayıcıdan veya yapay zekâ istemcisinden yönetme, SSH tüneli, reverse proxy ve MCP tool'ları                                                                         |
@@ -69,6 +69,15 @@ sudo systemctl enable --now openrunner
 ```
 
 ### macOS (Apple Silicon, `LaunchAgent`)
+
+Homebrew ile tek komut OpenRunner'ı kurar ve servisi başlatır:
+
+```sh
+brew install --cask KilimcininKorOglu/tap/openrunner
+openrunner configure --unattended --url <url> --token <token> --registration <ad>
+```
+
+Kurulum script'i ile:
 
 ```sh
 deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <sürüm> --apply

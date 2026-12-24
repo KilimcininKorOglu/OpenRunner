@@ -25,7 +25,7 @@ Browse the full documentation site at **https://openrunner.keremgok.tr/** or rea
 |------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | [Overview](docs/index.md)                                              | Capabilities, supported platforms, and documentation map                                                                                                                        |
 | [Quick Start](docs/getting-started.md)                                 | Download, signature verification, service setup, registration, and smoke workflow                                                                                               |
-| [Installation](docs/installation.md)                                   | Release artifacts, `.deb` and `.rpm` packages, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, and source builds                                               |
+| [Installation](docs/installation.md)                                   | Release artifacts, `.deb` and `.rpm` packages, Homebrew, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, and source builds                                     |
 | [CLI Reference](docs/cli.md)                                           | `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, `mcp-token`, compatibility flags, and `ACTIONS_RUNNER_INPUT_*` |
 | [Configuration](docs/configuration.md)                                 | `config.toml`, `OPENRUNNER_*` overrides, per-registration limits, proxies, and HTTP tuning                                                                                      |
 | [Web Interface and MCP](docs/web-interface.md)                         | Managing the service from a browser or an AI client, SSH tunnel, reverse proxy, and MCP tools                                                                                   |
@@ -69,6 +69,15 @@ sudo systemctl enable --now openrunner
 ```
 
 ### macOS (Apple Silicon, `LaunchAgent`)
+
+With Homebrew, one command installs OpenRunner and starts the service:
+
+```sh
+brew install --cask KilimcininKorOglu/tap/openrunner
+openrunner configure --unattended --url <url> --token <token> --registration <name>
+```
+
+With the install script:
 
 ```sh
 deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <version> --apply

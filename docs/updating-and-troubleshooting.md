@@ -21,7 +21,7 @@ Available flags:
 
 On macOS `LaunchAgent` installs, ensure `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` is exported so `update` reads your user `data_dir` and `bin_link`.
 
-An installation from a `.deb` or `.rpm` package uses the same commands. They replace the binary and leave the package as it is, so the package manager keeps showing the version of the installed package.
+An installation from a `.deb` or `.rpm` package or with Homebrew uses the same commands. They replace the binary and leave the package as it is, so the package manager keeps showing the version of the installed package. With Homebrew, `brew upgrade openrunner` also installs a new version.
 
 ### Signature and Binary Verification Chain
 
@@ -125,7 +125,7 @@ sudo -u openrunner openrunner doctor
 ### `LaunchAgent` ignores manual `config.toml` edits
 
 - **Cause**: `openrunner` was run interactively without `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"`, so the CLI fell back to `/etc/openrunner/config.toml` defaults instead of the user `LaunchAgent` config.
-- **Fix**: Always pass `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` when running `configure`, `remove`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, or `set` for a macOS `LaunchAgent` install.
+- **Fix**: Always pass `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` when running `configure`, `remove`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, or `set` for a macOS `LaunchAgent` install. The `openrunner` command that Homebrew installs does this itself.
 
 ### `Fork pull request jobs are disabled for this registration.`
 

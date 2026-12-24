@@ -13,6 +13,7 @@ Each GitHub Release publishes:
 | `openrunner-darwin-arm64`                                                 | macOS `arm64`           | Apple Silicon 64-bit Mach-O binary                                  |
 | `openrunner_<version>_amd64.deb`, `openrunner_<version>_arm64.deb`        | Debian, Ubuntu          | Package with the binary, the install script, and the `systemd` unit |
 | `openrunner-<version>-1.x86_64.rpm`, `openrunner-<version>-1.aarch64.rpm` | RHEL, AlmaLinux, Fedora | The same content as an RPM package                                  |
+| `openrunner-darwin-arm64.tar.gz`                                          | macOS `arm64`           | The files that the [Homebrew](#homebrew) cask installs              |
 | `<file>.minisig`                                                          | Signature               | Minisign signature for each binary and package                      |
 | `SHA256SUMS`                                                              | Checksums               | SHA-256 digests for all published binaries and packages             |
 | `SHA256SUMS.minisig`                                                      | Signature               | Minisign signature for `SHA256SUMS`                                 |
@@ -152,6 +153,39 @@ sudo systemctl restart openrunner
 ```
 
 ## macOS (Apple Silicon, `LaunchAgent`)
+
+There are two ways to install OpenRunner on a Mac: Homebrew, or the install script. Both use the same directories.
+
+### Homebrew
+
+One command installs OpenRunner and starts the service:
+
+```sh
+brew install --cask KilimcininKorOglu/tap/openrunner
+```
+
+The service also starts at each login. It waits until you add the first registration:
+
+```sh
+openrunner configure --unattended --url https://github.com/<org>/<repo> --token <token> --registration <name>
+```
+
+The `openrunner` command of Homebrew uses `$HOME/.config/openrunner/config.toml` when `OPENRUNNER_CONFIG` is not set.
+
+- **Updates**: `brew upgrade openrunner`, `openrunner update`, the web interface, and `auto_update` all install a new version. The running service lets its jobs end and then restarts itself. A service that you stopped stays stopped.
+- **Version that Homebrew shows**: `openrunner update`, the web interface, and `auto_update` replace the binary and not the cask, so `brew list --versions` shows the old version until the next `brew upgrade`. Homebrew never replaces a newer installed version.
+- **Existing `deploy/install-macos.sh` installation**: You can install the cask over it. Registrations and settings stay. The cask refuses an installation that uses other directories.
+- **Quarantine**: The binary has no Apple Developer signature. The cask removes the quarantine mark from its files, because macOS would otherwise hold the service back. Homebrew checks the SHA-256 of the download first.
+
+The removal stops the service and its running jobs:
+
+```sh
+brew uninstall openrunner
+```
+
+Registrations, keys, settings, caches, and the job history stay in `$HOME/.local/share/openrunner` and `$HOME/.config/openrunner`, and a later installation uses them again. To move them and the logs to the Trash too, run `brew uninstall --zap openrunner`. Remove the registrations from GitHub first, with `openrunner remove` or on the **Runners** page. Otherwise GitHub lists them as offline.
+
+### Install Script
 
 Use `deploy/install-macos.sh` to install OpenRunner as a per-user `LaunchAgent`. The script runs in dry-run mode unless `--apply` is passed.
 

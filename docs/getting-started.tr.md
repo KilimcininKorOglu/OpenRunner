@@ -11,6 +11,9 @@ Bu kılavuz Linux (`x64` veya `arm64`) veya Apple Silicon macOS (`arm64`) üzeri
 !!! tip "Debian, Ubuntu, RHEL, AlmaLinux ve Fedora"
     Her release'te `.deb` ve `.rpm` paketleri de vardır. Tek komut OpenRunner'ı kurar ve servisi başlatır, siz [3. adımdan](#3-kayt-ekleyin) devam edersiniz. Bkz. [Linux Paketleri](installation.tr.md#linux-paketleri-deb-ve-rpm).
 
+!!! tip "Homebrew ile macOS"
+    `brew install --cask KilimcininKorOglu/tap/openrunner` komutu OpenRunner'ı kurar ve servisi başlatır, siz [3. adımdan](#3-kayt-ekleyin) devam edersiniz. Bkz. [Homebrew](installation.tr.md#homebrew).
+
 ## 1. Release Binary'sini İndirin ve Doğrulayın
 
 GitHub Releases sayfasından sisteminize uygun binary'yi (`openrunner-linux-x64`, `openrunner-linux-arm64` veya `openrunner-darwin-arm64`), `.minisig` imza dosyasını, `SHA256SUMS` dosyasını ve `SHA256SUMS.minisig` dosyasını indirin.

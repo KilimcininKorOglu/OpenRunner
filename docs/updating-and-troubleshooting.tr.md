@@ -21,7 +21,7 @@ Mevcut flag'ler:
 
 macOS `LaunchAgent` kurulumlarında `update` komutunun kullanıcı `data_dir` ve `bin_link` yollarını okuması için `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` ayarını verin.
 
-`.deb` veya `.rpm` paketiyle yapılan kurulumda da aynı komutlar kullanılır. Komutlar binary'yi değiştirir, pakete dokunmaz. Bu yüzden paket yöneticisi kurulu paketin sürümünü göstermeye devam eder.
+`.deb` veya `.rpm` paketiyle ya da Homebrew ile yapılan kurulumda da aynı komutlar kullanılır. Komutlar binary'yi değiştirir, pakete dokunmaz. Bu yüzden paket yöneticisi kurulu paketin sürümünü göstermeye devam eder. Homebrew kurulumunda `brew upgrade openrunner` da yeni sürümü kurar.
 
 ### İmza ve Binary Doğrulama Zinciri
 
@@ -125,7 +125,7 @@ sudo -u openrunner openrunner doctor
 ### `LaunchAgent` manuel `config.toml` değişikliklerini görmüyor
 
 - **Neden**: CLI komutları `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` verilmeden çalıştırılmıştır; bu durumda CLI varsayılan `/etc/openrunner/config.toml` yolunu okur.
-- **Çözüm**: macOS `LaunchAgent` kurulumlarında `configure`, `remove`, `update`, `reload`, `list`, `status`, `doctor`, `settings` ve `set` çalıştırırken her zaman `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` belirtin.
+- **Çözüm**: macOS `LaunchAgent` kurulumlarında `configure`, `remove`, `update`, `reload`, `list`, `status`, `doctor`, `settings` ve `set` çalıştırırken her zaman `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` belirtin. Homebrew'un kurduğu `openrunner` komutu bunu kendisi yapar.
 
 ### `Fork pull request jobs are disabled for this registration.`
 
