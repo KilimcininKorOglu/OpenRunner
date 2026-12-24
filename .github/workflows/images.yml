@@ -1,0 +1,91 @@
+name: Job images
+
+# Every job pulls its image again, so a broken tag would reach every server at
+# once. The tags move only after all images passed images/test.sh on both
+# architectures.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'images/**'
+      - '.github/workflows/images.yml'
+  pull_request:
+    paths:
+      - 'images/**'
+      - '.github/workflows/images.yml'
+  schedule:
+    # Mondays at 03:23 UTC: the security updates of the packages.
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PACKAGE: ghcr.io/kilimcininkoroglu/openrunner-job
+  IMAGES: go rust node python full
+
+jobs:
+  build:
+    name: Build and check (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and check the images
+        run: make images IMAGES="$IMAGES"
+      - name: Show the sizes
+        run: docker images openrunner-job
+      - name: Push the images of this architecture
+        if: github.ref_name == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUFFIX: ${{ github.run_id }}-${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for name in $IMAGES; do
+            docker tag "openrunner-job:$name" "$PACKAGE:$name-$SUFFIX"
+            docker push --quiet "$PACKAGE:$name-$SUFFIX"
+          done
+
+  publish:
+    name: Move the tags
+    needs: build
+    if: github.ref_name == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Join both architectures under each tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # The run number keeps two builds of one day apart, so this tag never moves.
+          fixed="$(date -u +%Y%m%d)-$GITHUB_RUN_NUMBER"
+          for name in $IMAGES; do
+            docker buildx imagetools create \
+              -t "$PACKAGE:$name-$fixed" -t "$PACKAGE:$name" \
+              "$PACKAGE:$name-$GITHUB_RUN_ID-amd64" "$PACKAGE:$name-$GITHUB_RUN_ID-arm64"
+          done
+          echo "Fixed tags: \`<name>-$fixed\`" >> "$GITHUB_STEP_SUMMARY"
