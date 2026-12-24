@@ -1,20 +1,16 @@
 //! The form follows the GitHub documentation of the App manifest flow: the
 //! address of the form with its `state`, the fields of the manifest, the
-//! name of at most 34 characters and the one hour that a code is taken.
+//! name of at most 34 characters, the one hour that a code is taken, and
+//! the `code` and `state` in the query of the address that GitHub sends the
+//! browser back to.
 
-use std::fs;
-use std::io;
-
-use openrunner_testkit::TlsMock;
 use serde_json::Value;
-use tempfile::TempDir;
-use wiremock::ResponseTemplate;
 
 use super::*;
-use crate::configure::tests as adding;
-use crate::github_app::tests::{connect_example, example_app, new_pem, registered};
 
 const ORIGIN: &str = "https://runner.example.com/";
+/// Where a browser reaches the pages of a server.
+const LOCAL: &str = "http://127.0.0.1:8123";
 
 fn state_of(form: &Form) -> &str {
     let state = form
@@ -25,6 +21,12 @@ fn state_of(form: &Form) -> &str {
 
 fn manifest_of(form: &Form) -> Value {
     serde_json::from_str(&form.manifest).unwrap()
+}
+
+/// The secret at the end of the address of a page.
+fn secret_of(address: &str) -> &str {
+    let start = format!("{LOCAL}/github-app/start/");
+    address.strip_prefix(start.as_str()).unwrap()
 }
 
 #[test]
@@ -45,6 +47,7 @@ fn the_form_registers_a_private_app_that_may_manage_the_registrations() {
     );
     let name = manifest["name"].as_str().unwrap();
     assert!(name.starts_with("openrunner-examplehost-"), "{name}");
+    assert_eq!(form.name, name);
 }
 
 #[test]
@@ -75,86 +78,28 @@ fn the_name_of_any_machine_is_one_that_github_takes() {
     );
 }
 
+/// The answer of GitHub comes on a path that needs no session, so a wrong
+/// one must not end the form of the admin.
 #[tokio::test(start_paused = true)]
-async fn only_the_secret_of_the_form_that_is_out_is_taken_and_only_once() {
+async fn only_the_secret_of_the_form_that_is_out_is_taken_until_the_form_ends() {
     let pending = Pending::default();
-    assert!(!pending.close(""));
+    assert!(!pending.holds(""));
 
     let form = pending.open("example-host", ORIGIN).unwrap();
     let state = state_of(&form).to_owned();
-    assert!(pending.close(&state));
-    assert!(!pending.close(&state));
-
-    // A wrong answer ends the form too.
-    for wrong in ["", "x", state.as_str()] {
-        let form = pending.open("example-host", ORIGIN).unwrap();
-        assert!(!pending.close(wrong), "{wrong}");
-        assert!(!pending.close(state_of(&form)));
+    for wrong in ["", "x", &state[..42], &format!("{state}x")] {
+        assert!(!pending.holds(wrong), "{wrong}");
     }
-    let form = pending.open("example-host", ORIGIN).unwrap();
-    let short = &state_of(&form)[..42];
-    assert!(!pending.close(short));
+    assert!(pending.holds(&state));
+    assert!(pending.holds(&state));
+    pending.end();
+    assert!(!pending.holds(&state));
 
     // The form before the last one is out no more.
     let old = pending.open("example-host", ORIGIN).unwrap();
     let new = pending.open("example-host", ORIGIN).unwrap();
-    assert!(!pending.close(state_of(&old)));
-    assert!(!pending.close(state_of(&new)));
-}
-
-#[test]
-fn the_link_carries_the_form_behind_the_hash() {
-    let form = Pending::default().open("example-host", PAGE).unwrap();
-    assert_eq!(manifest_of(&form)["redirect_url"], PAGE);
-
-    let link = form.link();
-    let carried = link.strip_prefix(PAGE).unwrap().strip_prefix('#').unwrap();
-    let carried = URL_SAFE_NO_PAD.decode(carried).unwrap();
-    let carried: Value = serde_json::from_slice(&carried).unwrap();
-    assert_eq!(
-        carried,
-        serde_json::json!({ "manifest": form.manifest, "state": state_of(&form) })
-    );
-}
-
-/// The test of the page reads the same address, so the two sides agree on
-/// it: the manifest and the secret as JSON, in base64 without padding.
-#[test]
-fn the_link_is_the_one_that_the_page_reads() {
-    let form = Form {
-        action: String::new(),
-        manifest: concat!(
-            r#"{"name":"openrunner-example-abc123","#,
-            r#""redirect_url":"https://openrunner.keremgok.tr/connect/"}"#
-        )
-        .to_owned(),
-        state: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8".to_owned(),
-    };
-    assert_eq!(
-        form.link(),
-        concat!(
-            "https://openrunner.keremgok.tr/connect/#",
-            "eyJtYW5pZmVzdCI6IntcIm5hbWVcIjpcIm9wZW5ydW5uZXItZXhhbXBsZS1hYmMxMjNcIixcInJlZGlyZWN0X3Vy",
-            "bFwiOlwiaHR0cHM6Ly9vcGVucnVubmVyLmtlcmVtZ29rLnRyL2Nvbm5lY3QvXCJ9Iiwic3RhdGUiOiJBQUVDQXdR",
-            "RkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4In0"
-        )
-    );
-}
-
-#[test]
-fn the_text_of_the_page_is_the_code_and_the_state() {
-    let pair = |shown: &str| {
-        let created = Created::parse(shown);
-        (created.code, created.state)
-    };
-    let of = |code: &str, state: &str| (code.to_owned(), state.to_owned());
-    assert_eq!(pair("  abc123.state-_x\n"), of("abc123", "state-_x"));
-    // A state has no `.`, so the last one ends the code.
-    assert_eq!(pair("abc.123.state"), of("abc.123", "state"));
-    // A text without a state belongs to no form.
-    assert_eq!(pair("abc123"), of("abc123", ""));
-    assert_eq!(pair("   "), of("", ""));
-    assert!(!Pending::default().close(&pair("abc123").1));
+    assert!(!pending.holds(state_of(&old)));
+    assert!(pending.holds(state_of(&new)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -162,192 +107,94 @@ async fn the_secret_is_taken_for_one_hour() {
     let pending = Pending::default();
     let form = pending.open("example-host", ORIGIN).unwrap();
     tokio::time::advance(Duration::from_secs(3599)).await;
-    assert!(pending.close(state_of(&form)));
+    assert!(pending.holds(state_of(&form)));
 
-    let form = pending.open("example-host", ORIGIN).unwrap();
-    tokio::time::advance(Duration::from_secs(3601)).await;
-    assert!(!pending.close(state_of(&form)));
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(!pending.holds(state_of(&form)));
 }
 
-/// A code as GitHub gives one for a registered App.
-const CODE: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The page shows the secret of the form, so only the one who got its
+/// address from the server may read it.
+#[tokio::test(start_paused = true)]
+async fn the_page_of_a_form_opens_only_with_the_secret_of_its_address() {
+    let pending = Pending::default();
+    assert_eq!(pending.page(""), None);
 
-/// What the admin enters at the question of the command.
-enum Reply {
-    /// The text of the page for the address that the command wrote, with
-    /// this code.
-    Answer(&'static str),
-    Text(&'static str),
-    /// The input ends.
-    Nothing,
-}
-
-struct Admin {
-    reply: Reply,
-    output: String,
-    errors: Vec<String>,
-}
-
-impl Admin {
-    fn with(reply: Reply) -> Self {
-        Self {
-            reply,
-            output: String::new(),
-            errors: Vec::new(),
-        }
-    }
-
-    /// What the address that the command wrote carries.
-    fn carried(&self) -> Value {
-        let link = self.output.lines().find(|line| line.starts_with(PAGE));
-        let carried = link.unwrap().strip_prefix(PAGE).unwrap();
-        let carried = URL_SAFE_NO_PAD.decode(carried.strip_prefix('#').unwrap());
-        serde_json::from_slice(&carried.unwrap()).unwrap()
-    }
-}
-
-impl Terminal for Admin {
-    fn write(&mut self, text: &str) -> io::Result<()> {
-        self.output.push_str(text);
-        Ok(())
-    }
-
-    fn write_error(&mut self, line: &str) -> io::Result<()> {
-        self.errors.push(line.to_owned());
-        Ok(())
-    }
-
-    fn read_line(&mut self) -> io::Result<Option<String>> {
-        Ok(match self.reply {
-            Reply::Answer(code) => {
-                let state = self.carried()["state"].as_str().unwrap().to_owned();
-                Some(format!("{code}.{state}\n"))
-            }
-            Reply::Text(text) => Some(text.to_owned()),
-            Reply::Nothing => None,
-        })
-    }
-
-    fn read_secret(&mut self) -> io::Result<Option<String>> {
-        Ok(None)
-    }
-}
-
-/// A server with an empty data directory and GitHub at `tls`, which gives
-/// `answer` for [`CODE`].
-async fn server(tls: &TlsMock, answer: ResponseTemplate) -> (TempDir, Api, Client) {
-    let conversions = format!("/app-manifests/{CODE}/conversions");
-    adding::mount(tls, "POST", &conversions, answer).await;
-    let api = Api::with_base(tls.url("/"), adding::no_wait);
-    let client = tls.trusting(openrunner_protocol::http::client_builder());
-    (TempDir::new().unwrap(), api, client.build().unwrap())
-}
-
-fn registered_app() -> ResponseTemplate {
-    ResponseTemplate::new(201).set_body_json(registered(&new_pem()))
-}
-
-/// The admin opens the address, GitHub registers the App and the page shows
-/// the text for the command. GitHub answers the code with the App and its
-/// key (201).
-#[tokio::test(flavor = "current_thread")]
-async fn the_command_keeps_the_app_that_github_registered() {
-    let tls = TlsMock::start().await;
-    let (data, api, client) = server(&tls, registered_app()).await;
-    let apps = AppStore::new(data.path());
-    let mut admin = Admin::with(Reply::Answer(CODE));
-
-    let connected = connect(&api, &client, &apps, "Example-Host", &mut admin).await;
-
-    assert!(connected.unwrap());
-    assert_eq!(apps.app().unwrap(), Some(example_app()));
-    assert_eq!(admin.errors, Vec::<String>::new());
-    let manifest = admin.carried()["manifest"].as_str().unwrap().to_owned();
-    let manifest: Value = serde_json::from_str(&manifest).unwrap();
-    assert_eq!(manifest["redirect_url"], PAGE);
-    let name = manifest["name"].as_str().unwrap();
-    assert!(name.starts_with("openrunner-examplehost-"), "{name}");
-    let install = "https://github.com/apps/example-app/installations/new";
-    assert!(admin.output.contains(install), "{}", admin.output);
-    assert!(!admin.output.contains(CODE));
-    assert_eq!(
-        adding::calls(&tls).await,
-        [format!("POST /app-manifests/{CODE}/conversions")]
-    );
-}
-
-/// Only the text of the page for the address of this run may spend a code:
-/// another text could give the server the App of somebody else.
-#[tokio::test(flavor = "current_thread")]
-async fn a_text_that_is_not_the_answer_spends_no_code_and_keeps_no_app() {
-    let other = "0123456789abcdef.AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
-    let replies = [
-        Reply::Text(""),
-        Reply::Text(CODE),
-        Reply::Text(other),
-        Reply::Answer(""),
-        Reply::Nothing,
+    let address = pending.open_page("example-host", LOCAL).unwrap();
+    let secret = secret_of(&address).to_owned();
+    // 32 random bytes in base64 without padding.
+    assert_eq!(secret.len(), 43);
+    let form = pending.page(&secret).unwrap();
+    let back = "http://127.0.0.1:8123/github-app/created";
+    assert_eq!(manifest_of(&form)["redirect_url"], back);
+    assert_ne!(state_of(&form), secret);
+    assert!(pending.holds(state_of(&form)));
+    let wrong = [
+        "",
+        "x",
+        &secret[..42],
+        &format!("{secret}x"),
+        state_of(&form),
     ];
-    for reply in replies {
-        let tls = TlsMock::start().await;
-        let (data, api, client) = server(&tls, registered_app()).await;
-        let apps = AppStore::new(data.path());
-        let mut admin = Admin::with(reply);
-
-        let connected = connect(&api, &client, &apps, "example-host", &mut admin).await;
-
-        assert!(!connected.unwrap());
-        assert_eq!(admin.errors, [WRONG_ANSWER]);
-        assert_eq!(adding::calls(&tls).await, Vec::<String>::new());
-        assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
+    for wrong in wrong {
+        assert_eq!(pending.page(wrong), None, "{wrong}");
     }
+    assert_eq!(pending.page(&secret), Some(form));
+
+    tokio::time::advance(Duration::from_secs(3601)).await;
+    assert_eq!(pending.page(&secret), None);
+
+    let address = pending.open_page("example-host", LOCAL).unwrap();
+    assert_ne!(secret_of(&address), secret);
+    pending.end();
+    assert_eq!(pending.page(secret_of(&address)), None);
 }
 
-/// A second App would take the place of the key that the registrations of
-/// the first one need.
-#[tokio::test(flavor = "current_thread")]
-async fn a_server_with_an_app_gets_no_address() {
-    let tls = TlsMock::start().await;
-    let (data, api, client) = server(&tls, registered_app()).await;
-    connect_example(data.path());
-    let file = data.path().join("github-app.json");
-    let before = fs::read(&file).unwrap();
-    let apps = AppStore::new(data.path());
-    let mut admin = Admin::with(Reply::Answer(CODE));
+#[test]
+fn a_form_for_a_page_of_the_admin_has_no_page_of_its_own() {
+    let pending = Pending::default();
+    let form = pending.open("example-host", ORIGIN).unwrap();
+    assert_eq!(pending.page(""), None);
+    assert_eq!(pending.page(state_of(&form)), None);
+}
 
-    let connected = connect(&api, &client, &apps, "example-host", &mut admin).await;
-
-    assert!(!connected.unwrap());
+#[test]
+fn the_answer_of_github_is_the_code_and_the_state_of_the_query() {
+    let created = |code: &str, state: &str| {
+        Some(Created {
+            code: code.to_owned(),
+            state: state.to_owned(),
+        })
+    };
     assert_eq!(
-        (admin.output.as_str(), admin.errors),
-        ("", vec![TAKEN.to_owned()])
+        Created::of_query("code=0123abcd&state=s-t_A9"),
+        created("0123abcd", "s-t_A9")
     );
-    assert_eq!(fs::read(&file).unwrap(), before);
-    assert_eq!(adding::calls(&tls).await, Vec::<String>::new());
-}
-
-/// GitHub has the App in the account before it gives the code, so a failed
-/// exchange leaves an App there that only its owner can delete.
-#[tokio::test(flavor = "current_thread")]
-async fn a_refused_code_keeps_no_app_and_names_the_one_at_github() {
-    // An answer that repeats the code and tries to write on the terminal.
-    let body = format!("no: {CODE}\n\u{1b}[2J");
-    let refused = |status| ResponseTemplate::new(status).set_body_string(body.clone());
-    let no_key = ResponseTemplate::new(201).set_body_json(registered("no key"));
-    for answer in [refused(404), refused(500), no_key] {
-        let tls = TlsMock::start().await;
-        let (data, api, client) = server(&tls, answer).await;
-        let apps = AppStore::new(data.path());
-        let mut admin = Admin::with(Reply::Answer(CODE));
-
-        let connected = connect(&api, &client, &apps, "example-host", &mut admin).await;
-
-        assert!(!connected.unwrap());
-        assert_eq!(admin.errors.len(), 2, "{:?}", admin.errors);
-        assert!(admin.errors[0].starts_with("The GitHub App was not connected: "));
-        assert_eq!(admin.errors[1], APP_LEFT);
-        assert!(!admin.errors[0].contains(char::is_control));
-        assert!(!format!("{:?} {}", admin.errors, admin.output).contains(CODE));
-        assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
+    assert_eq!(
+        Created::of_query("state=s-t_A9&other=1&code=0123abcd"),
+        created("0123abcd", "s-t_A9")
+    );
+    let long = "a".repeat(129);
+    let refused = [
+        String::new(),
+        "code=0123abcd".to_owned(),
+        "state=s-t_A9".to_owned(),
+        "code=&state=s-t_A9".to_owned(),
+        "code=0123abcd&state=".to_owned(),
+        "code=0123abcd&code=0123abcd&state=s-t_A9".to_owned(),
+        "code=0123abcd&state=s-t_A9&state=x".to_owned(),
+        "code=0123%61bcd&state=s-t_A9".to_owned(),
+        "code=0123abcd&state=s.t".to_owned(),
+        "code=0123 abcd&state=s-t_A9".to_owned(),
+        "code=0123abcd&state=\"><script>".to_owned(),
+        "codex=0123abcd&state=s-t_A9".to_owned(),
+        "Code=0123abcd&State=s-t_A9".to_owned(),
+        format!("code={long}&state=s-t_A9"),
+        format!("code=0123abcd&state={long}"),
+    ];
+    for query in refused {
+        assert_eq!(Created::of_query(&query), None, "{query}");
     }
+    let longest = "a".repeat(128);
+    assert!(Created::of_query(&format!("code={longest}&state=s")).is_some());
 }

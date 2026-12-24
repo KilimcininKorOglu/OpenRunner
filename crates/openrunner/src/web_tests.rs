@@ -643,18 +643,19 @@ async fn only_the_admin_connects_a_github_app_and_only_with_the_answer_to_its_fo
             assert_eq!(manifest["redirect_url"], json!(back));
             state.to_owned()
         };
+        let old = form().await;
         let state = form().await;
         for (body, refused) in [
             (answer("a-wrong-state"), refused_with(403, "wrong_state")),
-            // The form is good for one answer.
-            (answer(&state), refused_with(403, "wrong_state")),
+            // The form before the last one is out no more.
+            (answer(&old), refused_with(403, "wrong_state")),
             (json!({ "code": CODE }), refused_with(400, "bad_request")),
         ] {
             assert_eq!(refusal(ask(CREATED, &body)).await, refused, "{body}");
         }
         assert_eq!(server.operation(&pair).await, Value::Null);
 
-        let state = form().await;
+        // A wrong answer does not end the form of the admin.
         let (status, _, started) = send(ask(CREATED, &answer(&state))).await;
         let running = json!({
             "id": 1,
@@ -666,6 +667,9 @@ async fn only_the_admin_connects_a_github_app_and_only_with_the_answer_to_its_fo
         });
         assert_eq!((status, &started["operation"]), (200, &running));
         assert!(!started.to_string().contains(CODE), "{started}");
+        // The form is good for one answer that starts the connection.
+        let again = refusal(ask(CREATED, &answer(&state))).await;
+        assert_eq!(again, refused_with(403, "wrong_state"));
     })
     .await;
 }

@@ -218,9 +218,11 @@ Connects this server with a GitHub App of its own in your GitHub account. The co
 sudo -u openrunner openrunner app connect
 ```
 
-The command prints an address. Open it in a browser on any computer: the [page](connect.md) sends the request of the server to GitHub, and you confirm the App there. The page then shows a text. Enter it at the question of the command. The command gets the App and its key from GitHub, keeps them in `<data_dir>/github-app.json` (mode `0600`), and prints the address where you choose the repositories of the App.
+The command prints an address of this server (`http://127.0.0.1:<port>/...`) and waits. Open the address in a browser on the server. From another computer, first open the SSH tunnel that the command prints (`ssh -L <port>:127.0.0.1:<port> SERVER`, with your SSH name for the server) and keep it open. Then open the same address in the browser of that computer.
 
-The address and the text are good for one hour and for one use. A server keeps one App, so the command refuses a server that has one. The exit code is `1` when the server got no App. GitHub registers the App before the command gets it: when the command fails after you confirmed, delete the new App on GitHub (Settings, Developer settings, GitHub Apps) before you start again.
+The page sends the request of the server to GitHub, and you confirm the App there. GitHub sends the browser back to the same address of the server, so the code of the App reaches no other site. The command then gets the App and its key from GitHub, keeps them in `<data_dir>/github-app.json` (mode `0600`), prints the address where you choose the repositories of the App, and ends.
+
+The address is good for one hour and for one use, and the command ends without an App after that hour. A server keeps one App, so the command refuses a server that has one. The exit code is `1` when the server got no App. GitHub registers the App before the command gets it: when the command fails after you confirmed, delete the new App on GitHub (Settings, Developer settings, GitHub Apps) before you start again.
 
 The Registrations page of the web interface connects the App with one button, without this command.
 

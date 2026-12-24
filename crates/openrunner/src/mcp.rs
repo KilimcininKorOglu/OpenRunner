@@ -89,8 +89,14 @@ const WRONG_VERSION: Fault = Fault::new(
     "Unsupported protocol version: the server needs 2026-07-28",
 );
 
-/// Answers the message in `body`, which came with `headers`.
-pub(crate) async fn answer(headers: &HeaderMap, body: &[u8], manager: &Manager) -> Reply {
+/// Answers the message in `body`, which came with `headers` from a client
+/// that reaches the pages of the server at `origin`.
+pub(crate) async fn answer(
+    headers: &HeaderMap,
+    body: &[u8],
+    manager: &Manager,
+    origin: &str,
+) -> Reply {
     let message = match serde_json::from_slice(body) {
         Ok(Value::Object(message)) => message,
         Ok(_) => return INVALID_REQUEST.reply(None),
@@ -110,7 +116,7 @@ pub(crate) async fn answer(headers: &HeaderMap, body: &[u8], manager: &Manager) 
     if !(id.is_string() || id.is_i64() || id.is_u64()) {
         return INVALID_REQUEST.reply(None);
     }
-    match result(method, headers, &message, manager).await {
+    match result(method, headers, &message, (manager, origin)).await {
         Ok((result, failure)) => Reply {
             status: StatusCode::OK,
             body: Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
@@ -165,12 +171,13 @@ fn is_named(headers: &HeaderMap, name: &str) -> bool {
     }
 }
 
-/// The result of a request, and what failed in the server.
+/// The result of a request, and what failed in the server. `server` is the
+/// manager and the origin of the pages.
 async fn result(
     method: &str,
     headers: &HeaderMap,
     message: &Map<String, Value>,
-    manager: &Manager,
+    server: (&Manager, &str),
 ) -> Result<(Value, Option<String>), Fault> {
     let params = message.get("params").and_then(Value::as_object);
     let params = params.ok_or(INVALID_PARAMS)?;
@@ -184,7 +191,7 @@ async fn result(
         // The list has one part, so no cursor was given out.
         "tools/list" if params.contains_key("cursor") => Err(INVALID_PARAMS),
         "tools/list" => Ok((listed(), None)),
-        "tools/call" => called(params, headers, manager).await,
+        "tools/call" => called(params, headers, server).await,
         _ => Err(UNKNOWN_METHOD),
     }
 }
@@ -223,7 +230,7 @@ fn listed() -> Value {
 async fn called(
     params: &Map<String, Value>,
     headers: &HeaderMap,
-    manager: &Manager,
+    (manager, origin): (&Manager, &str),
 ) -> Result<(Value, Option<String>), Fault> {
     let name = params.get("name").and_then(Value::as_str);
     let name = name.ok_or(INVALID_PARAMS)?;
@@ -235,7 +242,7 @@ async fn called(
     if !arguments.is_object() {
         return Err(INVALID_PARAMS);
     }
-    let answer = carry_out(name, arguments, manager).await;
+    let answer = carry_out(name, arguments, manager, origin).await;
     let (value, is_error, failure) = match answer.ok_or(UNKNOWN_TOOL)? {
         Ok(value) => (value, false, None),
         Err(refusal) => (refusal.shown(), true, refusal.failure),

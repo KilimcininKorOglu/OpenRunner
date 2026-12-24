@@ -1,8 +1,6 @@
 use std::fs;
 use std::path::Path;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use openrunner_protocol::job_cancel::kill_after;
 use reqwest::Client;
 use tempfile::TempDir;
@@ -205,7 +203,10 @@ fn state_of(form: &Form) -> String {
 }
 
 fn created(code: &str, state: &str) -> Created {
-    Created::parse(&format!("{code}.{state}"))
+    Created {
+        code: code.to_owned(),
+        state: state.to_owned(),
+    }
 }
 
 #[test]
@@ -253,28 +254,49 @@ async fn only_the_answer_to_the_form_of_this_server_starts_the_connection() {
         manager.finish_connect(wrong),
         Err(OperationError::State)
     ));
-    // The form is good for one answer.
-    let late = created("0123456789abcdef", &state_of(&form));
-    assert!(matches!(
-        manager.finish_connect(late),
-        Err(OperationError::State)
-    ));
     assert_eq!(manager.operation(), None);
 
-    let link = manager.start_connect_elsewhere().unwrap();
-    let carried = link.strip_prefix(PAGE).unwrap().strip_prefix('#').unwrap();
-    let carried = URL_SAFE_NO_PAD.decode(carried).unwrap();
-    let carried: serde_json::Value = serde_json::from_slice(&carried).unwrap();
-    let state = carried["state"].as_str().unwrap();
-    let started = manager
-        .finish_connect(created("0123456789abcdef", state))
-        .unwrap();
+    // A wrong answer does not end the form of the admin.
+    let right = || created("0123456789abcdef", &state_of(&form));
+    let started = manager.finish_connect(right()).unwrap();
     assert_eq!(
         (started.kind, started.state),
         (Kind::Connect, State::Running)
     );
     assert_eq!(started.name, "github-app");
     assert_eq!(manager.operation(), Some(started));
+    // The form is good for one answer that starts the connection.
+    assert!(matches!(
+        manager.finish_connect(right()),
+        Err(OperationError::State)
+    ));
+}
+
+/// An admin without an open page of the server gets the address of a page
+/// that sends the form. The page shows the secret of the form, so only the
+/// secret of the address opens it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_page_of_the_form_opens_with_the_secret_of_its_address_until_the_answer() {
+    let root = TempDir::new().unwrap();
+    let (manager, _worker) = manager(root.path());
+    assert_eq!(manager.connect_page(""), None);
+
+    let address = manager.start_connect_page("http://127.0.0.1:8123").unwrap();
+    let secret = address.strip_prefix("http://127.0.0.1:8123/github-app/start/");
+    let secret = secret.unwrap();
+    for wrong in ["", "x", &secret[..42]] {
+        assert_eq!(manager.connect_page(wrong), None, "{wrong}");
+    }
+    let form = manager.connect_page(secret).unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&form.manifest).unwrap();
+    let back = "http://127.0.0.1:8123/github-app/created";
+    assert_eq!(manifest["redirect_url"], back);
+    assert_eq!(manager.connect_page(&state_of(&form)), None);
+
+    let answer = created("0123456789abcdef", &state_of(&form));
+    let started = manager.finish_connect(answer).unwrap();
+    assert_eq!(started.kind, Kind::Connect);
+    assert_eq!(manager.connect_page(secret), None);
 }
 
 /// GitHub takes the code for one hour, and the App is in the account of the
@@ -307,8 +329,8 @@ fn a_server_with_an_app_gives_out_no_form() {
 
     let again = manager.start_connect("https://runner.example.com");
     assert!(matches!(again, Err(OperationError::Connected)), "{again:?}");
-    let elsewhere = manager.start_connect_elsewhere();
-    assert!(matches!(elsewhere, Err(OperationError::Connected)));
+    let page = manager.start_connect_page("http://127.0.0.1:8123");
+    assert!(matches!(page, Err(OperationError::Connected)), "{page:?}");
     let answer = created("0123456789abcdef", &state_of(&form));
     let finished = manager.finish_connect(answer);
     assert!(

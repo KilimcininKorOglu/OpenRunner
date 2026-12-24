@@ -1,11 +1,7 @@
 //! The MCP server through its HTTP path. The expected answers are those of the
 //! protocol, version 2026-07-28.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-
 use super::*;
-use crate::app_connect::PAGE;
 use crate::mcp_tools::TOOLS;
 
 const MCP: &str = "/mcp";
@@ -136,7 +132,9 @@ async fn a_client_finds_the_server_and_its_tools() {
 fn each_path_of_the_web_interface_has_its_tools() {
     fn tools(path: &Guarded) -> &'static [&'static str] {
         match path {
-            Guarded::Session => &[],
+            // The browser of the owner brings the answer of GitHub to the
+            // path that takes the App.
+            Guarded::Session | Guarded::Start(Start::App) => &[],
             Guarded::Status => &["get_status"],
             Guarded::Jobs => &["list_jobs"],
             Guarded::Job(_) => &["get_job"],
@@ -150,7 +148,6 @@ fn each_path_of_the_web_interface_has_its_tools() {
             Guarded::Start(Start::RemoveRegistration) => &["remove_registration"],
             Guarded::Start(Start::Update) => &["install_update"],
             Guarded::ConnectApp => &["connect_github_app"],
-            Guarded::Start(Start::App) => &["finish_github_app_connection"],
         }
     }
     let text = String::new;
@@ -323,6 +320,9 @@ async fn without_its_secret_each_half_is_not_there() {
         let request = server.request(Method::GET, MCP);
         assert_eq!(refusal(request).await, refused_with(404, "not_found"));
         assert_eq!(send(server.login(PASSWORD)).await.0, 200);
+        // Without a form that is out, no address leads to its page.
+        let start = server.request(Method::GET, "/github-app/start/x");
+        assert_eq!(page(start).await.0, 404);
     })
     .await;
     let no_login = Config {
@@ -338,6 +338,11 @@ async fn without_its_secret_each_half_is_not_there() {
         assert_eq!(refused, refused_with(404, "not_found"));
         let status = done(&server, "get_status", &json!({})).await;
         assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+        // The owner has no login here, and the secret of the address opens
+        // the page that connects a GitHub App.
+        let started = done(&server, "connect_github_app", &json!({})).await;
+        let start = start_path(&started, &server.own_origin());
+        assert_eq!(page(server.request(Method::GET, &start)).await.0, 200);
     })
     .await;
 }
@@ -670,50 +675,160 @@ async fn no_answer_holds_a_hash_of_the_config_file() {
     .await;
 }
 
-/// The owner opens the address in a browser and brings back the text that
-/// its page shows: the code of GitHub, a `.` and the secret of the form.
+/// The status and the text of a page for a browser without a session.
+async fn page(request: RequestBuilder) -> (u16, String) {
+    let response = request.send().await.unwrap();
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    let status = response.status().as_u16();
+    (status, response.text().await.unwrap())
+}
+
+/// The path of the page that the tool gives a client at `origin`.
+fn start_path(started: &Value, origin: &str) -> String {
+    let url = started["url"].as_str().unwrap();
+    let path = url.strip_prefix(origin).unwrap();
+    assert!(path.starts_with("/github-app/start/"), "{path}");
+    path.to_owned()
+}
+
+/// The secret of the form on the page `shown`.
+fn state_on(shown: &str) -> String {
+    let (_, action) = shown
+        .split_once("action=\"https://github.com/settings/apps/new?state=")
+        .unwrap();
+    action.split_once('"').unwrap().0.to_owned()
+}
+
+/// The path that GitHub sends the browser back to.
+fn created_path(state: &str) -> String {
+    format!("/github-app/created?code={CODE}&state={state}")
+}
+
+/// The owner opens the address in a browser without a session of the
+/// service, and GitHub sends that browser back to the service with `code`
+/// and `state` in the query. The secrets of the address and of the form
+/// stand for the session.
 #[tokio::test(flavor = "current_thread")]
-async fn a_client_connects_a_github_app_with_the_text_that_the_owner_brings() {
+async fn a_client_connects_a_github_app_through_the_browser_of_the_owner() {
     Server::run(async |server| {
-        let state = async || {
+        let origin = server.own_origin();
+        let get = |path: &str| server.request(Method::GET, path);
+        let start = async || {
             let started = done(&server, "connect_github_app", &json!({})).await;
-            let url = started["url"].as_str().unwrap();
-            let carried = url.strip_prefix(PAGE).unwrap().strip_prefix('#').unwrap();
-            let carried = URL_SAFE_NO_PAD.decode(carried).unwrap();
-            let carried: Value = serde_json::from_slice(&carried).unwrap();
-            let manifest = carried["manifest"].as_str().unwrap();
-            let manifest: Value = serde_json::from_str(manifest).unwrap();
-            assert_eq!(manifest["redirect_url"], PAGE);
-            carried["state"].as_str().unwrap().to_owned()
+            start_path(&started, &origin)
         };
-        let finish = |text: String| json!({ "answer": text });
-        let old = state().await;
-        let new = state().await;
-        for wrong in [
-            CODE.to_owned(),
-            format!("{CODE}.wrong"),
-            format!("{CODE}.{old}"),
-        ] {
-            let refused = refused_by(&server, "finish_github_app_connection", &finish(wrong)).await;
-            assert_eq!(refused, json!({ "error": "wrong_state" }));
+        let old = start().await;
+        let new = start().await;
+        // A new address ends the one before it.
+        assert_eq!(page(get(&old)).await.0, 404);
+        let (status, shown) = page(get(&new)).await;
+        assert_eq!(status, 200);
+        let back = format!("&quot;redirect_url&quot;:&quot;{origin}/github-app/created&quot;");
+        assert!(shown.contains(&back), "{shown}");
+        let state = state_on(&shown);
+        let right = created_path(&state);
+        let style = get("/github-app/page.css").send().await.unwrap();
+        assert_eq!(style.status(), 200);
+        let kind = "text/css; charset=utf-8";
+        assert_eq!(style.headers()[header::CONTENT_TYPE], kind);
+
+        let wrong = [
+            "/github-app/start/".to_owned(),
+            "/github-app/start/x".to_owned(),
+            format!("/github-app/start/{state}"),
+            "/github-app/created".to_owned(),
+            format!("/github-app/created?state={state}"),
+            format!("/github-app/created?code={CODE}"),
+            created_path("a-wrong-state"),
+            format!("{right}&code={CODE}"),
+        ];
+        for path in wrong {
+            let (status, shown) = page(get(&path)).await;
+            assert_eq!(status, 404, "{path}");
+            assert!(!shown.contains(&state), "{path}");
         }
-        // A wrong answer ended the form.
-        let late = finish(format!("{CODE}.{new}"));
-        let refused = refused_by(&server, "finish_github_app_connection", &late).await;
-        assert_eq!(refused, json!({ "error": "wrong_state" }));
+        // A page of another site names another host or cannot name itself.
+        for path in [&new, &right] {
+            let named = get(path).header(header::HOST, "attacker.example");
+            assert_eq!(refusal(named).await, refused_with(403, "unknown_host"));
+            let posted = server.request(Method::POST, path);
+            assert_eq!(refusal(posted).await, refused_with(403, "wrong_origin"));
+            let posted = server.post(path);
+            assert_eq!(refusal(posted).await, refused_with(405, "wrong_method"));
+        }
         let none = done(&server, "get_operation", &json!({})).await;
         assert_eq!(none, json!({ "operation": null }));
 
-        let answer = finish(format!("{CODE}.{}\n", state().await));
-        let started = done(&server, "finish_github_app_connection", &answer).await;
+        // A wrong answer did not end the form.
+        let (status, shown) = page(get(&right)).await;
+        assert_eq!(status, 200, "{shown}");
+        assert!(shown.contains("GitHub registered the App"), "{shown}");
+        assert!(!shown.contains(CODE), "{shown}");
+        let started = done(&server, "get_operation", &json!({})).await;
         let operation = &started["operation"];
         assert_eq!(
             (&operation["kind"], &operation["name"], &operation["state"]),
             (&json!("connect"), &json!("github-app"), &json!("running"))
         );
         assert!(!started.to_string().contains(CODE), "{started}");
+        // The form is good for one answer.
+        assert_eq!(page(get(&right)).await.0, 404);
+        assert_eq!(page(get(&new)).await.0, 404);
     })
     .await;
+}
+
+/// A client that reaches the service through its address outside of the
+/// host gets an address there, since the browser of the owner reaches the
+/// service the same way.
+#[tokio::test(flavor = "current_thread")]
+async fn the_address_of_the_page_is_under_the_name_that_the_client_used() {
+    Server::run(async |server| {
+        let outside = URL.strip_prefix("https://").unwrap();
+        let connect = tool_call("connect_github_app", &json!({}));
+        let headers = with(&headers_of(&connect), "host", outside);
+        let (status, _, answer) = send(post(&server, &headers, connect.to_string())).await;
+        assert_eq!(status, 200, "{answer}");
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        let path = start_path(&serde_json::from_str(text).unwrap(), URL);
+
+        let opened = server.request(Method::GET, &path);
+        let (status, shown) = page(opened.header(header::HOST, outside)).await;
+        assert_eq!(status, 200);
+        let back = format!("&quot;redirect_url&quot;:&quot;{URL}/github-app/created&quot;");
+        assert!(shown.contains(&back), "{shown}");
+    })
+    .await;
+}
+
+/// GitHub takes the code for one hour, and the App is in the account of the
+/// owner by then: an answer that comes while another operation runs must
+/// not be lost.
+#[tokio::test(flavor = "current_thread")]
+async fn the_answer_of_github_is_good_again_after_a_busy_service() {
+    Server::run(async |server| {
+        let get = |path: &str| server.request(Method::GET, path);
+        let started = done(&server, "connect_github_app", &json!({})).await;
+        let start = start_path(&started, &server.own_origin());
+        let right = created_path(&state_on(&page(get(&start)).await.1));
+        let running = done(&server, "add_registration", &addition()).await;
+
+        for _ in 0..2 {
+            let (status, shown) = page(get(&right)).await;
+            assert_eq!(status, 503, "{shown}");
+            assert!(shown.contains("Reload this page"), "{shown}");
+            assert!(!shown.contains(CODE), "{shown}");
+        }
+        assert_eq!(page(get(&start)).await.0, 200);
+        let still = done(&server, "get_operation", &json!({})).await;
+        assert_eq!(still, running);
+        assert!(!server.root.path().join("github-app.json").exists());
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_service_with_a_github_app_gives_a_client_no_address() {
     Server::run(async |server| {
         connect_example(server.root.path());
         let refused = refused_by(&server, "connect_github_app", &json!({})).await;

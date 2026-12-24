@@ -107,6 +107,23 @@ impl AppStore {
         self.path.symlink_metadata().is_ok()
     }
 
+    /// Whether the server can keep a new App.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server has a file of an App, and when no file can be
+    /// made in its data directory.
+    pub fn check_room(&self) -> Result<(), AppStoreError> {
+        if self.is_taken() {
+            return Err(AppStoreError::Connected);
+        }
+        let dir = self.path.parent().unwrap_or(&self.path);
+        files::can_make_files(dir).map_err(|source| {
+            let path = dir.to_path_buf();
+            FileError::Io { path, source }.into()
+        })
+    }
+
     /// The connected App; none when the server has no App.
     ///
     /// # Errors

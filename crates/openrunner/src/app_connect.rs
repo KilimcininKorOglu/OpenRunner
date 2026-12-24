@@ -5,12 +5,9 @@
 //! server an App.
 
 use std::cell::RefCell;
-use std::io;
 use std::time::Duration;
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use openrunner_protocol::github::{Api, RequestError};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -18,10 +15,8 @@ use serde_json::json;
 use thiserror::Error;
 use tokio::time::Instant;
 
-use crate::command::Terminal;
 use crate::github_app::{AppStore, AppStoreError, ConnectedApp};
 use crate::password::PasswordError;
-use crate::serve::one_line;
 use crate::token;
 
 /// How long GitHub takes the code of a registered App.
@@ -37,9 +32,14 @@ const NAME_END: usize = 6;
 const REGISTER: &str = "https://github.com/settings/apps/new";
 const HOME: &str = "https://github.com/KilimcininKorOglu/OpenRunner";
 
-/// The page that sends the form for a server whose own page the browser of
-/// the admin does not reach, and shows what GitHub sent back.
-pub const PAGE: &str = "https://openrunner.keremgok.tr/connect/";
+/// The path of the page of the server that sends the form, for an admin
+/// who has no open page of the server. The secret of the page follows it.
+pub const START: &str = "/github-app/start/";
+/// The path that GitHub sends the browser back to after that page.
+pub const CREATED: &str = "/github-app/created";
+
+/// The longest code or secret that an answer may bring.
+const LONGEST: usize = 128;
 
 /// The form that registers the App.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -48,24 +48,13 @@ pub struct Form {
     pub action: String,
     /// The value of its field `manifest`.
     pub manifest: String,
-    /// The secret of the form, which `action` holds too.
+    /// The name that the manifest gives the App.
     #[serde(skip)]
-    pub state: String,
-}
-
-impl Form {
-    /// The address of [`PAGE`] with the manifest and the secret of this
-    /// form. They are behind the `#`, which a browser sends to no server.
-    /// The page knows the address of GitHub itself and takes none.
-    #[must_use]
-    pub fn link(&self) -> String {
-        let form = json!({ "manifest": self.manifest, "state": self.state });
-        format!("{PAGE}#{}", URL_SAFE_NO_PAD.encode(form.to_string()))
-    }
+    pub name: String,
 }
 
 /// What GitHub sent the browser back with.
-#[derive(Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Created {
     pub code: String,
@@ -73,23 +62,45 @@ pub struct Created {
 }
 
 impl Created {
-    /// What [`PAGE`] shows the admin: the code, a `.` and the state, which
-    /// has no `.` itself. Another text has no state, which belongs to no
-    /// form.
+    /// What the `query` of the address brings that GitHub sent the browser
+    /// to: `code` and `state`, each once and of letters, digits, `-` and
+    /// `_` only. Another query is no answer of GitHub.
     #[must_use]
-    pub fn parse(shown: &str) -> Self {
-        let shown = shown.trim();
-        let (code, state) = shown.rsplit_once('.').unwrap_or((shown, ""));
-        Self {
-            code: code.to_owned(),
-            state: state.to_owned(),
-        }
+    pub fn of_query(query: &str) -> Option<Self> {
+        let value = |name: &str| {
+            let mut found = query
+                .split('&')
+                .filter_map(|pair| pair.strip_prefix(name)?.strip_prefix('='));
+            match (found.next(), found.next()) {
+                (Some(value), None) if is_plain(value) => Some(value.to_owned()),
+                _ => None,
+            }
+        };
+        Some(Self {
+            code: value("code")?,
+            state: value("state")?,
+        })
     }
 }
 
-/// The secret of the form that is out, and when it went out.
+fn is_plain(value: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
+    !value.is_empty() && value.len() <= LONGEST && value.bytes().all(plain)
+}
+
+/// The form that is out.
+struct Out {
+    /// The secret that the answer of GitHub brings back.
+    state: String,
+    since: Instant,
+    /// The secret of the page of the server that sends the form, and the
+    /// form. None when a page of the admin sends it.
+    page: Option<(String, Form)>,
+}
+
+/// The form that is out, with its secrets.
 #[derive(Default)]
-pub struct Pending(RefCell<Option<(String, Instant)>>);
+pub struct Pending(RefCell<Option<Out>>);
 
 impl Pending {
     /// The form for the server `machine`; GitHub sends the browser back to
@@ -99,53 +110,90 @@ impl Pending {
     ///
     /// Fails when the system gives no random bytes.
     pub fn open(&self, machine: &str, redirect: &str) -> Result<Form, PasswordError> {
-        let state = token::random()?;
-        let manifest = json!({
-            "name": name(machine, &token::random()?),
-            "url": HOME,
-            // No event is sent, but a manifest must name where one would go.
-            "hook_attributes": { "url": HOME, "active": false },
-            "redirect_url": redirect,
-            "public": false,
-            "default_permissions": { "administration": "write", "metadata": "read" },
-        });
-        let form = Form {
-            action: format!("{REGISTER}?state={state}"),
-            manifest: manifest.to_string(),
-            state: state.clone(),
-        };
-        self.0.replace(Some((state, Instant::now())));
+        let (state, form) = form(machine, redirect)?;
+        self.0.replace(Some(Out {
+            state,
+            since: Instant::now(),
+            page: None,
+        }));
         Ok(form)
     }
 
-    /// Whether `state` is the secret of the form that is out. Another
-    /// answer and one that comes too late end that form.
+    /// The address of the page that sends the form for the server
+    /// `machine`, which browsers reach at `origin`. GitHub sends the
+    /// browser back to [`CREATED`] there. The address holds a secret,
+    /// because the page shows the secret of the form. It takes the place
+    /// of the form before it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the system gives no random bytes.
+    pub fn open_page(&self, machine: &str, origin: &str) -> Result<String, PasswordError> {
+        let (state, form) = form(machine, &format!("{origin}{CREATED}"))?;
+        let secret = token::random()?;
+        let address = format!("{origin}{START}{secret}");
+        self.0.replace(Some(Out {
+            state,
+            since: Instant::now(),
+            page: Some((secret, form)),
+        }));
+        Ok(address)
+    }
+
+    /// The form of the page with the secret `secret`.
+    #[must_use]
+    pub fn page(&self, secret: &str) -> Option<Form> {
+        let out = self.0.borrow();
+        let out = out
+            .as_ref()
+            .filter(|out| out.since.elapsed() < STATE_LIFE)?;
+        let (known, form) = out.page.as_ref()?;
+        is_same(known, secret).then(|| form.clone())
+    }
+
+    /// Whether `state` is the secret of the form that is out. An answer
+    /// that comes too late ends that form. Another answer does not, so
+    /// that nobody ends the form of the admin with a wrong one.
     #[must_use]
     pub fn holds(&self, state: &str) -> bool {
         let mut out = self.0.borrow_mut();
-        let fits = out.as_ref().is_some_and(|(secret, since)| {
-            since.elapsed() < STATE_LIFE
-                && verify_slices_are_equal(secret.as_bytes(), state.as_bytes()).is_ok()
-        });
-        if !fits {
+        let late = |out: &Out| out.since.elapsed() >= STATE_LIFE;
+        if out.as_ref().is_some_and(late) {
             *out = None;
         }
-        fits
+        out.as_ref().is_some_and(|out| is_same(&out.state, state))
     }
 
     /// Ends the form that is out, when its answer is used.
     pub fn end(&self) {
         self.0.take();
     }
+}
 
-    /// Whether `state` is the secret of the form that is out. Every call
-    /// ends that form.
-    #[must_use]
-    pub fn close(&self, state: &str) -> bool {
-        let fits = self.holds(state);
-        self.end();
-        fits
-    }
+/// Whether two secrets are the same; the time tells nothing about them.
+fn is_same(known: &str, given: &str) -> bool {
+    verify_slices_are_equal(known.as_bytes(), given.as_bytes()).is_ok()
+}
+
+/// A new secret and the form with it for the server `machine`.
+fn form(machine: &str, redirect: &str) -> Result<(String, Form), PasswordError> {
+    let state = token::random()?;
+    let name = name(machine, &token::random()?);
+    let manifest = json!({
+        "name": name,
+        "url": HOME,
+        // No event is sent, but a manifest must name where one would go.
+        "hook_attributes": { "url": HOME, "active": false },
+        "redirect_url": redirect,
+        "public": false,
+        "default_permissions": { "administration": "write", "metadata": "read" },
+    });
+    let form = Form {
+        action: format!("{REGISTER}?state={state}"),
+        manifest: manifest.to_string(),
+        name,
+    };
+    Ok((state, form))
 }
 
 /// A name for the App of `machine` that no other App has: letters, digits
@@ -192,79 +240,6 @@ pub async fn exchange(
     }
     let app = api.convert_manifest(client, code).await?;
     Ok(apps.save(&app)?)
-}
-
-const TAKEN: &str = "This server has a GitHub App already.";
-const WRONG_ANSWER: &str = "This is not the text that the page shows for this address. \
-                            Nothing was changed.";
-const APP_LEFT: &str = "If your GitHub account shows the new App under Settings > Developer \
-                        settings > GitHub Apps, delete it there before you start again.";
-
-/// The command `app connect` for the server `machine`: writes the address
-/// that registers the App, reads the text that the page of that address
-/// shows, and keeps the App. Returns whether the server has the App now.
-///
-/// # Errors
-///
-/// Fails when the terminal cannot be used or the system gives no random
-/// bytes.
-pub async fn connect<T: Terminal>(
-    api: &Api,
-    client: &Client,
-    apps: &AppStore,
-    machine: &str,
-    terminal: &mut T,
-) -> Result<bool, PasswordError> {
-    if apps.is_taken() {
-        terminal.write_error(TAKEN)?;
-        return Ok(false);
-    }
-    let Some(code) = ask(machine, terminal)? else {
-        terminal.write_error(WRONG_ANSWER)?;
-        return Ok(false);
-    };
-    let exchanged = exchange(api, client, apps, &code).await;
-    // The answer of a server may repeat the code and hold any character.
-    let exchanged = exchanged.map_err(|error| one_line(&error.to_string().replace(&code, "***")));
-    Ok(tell(exchanged, terminal)?)
-}
-
-/// Writes the address and reads the text of its page. Gives the code of
-/// the text when the text belongs to that address.
-fn ask<T: Terminal>(machine: &str, terminal: &mut T) -> Result<Option<String>, PasswordError> {
-    let pending = Pending::default();
-    let link = pending.open(machine, PAGE)?.link();
-    terminal.write(&format!(
-        "Open this address in a browser, on any computer:\n\n{link}\n\n\
-         GitHub registers an App for this server in your account. The page shows a text then.\n\
-         Enter that text: "
-    ))?;
-    let created = Created::parse(&terminal.read_line()?.unwrap_or_default());
-    let code = pending.close(&created.state).then_some(created.code);
-    Ok(code.filter(|code| !code.is_empty()))
-}
-
-/// Writes how the exchange ended; whether the server has the App.
-fn tell<T: Terminal>(
-    exchanged: Result<ConnectedApp, String>,
-    terminal: &mut T,
-) -> io::Result<bool> {
-    match exchanged {
-        Ok(app) => {
-            terminal.write(&format!(
-                "The GitHub App {} of {} is connected.\nChoose its repositories: {}\n",
-                app.slug,
-                app.owner,
-                app.install()
-            ))?;
-            Ok(true)
-        }
-        Err(error) => {
-            terminal.write_error(&format!("The GitHub App was not connected: {error}."))?;
-            terminal.write_error(APP_LEFT)?;
-            Ok(false)
-        }
-    }
 }
 
 #[cfg(test)]

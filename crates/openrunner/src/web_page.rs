@@ -157,6 +157,20 @@ impl Language {
         Self::ALL.into_iter().find(|known| known.name() == name)
     }
 
+    /// The language of a request with `headers`: the known one of its
+    /// cookie, else the one the browser asks for, else English.
+    #[must_use]
+    pub fn of(headers: &HeaderMap) -> Self {
+        let asked = || {
+            let accepted = headers.get(header::ACCEPT_LANGUAGE)?.to_str().ok()?;
+            Self::accepted(accepted)
+        };
+        cookie(headers, LANGUAGE_COOKIE)
+            .and_then(Self::named)
+            .or_else(asked)
+            .unwrap_or(Self::En)
+    }
+
     /// The known language that `accepted`, an `Accept-Language` value, likes
     /// most; the first of several with the same weight.
     fn accepted(accepted: &str) -> Option<Self> {
@@ -189,18 +203,11 @@ pub struct Preferences {
 /// The page with the theme and the language of the cookies. Only a known
 /// value of a cookie is used; without one the theme is the one of the system
 /// and the language the one the browser asks for.
+#[must_use]
 pub fn page(headers: &HeaderMap) -> String {
     let theme = cookie(headers, THEME_COOKIE)
         .and_then(|name| Theme::ALL.into_iter().find(|theme| theme.name() == name))
         .unwrap_or(Theme::System);
-    let asked = || {
-        let accepted = headers.get(header::ACCEPT_LANGUAGE)?.to_str().ok()?;
-        Language::accepted(accepted)
-    };
-    let language = cookie(headers, LANGUAGE_COOKIE)
-        .and_then(Language::named)
-        .or_else(asked)
-        .unwrap_or(Language::En);
     PAGE.replace("{{theme}}", theme.name())
-        .replace("{{language}}", language.name())
+        .replace("{{language}}", Language::of(headers).name())
 }

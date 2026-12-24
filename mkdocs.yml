@@ -86,10 +86,6 @@ plugins:
             Benchmarks: Performans Karşılaştırmaları
             Runner Protocol: Runner Protokolü
 
-# The page that a server gives the address of; no menu leads to it.
-not_in_nav: |
-  /connect*.md
-
 nav:
   - Home: index.md
   - Getting Started:

@@ -218,9 +218,11 @@ Bu sunucuyu, GitHub hesabınızda kendisine ait bir GitHub App'e bağlar. Komutu
 sudo -u openrunner openrunner app connect
 ```
 
-Komut bir adres yazdırır. Adresi herhangi bir bilgisayarın tarayıcısında açın: [sayfa](connect.tr.md) sunucunun isteğini GitHub'a gönderir ve App'i orada onaylarsınız. Sayfa ardından bir metin gösterir. Bu metni komutun sorusuna girin. Komut App'i ve anahtarını GitHub'dan alır, `<data_dir>/github-app.json` dosyasında (`0600` izniyle) saklar ve App'in repolarını seçeceğiniz adresi yazdırır.
+Komut bu sunucunun bir adresini (`http://127.0.0.1:<port>/...`) yazdırır ve bekler. Adresi sunucudaki bir tarayıcıda açın. Başka bir bilgisayardan bağlanıyorsanız önce komutun yazdırdığı SSH tünelini açın (`ssh -L <port>:127.0.0.1:<port> SERVER`, `SERVER` yerine sunucunun SSH adını yazın) ve açık tutun. Ardından aynı adresi o bilgisayarın tarayıcısında açın.
 
-Adres ve metin bir saat geçerlidir ve bir kez kullanılır. Bir sunucu tek bir App tutar, bu yüzden komut App'i olan sunucuyu reddeder. Sunucu App alamadığında exit code `1` olur. GitHub, App'i komut onu almadan önce kaydeder: onayınızdan sonra komut başarısız olursa, yeniden başlamadan önce yeni App'i GitHub'da silin (Settings, Developer settings, GitHub Apps).
+Sayfa sunucunun isteğini GitHub'a gönderir ve App'i orada onaylarsınız. GitHub tarayıcıyı sunucunun aynı adresine geri gönderir, bu yüzden App'in kodu başka hiçbir siteye ulaşmaz. Komut ardından App'i ve anahtarını GitHub'dan alır, `<data_dir>/github-app.json` dosyasında (`0600` izniyle) saklar, App'in repolarını seçeceğiniz adresi yazdırır ve biter.
+
+Adres bir saat geçerlidir ve bir kez kullanılır. Bu bir saatin sonunda komut App almadan biter. Bir sunucu tek bir App tutar, bu yüzden komut App'i olan sunucuyu reddeder. Sunucu App alamadığında exit code `1` olur. GitHub, App'i komut onu almadan önce kaydeder: onayınızdan sonra komut başarısız olursa, yeniden başlamadan önce yeni App'i GitHub'da silin (Settings, Developer settings, GitHub Apps).
 
 Web arayüzünün Kayıtlar sayfası App'i bu komut olmadan, tek düğmeyle bağlar.
 

@@ -34,6 +34,8 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::access::{Access, SESSION_LIFE};
+use crate::app_connect::{self, Created};
+use crate::app_page::{self, Told};
 use crate::command::Terminal;
 use crate::history_reader::{Cursor, ReadError};
 use crate::manage::Manager;
@@ -59,19 +61,19 @@ const PREFERENCE_LIFE: Duration = Duration::from_hours(365 * 24);
 const MAX_CONNECTIONS: usize = 64;
 const MAX_BODY: usize = 64 * 1024;
 /// The most a connection keeps of a request that is read, headers included.
-const MAX_BUFFER: usize = 16 * 1024;
+pub(crate) const MAX_BUFFER: usize = 16 * 1024;
 /// The most bytes of a log or a summary in one answer to the page.
 const TEXT_PART: u64 = 256 * 1024;
 /// How long a client may take to send the headers of its next request.
-const HEADER_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const HEADER_LIMIT: Duration = Duration::from_secs(10);
 /// How long a request may take from its headers to its answer.
 const REQUEST_LIMIT: Duration = Duration::from_secs(30);
 /// The wait after a connection could not be taken, since the next one may
 /// fail at once too.
-const ACCEPT_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const ACCEPT_WAIT: Duration = Duration::from_secs(1);
 
 /// The headers of every answer.
-const HEADERS: [(HeaderName, &str); 5] = [
+pub(crate) const HEADERS: [(HeaderName, &str); 5] = [
     (
         header::CONTENT_SECURITY_POLICY,
         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
@@ -83,7 +85,7 @@ const HEADERS: [(HeaderName, &str); 5] = [
     (header::CACHE_CONTROL, "no-store"),
 ];
 
-type Answer = Response<Full<Bytes>>;
+pub(crate) type Answer = Response<Full<Bytes>>;
 
 /// A request that is not carried out. The code names the reason for the
 /// page, which has the text in the language of the reader, and for an MCP
@@ -252,11 +254,25 @@ impl Site {
         self.names.iter().any(|name| local == Some(name))
             || self.access.url().as_deref() == Some(origin)
     }
+
+    /// The origin of the pages for a browser that names the server `host`,
+    /// which is a name of the server.
+    fn origin_of(&self, host: &str) -> String {
+        let local = self
+            .names
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(host));
+        match (local, self.access.url()) {
+            (None, Some(url)) => url,
+            (Some(name), _) => format!("http://{name}"),
+            (None, None) => format!("http://{host}"),
+        }
+    }
 }
 
 /// The names a browser on this host has for the server at `address`; it
 /// leaves the default port out.
-fn local_names(address: SocketAddr) -> [String; 2] {
+pub(crate) fn local_names(address: SocketAddr) -> [String; 2] {
     let ip = match address {
         SocketAddr::V4(address) => address.ip().to_string(),
         SocketAddr::V6(address) => format!("[{}]", address.ip()),
@@ -380,7 +396,7 @@ fn serialized(read: Result<impl Serialize, ReadError>) -> Result<Answer, Refusal
     Ok(text_answer("application/json", text))
 }
 
-fn text_answer(kind: &'static str, text: impl Into<Bytes>) -> Answer {
+pub(crate) fn text_answer(kind: &'static str, text: impl Into<Bytes>) -> Answer {
     let mut answer = Response::new(Full::new(text.into()));
     answer
         .headers_mut()
@@ -518,8 +534,11 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 async fn answer_mcp(request: Request<Incoming>, site: &Site) -> Result<Answer, Refusal> {
     check_client(&request, site)?;
     let headers = request.headers().clone();
+    // The client reaches the server under this name, which was checked.
+    let host = only_value(&headers, &header::HOST).unwrap_or_default();
+    let origin = site.origin_of(host);
     let body = read_json(request).await?;
-    let reply = mcp::answer(&headers, &body, &site.manager).await;
+    let reply = mcp::answer(&headers, &body, &site.manager, &origin).await;
     if let Some(failure) = reply.failure {
         // The receiver is gone only when the server ends.
         site.failures.send(failure).ok();
@@ -537,6 +556,9 @@ async fn route(request: Request<Incoming>, site: &Site) -> Result<Answer, Refusa
         return answer_mcp(request, site).await;
     }
     check_source(&request, site)?;
+    if let Some(answer) = app_page(&request, site)? {
+        return Ok(answer);
+    }
     if !site.access.has_login() {
         return Err(NOT_FOUND);
     }
@@ -545,6 +567,49 @@ async fn route(request: Request<Incoming>, site: &Site) -> Result<Answer, Refusa
     match target {
         Target::Open(open) => answer_open(open, request, &site.access).await,
         Target::Guarded(guarded) => answer_guarded(guarded, request, site).await,
+    }
+}
+
+/// Answers a page that connects a GitHub App for an admin without an open
+/// session; none for another path. A secret of the address stands for the
+/// session: the one of the page that sends the form, and the one of the
+/// form in the answer of GitHub. Without a form that is out, no address
+/// leads to a page.
+fn app_page<B>(request: &Request<B>, site: &Site) -> Result<Option<Answer>, Refusal> {
+    const UNKNOWN: (StatusCode, Told) = (StatusCode::NOT_FOUND, Told::Unknown);
+    let path = request.uri().path();
+    let start = path.strip_prefix(app_connect::START);
+    if start.is_none() && path != app_connect::CREATED && path != app_page::STYLE_PATH {
+        return Ok(None);
+    }
+    check_method(request, "GET")?;
+    if path == app_page::STYLE_PATH {
+        return Ok(Some(app_page::style()));
+    }
+    let (status, told) = if let Some(secret) = start {
+        let form = site.manager.connect_page(secret);
+        form.map_or(UNKNOWN, |form| (StatusCode::OK, Told::Start(form)))
+    } else {
+        let created = request.uri().query().and_then(Created::of_query);
+        created.map_or(UNKNOWN, |created| taken(created, site))
+    };
+    Ok(Some(told.answer(status, request.headers())))
+}
+
+/// Starts to take the App that GitHub `created`, and tells the browser how
+/// that went.
+fn taken(created: Created, site: &Site) -> (StatusCode, Told) {
+    match site.manager.finish_connect(created) {
+        Ok(_) => (StatusCode::OK, Told::Taking),
+        Err(OperationError::State) => (StatusCode::NOT_FOUND, Told::Unknown),
+        // The form stays out, so the same address is good again.
+        Err(OperationError::Busy) => (StatusCode::SERVICE_UNAVAILABLE, Told::Busy),
+        Err(error) => {
+            let failure = format!("the GitHub App was not connected: {error}");
+            // The receiver is gone only when the server ends.
+            site.failures.send(failure).ok();
+            (StatusCode::CONFLICT, Told::Failed)
+        }
     }
 }
 

@@ -59,7 +59,7 @@ use crate::settings::SettingsStore;
 use crate::settings_command::{self, SetError};
 use crate::setup::{CurrentSettings, JobSettings};
 use crate::updates::{Download, Looks, Updates};
-use crate::{app_connect, jit, job, job_images, mcp, reload, token, update, web};
+use crate::{app_listen, jit, job, job_images, mcp, reload, token, update, web};
 
 /// The directory under the data directory where each job writes its log
 /// blocks until they are uploaded.
@@ -249,8 +249,9 @@ fn connect_app<T: Terminal>(
     let (_, client, _) = client(env, &mut terminal)?;
     let apps = AppStore::new(&config.data_dir);
     let api = Api::github();
-    let connect = app_connect::connect(&api, &client, &apps, &machine, &mut terminal);
-    Ok(exit_code(runtime()?.block_on(connect)?))
+    let connect = app_listen::connect(&api, &client, &apps, &machine, &mut terminal);
+    let connected = runtime()?.block_on(LocalSet::new().run_until(connect))?;
+    Ok(exit_code(connected))
 }
 
 /// `settings` and `set`.

@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use openrunner_protocol::timestamp::millisecond_utc;
 use serde::Serialize;
 
-use crate::app_connect::{Created, Form, PAGE, Pending};
+use crate::app_connect::{Created, Form, Pending};
 use crate::gate::{Gate, Hold};
 use crate::github_app::ConnectedApp;
 use crate::history::History;
@@ -188,22 +188,36 @@ impl Manager {
         self.connect_form(&format!("{origin}/"))
     }
 
-    /// The address that registers a GitHub App for this server from any
-    /// browser. Its page shows the text that [`Created::parse`] reads.
+    /// The address of the page of this server that registers a GitHub App,
+    /// for a browser that reaches the server at `origin` and has no open
+    /// page of it. GitHub sends that browser back to the server, where
+    /// [`Self::finish_connect`] takes its answer.
     ///
     /// # Errors
     ///
     /// Fails as [`Self::start_connect`] does.
-    pub fn start_connect_elsewhere(&self) -> Result<String, OperationError> {
-        Ok(self.connect_form(PAGE)?.link())
+    pub fn start_connect_page(&self, origin: &str) -> Result<String, OperationError> {
+        self.check_can_connect()?;
+        Ok(self.connecting.open_page(&self.machine, origin)?)
+    }
+
+    /// The form of the page whose address ends with `secret`.
+    #[must_use]
+    pub fn connect_page(&self, secret: &str) -> Option<Form> {
+        self.connecting.page(secret)
     }
 
     fn connect_form(&self, redirect: &str) -> Result<Form, OperationError> {
+        self.check_can_connect()?;
+        Ok(self.connecting.open(&self.machine, redirect)?)
+    }
+
+    fn check_can_connect(&self) -> Result<(), OperationError> {
         self.check_not_restarting()?;
         if self.operations.apps().is_taken() {
             return Err(OperationError::Connected);
         }
-        Ok(self.connecting.open(&self.machine, redirect)?)
+        Ok(())
     }
 
     /// Starts to take the App that GitHub `created` from the form of this
