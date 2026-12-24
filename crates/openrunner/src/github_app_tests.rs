@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -51,6 +52,34 @@ fn pem_of(key: &RsaParameters) -> String {
         "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
         STANDARD.encode(der(0x30, &body))
     )
+}
+
+/// The key of a new App as GitHub gives it.
+pub(crate) fn new_pem() -> String {
+    pem_of(RunnerKey::generate().unwrap().parameters())
+}
+
+/// The App that the tests connect.
+pub(crate) fn example_app() -> ConnectedApp {
+    Sample::connected()
+}
+
+/// Gives the server with the data directory `data` the [`example_app`].
+pub(crate) fn connect_example(data: &Path) {
+    let sample = Sample::new();
+    let saved = AppStore::new(data).save(&sample.registration());
+    assert_eq!(saved.unwrap(), example_app());
+}
+
+/// What GitHub answers for the registered [`example_app`] with the key `pem`.
+pub(crate) fn registered(pem: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": 7,
+        "client_id": "Iv23liEXAMPLEexample",
+        "slug": "example-app",
+        "owner": { "login": "example-owner" },
+        "pem": pem,
+    })
 }
 
 struct Sample {

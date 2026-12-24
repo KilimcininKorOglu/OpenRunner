@@ -35,6 +35,7 @@ use crate::crash_cleanup;
 use crate::doctor::{self, Doctor};
 use crate::followed::Followed;
 use crate::gate::Gate;
+use crate::github_app::AppStore;
 use crate::history::History;
 use crate::host::{self, HostError};
 use crate::job_images::JobImages;
@@ -574,6 +575,7 @@ fn start_serving<T: Terminal + 'static>(
     let (operations, worker) = operations(
         github,
         store,
+        AppStore::new(&config.data_dir),
         machine,
         Rc::clone(&settings),
         Rc::clone(&updates),

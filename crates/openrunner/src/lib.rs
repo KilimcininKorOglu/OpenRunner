@@ -6,6 +6,7 @@ mod action_downloads;
 pub mod action_exec;
 pub mod actions;
 pub mod app;
+pub mod app_connect;
 pub mod auth_migration;
 pub mod auto_update;
 pub mod cache_server;

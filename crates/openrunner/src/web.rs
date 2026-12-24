@@ -182,8 +182,12 @@ impl From<OperationError> for Refusal {
             OperationError::Label => LONG_LABEL,
             OperationError::NoNewVersion => NO_NEW_VERSION,
             OperationError::CannotInstall => CANNOT_INSTALL,
+            OperationError::Connected => APP_CONNECTED,
+            OperationError::State => WRONG_STATE,
             OperationError::Restart(error) => error.into(),
-            error @ (OperationError::Store(_) | OperationError::Ended) => Self::internal(&error),
+            error @ (OperationError::Store(_)
+            | OperationError::Random(_)
+            | OperationError::Ended) => Self::internal(&error),
         }
     }
 }
@@ -210,6 +214,8 @@ const ONE_TOKEN: Refusal = Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "one_t
 const LONG_LABEL: Refusal = Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "long_label");
 const NO_NEW_VERSION: Refusal = Refusal::new(StatusCode::CONFLICT, "no_new_version");
 const CANNOT_INSTALL: Refusal = Refusal::new(StatusCode::CONFLICT, "cannot_install");
+const APP_CONNECTED: Refusal = Refusal::new(StatusCode::CONFLICT, "app_connected");
+const WRONG_STATE: Refusal = Refusal::new(StatusCode::FORBIDDEN, "wrong_state");
 const TIMEOUT: Refusal = Refusal::new(StatusCode::REQUEST_TIMEOUT, "timeout");
 const TOO_LARGE: Refusal = Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
 const NOT_JSON: Refusal = Refusal::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_json");
@@ -409,9 +415,17 @@ enum Guarded {
     Restart,
     Settings,
     Operation,
+    Start(Start),
+    ConnectApp,
+}
+
+/// A path that starts an operation.
+enum Start {
     AddRegistration,
     RemoveRegistration,
     Update,
+    /// Takes the GitHub App that was registered.
+    App,
 }
 
 impl Target {
@@ -433,11 +447,7 @@ impl Target {
             Self::Guarded(Guarded::Settings) => "GET, PUT",
             Self::Open(Open::Login | Open::Logout | Open::Preferences)
             | Self::Guarded(
-                Guarded::Cancel(_)
-                | Guarded::Restart
-                | Guarded::AddRegistration
-                | Guarded::RemoveRegistration
-                | Guarded::Update,
+                Guarded::Cancel(_) | Guarded::Restart | Guarded::Start(_) | Guarded::ConnectApp,
             ) => "POST",
             Self::Open(Open::Page | Open::Asset(_))
             | Self::Guarded(
@@ -462,9 +472,11 @@ impl Guarded {
             ["restart"] => Some(Self::Restart),
             ["settings"] => Some(Self::Settings),
             ["operation"] => Some(Self::Operation),
-            ["update"] => Some(Self::Update),
-            ["registrations", "add"] => Some(Self::AddRegistration),
-            ["registrations", "remove"] => Some(Self::RemoveRegistration),
+            ["update"] => Some(Self::Start(Start::Update)),
+            ["registrations", "add"] => Some(Self::Start(Start::AddRegistration)),
+            ["registrations", "remove"] => Some(Self::Start(Start::RemoveRegistration)),
+            ["github-app", "connect"] => Some(Self::ConnectApp),
+            ["github-app", "created"] => Some(Self::Start(Start::App)),
             ["jobs"] => Some(Self::Jobs),
             ["jobs", id] => Some(Self::Job(id.to_owned())),
             ["jobs", id, "cancel"] => Some(Self::Cancel(id.to_owned())),
@@ -588,13 +600,8 @@ async fn carry_out(
         Guarded::Settings => settings(request, manager).await,
         Guarded::Operation => operation(manager.operation().as_ref()),
         // The answer comes before the operation ends.
-        Guarded::AddRegistration => {
-            operation(Some(&manager.add_registration(read_as(request).await?)?))
-        }
-        Guarded::RemoveRegistration => {
-            operation(Some(&manager.remove_registration(read_as(request).await?)?))
-        }
-        Guarded::Update => operation(Some(&manager.update()?)),
+        Guarded::Start(start) => operation(Some(&started(start, request, manager).await?)),
+        Guarded::ConnectApp => connect_app(request.headers(), manager),
         Guarded::Session => Ok(json_answer(&json!({ "user": user }))),
         Guarded::Status => serialized(Ok(manager.status())),
         Guarded::Jobs => {
@@ -612,6 +619,27 @@ async fn carry_out(
             Ok(json_answer(&json!({})))
         }
     }
+}
+
+/// The operation that `start` starts with the body of `request`.
+async fn started(
+    start: Start,
+    request: Request<Incoming>,
+    manager: &Manager,
+) -> Result<Operation, Refusal> {
+    Ok(match start {
+        Start::AddRegistration => manager.add_registration(read_as(request).await?)?,
+        Start::RemoveRegistration => manager.remove_registration(read_as(request).await?)?,
+        Start::Update => manager.update()?,
+        Start::App => manager.finish_connect(read_as(request).await?)?,
+    })
+}
+
+/// The form that registers a GitHub App. GitHub sends the browser back to
+/// the page that asks, which the checked `Origin` names.
+fn connect_app(headers: &HeaderMap, manager: &Manager) -> Result<Answer, Refusal> {
+    let origin = only_value(headers, &header::ORIGIN).ok_or(WRONG_ORIGIN)?;
+    serialized(Ok(manager.start_connect(origin)?))
 }
 
 fn operation(operation: Option<&Operation>) -> Result<Answer, Refusal> {

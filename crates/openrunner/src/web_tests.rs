@@ -11,6 +11,7 @@ use tokio::task::LocalSet;
 use super::*;
 use crate::access::tests::{PASSWORD, USER, settings};
 use crate::config::Config;
+use crate::github_app::tests::connect_example;
 use crate::history::tests::{empty_record, started};
 use crate::history::{History, Limits, Recorder, Verdict};
 use crate::job::{Canceller, Stop};
@@ -38,6 +39,10 @@ const OPERATION: &str = "/api/operation";
 const ADD: &str = "/api/registrations/add";
 const REMOVE: &str = "/api/registrations/remove";
 const UPDATE: &str = "/api/update";
+const CONNECT: &str = "/api/github-app/connect";
+const CREATED: &str = "/api/github-app/created";
+/// A code as GitHub gives one for a registered App.
+const CODE: &str = "0123456789abcdef0123456789abcdef01234567";
 const TOKEN: &str = "registration-value-for-tests";
 const STEP: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
 /// The config file in the directory of the process.
@@ -538,6 +543,8 @@ async fn every_path_that_changes_something_needs_its_own_page() {
                 REMOVE,
                 json!({ "registration": "repo-a", "local": true }),
             ),
+            (Method::POST, CONNECT, json!({})),
+            (Method::POST, CREATED, json!({ "code": CODE, "state": "x" })),
         ] {
             for origin in [None, Some("https://attacker.example")] {
                 let mut request = server
@@ -600,6 +607,86 @@ async fn only_the_admin_adds_and_removes_a_registration() {
         }
         assert_eq!(server.operation(&pair).await, running);
         assert!(kept.exists());
+    })
+    .await;
+}
+
+/// The page gets the form that registers a GitHub App, and GitHub sends the
+/// browser back to this page with a code and the secret of the form.
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_admin_connects_a_github_app_and_only_with_the_answer_to_its_form() {
+    Server::run(async |server| {
+        let pair = server.cookie().await;
+        let answer = |state: &str| json!({ "code": CODE, "state": state });
+        for (path, body) in [(CONNECT, json!({})), (CREATED, answer("x"))] {
+            let refused = refusal(server.ask(path, &body)).await;
+            assert_eq!(refused, refused_with(401, "signed_out"), "{path}");
+            assert_eq!(server.get(path, &pair).await.0, 405, "{path}");
+        }
+        let (_, status) = server.get("/api/status", &pair).await;
+        assert_eq!(status["github_app"], json!({ "state": "none" }));
+
+        let ask = |path: &str, body: &Value| server.ask(path, body).header(header::COOKIE, &pair);
+        let form = async || {
+            let (status, _, form) = send(ask(CONNECT, &json!({}))).await;
+            assert_eq!(status, 200);
+            let action = form["action"].as_str().unwrap();
+            let (to, state) = action.split_once("?state=").unwrap();
+            assert_eq!(to, "https://github.com/settings/apps/new");
+            let manifest: Value = serde_json::from_str(form["manifest"].as_str().unwrap()).unwrap();
+            let back = format!("{}/", server.own_origin());
+            assert_eq!(manifest["redirect_url"], json!(back));
+            state.to_owned()
+        };
+        let state = form().await;
+        for (body, refused) in [
+            (answer("a-wrong-state"), refused_with(403, "wrong_state")),
+            // The form is good for one answer.
+            (answer(&state), refused_with(403, "wrong_state")),
+            (json!({ "code": CODE }), refused_with(400, "bad_request")),
+        ] {
+            assert_eq!(refusal(ask(CREATED, &body)).await, refused, "{body}");
+        }
+        assert_eq!(server.operation(&pair).await, Value::Null);
+
+        let state = form().await;
+        let (status, _, started) = send(ask(CREATED, &answer(&state))).await;
+        let running = json!({
+            "id": 1,
+            "kind": "connect",
+            "name": "github-app",
+            "state": "running",
+            "code": null,
+            "on_github": null,
+        });
+        assert_eq!((status, &started["operation"]), (200, &running));
+        assert!(!started.to_string().contains(CODE), "{started}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_server_with_a_github_app_shows_it_and_gives_out_no_form() {
+    Server::run(async |server| {
+        connect_example(server.root.path());
+        let pair = server.cookie().await;
+        let (_, status) = server.get("/api/status", &pair).await;
+        let connected = json!({
+            "state": "connected",
+            "slug": "example-app",
+            "owner": "example-owner",
+            "install": "https://github.com/apps/example-app/installations/new",
+        });
+        assert_eq!(status["github_app"], connected);
+        let key = fs::read_to_string(server.root.path().join("github-app.json")).unwrap();
+        let key: Value = serde_json::from_str(&key).unwrap();
+        let line = key["pem"].as_str().unwrap().lines().nth(1).unwrap();
+        assert!(!status.to_string().contains(line), "{status}");
+
+        let ask = server
+            .ask(CONNECT, &json!({}))
+            .header(header::COOKIE, &pair);
+        assert_eq!(refusal(ask).await, refused_with(409, "app_connected"));
     })
     .await;
 }

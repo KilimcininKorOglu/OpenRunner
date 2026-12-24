@@ -93,6 +93,12 @@ impl AppStore {
         }
     }
 
+    /// Whether the server has a file of an App, whatever it holds.
+    #[must_use]
+    pub fn is_taken(&self) -> bool {
+        self.path.symlink_metadata().is_ok()
+    }
+
     /// The connected App; none when the server has no App.
     ///
     /// # Errors
@@ -125,7 +131,7 @@ impl AppStore {
     /// holds, when `app` has a name that is not one or a key that does not
     /// sign, and when the file cannot be written. Nothing is written then.
     pub fn save(&self, app: &AppRegistration) -> Result<ConnectedApp, AppStoreError> {
-        if self.path.symlink_metadata().is_ok() {
+        if self.is_taken() {
             return Err(AppStoreError::Connected);
         }
         let stored = Stored {
@@ -144,4 +150,4 @@ impl AppStore {
 
 #[cfg(test)]
 #[path = "github_app_tests.rs"]
-mod tests;
+pub(crate) mod tests;

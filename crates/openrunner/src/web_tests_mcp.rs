@@ -1,7 +1,11 @@
 //! The MCP server through its HTTP path. The expected answers are those of the
 //! protocol, version 2026-07-28.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
 use super::*;
+use crate::app_connect::PAGE;
 use crate::mcp_tools::TOOLS;
 
 const MCP: &str = "/mcp";
@@ -142,9 +146,11 @@ fn each_path_of_the_web_interface_has_its_tools() {
             Guarded::Restart => &["restart_service"],
             Guarded::Settings => &["get_settings", "change_settings"],
             Guarded::Operation => &["get_operation"],
-            Guarded::AddRegistration => &["add_registration"],
-            Guarded::RemoveRegistration => &["remove_registration"],
-            Guarded::Update => &["install_update"],
+            Guarded::Start(Start::AddRegistration) => &["add_registration"],
+            Guarded::Start(Start::RemoveRegistration) => &["remove_registration"],
+            Guarded::Start(Start::Update) => &["install_update"],
+            Guarded::ConnectApp => &["connect_github_app"],
+            Guarded::Start(Start::App) => &["finish_github_app_connection"],
         }
     }
     let text = String::new;
@@ -159,9 +165,11 @@ fn each_path_of_the_web_interface_has_its_tools() {
         Guarded::Restart,
         Guarded::Settings,
         Guarded::Operation,
-        Guarded::AddRegistration,
-        Guarded::RemoveRegistration,
-        Guarded::Update,
+        Guarded::Start(Start::AddRegistration),
+        Guarded::Start(Start::RemoveRegistration),
+        Guarded::Start(Start::Update),
+        Guarded::ConnectApp,
+        Guarded::Start(Start::App),
     ]
     .iter()
     .flat_map(tools)
@@ -658,6 +666,65 @@ async fn no_answer_holds_a_hash_of_the_config_file() {
         // The log of the service has the reasons.
         let reasons = std::mem::take(&mut server.terminal.borrow_mut().errors);
         assert_eq!(reasons.len(), 2, "{reasons:?}");
+    })
+    .await;
+}
+
+/// The owner opens the address in a browser and brings back the text that
+/// its page shows: the code of GitHub, a `.` and the secret of the form.
+#[tokio::test(flavor = "current_thread")]
+async fn a_client_connects_a_github_app_with_the_text_that_the_owner_brings() {
+    Server::run(async |server| {
+        let state = async || {
+            let started = done(&server, "connect_github_app", &json!({})).await;
+            let url = started["url"].as_str().unwrap();
+            let carried = url.strip_prefix(PAGE).unwrap().strip_prefix('#').unwrap();
+            let carried = URL_SAFE_NO_PAD.decode(carried).unwrap();
+            let carried: Value = serde_json::from_slice(&carried).unwrap();
+            let manifest = carried["manifest"].as_str().unwrap();
+            let manifest: Value = serde_json::from_str(manifest).unwrap();
+            assert_eq!(manifest["redirect_url"], PAGE);
+            let (_, state) = carried["action"]
+                .as_str()
+                .unwrap()
+                .split_once("?state=")
+                .unwrap();
+            state.to_owned()
+        };
+        let finish = |text: String| json!({ "answer": text });
+        let old = state().await;
+        let new = state().await;
+        for wrong in [
+            CODE.to_owned(),
+            format!("{CODE}.wrong"),
+            format!("{CODE}.{old}"),
+        ] {
+            let refused = refused_by(&server, "finish_github_app_connection", &finish(wrong)).await;
+            assert_eq!(refused, json!({ "error": "wrong_state" }));
+        }
+        // A wrong answer ended the form.
+        let late = finish(format!("{CODE}.{new}"));
+        let refused = refused_by(&server, "finish_github_app_connection", &late).await;
+        assert_eq!(refused, json!({ "error": "wrong_state" }));
+        let none = done(&server, "get_operation", &json!({})).await;
+        assert_eq!(none, json!({ "operation": null }));
+
+        let answer = finish(format!("{CODE}.{}\n", state().await));
+        let started = done(&server, "finish_github_app_connection", &answer).await;
+        let operation = &started["operation"];
+        assert_eq!(
+            (&operation["kind"], &operation["name"], &operation["state"]),
+            (&json!("connect"), &json!("github-app"), &json!("running"))
+        );
+        assert!(!started.to_string().contains(CODE), "{started}");
+    })
+    .await;
+    Server::run(async |server| {
+        connect_example(server.root.path());
+        let refused = refused_by(&server, "connect_github_app", &json!({})).await;
+        assert_eq!(refused, json!({ "error": "app_connected" }));
+        let status = done(&server, "get_status", &json!({})).await;
+        assert_eq!(status["github_app"]["slug"], "example-app");
     })
     .await;
 }

@@ -7,7 +7,9 @@ use std::time::{Duration, SystemTime};
 use openrunner_protocol::timestamp::millisecond_utc;
 use serde::Serialize;
 
+use crate::app_connect::{Created, Form, PAGE, Pending};
 use crate::gate::{Gate, Hold};
+use crate::github_app::ConnectedApp;
 use crate::history::History;
 use crate::history_reader::{Cursor, JobDetail, JobPage, LogPart, ReadError, SummaryPart};
 use crate::list::{NONE, columns};
@@ -26,6 +28,48 @@ pub struct RegistrationStatus {
     pub busy: bool,
     /// The running job in the history.
     pub job: Option<String>,
+}
+
+/// The GitHub App of the server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AppLink {
+    /// The server has no App.
+    None,
+    Connected {
+        slug: String,
+        owner: String,
+        /// Where the owner picks the repositories of the App.
+        install: String,
+    },
+    /// The file of the App cannot be used.
+    Broken { reason: String },
+}
+
+impl AppLink {
+    fn of(app: ConnectedApp) -> Self {
+        Self::Connected {
+            install: format!("https://github.com/apps/{}/installations/new", app.slug),
+            slug: app.slug,
+            owner: app.owner,
+        }
+    }
+
+    /// The line of the status about the App; none without an App.
+    fn text(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Connected { slug, owner, .. } => Some(format!(
+                "The GitHub App {} of {} is connected.\n",
+                one_line(slug),
+                one_line(owner)
+            )),
+            Self::Broken { reason } => Some(format!(
+                "The GitHub App cannot be used: {}.\n",
+                one_line(reason)
+            )),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -47,6 +91,7 @@ pub struct Status {
     pub new_version: Option<String>,
     /// Whether the process can install a new version and restart on it.
     pub can_update: bool,
+    pub github_app: AppLink,
     pub registrations: Vec<RegistrationStatus>,
 }
 
@@ -68,6 +113,7 @@ impl Status {
         if let Some(version) = &self.new_version {
             text.push_str(&["Version ", &one_line(version), " is available.\n"].concat());
         }
+        text.push_str(&self.github_app.text().unwrap_or_default());
         if self.registrations.is_empty() {
             text.push_str(NONE);
         }
@@ -102,6 +148,7 @@ pub struct Manager {
     restarter: Restarter,
     settings: Rc<SettingsStore>,
     operations: Operations,
+    connecting: Pending,
 }
 
 impl Manager {
@@ -126,6 +173,61 @@ impl Manager {
             restarter,
             settings,
             operations,
+            connecting: Pending::default(),
+        }
+    }
+
+    /// The form that registers a GitHub App for this server, for the page
+    /// at `origin`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the process waits for its restart or the server has an
+    /// App already.
+    pub fn start_connect(&self, origin: &str) -> Result<Form, OperationError> {
+        self.connect_form(&format!("{origin}/"))
+    }
+
+    /// The address that registers a GitHub App for this server from any
+    /// browser. Its page shows the text that [`Created::parse`] reads.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::start_connect`] does.
+    pub fn start_connect_elsewhere(&self) -> Result<String, OperationError> {
+        Ok(self.connect_form(PAGE)?.link())
+    }
+
+    fn connect_form(&self, redirect: &str) -> Result<Form, OperationError> {
+        self.check_not_restarting()?;
+        if self.operations.apps().is_taken() {
+            return Err(OperationError::Connected);
+        }
+        Ok(self.connecting.open(&self.machine, redirect)?)
+    }
+
+    /// Starts to take the App that GitHub `created` from the form of this
+    /// server. The form is good for one answer.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the answer does not belong to the form that is out, the
+    /// process waits for its restart or the operation cannot start.
+    pub fn finish_connect(&self, created: Created) -> Result<Operation, OperationError> {
+        if !self.connecting.close(&created.state) {
+            return Err(OperationError::State);
+        }
+        self.check_not_restarting()?;
+        self.operations.connect(created.code)
+    }
+
+    fn github_app(&self) -> AppLink {
+        match self.operations.apps().app() {
+            Ok(None) => AppLink::None,
+            Ok(Some(app)) => AppLink::of(app),
+            Err(error) => AppLink::Broken {
+                reason: error.to_string(),
+            },
         }
     }
 
@@ -245,6 +347,7 @@ impl Manager {
             hold,
             new_version: self.operations.updates().new_version(),
             can_update: self.operations.updates().can_install(),
+            github_app: self.github_app(),
             registrations,
         }
     }

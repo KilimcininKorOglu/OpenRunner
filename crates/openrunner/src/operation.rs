@@ -19,6 +19,8 @@ use tokio::sync::mpsc;
 
 use crate::command::{CommandSettings, PromptError, Silent, Terminal, are_labels};
 use crate::configure::{Configure, ConfigureError, Host};
+use crate::github_app::{AppStore, AppStoreError};
+use crate::password::PasswordError;
 use crate::registrations::{Registrations, StoreError};
 use crate::remove::{Remove, RemoveError};
 use crate::restart::RestartError;
@@ -48,6 +50,12 @@ pub enum OperationError {
     NoNewVersion,
     #[error("the service cannot write to the directory of its installed versions or of its link")]
     CannotInstall,
+    #[error("a GitHub App is connected already")]
+    Connected,
+    #[error("the answer does not belong to the form that this server gave out last")]
+    State,
+    #[error(transparent)]
+    Random(#[from] PasswordError),
     #[error(transparent)]
     Restart(#[from] RestartError),
     #[error(transparent)]
@@ -100,7 +108,12 @@ pub enum Kind {
     Add,
     Remove,
     Update,
+    /// Takes the GitHub App that was registered for this server.
+    Connect,
 }
+
+/// The name of the operation that connects the GitHub App.
+pub const APP: &str = "github-app";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -154,6 +167,14 @@ impl Current {
                 return Some(format!(
                     "The update to version {name} was given up, because the service ends."
                 ));
+            }
+            Kind::Connect => {
+                return Some(
+                    "Connecting the GitHub App was given up, because the service ends: when the \
+                     service has no App after its start, delete the App on GitHub and connect \
+                     again."
+                        .to_owned(),
+                );
             }
         };
         Some(format!(
@@ -209,6 +230,7 @@ pub struct GitHub {
 /// Starts operations and tells how they go.
 pub struct Operations {
     store: Registrations,
+    apps: AppStore,
     /// The name of a registration that is given none.
     default_name: String,
     updates: Rc<Updates>,
@@ -220,6 +242,7 @@ pub struct Operations {
 pub struct Worker {
     github: GitHub,
     store: Registrations,
+    apps: AppStore,
     /// What a new registration tells about this machine now.
     host: Rc<RefCell<Host>>,
     settings: Rc<SettingsStore>,
@@ -230,11 +253,13 @@ pub struct Worker {
 
 /// The operations on the registrations of `store`, for a machine that
 /// `host` tells about, and the installs of `updates`. `settings` holds the
-/// values of a registration and makes the process take a change.
+/// values of a registration and makes the process take a change. `apps`
+/// keeps the GitHub App of the server.
 #[must_use]
 pub fn operations(
     github: GitHub,
     store: Registrations,
+    apps: AppStore,
     host: Rc<RefCell<Host>>,
     settings: Rc<SettingsStore>,
     updates: Rc<Updates>,
@@ -243,6 +268,7 @@ pub fn operations(
     let current = Current::default();
     let operations = Operations {
         store: store.clone(),
+        apps: apps.clone(),
         default_name: host.borrow().default_name.clone(),
         updates: Rc::clone(&updates),
         current: current.clone(),
@@ -251,6 +277,7 @@ pub fn operations(
     let worker = Worker {
         github,
         store,
+        apps,
         host,
         settings,
         updates,
@@ -360,6 +387,31 @@ impl Operations {
         })
     }
 
+    /// Where the GitHub App of the server is kept.
+    #[must_use]
+    pub fn apps(&self) -> &AppStore {
+        &self.apps
+    }
+
+    /// Starts to take the GitHub App that GitHub registered and gave `code`
+    /// for.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another operation runs or the server has an App already.
+    pub fn connect(&self, code: String) -> Result<Operation, OperationError> {
+        if self.apps.is_taken() {
+            return Err(OperationError::Connected);
+        }
+        self.start(Task {
+            kind: Kind::Connect,
+            name: APP.to_owned(),
+            secret: Some(("code", Secret::new(code))),
+            args: Vec::new(),
+            flags: Vec::new(),
+        })
+    }
+
     fn start(&self, task: Task) -> Result<Operation, OperationError> {
         let last = self.current.get();
         if last
@@ -455,6 +507,7 @@ impl Worker {
                 Kind::Add => Box::pin(self.add(&task)).await,
                 Kind::Remove => Box::pin(self.remove(&task)).await,
                 Kind::Update => Box::pin(self.update(&task)).await,
+                Kind::Connect => Box::pin(self.connect(&task)).await,
             };
             if let Some(operation) = self.current.0.borrow_mut().as_mut() {
                 operation.state = ended.state;
@@ -468,6 +521,7 @@ impl Worker {
                     Kind::Add => format!("The registration {name} was not added: {failure}"),
                     Kind::Remove => format!("Removing the registration {name} failed: {failure}"),
                     Kind::Update => format!("The update to version {name} failed: {failure}"),
+                    Kind::Connect => format!("The GitHub App was not connected: {failure}"),
                 })?;
             }
         }
@@ -530,6 +584,46 @@ impl Worker {
             Ok(()) => Ended::DONE,
             Err(error) => Ended::failed(update_code(&error), &error),
         }
+    }
+}
+
+impl Worker {
+    /// Changes the code of the task for the App and its key, and keeps
+    /// them. The code is good for one exchange, so it is not spent while
+    /// the server has an App.
+    async fn connect(&self, task: &Task) -> Ended {
+        if self.apps.is_taken() {
+            return Ended::failed("app_connected", &AppStoreError::Connected);
+        }
+        let code = task.secret.as_ref().map(|(_, code)| code.expose());
+        let (api, client) = (&self.github.api, &self.github.client);
+        let app = match api.convert_manifest(client, code.unwrap_or_default()).await {
+            Ok(app) => app,
+            Err(error) => return Ended::failed(conversion_code(&error), &error),
+        };
+        match self.apps.save(&app) {
+            Ok(_) => Ended::DONE,
+            Err(error) => Ended::failed(app_code(&error), &error),
+        }
+    }
+}
+
+/// Only the code goes to GitHub, so a request that GitHub refuses had a
+/// code that it does not take.
+fn conversion_code(error: &RequestError) -> &'static str {
+    match error {
+        RequestError::Http(HttpError::Status { status, .. }) if status.is_client_error() => {
+            "code_refused"
+        }
+        error => request_code(error),
+    }
+}
+
+fn app_code(error: &AppStoreError) -> &'static str {
+    match error {
+        AppStoreError::Connected => "app_connected",
+        AppStoreError::Answer | AppStoreError::Key(_) => "github_failed",
+        AppStoreError::File(_) | AppStoreError::Broken(_) => "internal",
     }
 }
 

@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::app_connect::Created;
 use crate::history_reader::Cursor;
 use crate::manage::Manager;
 use crate::operation::Operation;
@@ -37,7 +38,7 @@ impl Tool {
 }
 
 /// Every tool, in the order a client gets them.
-pub(crate) const TOOLS: [Tool; 13] = [
+pub(crate) const TOOLS: [Tool; 15] = [
     Tool {
         name: "get_status",
         description: "Shows the service: its version, a newer version if one is known, whether it \
@@ -187,6 +188,27 @@ pub(crate) const TOOLS: [Tool; 13] = [
         },
     },
     Tool {
+        name: "connect_github_app",
+        description: "Starts to connect the service with a GitHub App of its own, which get_status \
+                      shows once it is connected. Give the owner the address of 'url' to open in \
+                      a browser: its page registers the App in the GitHub account of the owner \
+                      and then shows a text. Pass that text to finish_github_app_connection \
+                      within one hour. A new call ends the address before it.",
+        reads: false,
+        input: nothing,
+    },
+    Tool {
+        name: "finish_github_app_connection",
+        description: "Starts to take the GitHub App that the owner registered with the address \
+                      of connect_github_app. The text is good for one call. The answer comes \
+                      before the end: ask get_operation for the result.",
+        reads: false,
+        input: || {
+            let shown = "The text that the page showed the owner after GitHub registered the App.";
+            object(&json!({ "answer": text(shown) }), &["answer"])
+        },
+    },
+    Tool {
         name: "install_update",
         description: "Starts to install the newer version that get_status shows. The service \
                       restarts on it after the running jobs. Ask get_operation for the result.",
@@ -244,6 +266,12 @@ struct Nothing {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Shown {
+    answer: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Page {
     page: Option<NonZeroUsize>,
 }
@@ -292,6 +320,9 @@ pub(crate) async fn carry_out(
         "remove_registration" => {
             read(arguments).and_then(|removal| started(&manager.remove_registration(removal)?))
         }
+        "connect_github_app" => read(arguments)
+            .and_then(|Nothing {}| Ok(json!({ "url": manager.start_connect_elsewhere()? }))),
+        "finish_github_app_connection" => finish_connection(arguments, manager),
         "install_update" => read(arguments).and_then(|Nothing {}| started(&manager.update()?)),
         "get_operation" => read(arguments)
             .and_then(|Nothing {}| shown(json!({ "operation": manager.operation() }))),
@@ -349,6 +380,11 @@ fn cancel_job(arguments: Value, manager: &Manager) -> Result<Value, Refusal> {
     } else {
         Err(NOT_RUNNING)
     }
+}
+
+fn finish_connection(arguments: Value, manager: &Manager) -> Result<Value, Refusal> {
+    let Shown { answer } = read(arguments)?;
+    started(&manager.finish_connect(Created::parse(&answer))?)
 }
 
 async fn change_settings(arguments: Value, manager: &Manager) -> Result<Value, Refusal> {

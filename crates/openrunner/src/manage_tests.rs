@@ -1,3 +1,8 @@
+use std::fs;
+use std::path::Path;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use openrunner_protocol::job_cancel::kill_after;
 use reqwest::Client;
 use tempfile::TempDir;
@@ -7,11 +12,13 @@ use tokio::task::LocalSet;
 use super::*;
 use crate::access::tests::settings as login;
 use crate::gate::tests::limited_to;
+use crate::github_app::tests::connect_example;
 use crate::history::tests::empty_record;
 use crate::history::{Limits, Recorder};
 use crate::job::{Canceller, Stop};
 use crate::listener::tests::hosting;
 use crate::operation::tests::offline;
+use crate::operation::{Kind, State, Worker};
 use crate::settings::tests::store;
 use crate::setup::JobSettings;
 use crate::setup::tests::settings;
@@ -52,6 +59,7 @@ fn status(seen: &[(&str, Link, bool)]) -> Status {
         hold: None,
         new_version: None,
         can_update: false,
+        github_app: AppLink::None,
         registrations: registrations.collect(),
     }
 }
@@ -176,4 +184,119 @@ async fn a_cancelled_job_is_cut_after_45_seconds_and_another_job_goes_on() {
         assert!(!manager.cancel(ended_or_unknown), "{ended_or_unknown}");
     }
     assert_eq!(*other_told.borrow(), Stop::Run);
+}
+
+/// A manager of a process whose data directory is `root`.
+fn manager(root: &Path) -> (Manager, Worker) {
+    let jobs = settings(root);
+    let store = Rc::new(store(&root.join("config.toml"), &login(None)));
+    let updates = updates(root, Rc::clone(&store), Client::new());
+    let (operations, worker) = offline(root, Rc::clone(&store), updates);
+    let restarter = Restarter::new(None, watch::channel(false).0);
+    let now = SystemTime::UNIX_EPOCH;
+    let manager = Manager::new(&hosting(jobs), now, restarter, store, operations);
+    // Nobody carries the operations out, so a started one goes on.
+    (manager, worker)
+}
+
+fn state_of(form: &Form) -> String {
+    let (_, state) = form.action.split_once("?state=").unwrap();
+    state.to_owned()
+}
+
+fn created(code: &str, state: &str) -> Created {
+    Created::parse(&format!("{code}.{state}"))
+}
+
+#[test]
+fn the_status_tells_which_github_app_the_server_has() {
+    let root = TempDir::new().unwrap();
+    let (manager, _worker) = manager(root.path());
+    assert_eq!(manager.status().github_app, AppLink::None);
+    assert!(!manager.status().text().contains("GitHub App"));
+
+    connect_example(root.path());
+    let status = manager.status();
+    // The address where GitHub lets the owner pick the repositories.
+    let connected = AppLink::Connected {
+        slug: "example-app".to_owned(),
+        owner: "example-owner".to_owned(),
+        install: "https://github.com/apps/example-app/installations/new".to_owned(),
+    };
+    assert_eq!(status.github_app, connected);
+    let line = "The GitHub App example-app of example-owner is connected.";
+    assert!(lines(&status).contains(&line.to_owned()), "{status:?}");
+
+    fs::write(root.path().join("github-app.json"), "{}").unwrap();
+    let status = manager.status();
+    assert!(matches!(status.github_app, AppLink::Broken { .. }));
+    assert!(status.text().contains("The GitHub App cannot be used"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_answer_to_the_form_of_this_server_starts_the_connection() {
+    let root = TempDir::new().unwrap();
+    let (manager, _worker) = manager(root.path());
+    let none = created("0123456789abcdef", "");
+    assert!(matches!(
+        manager.finish_connect(none),
+        Err(OperationError::State)
+    ));
+
+    let form = manager.start_connect("https://runner.example.com").unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&form.manifest).unwrap();
+    assert_eq!(manifest["redirect_url"], "https://runner.example.com/");
+    let name = manifest["name"].as_str().unwrap();
+    assert!(name.starts_with("openrunner-proxypassbox-"), "{name}");
+    let wrong = created("0123456789abcdef", "a-wrong-state");
+    assert!(matches!(
+        manager.finish_connect(wrong),
+        Err(OperationError::State)
+    ));
+    // The form is good for one answer.
+    let late = created("0123456789abcdef", &state_of(&form));
+    assert!(matches!(
+        manager.finish_connect(late),
+        Err(OperationError::State)
+    ));
+    assert_eq!(manager.operation(), None);
+
+    let link = manager.start_connect_elsewhere().unwrap();
+    let carried = link.strip_prefix(PAGE).unwrap().strip_prefix('#').unwrap();
+    let carried = URL_SAFE_NO_PAD.decode(carried).unwrap();
+    let carried: serde_json::Value = serde_json::from_slice(&carried).unwrap();
+    let (_, state) = carried["action"]
+        .as_str()
+        .unwrap()
+        .split_once("?state=")
+        .unwrap();
+    let started = manager
+        .finish_connect(created("0123456789abcdef", state))
+        .unwrap();
+    assert_eq!(
+        (started.kind, started.state),
+        (Kind::Connect, State::Running)
+    );
+    assert_eq!(started.name, "github-app");
+    assert_eq!(manager.operation(), Some(started));
+}
+
+#[test]
+fn a_server_with_an_app_gives_out_no_form() {
+    let root = TempDir::new().unwrap();
+    let (manager, _worker) = manager(root.path());
+    let form = manager.start_connect("https://runner.example.com").unwrap();
+    fs::write(root.path().join("github-app.json"), "{}").unwrap();
+
+    let again = manager.start_connect("https://runner.example.com");
+    assert!(matches!(again, Err(OperationError::Connected)), "{again:?}");
+    let elsewhere = manager.start_connect_elsewhere();
+    assert!(matches!(elsewhere, Err(OperationError::Connected)));
+    let answer = created("0123456789abcdef", &state_of(&form));
+    let finished = manager.finish_connect(answer);
+    assert!(
+        matches!(finished, Err(OperationError::Connected)),
+        "{finished:?}"
+    );
+    assert_eq!(manager.operation(), None);
 }

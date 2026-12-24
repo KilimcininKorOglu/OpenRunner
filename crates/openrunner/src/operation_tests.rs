@@ -19,6 +19,7 @@ use super::*;
 use crate::config::Config;
 use crate::configure::tests as adding;
 use crate::configure::tests::{NAME, REGISTRATION_TOKEN, URL};
+use crate::github_app::tests::{example_app, new_pem, registered};
 use crate::password::tests::Console;
 use crate::remove::tests as removing;
 use crate::remove::tests::REMOVE_TOKEN;
@@ -46,7 +47,15 @@ pub(crate) fn offline(
         pause: adding::no_pause,
     };
     let host = Rc::new(RefCell::new(adding::host()));
-    operations(github, Registrations::new(data), host, settings, updates)
+    let apps = AppStore::new(data);
+    operations(
+        github,
+        Registrations::new(data),
+        apps,
+        host,
+        settings,
+        updates,
+    )
 }
 
 /// A serving process with a mock as its GitHub.
@@ -92,6 +101,7 @@ impl Machine {
         let (operations, worker) = operations(
             github,
             Registrations::new(&data),
+            AppStore::new(&data),
             Rc::clone(&host),
             settings,
             Rc::clone(&updates),
@@ -690,4 +700,107 @@ async fn a_failed_update_tells_why_and_keeps_the_version() {
         assert_eq!(log.len(), 1, "{log:?}");
         assert!(log[0].contains("version 999.0.0 failed"), "{log:?}");
     }
+}
+
+/// A code as GitHub gives one for a registered App.
+const CODE: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn conversions() -> String {
+    format!("/app-manifests/{CODE}/conversions")
+}
+
+fn app_file(machine: &Machine) -> PathBuf {
+    machine.data().join("github-app.json")
+}
+
+/// A process with a data directory, as a serving one has.
+fn connecting(tls: &TlsMock, base: String) -> Machine {
+    let machine = Machine::with_base(tls, base, "");
+    fs::create_dir_all(machine.data()).unwrap();
+    machine
+}
+
+/// GitHub answers the code with the App and its key (201), and the server
+/// keeps both.
+#[tokio::test(flavor = "current_thread")]
+async fn a_registered_app_is_kept_when_the_operation_is_done() {
+    let tls = TlsMock::start().await;
+    let created = ResponseTemplate::new(201).set_body_json(registered(&new_pem()));
+    adding::mount(&tls, "POST", &conversions(), created).await;
+    let machine = connecting(&tls, tls.url("/"));
+
+    let started = machine.operations.connect(CODE.to_owned());
+    let ended = machine.carried_out(started).await;
+
+    assert_eq!(ended, done(1, Kind::Connect, "github-app"));
+    let apps = AppStore::new(&machine.data());
+    assert_eq!(apps.app().unwrap(), Some(example_app()));
+    assert_eq!(machine.logged(), Vec::<String>::new());
+    assert_eq!(
+        adding::calls(&tls).await,
+        [format!("POST {}", conversions())]
+    );
+    assert!(!json!(ended).to_string().contains(CODE));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_connection_tells_why_and_keeps_no_app() {
+    let refused = |status| ResponseTemplate::new(status).set_body_string(format!("no: {CODE}"));
+    let answered = |body: Value| ResponseTemplate::new(201).set_body_json(body);
+    let mut other_name = registered(&new_pem());
+    other_name["slug"] = json!("../example");
+    let cases = [
+        ("code_refused", Some(refused(404))),
+        ("code_refused", Some(refused(422))),
+        ("github_failed", Some(refused(500))),
+        ("github_failed", Some(answered(registered("no key")))),
+        ("github_failed", Some(answered(other_name))),
+        ("github_failed", Some(answered(json!({ "id": 7 })))),
+        ("github_unreachable", None),
+    ];
+    for (code, answer) in cases {
+        let tls = TlsMock::start().await;
+        let base = match answer {
+            Some(answer) => {
+                adding::mount(&tls, "POST", &conversions(), answer).await;
+                tls.url("/")
+            }
+            None => NOWHERE.to_owned(),
+        };
+        let machine = connecting(&tls, base);
+
+        let started = machine.operations.connect(CODE.to_owned());
+        let ended = machine.carried_out(started).await;
+
+        assert_eq!((ended.state, ended.code), (State::Failed, Some(code)));
+        assert!(!app_file(&machine).exists(), "{code}");
+        let log = machine.logged();
+        assert_eq!(log.len(), 1, "{code}: {log:?}");
+        assert!(log[0].contains("was not connected"), "{code}: {log:?}");
+        let shown = format!("{log:?} {}", json!(ended));
+        assert!(!shown.contains(CODE), "{code}: {shown}");
+    }
+}
+
+/// The code is good for one exchange, and a second App would take the place
+/// of the key that the registrations of the first one need.
+#[tokio::test(flavor = "current_thread")]
+async fn a_server_with_an_app_takes_no_second_one_and_spends_no_code() {
+    let tls = TlsMock::start().await;
+    let machine = connecting(&tls, tls.url("/"));
+    // The file appears while the operation waits for its turn.
+    let started = machine.operations.connect(CODE.to_owned());
+    fs::write(app_file(&machine), "{}").unwrap();
+
+    let ended = machine.carried_out(started).await;
+
+    assert_eq!(
+        (ended.state, ended.code),
+        (State::Failed, Some("app_connected"))
+    );
+    let again = machine.operations.connect(CODE.to_owned());
+    assert!(matches!(again, Err(OperationError::Connected)), "{again:?}");
+    assert_eq!(machine.operations.current(), Some(ended));
+    assert_eq!(fs::read_to_string(app_file(&machine)).unwrap(), "{}");
+    assert_eq!(adding::calls(&tls).await, Vec::<String>::new());
 }
