@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- A job downloads up to four of its actions at the same time. "Set up job" takes less time for a job with several actions, and its log keeps the same lines in the same order.
+- The clean-up of the action and tool caches at the end of a job no longer holds up the live logs and the lock renewals of the other jobs. During a clean-up, a directory whose name ends with `.evicted` and a number can show up in these caches.
+
 ## [1.4.0] - 2026-12-24
 
 ### Added
