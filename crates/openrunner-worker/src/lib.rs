@@ -13,6 +13,7 @@ pub mod log;
 pub mod mask;
 pub mod matcher;
 pub mod node;
+pub mod orphans;
 pub mod output;
 pub mod prepare;
 pub mod process;

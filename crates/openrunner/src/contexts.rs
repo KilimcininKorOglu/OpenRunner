@@ -683,8 +683,18 @@ fn vars_text(pairs: &Pairs) -> Result<Option<&str>, JobMessageError> {
 /// A boolean text that reads as `true`: white space and NUL around it are
 /// ignored, the letters compare without case.
 pub(crate) fn is_true(text: &str) -> bool {
+    is_word(text, "true")
+}
+
+/// A boolean text that reads as `false`, by the rules of [`is_true`]. A text
+/// can be neither.
+pub(crate) fn is_false(text: &str) -> bool {
+    is_word(text, "false")
+}
+
+fn is_word(text: &str, word: &str) -> bool {
     let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-    eq_ignore_case(trimmed, "true")
+    eq_ignore_case(trimmed, word)
 }
 
 /// The value of the job variable `name`, a secret one included.

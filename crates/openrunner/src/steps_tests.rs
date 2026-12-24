@@ -1397,6 +1397,7 @@ async fn completejob_payload_carries_empty_outputs_step_results_and_telemetry_om
     assert!(line("Prepare all required actions") < line("Complete job name: basic"));
     for expected in [
         "##[debug]Starting: Complete job",
+        "Cleaning up orphan processes",
         "##[debug]Finishing: Complete job",
     ] {
         assert!(log.contains(&expected.to_owned()), "{expected}: {log:?}");
@@ -2224,6 +2225,8 @@ mod container_tests;
 mod expression_tests;
 #[path = "steps_tests_markers.rs"]
 mod marker_tests;
+#[path = "steps_tests_orphans.rs"]
+mod orphan_tests;
 #[path = "steps_tests_resilience.rs"]
 mod resilience_tests;
 #[path = "steps_tests_self_repository.rs"]

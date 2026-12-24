@@ -33,6 +33,7 @@ use openrunner_worker::container::{
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
 use openrunner_worker::node::NodeLocks;
+use openrunner_worker::orphans;
 use openrunner_worker::prepare::{clean_temp, init_temp};
 use openrunner_worker::process::Waits;
 use openrunner_worker::queue::{Queues, Sender, TaskResult};
@@ -65,6 +66,8 @@ const RUNNER_GROUP_NAME: &str = "system.runnerGroupName";
 const TOKEN_PERMISSIONS: &str = "system.github.token.permissions";
 const CACHE_MODE: &str = "actions_cache_mode";
 const SEND_JOB_LEVEL_ANNOTATIONS: &str = "actions_send_job_level_annotations";
+/// `false` keeps the processes a job left running.
+const PROCESS_CLEAN: &str = "process.clean";
 /// The name of the `SystemVssConnection` endpoint.
 const SYSTEM_CONNECTION: &str = "SystemVssConnection";
 const FEED_STREAM_URL: &str = "FeedStreamUrl";
@@ -180,6 +183,16 @@ impl JobSettings {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.clone())
     }
+
+    /// These settings with `id` in the environment of every process of the
+    /// job.
+    fn tracked(&self, id: &str) -> Self {
+        let mut settings = self.clone();
+        settings.env.retain(|(name, _)| name != orphans::VARIABLE);
+        let variable = (orphans::VARIABLE.to_owned(), id.to_owned());
+        settings.env.push(variable);
+        settings
+    }
 }
 
 /// How far a job came; its completion says it.
@@ -290,8 +303,10 @@ fn results_endpoint<'a>(job: &AcquiredJob, body: &'a JobBody) -> Option<&'a str>
     (!job.connection.token.expose().is_empty()).then_some(endpoint)
 }
 
-/// The ids of the step records a job may make.
+/// The ids of the step records a job may make, and the one its processes
+/// carry.
 struct StepIds {
+    tracking: String,
     set_up: String,
     hook_started: String,
     initialize: String,
@@ -303,6 +318,7 @@ struct StepIds {
 impl StepIds {
     fn new() -> Result<Self, SetupError> {
         Ok(Self {
+            tracking: format!("github_{}", new_guid()?),
             set_up: new_guid()?,
             hook_started: new_guid()?,
             initialize: new_guid()?,
@@ -356,6 +372,11 @@ async fn send<O>(
             ran,
         ))
         .await;
+    if written.is_err() {
+        // The job ended before its last step, which ends its processes.
+        let errors = steps::end_unlogged_orphans(&ids.tracking).await;
+        failures.borrow_mut().extend(errors);
+    }
     if let Some(temp_dir) = &temp_dir {
         clean_temp(temp_dir);
     }
@@ -393,14 +414,7 @@ async fn run_timeline<O, S: Sender>(
     let (body, notes) = self_repository::resolve_steps(body);
     let set_up = set_up(&mut timeline, ids, &runner, inputs, job, &body, &notes);
     let set_up = Box::pin(set_up).await?;
-    after_set_up(
-        &mut timeline,
-        set_up,
-        &body,
-        (settings, &ids.stop, &ids.complete),
-        (stop, ran),
-    )
-    .await?;
+    after_set_up(&mut timeline, set_up, &body, (settings, ids), (stop, ran)).await?;
     evict_cache(&mut timeline, settings)?;
     timeline.job_debug(&format!("Finishing: {}", job.display_name))?;
     let completed = timeline.end()?;
@@ -488,16 +502,19 @@ async fn after_set_up<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     set_up: Option<PreparedJob>,
     body: &JobBody,
-    (settings, stop_id, complete_id): (&JobSettings, &str, &str),
+    (settings, ids): (&JobSettings, &StepIds),
     (stop, ran): (&watch::Receiver<Stop>, &RefCell<Ran>),
 ) -> Result<(), LogError> {
     let mut logged = false;
     if let Some(prepared) = set_up {
         ran.borrow_mut().reached = Reached::NotStarted;
+        let tracking = cleans_processes(body).then_some(ids.tracking.as_str());
+        let tracked = tracking.map(|id| Box::new(settings.tracked(id)));
         let plan = RunPlan {
-            settings,
-            stop_id,
-            complete_id,
+            settings: tracked.as_deref().unwrap_or(settings),
+            tracking,
+            stop_id: &ids.stop,
+            complete_id: &ids.complete,
             body,
             prepared,
         };
@@ -814,7 +831,7 @@ async fn prepare_job_state<S: Sender, O>(
         &display_names,
     )
     .await?;
-    log_complete_job_name(timeline, step_log, &job.display_name)?;
+    log_prepared_job(timeline, step_log, body, &job.display_name)?;
     Ok(PreparedState {
         plan_id: job.plan_id.clone(),
         job_id: job.job_id.clone(),
@@ -1079,15 +1096,22 @@ fn to_container_options(
     }
 }
 
-fn log_complete_job_name<S: Sender>(
+/// The last lines of a job that is ready to run.
+fn log_prepared_job<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     step_log: &mut StepRun,
+    body: &JobBody,
     display_name: &str,
 ) -> Result<(), LogError> {
-    if display_name.trim().is_empty() {
-        return Ok(());
+    if !display_name.trim().is_empty() {
+        timeline.output(step_log, &format!("Complete job name: {display_name}"))?;
     }
-    timeline.output(step_log, &format!("Complete job name: {display_name}"))?;
+    if cleans_processes(body) {
+        timeline.debug(
+            step_log,
+            "Collect running processes for tracking orphan processes.",
+        )?;
+    }
     Ok(())
 }
 
@@ -1306,6 +1330,11 @@ fn variable<'a>(body: &'a JobBody, name: &str) -> Option<&'a str> {
         VariableValue::Plain(text) => text.as_str(),
         VariableValue::Secret(secret) => secret.expose(),
     })
+}
+
+/// Whether the processes a job left running end with it.
+fn cleans_processes(body: &JobBody) -> bool {
+    !variable(body, PROCESS_CLEAN).is_some_and(contexts::is_false)
 }
 
 /// The text read as a boolean, with a false default.

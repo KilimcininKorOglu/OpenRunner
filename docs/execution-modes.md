@@ -39,6 +39,18 @@ Host jobs run as the `openrunner` user. Under the shipped `systemd` unit, `sudo`
 
 `systemd` and `launchd` start a service with a low soft limit for open files (1024 and 256). At the start, OpenRunner raises its own soft limit to the hard limit, on macOS to at most 10240. Host jobs inherit this value. To give them fewer or more files on Linux, set `LimitNOFILE=` in a drop-in of the unit. The limits of a container come from the Docker daemon.
 
+## Processes That a Host Job Leaves Running
+
+At the end of a job, `Complete job` prints `Cleaning up orphan processes` and ends the programs that the job started on the host and that still run, for example a test server in the background. A cancelled job does the same. The log shows each ended program as `Terminate orphan process: pid (<pid>) (<name>)`. OpenRunner gives each job its own ID in the environment variable `RUNNER_TRACKING_ID` and ends only the processes with this ID, so programs of other jobs continue to run.
+
+To keep a program after the job, start it with an empty ID:
+
+```yaml
+- run: RUNNER_TRACKING_ID="" ./server > server.log 2>&1 &
+```
+
+macOS does not show the environment of its own programs, such as `/bin/bash` and `/bin/sleep`. OpenRunner does not find these programs, and they continue to run.
+
 ## Tool Cache Owner
 
 Container jobs mount the shared tool cache at `/__t`. Images such as `ubuntu:24.04` run as `root`, so actions such as `actions/setup-go` write `root`-owned entries into the cache. On Linux, when the service does not run as `root`, `Stop containers` gives these entries back to the service user before it removes the job container. It prints `Restore tool cache owner: /__t` and runs `find "$1" ! -user "$2" -exec chown -h "$2:$3" {} +` as `root` in the job container. A non-zero exit code is a warning and does not fail the job. Startup crash cleanup repairs entries that a stopped service left behind (see [Startup Crash Cleanup](observability-and-maintenance.md#startup-crash-cleanup)).

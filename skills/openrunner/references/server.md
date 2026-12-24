@@ -143,7 +143,7 @@ echo "configure_exit=$?"
 '
 ```
 
-Use the binary path from the inventory. Use the full path, because sudo's `secure_path` can miss `/usr/local/bin` (facts 25). A non-root SSH user needs passwordless sudo for this; without it, list the command for the user.
+Use the binary path from the inventory. Use the full path, because sudo's `secure_path` can miss `/usr/local/bin` (facts 26). A non-root SSH user needs passwordless sudo for this; without it, list the command for the user.
 
 Name the registrations `<server>-<repo>` and, for parallel ones, `<server>-<repo>-2`, `<server>-<repo>-3` and so on. Keep any name that already exists for this repository. A name that GitHub already knows needs `--replace` (docs: `updating-and-troubleshooting.md`).
 

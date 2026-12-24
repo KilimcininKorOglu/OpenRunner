@@ -39,6 +39,18 @@ Host job'ları `openrunner` kullanıcısıyla çalışır. Kurulan `systemd` uni
 
 `systemd` ve `launchd` servisleri düşük bir soft limit ile başlatır (açık dosya için 1024 ve 256). OpenRunner açılışta kendi soft limit değerini hard limit değerine yükseltir. macOS'ta bu değer en çok 10240 olur. Host job'ları bu değeri devralır. Linux'ta job'lara daha az veya daha çok dosya vermek için unit'in bir drop-in dosyasında `LimitNOFILE=` ayarlayın. Container'ların sınırları Docker daemon'dan gelir.
 
+## Host Job'larından Kalan Process'ler
+
+Job'ın sonunda `Complete job` adımı `Cleaning up orphan processes` satırını yazar. Ardından job'ın host üzerinde başlattığı ve hâlâ çalışan programları kapatır, örneğin arka planda kalan bir test sunucusunu. İptal edilen job'larda da aynısı olur. Log, kapatılan her programı `Terminate orphan process: pid (<pid>) (<ad>)` satırıyla gösterir. OpenRunner her job'a `RUNNER_TRACKING_ID` ortam değişkeninde ayrı bir kimlik verir ve yalnızca bu kimliği taşıyan process'leri kapatır. Bu yüzden başka job'ların programları çalışmaya devam eder.
+
+Bir programın job'dan sonra da çalışması için programı boş kimlikle başlatın:
+
+```yaml
+- run: RUNNER_TRACKING_ID="" ./server > server.log 2>&1 &
+```
+
+macOS, `/bin/bash` ve `/bin/sleep` gibi kendi programlarının ortam değişkenlerini göstermez. OpenRunner bu programları bulamaz ve bu programlar çalışmaya devam eder.
+
 ## Tool Cache Sahipliği
 
 Container job'ları ortak tool cache dizinini `/__t` olarak mount eder. `ubuntu:24.04` gibi image'lar `root` olarak çalışır. Bu yüzden `actions/setup-go` gibi action'lar cache içine sahibi `root` olan girdiler yazar. Linux üzerinde servis `root` olarak çalışmıyorsa `Stop containers` adımı job container'ını silmeden önce bu girdileri servis kullanıcısına geri verir. Adım `Restore tool cache owner: /__t` satırını yazar ve job container'ında `root` olarak `find "$1" ! -user "$2" -exec chown -h "$2:$3" {} +` komutunu çalıştırır. Sıfırdan farklı exit code bir uyarıdır ve job'ı başarısız yapmaz. Durmuş bir servisin bıraktığı girdileri açılıştaki crash cleanup onarır ([Açılışta Crash Cleanup](observability-and-maintenance.tr.md#aclsta-crash-cleanup) bölümüne bakın).

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::time::{Duration, SystemTime};
@@ -19,6 +20,7 @@ use openrunner_worker::log::LogError;
 use openrunner_worker::mask;
 use openrunner_worker::matcher::MatcherSet;
 use openrunner_worker::node::ContainerLibc;
+use openrunner_worker::orphans::{self, Orphan};
 use openrunner_worker::prepare;
 use openrunner_worker::process::Cancel;
 use openrunner_worker::queue::{Sender, TaskResult};
@@ -76,6 +78,9 @@ pub struct ContainerJob<'a> {
 /// All prepared inputs needed to execute the steps of a job.
 pub(crate) struct RunPlan<'a> {
     pub settings: &'a JobSettings,
+    /// The id that the processes of the job carry; without one the processes
+    /// it leaves running stay.
+    pub tracking: Option<&'a str>,
     pub stop_id: &'a str,
     pub complete_id: &'a str,
     pub body: &'a JobBody,
@@ -120,6 +125,7 @@ struct LoopState<'a> {
     selinux: bool,
     default_shell: Option<String>,
     job_result: Option<TaskResult>,
+    tracking: Option<&'a str>,
     stop: &'a watch::Receiver<Stop>,
     logged: &'a mut bool,
 }
@@ -195,6 +201,7 @@ pub(crate) async fn run<S: Sender>(
 ) -> Result<Steps, LogError> {
     let RunPlan {
         settings,
+        tracking,
         stop_id,
         complete_id,
         body,
@@ -216,6 +223,7 @@ pub(crate) async fn run<S: Sender>(
         stop,
         logged,
     );
+    state.tracking = tracking;
     let reached = execute_job_phases(
         timeline,
         &container_job,
@@ -270,6 +278,7 @@ fn new_loop_state<'a>(
         selinux: false,
         default_shell: None,
         job_result: None,
+        tracking: None,
         stop,
         logged,
     };
@@ -418,7 +427,7 @@ async fn finish_job_phases<S: Sender>(
     if container_job.prepared.mode == ExecutionMode::Host {
         prepare::clean_temp(&container_job.prepared.workspace);
     }
-    let job_outputs = complete_job_step(timeline, complete_id, body, settings, state)?;
+    let job_outputs = complete_job_step(timeline, complete_id, body, settings, state).await?;
     let reached = if started {
         Reached::Completed(state.job_result.unwrap_or(TaskResult::Succeeded))
     } else {
@@ -427,7 +436,7 @@ async fn finish_job_phases<S: Sender>(
     Ok((reached, job_outputs))
 }
 
-fn complete_job_step<S: Sender>(
+async fn complete_job_step<S: Sender>(
     timeline: &mut Timeline<'_, S>,
     complete_id: &str,
     body: &JobBody,
@@ -460,9 +469,64 @@ fn complete_job_step<S: Sender>(
         )?;
     }
     upload_diag_logs(timeline, &mut complete, body, (settings.clock)())?;
+    end_orphans(timeline, &mut complete, state.tracking).await?;
     timeline.debug(&mut complete, "Finishing: Complete job")?;
     timeline.complete(complete, complete_result)?;
     Ok(job_outputs)
+}
+
+/// Ends the processes with the id `tracking` that the job left running. One
+/// that cannot be ended does not change the result of the job.
+async fn end_orphans<S: Sender>(
+    timeline: &mut Timeline<'_, S>,
+    step: &mut StepRun,
+    tracking: Option<&str>,
+) -> Result<(), LogError> {
+    let Some(id) = tracking else {
+        return Ok(());
+    };
+    timeline.output(step, "Cleaning up orphan processes")?;
+    let found = match find_orphans(id).await {
+        Ok(found) => found,
+        Err(error) => return timeline.debug(step, &error),
+    };
+    for orphan in found {
+        let pid = orphan.pid.as_raw_nonzero();
+        let text = format!("Terminate orphan process: pid ({pid}) ({})", orphan.name);
+        timeline.output(step, &text)?;
+        if let Err(error) = end_orphan(&orphan) {
+            timeline.debug(step, &error)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ends the processes with the tracking `id` of a job whose log takes no
+/// more lines. What failed, one text each.
+pub(crate) async fn end_unlogged_orphans(id: &str) -> Vec<String> {
+    match find_orphans(id).await {
+        Ok(found) => found
+            .iter()
+            .filter_map(|orphan| end_orphan(orphan).err())
+            .collect(),
+        Err(error) => vec![error],
+    }
+}
+
+async fn find_orphans(id: &str) -> Result<Vec<Orphan>, String> {
+    let id = id.to_owned();
+    tokio::task::spawn_blocking(move || orphans::find(&id))
+        .await
+        .map_err(io::Error::from)
+        .flatten()
+        .map_err(|error| format!("The running processes could not be listed: {error}"))
+}
+
+fn end_orphan(orphan: &Orphan) -> Result<(), String> {
+    let pid = orphan.pid.as_raw_nonzero();
+    orphan
+        .end()
+        .map_err(|error| format!("Process {pid} could not be ended: {error}"))
 }
 
 fn evaluate_job_outputs<S: Sender>(

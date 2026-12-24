@@ -121,7 +121,7 @@ Show the report before any question, so the user sees the problems before choosi
 
 1. **Jobs**: how many jobs can move, and which cannot (Windows jobs; macOS jobs unless the server is Apple Silicon), with the reason.
 2. **Container mode**: the commands missing from the image and the install steps they need; workspace bind mounts that break (facts 19); tests that skip or fail as root (facts 22); the Docker socket in every job (facts 18); root-owned files in shared directories (facts 21).
-3. **Host mode**: every `sudo` and package install that fails (facts 23); every `container:`, `services:` and Docker action that fails in "Set up job" (facts 14); the commands missing on the host; the host OS and its package manager; state that stays on the server between jobs; root-owned shared directories that a host job cannot write (facts 21).
+3. **Host mode**: every `sudo` and package install that fails (facts 23); every `container:`, `services:` and Docker action that fails in "Set up job" (facts 14); the commands missing on the host; the host OS and its package manager; state that stays on the server between jobs; programs that a step leaves in the background (facts 25); root-owned shared directories that a host job cannot write (facts 21).
 4. **Server**: the effective mode today and the config change each choice needs; for a public repository, the fork protection entry (facts 12). When the effective mode is `auto` and the server will not change (no SSH, or the user declines), container mode is still possible from the project side: a job with a `container:` key runs in Docker under `auto` and `container`, and fails under `host` (facts 14).
 5. **Parallel jobs**: the widest stage, and that one registration runs one job at a time (facts 1).
 
