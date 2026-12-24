@@ -14,7 +14,7 @@ IMAGES ?= go rust node python php java dotnet swift full
 # A published package that the job images take their unchanged layers from.
 IMAGE_PACKAGE ?=
 
-.PHONY: icu build test web-test fmt-check clippy lint complexity capture-check musl images check
+.PHONY: icu build test web-test fmt-check clippy lint complexity capture-check musl images packages check
 
 # openrunner-icu links static ICU archives; the script skips a current build.
 icu:
@@ -51,5 +51,13 @@ musl:
 # Builds and checks the job images for the architecture of this machine.
 images:
 	for name in $(IMAGES); do images/build.sh $$name $(IMAGE_PACKAGE) && images/test.sh $$name openrunner-job:$$name || exit 1; done
+
+# Builds the .deb and .rpm packages from the binaries of `make musl` into
+# target/packages and installs those of this machine in containers.
+packages: VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+packages:
+	deploy/package/build.sh $(VERSION) x64 target/x86_64-unknown-linux-musl/release/openrunner target/packages
+	deploy/package/build.sh $(VERSION) arm64 target/aarch64-unknown-linux-musl/release/openrunner target/packages
+	deploy/package/test.sh $(VERSION) target/packages
 
 check: lint test web-test complexity capture-check

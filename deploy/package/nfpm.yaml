@@ -1,0 +1,65 @@
+# build.sh runs nfpm in a directory that holds every file named here.
+name: openrunner
+arch: ${PACKAGE_ARCH}
+platform: linux
+version: ${PACKAGE_VERSION}
+release: "1"
+section: devel
+priority: optional
+maintainer: KilimcininKorOglu <KilimcininKorOglu@users.noreply.github.com>
+description: |
+  Self-hosted GitHub Actions runner written in Rust
+  One service serves the jobs of many repositories and organizations.
+  "openrunner update" installs later versions.
+homepage: https://github.com/KilimcininKorOglu/OpenRunner
+license: MIT OR Apache-2.0
+
+overrides:
+  deb:
+    depends:
+      - ca-certificates
+      - passwd
+  rpm:
+    depends:
+      - ca-certificates
+      - /usr/bin/bash
+      - /usr/sbin/useradd
+
+scripts:
+  postinstall: postinstall.sh
+  preremove: preremove.sh
+  postremove: postremove.sh
+
+contents:
+  - src: openrunner
+    dst: /usr/lib/openrunner/openrunner
+    file_info:
+      mode: 0755
+  - src: install.sh
+    dst: /usr/lib/openrunner/install.sh
+    file_info:
+      mode: 0755
+  - src: version
+    dst: /usr/lib/openrunner/version
+    file_info:
+      mode: 0644
+  - src: openrunner.service
+    dst: /usr/lib/systemd/system/openrunner.service
+    file_info:
+      mode: 0644
+  # install.sh reads the unit beside itself.
+  - src: /usr/lib/systemd/system/openrunner.service
+    dst: /usr/lib/openrunner/openrunner.service
+    type: symlink
+  # The sudo of some systems does not search /usr/local/bin.
+  - src: /usr/local/bin/openrunner
+    dst: /usr/bin/openrunner
+    type: symlink
+  - src: LICENSE-MIT
+    dst: /usr/share/doc/openrunner/LICENSE-MIT
+    file_info:
+      mode: 0644
+  - src: LICENSE-APACHE
+    dst: /usr/share/doc/openrunner/LICENSE-APACHE
+    file_info:
+      mode: 0644
