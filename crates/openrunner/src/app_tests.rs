@@ -408,6 +408,27 @@ fn only_a_service_with_a_web_interface_records_its_jobs() {
     assert!(matches!(refused, Err(ConfigError::NoLogin)));
 }
 
+/// The eviction and the repair of the owner walk only their own directories.
+/// A process with a JIT config may run beside the service that has the caches.
+#[test]
+fn only_the_cache_server_of_the_service_touches_the_local_caches() {
+    let config = crate::access::tests::settings(None);
+    let of = |jit_config| {
+        let listen = Listen::of(jit_config, &config).unwrap();
+        let policy = vss::Policy::connection(0);
+        let host = runner_host(&config, &[], &Proxies::default(), policy, &listen);
+        host.unwrap().jobs.get()
+    };
+    let jobs = of(None);
+    let caches = jobs.cache_server.server.as_ref().unwrap().dir();
+    assert!(caches.starts_with(&config.data_dir));
+    for other in [jobs.cache.actions_dir(), jobs.cache.tools_dir()] {
+        assert!(!caches.starts_with(&other), "{}", other.display());
+        assert!(!other.starts_with(caches), "{}", other.display());
+    }
+    assert!(of(Some("jit")).cache_server.server.is_none());
+}
+
 /// The log of a process that is stopped, with `limit`, while GitHub takes
 /// `answer` for its answer to an addition.
 async fn stopped_while_adding(answer: Duration, limit: Duration) -> Vec<String> {

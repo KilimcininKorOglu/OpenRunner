@@ -311,8 +311,8 @@ const VIEW = {
     { key: "auto_update", kind: "switch", value: false, locked: false },
   ],
   registrations: [
-    { name: "a", execution_mode: "host", cpus: "2", memory: null },
-    { name: "__proto__", execution_mode: null, cpus: null, memory: null },
+    { name: "a", execution_mode: "host", cpus: "2", memory: null, cache_server: "false" },
+    { name: "__proto__", execution_mode: null, cpus: null, memory: null, cache_server: null },
   ],
   registrations_locked: ["execution_mode"],
 };
@@ -334,8 +334,8 @@ function held(settings = {}, registrations = {}) {
       }),
     ),
     registrations: new Map([
-      own("a", { execution_mode: "host", cpus: "2", memory: "" }),
-      own("__proto__", { execution_mode: "", cpus: "", memory: "" }),
+      own("a", { execution_mode: "host", cpus: "2", memory: "", cache_server: "false" }),
+      own("__proto__", { execution_mode: "", cpus: "", memory: "", cache_server: "" }),
     ]),
   };
 }
@@ -364,6 +364,10 @@ test("only what the reader changed goes to the server", () => {
   assert.equal(
     sent({}, { a: { cpus: "", memory: "4GB", execution_mode: "auto" } }),
     '{"revision":"r1","settings":{},"registrations":{"a":{"cpus":null,"memory":"4GB"}}}',
+  );
+  assert.equal(
+    sent({}, { a: { cache_server: "" } }),
+    '{"revision":"r1","settings":{},"registrations":{"a":{"cache_server":null}}}',
   );
   assert.equal(
     sent({}, JSON.parse('{"__proto__":{"cpus":"1"}}')),

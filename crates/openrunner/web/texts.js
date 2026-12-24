@@ -156,6 +156,10 @@ export const TEXTS = {
       "The marked registrations refuse the jobs of pull requests from forks.",
     "settings.about.cache_max_size":
       "The size limit of the cache for actions and tools. Example: 10GB.",
+    "settings.about.cache_server":
+      "Keeps the caches of actions/cache, setup-node, Docker builds and similar tools on this server and not at GitHub. The first jobs after a change find no cache.",
+    "settings.about.cache_server_max_size":
+      "The size limit of the caches on this server, for all repositories together. The caches that were not used for the longest time go first. Example: 20GB.",
     "settings.about.history_max_days": "Jobs older than this number of days leave the history.",
     "settings.about.history_max_size":
       "The size limit of the history. The oldest jobs leave it first. Example: 5GB.",
@@ -441,6 +445,10 @@ export const TEXTS = {
       "İşaretli kayıtlar, fork'lardan gelen pull request'lerin işlerini reddeder.",
     "settings.about.cache_max_size":
       "Action ve tool cache'inin boyut sınırı. Örnek: 10GB.",
+    "settings.about.cache_server":
+      "actions/cache, setup-node, Docker build ve benzeri araçların cache'leri GitHub yerine bu sunucuda saklanır. Ayar değişince ilk işler cache bulamaz.",
+    "settings.about.cache_server_max_size":
+      "Bu sunucudaki cache'lerin, bütün repository'ler için toplam boyut sınırı. Önce en uzun süredir kullanılmayan cache'ler silinir. Örnek: 20GB.",
     "settings.about.history_max_days": "Bu gün sayısından eski işler geçmişten silinir.",
     "settings.about.history_max_size":
       "İş geçmişinin boyut sınırı. Önce en eski işler silinir. Örnek: 5GB.",

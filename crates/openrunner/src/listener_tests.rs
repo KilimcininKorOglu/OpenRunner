@@ -113,6 +113,7 @@ pub(crate) fn no_results() -> JobSettings {
             crate::history::Limits::default(),
             false,
         ),
+        cache_server: crate::cache_server::CacheServing::default(),
     }
 }
 

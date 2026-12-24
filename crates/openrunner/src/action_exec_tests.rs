@@ -1,0 +1,104 @@
+use tempfile::TempDir;
+use tokio::task::LocalSet;
+
+use super::*;
+use crate::cache_server::CacheServer;
+use crate::cache_server::tests::of_main;
+
+const SERVICE: &str = "https://cache.example.com/";
+
+fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let found = env.iter().find(|(key, _)| key == name);
+    found.map(|(_, value)| value.as_str())
+}
+
+/// The variables that the message of a job gives to its actions, and `more`.
+fn of_message(more: &[(&str, &str)]) -> Vec<(String, String)> {
+    let own = [
+        ("ACTIONS_CACHE_URL", SERVICE),
+        ("ACTIONS_CACHE_SERVICE_V2", "True"),
+    ];
+    let all = own.iter().chain(more);
+    all.map(|&(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+/// A job whose settings have the use of a server on the loopback address.
+async fn with_lease(root: &TempDir) -> JobSettings {
+    let mut settings = crate::setup::tests::settings(root.path());
+    let server = CacheServer::new(root.path().join("caches"), 1000);
+    match server.open(&of_main("1"), None, &settings.env).await {
+        Ok(lease) => settings.cache_server.lease = Some(std::rc::Rc::new(lease)),
+        Err(error) => panic!("{error}"),
+    }
+    settings
+}
+
+/// A client speaks the second version of the protocol, which the local server
+/// does not know, whenever its variable is set.
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_with_the_local_cache_server_gets_its_address_and_no_second_version() {
+    let run = async {
+        let root = TempDir::new().unwrap();
+        let mut settings = with_lease(&root).await;
+        let mut env = of_message(&[]);
+        use_cache_server(&settings, false, &mut env);
+        let lease = settings.cache_server.lease.take().unwrap();
+        let own = lease.url("127.0.0.1");
+        assert_eq!(value(&env, "ACTIONS_CACHE_URL"), Some(own.as_str()));
+        assert_eq!(value(&env, "ACTIONS_CACHE_SERVICE_V2"), None);
+        assert_eq!(value(&env, "no_proxy"), None);
+
+        let mut env = of_message(&[]);
+        use_cache_server(&settings, false, &mut env);
+        assert_eq!(env, of_message(&[]));
+    };
+    LocalSet::new().run_until(run).await;
+}
+
+/// The loopback address of a container is not the one of the host.
+#[tokio::test(flavor = "current_thread")]
+async fn a_container_that_cannot_reach_the_server_keeps_the_cache_of_the_message() {
+    let run = async {
+        let root = TempDir::new().unwrap();
+        let settings = with_lease(&root).await;
+        let mut env = of_message(&[]);
+        use_cache_server(&settings, true, &mut env);
+        if cfg!(target_os = "macos") {
+            let url = value(&env, "ACTIONS_CACHE_URL").unwrap();
+            assert!(url.starts_with("http://host.docker.internal:"), "{url}");
+        } else {
+            assert_eq!(env, of_message(&[]));
+        }
+    };
+    LocalSet::new().run_until(run).await;
+}
+
+/// The requests carry the token of the job.
+#[tokio::test(flavor = "current_thread")]
+async fn a_proxy_does_not_get_the_requests_to_the_local_cache_server() {
+    let run = async {
+        let root = TempDir::new().unwrap();
+        let mut settings = with_lease(&root).await;
+        let proxy = ("https_proxy", "http://proxy.example.com:3128");
+        for (more, direct) in [
+            (vec![proxy], "127.0.0.1"),
+            (
+                vec![proxy, ("NO_PROXY", "internal.example.com")],
+                "internal.example.com,127.0.0.1",
+            ),
+        ] {
+            let mut env = of_message(&more);
+            use_cache_server(&settings, false, &mut env);
+            assert_eq!(value(&env, "no_proxy"), Some(direct));
+            assert_eq!(value(&env, "NO_PROXY"), Some(direct));
+        }
+        // The proxy of the service itself reaches a job on the host too.
+        let (name, address) = proxy;
+        settings.env.push((name.to_owned(), address.to_owned()));
+        let mut env = of_message(&[]);
+        use_cache_server(&settings, false, &mut env);
+        assert_eq!(value(&env, "no_proxy"), Some("127.0.0.1"));
+    };
+    LocalSet::new().run_until(run).await;
+}

@@ -16,7 +16,7 @@ const GROUPS = [
 ];
 
 /** The values that a registration can have of its own. */
-const FIELDS = ["execution_mode", "cpus", "memory"];
+const FIELDS = ["execution_mode", "cpus", "memory", "cache_server"];
 
 /** The kinds that the server takes as a number. */
 const NUMBERS = ["days", "count"];
@@ -261,17 +261,17 @@ class Form {
 
   #registration(registration, index) {
     const mode = this.#view.settings.find(({ key }) => key === "execution_mode");
-    const modes = [["", t("settings.default")], ...mode.kind.choice.map((name) => [name, name])];
+    const choices = { execution_mode: mode.kind.choice, cache_server: ["true", "false"] };
     const controls = new Map();
     const labels = FIELDS.map((field) => {
       const id = `registration-${index}-${field}`;
       const value = registration[field] ?? "";
       const disabled = this.#view.registrations_locked.includes(field);
       const placeholder = t("settings.no_limit");
-      const made =
-        field === "execution_mode"
-          ? choice(id, value, modes, disabled)
-          : control(el("input", { id, value, disabled, placeholder, spellcheck: "false" }));
+      const options = choices[field]?.map((name) => [name, name]);
+      const made = options
+        ? choice(id, value, [["", t("settings.default")], ...options], disabled)
+        : control(el("input", { id, value, disabled, placeholder, spellcheck: "false" }));
       controls.set(field, made);
       return el("div", {}, el("label", { for: id }, el("code", {}, field)), made.element);
     });

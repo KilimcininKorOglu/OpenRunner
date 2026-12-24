@@ -335,10 +335,17 @@ impl Reloader {
             .clone_from(&next.registration_limits);
         jobs.registration_execution_modes
             .clone_from(&next.registration_execution_modes);
-        // The gate, the cache and the history are one for all jobs, so their
+        jobs.cache_server.is_on = next.cache_server;
+        jobs.cache_server
+            .registrations
+            .clone_from(&next.registration_cache_servers);
+        // The gate, the caches and the history are one for all jobs, so their
         // limits hold for the running ones too.
         jobs.gate.set_limits(next.gate);
         jobs.cache.set_max_bytes(next.cache_max_size);
+        if let Some(server) = &jobs.cache_server.server {
+            server.set_max_bytes(next.cache_server_max_size);
+        }
         jobs.history.set_limits(next.history);
         self.in_use.jobs.replace(jobs);
         self.in_use.access.update(&next);

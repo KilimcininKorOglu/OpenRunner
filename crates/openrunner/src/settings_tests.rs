@@ -113,6 +113,8 @@ async fn each_kind_of_setting_comes_back_as_it_was_written() {
     let file = File::new(None, &[]);
     let values = json!({
         "cache_max_size": "20GB",
+        "cache_server": true,
+        "cache_server_max_size": "30GB",
         "history_max_days": 30,
         "history_max_size": "1536MB",
         "max_concurrent_jobs": 2,
@@ -172,8 +174,40 @@ async fn a_value_of_a_registration_can_be_removed() {
         cpus: None,
         memory: None,
         execution_mode: None,
+        cache_server: None,
     };
     assert_eq!(shown.registrations, [none]);
+}
+
+/// The page and MCP send the values of a registration as texts, and the file
+/// has a switch as true or false.
+#[tokio::test(start_paused = true)]
+async fn a_registration_can_leave_the_cache_server_and_come_back() {
+    let mut file = File::new(Some("cache_server = true\n"), &[]);
+    for value in ["false", "true"] {
+        file.change(json!({ "registrations": { "a": { "cache_server": value } } }))
+            .await
+            .unwrap();
+        let line = format!("cache_server = {value}\n");
+        assert!(file.text().ends_with(&line), "{}", file.text());
+        assert_eq!(file.view().registrations[0].cache_server, Some(value));
+        // The process is asked to take each change.
+        assert!(file.requests.try_recv().is_ok());
+    }
+    for wrong in ["", "no", "1", "true\n[b]"] {
+        let change = json!({ "registrations": { "a": { "cache_server": wrong } } });
+        let error = file.refused(change).await;
+        assert!(
+            matches!(error, SettingsError::Type("cache_server")),
+            "{error}"
+        );
+    }
+    file.change(json!({ "registrations": { "a": { "cache_server": null } } }))
+        .await
+        .unwrap();
+    assert!(file.text().starts_with("cache_server = true\n"));
+    assert!(!file.text().contains("false"), "{}", file.text());
+    assert_eq!(file.text().matches("cache_server").count(), 1);
 }
 
 /// Registrations written inline stay valid TOML.
@@ -242,6 +276,7 @@ async fn a_value_the_service_cannot_use_is_refused() {
     for (key, value) in [
         ("default_image", json!("")),
         ("cache_max_size", json!("10 potatoes")),
+        ("cache_server_max_size", json!("-1GB")),
         ("history_max_days", json!(0)),
         ("max_concurrent_jobs", json!(-1)),
         ("min_free_disk", json!("-1GB")),

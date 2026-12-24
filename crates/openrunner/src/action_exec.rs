@@ -35,6 +35,10 @@ const RESULTS_URL: &str = "ResultsServiceUrl";
 const ACCESS_TOKEN: &str = "AccessToken";
 const CACHE_SERVICE_V2: &str = "actions_uses_cache_service_v2";
 const CACHE_MODE: &str = "actions_cache_mode";
+/// Tells a cache client to speak the second version of the protocol.
+const CACHE_SERVICE_V2_VARIABLE: &str = "ACTIONS_CACHE_SERVICE_V2";
+/// The variables that lead a request over a proxy.
+const PROXY_VARIABLES: [&str; 4] = ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"];
 
 /// Execution stage for an action invocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,7 +413,7 @@ async fn execute_non_composite_stage(
     let mut action_env = build_action_env(
         job,
         contexts,
-        host.host_env,
+        (host, &loaded.manifest.runs),
         ids.state_id,
         &inputs,
         context_env,
@@ -988,10 +992,37 @@ fn print_action_details(
     log.output("##[endgroup]");
 }
 
+/// Leads the cache clients of the action to the local cache server, when the
+/// job uses it and the action can reach it.
+fn use_cache_server(settings: &JobSettings, in_container: bool, env: &mut Vec<(String, String)>) {
+    let Some(lease) = &settings.cache_server.lease else {
+        return;
+    };
+    let Some(host) = lease.host(in_container) else {
+        return;
+    };
+    set(env, "ACTIONS_CACHE_URL".to_owned(), lease.url(&host));
+    // The server speaks the first version of the protocol.
+    env.retain(|(name, _)| name != CACHE_SERVICE_V2_VARIABLE);
+    let held = |name: &str| {
+        let mut variables = env.iter().chain(&settings.env);
+        let found = variables.find(|(key, value)| key == name && !value.is_empty());
+        found.map(|(_, value)| value.clone())
+    };
+    if !PROXY_VARIABLES.iter().any(|name| held(name).is_some()) {
+        return;
+    }
+    // A proxy does not reach the server, and must not see the token.
+    let direct = held("no_proxy").or_else(|| held("NO_PROXY"));
+    let direct = direct.map_or(host.clone(), |direct| format!("{direct},{host}"));
+    set(env, "no_proxy".to_owned(), direct.clone());
+    set(env, "NO_PROXY".to_owned(), direct);
+}
+
 fn build_action_env(
     job: &ScriptJob<'_>,
     contexts: &JobContexts,
-    _host_env: &[(String, String)],
+    (host, runs): (&ActionHost<'_>, &ActionRuns),
     state_id: &str,
     inputs: &[(String, String)],
     mut env: Vec<(String, String)>,
@@ -1004,6 +1035,8 @@ fn build_action_env(
         set(&mut env, name, value);
     }
     add_runtime_server_env(job.body, &mut env)?;
+    let in_container = host.container_id.is_some() || matches!(runs, ActionRuns::Docker(_));
+    use_cache_server(host.settings, in_container, &mut env);
     if let Some(states) = job.step_states.get(state_id) {
         for (key, value) in states {
             set(&mut env, format!("STATE_{key}"), value.clone());
@@ -1040,11 +1073,7 @@ fn add_runtime_server_env(body: &JobBody, env: &mut Vec<(String, String)>) -> Re
     }
     id_token(body, env)?;
     if contexts::variable(body, CACHE_SERVICE_V2).is_some_and(contexts::is_true) {
-        set(
-            env,
-            "ACTIONS_CACHE_SERVICE_V2".to_owned(),
-            "True".to_owned(),
-        );
+        set(env, CACHE_SERVICE_V2_VARIABLE.to_owned(), "True".to_owned());
     }
     if let Some(mode) = contexts::variable(body, CACHE_MODE).filter(|s| !s.is_empty()) {
         set(env, "ACTIONS_CACHE_MODE".to_owned(), mode.to_owned());
@@ -1122,3 +1151,7 @@ fn action_telemetry_name(step: &Step) -> Option<String> {
         StepReference::Script => None,
     }
 }
+
+#[cfg(test)]
+#[path = "action_exec_tests.rs"]
+mod tests;

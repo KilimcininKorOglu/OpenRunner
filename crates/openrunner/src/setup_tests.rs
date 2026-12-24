@@ -13,6 +13,8 @@ use wiremock::ResponseTemplate;
 use super::*;
 use tokio::sync::watch;
 
+use crate::cache_server::CacheServer;
+use crate::cache_server::tests::{of_main, users};
 use crate::dispatch::Dispatcher;
 use crate::history::Limits;
 use crate::job::tests::{
@@ -106,6 +108,7 @@ pub(crate) fn settings(root: &Path) -> JobSettings {
         live: std::rc::Rc::default(),
         gate: crate::gate::tests::open(),
         history: History::new(root.join("history"), Limits::default(), false),
+        cache_server: crate::cache_server::CacheServing::default(),
     }
 }
 
@@ -372,6 +375,32 @@ async fn a_failed_upload_keeps_its_block_and_a_job_that_comes_again_still_sends(
     assert_eq!(lines.count("error: "), 0);
     assert_eq!(uploaded(&tls, JOB_BLOB).await, SETUP_LINES);
     assert_eq!(entries(&root.path().join("pages")).unwrap(), kept);
+}
+
+/// The token of the message has the permissions of the job, and a job without
+/// them still has the cache that its message names.
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_has_the_local_cache_server_until_it_ends_or_a_warning_tells_why_not() {
+    const WARNING: &str = "warning: The job does not use the local cache server: ";
+    for (token, is_used) in [(of_main("1"), true), (JOB_TOKEN.to_owned(), false)] {
+        let tls = TlsMock::start().await;
+        let mut body = job_body(&tls);
+        body["resources"]["endpoints"][0]["authorization"]["parameters"]["AccessToken"] =
+            json!(token);
+        serving(&tls, &body).await;
+        blobs(&tls, 201).await;
+        let root = TempDir::new().unwrap();
+        let mut settings = settings(root.path());
+        let server = CacheServer::new(root.path().join("caches"), 1000);
+        settings.cache_server.server = Some(server.clone());
+        settings.cache_server.is_on = true;
+        let run = run_job(&tls, hosting(settings));
+        let lines = tokio::task::LocalSet::new().run_until(run).await;
+        assert_eq!(server.dir().is_dir(), is_used);
+        assert_eq!(lines.has(WARNING), !is_used);
+        assert_eq!(users(&server), 0);
+        assert_eq!(requests(&tls, "POST", "/job/completejob").await.len(), 1);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -122,6 +122,7 @@ fn registration_rows(registration: &RegistrationView) -> impl Iterator<Item = Ve
         ("cpus", registration.cpus.as_deref()),
         ("memory", registration.memory.as_deref()),
         ("execution_mode", registration.execution_mode),
+        ("cache_server", registration.cache_server),
     ];
     values.into_iter().filter_map(move |(field, value)| {
         let key = format!("{field} --registration {name}");

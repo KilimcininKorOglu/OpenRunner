@@ -7,6 +7,8 @@ pub mod actions;
 pub mod app;
 pub mod auth_migration;
 pub mod auto_update;
+pub mod cache_server;
+mod cache_store;
 pub mod cli;
 pub mod command;
 pub mod composite;

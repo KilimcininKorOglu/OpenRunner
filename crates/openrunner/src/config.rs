@@ -32,6 +32,8 @@ pub const DEFAULT_LABEL: &str = "openrunner";
 pub const DEFAULT_IMAGE: &str = "ubuntu:24.04";
 /// Default shared action/tool cache limit (10 GiB).
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+/// Default limit of the local cache server for all repositories (20 GiB).
+pub const DEFAULT_CACHE_SERVER_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 /// The days a job may stay in the history.
 const HISTORY_DAYS: RangeInclusive<u32> = 1..=36_500;
 /// The longest label a configure takes, in UTF-16 code units.
@@ -222,6 +224,12 @@ pub struct Config {
     pub fork_pull_requests_disabled: Vec<String>,
     /// Shared action and tool cache limit in bytes.
     pub cache_max_size: u64,
+    /// Whether the jobs keep their dependency caches on this machine.
+    pub cache_server: bool,
+    /// The bytes that those caches may take together.
+    pub cache_server_max_size: u64,
+    /// The registrations with a value of their own for `cache_server`.
+    pub registration_cache_servers: BTreeMap<String, bool>,
     /// What the ended jobs of the history may take.
     pub history: Limits,
     /// When no new job is taken.
@@ -254,6 +262,7 @@ struct FileRegistrationLimits {
     cpus: Option<toml::Value>,
     memory: Option<String>,
     execution_mode: Option<String>,
+    cache_server: Option<bool>,
 }
 
 /// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
@@ -270,6 +279,8 @@ struct FileValues {
     execution_mode: Option<String>,
     fork_pull_requests_disabled: Option<Vec<String>>,
     cache_max_size: Option<toml::Value>,
+    cache_server: Option<bool>,
+    cache_server_max_size: Option<toml::Value>,
     history_max_days: Option<i64>,
     history_max_size: Option<toml::Value>,
     max_concurrent_jobs: Option<i64>,
@@ -359,6 +370,8 @@ impl Config {
         )?;
         let registration_execution_modes =
             parse_registration_execution_modes(file.registrations.as_ref(), origin, env)?;
+        let registration_cache_servers =
+            parse_registration_cache_servers(file.registrations.as_ref(), origin, env)?;
         Ok(Self {
             data_dir: core.data_dir,
             reported_version: core.reported_version,
@@ -373,6 +386,9 @@ impl Config {
                 env,
             )?,
             cache_max_size: limits.cache_max_size,
+            cache_server: limits.cache_server,
+            cache_server_max_size: limits.cache_server_max_size,
+            registration_cache_servers,
             history: limits.history,
             gate: limits.gate,
             registration_limits: parse_registration_limits(file.registrations, origin, env)?,
@@ -601,17 +617,58 @@ fn parse_registration_execution_modes(
 }
 
 fn parse_env_execution_modes(raw: &str) -> Result<BTreeMap<String, ExecutionPolicy>, String> {
+    parse_env_entries(raw, "auto|host|container", str::parse)
+}
+
+/// The registrations with a value of their own for `cache_server`.
+fn parse_registration_cache_servers(
+    file_value: Option<&BTreeMap<String, FileRegistrationLimits>>,
+    file_origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<BTreeMap<String, bool>, ConfigError> {
+    const KEY: &str = "registration_cache_servers";
+    let env_name = env_name(KEY);
+    if let Some(raw) = env(&env_name) {
+        let parse = |raw: &str| raw.parse().map_err(|_| "must be true or false".to_owned());
+        return parse_env_entries(&raw, "true|false", parse).map_err(|reason| {
+            ConfigError::Invalid {
+                origin: format!("environment variable {env_name}"),
+                key: KEY,
+                reason,
+            }
+        });
+    }
+    let mut out = BTreeMap::new();
+    for (name, item) in file_value.into_iter().flatten() {
+        check_reg_name(name).map_err(|reason| ConfigError::Invalid {
+            origin: file_origin.to_owned(),
+            key: KEY,
+            reason,
+        })?;
+        if let Some(is_on) = item.cache_server {
+            out.insert(name.clone(), is_on);
+        }
+    }
+    Ok(out)
+}
+
+/// The entries `<registration>=<value>` of `raw` with a comma between them;
+/// `form` names the values in an error.
+fn parse_env_entries<T>(
+    raw: &str,
+    form: &str,
+    parse: impl Fn(&str) -> Result<T, String>,
+) -> Result<BTreeMap<String, T>, String> {
     if raw.is_empty() {
         return Ok(BTreeMap::new());
     }
     let mut map = BTreeMap::new();
     for entry in raw.split(',') {
-        let Some((name, mode_raw)) = entry.split_once('=') else {
-            return Err("entry must have form '<registration>=<auto|host|container>'".to_owned());
+        let Some((name, value)) = entry.split_once('=') else {
+            return Err(format!("entry must have form '<registration>=<{form}>'"));
         };
         check_reg_name(name)?;
-        let mode: ExecutionPolicy = mode_raw.parse()?;
-        if map.insert(name.to_owned(), mode).is_some() {
+        if map.insert(name.to_owned(), parse(value)?).is_some() {
             return Err(format!("duplicate registration '{name}'"));
         }
     }
@@ -756,6 +813,8 @@ fn parse_history(
 
 struct LimitSettings {
     cache_max_size: u64,
+    cache_server: bool,
+    cache_server_max_size: u64,
     history: Limits,
     gate: gate::Limits,
 }
@@ -765,7 +824,16 @@ fn parse_limit_settings(
     origin: &str,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<LimitSettings, ConfigError> {
+    let cache_server = file.cache_server.map(|is_on| is_on.to_string());
     Ok(LimitSettings {
+        cache_server: parse_switch(pick("cache_server", cache_server, origin, env))?,
+        cache_server_max_size: parse_size(
+            "cache_server_max_size",
+            file.cache_server_max_size.clone(),
+            DEFAULT_CACHE_SERVER_MAX_BYTES,
+            origin,
+            env,
+        )?,
         cache_max_size: parse_size(
             "cache_max_size",
             file.cache_max_size.clone(),
@@ -1155,6 +1223,10 @@ mod tests {
                 execution_mode: ExecutionPolicy::Auto,
                 fork_pull_requests_disabled: Vec::new(),
                 cache_max_size: DEFAULT_CACHE_MAX_BYTES,
+                // An update must not move the caches of a job by itself.
+                cache_server: false,
+                cache_server_max_size: 20 * 1024 * 1024 * 1024,
+                registration_cache_servers: BTreeMap::new(),
                 history: limits(90, 5 * 1024 * 1024 * 1024),
                 // An update must not start to hold back jobs by itself.
                 gate: gate::Limits {
@@ -1942,6 +2014,46 @@ mod tests {
                 ),
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_cache_server_of_a_registration_comes_from_the_file_or_the_environment() {
+        const NAME: &str = "OPENRUNNER_REGISTRATION_CACHE_SERVERS";
+        let read = |text: &str, env: &[(&str, &str)]| {
+            Config::parse(text, Path::new("config.toml"), &env_of(env))
+        };
+        let file = "cache_server = true\n[registrations.repo-a]\ncache_server = false\n[registrations.repo-b]\ncpus = 1\n";
+        let own = |entries: &[(&str, bool)]| -> BTreeMap<String, bool> {
+            let entries = entries.iter();
+            entries
+                .map(|(name, is_on)| ((*name).to_owned(), *is_on))
+                .collect()
+        };
+        let config = read(file, &[]).unwrap();
+        assert!(config.cache_server);
+        assert_eq!(config.registration_cache_servers, own(&[("repo-a", false)]));
+        let env = [
+            (NAME, "repo-b=true,repo-c=false"),
+            ("OPENRUNNER_CACHE_SERVER", "false"),
+            ("OPENRUNNER_CACHE_SERVER_MAX_SIZE", "1GB"),
+        ];
+        let config = read(file, &env).unwrap();
+        assert!(!config.cache_server);
+        assert_eq!(config.cache_server_max_size, 1024 * 1024 * 1024);
+        let expected = own(&[("repo-b", true), ("repo-c", false)]);
+        assert_eq!(config.registration_cache_servers, expected);
+        let config = read(file, &[(NAME, "")]).unwrap();
+        assert_eq!(config.registration_cache_servers, own(&[]));
+        for bad in ["repo-a", "../x=true", "repo-a=yes", "a=true,a=false"] {
+            let error = read(file, &[(NAME, bad)]).unwrap_err();
+            assert_eq!(error.key(), Some("registration_cache_servers"), "{bad}");
+        }
+        for (key, bad) in [
+            ("OPENRUNNER_CACHE_SERVER", "maybe"),
+            ("OPENRUNNER_CACHE_SERVER_MAX_SIZE", "-1"),
+        ] {
+            assert!(read(file, &[(key, bad)]).is_err(), "{key}");
         }
     }
 }

@@ -44,6 +44,7 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use tokio::sync::watch;
 
 use crate::actions::{self, ActionStore, PreStepSpec, PrepareActionError, PreparedActions};
+use crate::cache_server::CacheServing;
 use crate::config::{ExecutionPolicy, LogLevel, ResourceLimits};
 use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
@@ -163,6 +164,8 @@ pub struct JobSettings {
     /// Where the logs and records of the jobs stay; a job of a history that
     /// is on writes its log blocks there and not to `pages`.
     pub history: History,
+    /// Which jobs keep their dependency caches on this machine.
+    pub cache_server: CacheServing,
 }
 
 impl JobSettings {
@@ -274,6 +277,8 @@ pub async fn run_steps<O: Output>(
     };
     ran.borrow_mut().reached = Reached::NotSetUp;
     let failures = Rc::new(RefCell::new(Vec::new()));
+    let shared = Rc::clone(&inputs.settings);
+    lease_cache(inputs, job, body, &failures).await;
     let sent = Box::pin(send(
         inputs,
         job,
@@ -284,6 +289,14 @@ pub async fn run_steps<O: Output>(
         recorder,
     ))
     .await;
+    // The lease ends with the settings of the job.
+    let used = std::mem::replace(&mut inputs.settings, shared);
+    if let Some(lease) = &used.cache_server.lease {
+        let told = lease.take_failures().into_iter();
+        let told = told.map(|failure| (LogLevel::Error, format!("Cache server: {failure}")));
+        failures.borrow_mut().extend(told);
+    }
+    drop(used);
     let output = &mut inputs.output;
     for (level, failure) in failures.take() {
         output.log(level, &printable(&failure))?;
@@ -295,6 +308,35 @@ pub async fn run_steps<O: Output>(
         ))?;
     }
     Ok(ran.into_inner())
+}
+
+/// Gives the job settings of its own with the use of the local cache server,
+/// when its registration uses that. Otherwise the job uses the cache that its
+/// message names.
+async fn lease_cache<O>(
+    inputs: &mut JobInputs<O>,
+    job: &AcquiredJob,
+    body: &JobBody,
+    failures: &RefCell<Failures>,
+) {
+    let shared = &inputs.settings;
+    let Some(server) = shared.cache_server.server_for(&inputs.work_name) else {
+        return;
+    };
+    let token = job.connection.token.expose();
+    let opened = server.open(token, variable(body, CACHE_MODE), &shared.env);
+    match opened.await {
+        Ok(lease) => {
+            let mut settings = JobSettings::clone(shared);
+            settings.host_secrets.push(lease.secret().to_owned());
+            settings.cache_server.lease = Some(Rc::new(lease));
+            inputs.settings = Rc::new(settings);
+        }
+        Err(reason) => failures.borrow_mut().push((
+            LogLevel::Warn,
+            format!("The job does not use the local cache server: {reason}"),
+        )),
+    }
 }
 
 /// The results endpoint, when it and the access token are not empty.

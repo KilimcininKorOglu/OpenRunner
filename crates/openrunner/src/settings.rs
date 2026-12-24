@@ -132,7 +132,7 @@ const fn hidden(
 }
 
 /// Every setting.
-pub const SETTINGS: [Setting; 23] = [
+pub const SETTINGS: [Setting; 25] = [
     shown(
         "default_image",
         Applies::NewJobs,
@@ -162,6 +162,20 @@ pub const SETTINGS: [Setting; 23] = [
         |old, new| old.cache_max_size != new.cache_max_size,
     ),
     shown(
+        "cache_server",
+        Applies::NewJobs,
+        Kind::Switch,
+        |config| json!(config.cache_server),
+        |old, new| old.cache_server != new.cache_server,
+    ),
+    shown(
+        "cache_server_max_size",
+        Applies::AtOnce,
+        Kind::Size,
+        |config| json!(size_text(config.cache_server_max_size)),
+        |old, new| old.cache_server_max_size != new.cache_server_max_size,
+    ),
+    shown(
         "history_max_days",
         Applies::NewJobs,
         Kind::Days,
@@ -176,8 +190,9 @@ pub const SETTINGS: [Setting; 23] = [
         |old, new| old.history.max_bytes != new.history.max_bytes,
     ),
     hidden(REGISTRATIONS, Applies::NewJobs, |old, new| {
-        (&old.registration_limits, &old.registration_execution_modes)
-            != (&new.registration_limits, &new.registration_execution_modes)
+        old.registration_limits != new.registration_limits
+            || old.registration_execution_modes != new.registration_execution_modes
+            || old.registration_cache_servers != new.registration_cache_servers
     }),
     shown(
         "max_concurrent_jobs",
@@ -290,11 +305,15 @@ const FORK_PULL_REQUESTS: &str = "fork_pull_requests_disabled";
 
 /// The values a registration can have in the file, each with the setting
 /// whose environment variable replaces it.
-const REGISTRATION_FIELDS: [(&str, &str); 3] = [
+const REGISTRATION_FIELDS: [(&str, &str); 4] = [
     ("cpus", "registration_limits"),
     ("memory", "registration_limits"),
     ("execution_mode", "registration_execution_modes"),
+    (CACHE_SERVER, "registration_cache_servers"),
 ];
+
+/// The one of them that is true or false in the file.
+const CACHE_SERVER: &str = "cache_server";
 
 fn address_text(address: Option<std::net::SocketAddr>) -> String {
     address.map_or_default(|address| address.to_string())
@@ -368,6 +387,7 @@ pub struct RegistrationView {
     pub cpus: Option<String>,
     pub memory: Option<String>,
     pub execution_mode: Option<&'static str>,
+    pub cache_server: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -629,7 +649,9 @@ impl SettingsStore {
         for (name, values) in &change.registrations {
             for (field, value) in values {
                 self.check_field(field)?;
-                edit_registration(document.as_table_mut(), name, field, value.as_deref())?;
+                let value = value.as_deref().map(|value| field_value(field, value));
+                let value = value.transpose()?;
+                edit_registration(document.as_table_mut(), name, field, value)?;
             }
         }
         Ok(document.to_string())
@@ -682,6 +704,7 @@ fn registrations_of(config: &Config, names: Vec<String>) -> Vec<RegistrationView
     let limited = config.registration_limits.keys();
     let names: BTreeSet<String> = limited
         .chain(config.registration_execution_modes.keys())
+        .chain(config.registration_cache_servers.keys())
         .chain(&config.fork_pull_requests_disabled)
         .cloned()
         .chain(names)
@@ -691,10 +714,12 @@ fn registrations_of(config: &Config, names: Vec<String>) -> Vec<RegistrationView
         .map(|name| {
             let limits = config.registration_limits.get(&name);
             let mode = config.registration_execution_modes.get(&name);
+            let cache_server = config.registration_cache_servers.get(&name);
             RegistrationView {
                 cpus: limits.and_then(|limits| limits.cpus.clone()),
                 memory: limits.and_then(|limits| limits.memory.clone()),
                 execution_mode: mode.map(|mode| mode.name()),
+                cache_server: cache_server.map(|is_on| if *is_on { "true" } else { "false" }),
                 name,
             }
         })
@@ -714,11 +739,22 @@ fn put(table: &mut dyn TableLike, key: &str, mut value: Value) {
     *item = Item::Value(value);
 }
 
+/// `text` as the file has the value of `field` of a registration.
+fn field_value(field: &str, text: &str) -> Result<Value, SettingsError> {
+    if field != CACHE_SERVER {
+        return Ok(text.into());
+    }
+    let is_on = text.parse::<bool>();
+    is_on
+        .map(Value::from)
+        .map_err(|_| SettingsError::Type(CACHE_SERVER))
+}
+
 fn edit_registration(
     root: &mut dyn TableLike,
     name: &str,
     field: &str,
-    value: Option<&str>,
+    value: Option<Value>,
 ) -> Result<(), SettingsError> {
     if value.is_none() && !has_registration(root, name) {
         return Ok(());
@@ -728,7 +764,7 @@ fn edit_registration(
     all.set_implicit(true);
     let registration = child(child(root, REGISTRATIONS, all)?, name, Table::new())?;
     match value {
-        Some(value) => put(registration, field, value.into()),
+        Some(value) => put(registration, field, value),
         None => {
             registration.remove(field);
         }

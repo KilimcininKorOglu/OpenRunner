@@ -63,6 +63,7 @@ fn settings(root: &Path) -> JobSettings {
             crate::history::Limits::default(),
             false,
         ),
+        cache_server: crate::cache_server::CacheServing::default(),
     }
 }
 

@@ -4,6 +4,8 @@ use tempfile::TempDir;
 use tokio::time::sleep;
 
 use super::*;
+use crate::cache_server::CacheServer;
+use crate::cache_server::tests::limit;
 use crate::config::ExecutionPolicy;
 use crate::configure::tests::host;
 use crate::gate::Hold;
@@ -266,6 +268,45 @@ async fn a_changed_file_gives_later_jobs_its_settings() {
     assert_eq!(running.cache.max_bytes(), 4096);
     assert_eq!(running.image, "ubuntu:24.04");
     assert_eq!(service.logged("Settings reloaded"), 1);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn the_cache_server_can_be_turned_on_without_a_restart() {
+    let service = Service::new(Some(""), &[]);
+    let running = service.jobs.get();
+    service
+        .while_running(async {
+            service.write("cache_server = true\n[registrations.repo-b]\ncache_server = false");
+            sleep(NOTICED).await;
+        })
+        .await;
+    let next = service.jobs.get();
+    assert!(next.cache_server.is_on);
+    assert_eq!(next.cache_server.registrations.get("repo-b"), Some(&false));
+    // A started job keeps the cache it began with.
+    assert!(!running.cache_server.is_on);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn the_cache_server_can_be_limited_and_turned_off_without_a_restart() {
+    let service = Service::new(Some("cache_server = true"), &[]);
+    let server = CacheServer::new(service.dir.path().join("caches"), 1000);
+    let mut jobs = JobSettings::clone(&service.jobs.get());
+    jobs.cache_server.server = Some(server.clone());
+    jobs.cache_server.is_on = true;
+    service.jobs.replace(jobs);
+    service
+        .while_running(async {
+            service.write("cache_server = true\ncache_server_max_size = \"4KB\"");
+            sleep(NOTICED).await;
+            // The limit is one for all jobs, so it holds for running ones too.
+            assert_eq!(limit(&server), 4096);
+            assert!(service.jobs.get().cache_server.is_on);
+            service.write("cache_server = false");
+            sleep(NOTICED).await;
+        })
+        .await;
+    assert!(!service.jobs.get().cache_server.is_on);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

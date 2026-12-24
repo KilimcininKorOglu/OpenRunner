@@ -23,6 +23,7 @@ use tokio::task::LocalSet;
 
 use crate::access::Access;
 use crate::auto_update::AutoUpdate;
+use crate::cache_server::{CacheServer, CacheServing};
 use crate::cli::{self, CommandLine, NotText};
 use crate::command::{CommandSettings, Terminal};
 use crate::config::{Config, ConfigError, LogFormat, LogLevel};
@@ -67,6 +68,8 @@ const EXTERNALS: &str = "externals";
 const CACHE: &str = "cache";
 const CACHE_ACTIONS: &str = "actions";
 const CACHE_TOOLS: &str = "tools";
+/// `<data_dir>/actions-cache`: the entries of the local cache server.
+const ACTIONS_CACHE: &str = "actions-cache";
 
 /// The file that tells whether `SELinux` enforces.
 const SELINUX_ENFORCE: &str = "/sys/fs/selinux/enforce";
@@ -598,11 +601,26 @@ fn download(env: &[(String, String)], proxies: Proxies) -> Download {
     Box::new(move || http::download_client(&proxies, &settings, update::MAX_REDIRECTS))
 }
 
+/// The local cache server of `config`, which starts with the first job that
+/// uses it. Only the process that owns the data directory has one.
+fn cache_serving(config: &Config, owns_data: bool) -> CacheServing {
+    let dir = config.data_dir.join(ACTIONS_CACHE);
+    CacheServing {
+        server: owns_data.then(|| CacheServer::new(dir, config.cache_server_max_size)),
+        is_on: config.cache_server,
+        registrations: config.registration_cache_servers.clone(),
+        lease: None,
+    }
+}
+
 /// The addresses other clients reach the process at.
 struct Listen {
     metrics: Option<SocketAddr>,
     web: Option<SocketAddr>,
     access: Rc<Access>,
+    /// Whether the data directory is the one of this process. A process with
+    /// a JIT config uses the one of a service that may run beside it.
+    owns_data: bool,
 }
 
 impl Listen {
@@ -616,6 +634,7 @@ impl Listen {
             metrics: config.metrics_listen,
             web: config.web_listen.filter(|_| jit_config.is_none()),
             access: Rc::new(Access::new(config)),
+            owns_data: jit_config.is_none(),
         })
     }
 }
@@ -826,6 +845,7 @@ fn runner_host(
             config.history,
             listen.web.is_some(),
         ),
+        cache_server: cache_serving(config, listen.owns_data),
     };
     Ok(Host {
         identity,

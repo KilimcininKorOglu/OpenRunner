@@ -15,6 +15,7 @@ use openrunner_worker::containers::{
 use openrunner_worker::prepare;
 use openrunner_worker::which;
 
+use crate::cache_store;
 use crate::command::Terminal;
 use crate::config::{ExecutionPolicy, LogLevel};
 use crate::registrations;
@@ -131,9 +132,13 @@ async fn run_with_mode<T: Terminal>(
     tools: Option<ToolsOwner<'_>>,
 ) -> io::Result<StartupCleanupReport> {
     let (pages, externals) = (jobs.pages.clone(), jobs.externals.clone());
+    let caches = jobs.cache_server.server.as_ref();
+    let caches = caches.map(|server| server.dir().to_path_buf());
     let mut report = tokio::task::spawn_blocking(move || {
         let mut report = clean_pages(&pages);
         report.warnings.extend(remove_old_runtimes(&externals));
+        let kept = caches.as_deref().and_then(remove_uploads);
+        report.warnings.extend(kept);
         report
     })
     .await
@@ -156,6 +161,16 @@ async fn run_with_mode<T: Terminal>(
     }
     write_warnings(&report, terminal)?;
     Ok(report)
+}
+
+/// Removes the cache entries in `caches` that an earlier process did not
+/// complete; returns why that failed.
+fn remove_uploads(caches: &Path) -> Option<String> {
+    let error = cache_store::remove_uploads(caches).err()?;
+    let dir = caches.display();
+    Some(format!(
+        "Cannot remove the incomplete caches in '{dir}': {error}"
+    ))
 }
 
 fn selinux_enforcing(jobs: &JobSettings) -> bool {
@@ -651,6 +666,32 @@ mod tests {
         assert!(!reg_work.join("stale-repo").exists());
         assert!(reg_work.join("_actions/a/index.js").is_file());
         assert!(reg_work.join("_tool/n/bin").is_file());
+    }
+
+    /// A process that does not own the data directory has no cache server, and
+    /// the service beside it may write the upload.
+    #[tokio::test(flavor = "current_thread")]
+    async fn startup_cleanup_removes_incomplete_caches_of_the_own_data_directory_only() {
+        let root = tempfile::tempdir().unwrap();
+        let caches = root.path().join("caches");
+        let upload = caches.join("uploads/one");
+        let entry = caches.join("1/whole");
+        for dir in [&upload, &entry] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let mut settings = crate::setup::tests::settings(root.path());
+        let served = [make_reg(root.path(), "reg", 3)];
+        let terminal = Rc::new(RefCell::new(Recorder::default()));
+        let host = Some((true, false));
+        let report = run_with_mode(&served, &settings, &terminal, host, None).await;
+        assert_eq!(report.unwrap().warnings, [] as [String; 0]);
+        assert!(upload.exists());
+        let own = crate::cache_server::CacheServer::new(caches, 1000);
+        settings.cache_server.server = Some(own);
+        let report = run_with_mode(&served, &settings, &terminal, host, None).await;
+        assert_eq!(report.unwrap().warnings, [] as [String; 0]);
+        assert!(!upload.exists());
+        assert!(entry.exists());
     }
 
     #[tokio::test(flavor = "current_thread")]
