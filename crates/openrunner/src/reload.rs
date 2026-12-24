@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs::{self, Permissions};
 use std::io;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -84,9 +84,9 @@ pub enum RequestError {
     Terminal(io::Error),
 }
 
-/// What tells one content of a file from the next: the device, the inode,
-/// the size and the time of the last change, which a new owner or mode
-/// moves too.
+/// What tells one content of a file from the next: the identity of the
+/// file, the size and the time of the last change, which a new owner, mode
+/// or access list moves too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileState([i128; 5]);
 
@@ -94,13 +94,13 @@ impl FileState {
     /// The state of `path`; none when it cannot be read.
     #[must_use]
     pub fn of(path: &Path) -> Option<Self> {
-        let file = fs::metadata(path).ok()?;
+        let (device, number, size, seconds, rest) = crate::files::file_state(path).ok()?;
         Some(Self([
-            file.dev().into(),
-            file.ino().into(),
-            file.len().into(),
-            file.ctime().into(),
-            file.ctime_nsec().into(),
+            device.into(),
+            number.into(),
+            size.into(),
+            seconds.into(),
+            rest.into(),
         ]))
     }
 }

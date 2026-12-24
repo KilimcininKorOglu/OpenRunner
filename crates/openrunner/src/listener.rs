@@ -5,9 +5,7 @@
 //! retried poll. A call the broker refuses with 401 gets a new token and is
 //! sent once more; a second 401 is final.
 
-use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -198,14 +196,13 @@ impl Ended {
     }
 }
 
-/// The device and the inode of a directory.
-type DirectoryId = (u64, u64);
+/// The identity of a directory.
+type DirectoryId = crate::files::FileId;
 
 /// The registration directory of `store`; none in memory or when it is not
 /// there.
 fn directory_id(store: &ConfigStore) -> Option<DirectoryId> {
-    let directory = fs::metadata(store.dir()?).ok()?;
-    Some((directory.dev(), directory.ino()))
+    crate::files::file_id(store.dir()?).ok()
 }
 
 /// An error that tells whether the server refused the token (401).

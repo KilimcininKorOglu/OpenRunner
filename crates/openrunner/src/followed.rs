@@ -2,31 +2,30 @@
 //! were added, replaced or removed since the last look.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use tokio::sync::mpsc;
 
+use crate::files::{FileId, file_id};
 use crate::registration::{CREDENTIALS_FILE, RSA_PARAMS_FILE, RUNNER_FILE};
 use crate::registrations::{Registrations, StoreError};
 use crate::reload::FileState;
 use crate::roster::{Change, Changes};
 use crate::serve::one_line;
 
-/// What tells a registration from the one that replaces it: the device and
-/// the inode of its directory and the files that only a configure writes.
-/// The files the running registration writes itself are left out.
+/// What tells a registration from the one that replaces it: the identity
+/// of its directory and the files that only a configure writes. The files
+/// the running registration writes itself are left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RegistrationState {
-    directory: Option<(u64, u64)>,
+    directory: Option<FileId>,
     files: [Option<FileState>; 3],
 }
 
 impl RegistrationState {
     fn of(dir: &Path) -> Self {
         Self {
-            directory: fs::metadata(dir).ok().map(|dir| (dir.dev(), dir.ino())),
+            directory: file_id(dir).ok(),
             files: [RUNNER_FILE, CREDENTIALS_FILE, RSA_PARAMS_FILE]
                 .map(|file| FileState::of(&dir.join(file))),
         }

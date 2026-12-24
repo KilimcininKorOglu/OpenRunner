@@ -5,7 +5,6 @@
 use std::fs;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,12 +16,10 @@ use tokio::sync::watch;
 use crate::app::lookup;
 use crate::cli;
 use crate::config::{Config, ConfigError};
+use crate::files::{FileId, file_id};
 
 /// The wait between two looks at the link.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(5);
-
-/// The device and the inode of a file.
-type FileId = (u64, u64);
 
 /// The binary this process runs, as its link showed it at the start.
 #[derive(Debug)]
@@ -279,11 +276,6 @@ impl Restarter {
         let check = self.check.as_ref().ok_or(RestartError::NoLink)?;
         Ok(check.on_disk()?)
     }
-}
-
-/// The file behind `path`, links followed.
-fn file_id(path: &Path) -> io::Result<FileId> {
-    fs::metadata(path).map(|file| (file.dev(), file.ino()))
 }
 
 #[cfg(test)]

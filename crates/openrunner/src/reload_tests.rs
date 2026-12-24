@@ -1,3 +1,4 @@
+use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
 
 use tempfile::TempDir;

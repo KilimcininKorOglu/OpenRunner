@@ -55,6 +55,50 @@ pub enum Access {
     Shared,
 }
 
+/// What tells the file or directory behind a path from another one: the
+/// device or volume and its number there.
+pub(crate) type FileId = (u64, u64);
+
+/// The file or directory behind `path`, links followed.
+///
+/// # Errors
+///
+/// Fails when the path cannot be looked at.
+pub(crate) fn file_id(path: &Path) -> io::Result<FileId> {
+    file_state(path).map(|state| (state.0, state.1))
+}
+
+/// The [`FileId`] of `path`, its size, and the time of its last change in
+/// seconds and the rest in nanoseconds. A new owner or mode moves that time
+/// too.
+///
+/// # Errors
+///
+/// Fails when the path cannot be looked at.
+#[cfg(unix)]
+pub(crate) fn file_state(path: &Path) -> io::Result<(u64, u64, u64, i64, i64)> {
+    let file = fs::metadata(path)?;
+    Ok((
+        file.dev(),
+        file.ino(),
+        file.len(),
+        file.ctime(),
+        file.ctime_nsec(),
+    ))
+}
+
+/// The [`FileId`] of `path`, its size, and the time of its last change in
+/// units of 100 ns. A new access list moves that time too.
+///
+/// # Errors
+///
+/// Fails when the path cannot be looked at.
+#[cfg(windows)]
+pub(crate) fn file_state(path: &Path) -> io::Result<(u64, u64, u64, i64, i64)> {
+    let seen = openrunner_windows::identity::of(path)?;
+    Ok((seen.volume.into(), seen.index, seen.size, seen.changed, 0))
+}
+
 fn io_error(path: &Path, source: io::Error) -> FileError {
     FileError::Io {
         path: path.to_path_buf(),
