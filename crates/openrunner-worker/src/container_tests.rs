@@ -216,6 +216,7 @@ fn mount(source: &str, target: &str, read_only: bool) -> Mount {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_job_container_has_the_recorded_name_label_network_and_workdir() {
     let job = container(&dirs(&[]), &Proxies::default());
@@ -226,6 +227,7 @@ fn the_job_container_has_the_recorded_name_label_network_and_workdir() {
     assert_eq!(job.workdir, "/__w/repo/repo");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_job_container_has_the_recorded_mounts_in_order() {
     let job = container(&dirs(&[]), &Proxies::default());
@@ -330,6 +332,7 @@ fn translate_keeps_the_rest_of_the_value_as_written() {
     assert_eq!(job.translate("/srv/openrunner/work/r1/../x"), "/__w/../x");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_home_mapping_comes_before_the_work_mapping() {
     // An added mapping goes to the front.
@@ -362,6 +365,7 @@ fn a_bind_is_source_target_then_ro_and_z() {
     assert_eq!(ro.bind(true), "/h/e:/__e:ro,z");
 }
 
+#[cfg(unix)]
 #[test]
 fn translate_to_host_reverses_mapped_container_paths() {
     let job = container(&dirs(&[]), &Proxies::default());

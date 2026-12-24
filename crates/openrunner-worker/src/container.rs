@@ -709,6 +709,5 @@ fn text(path: &Path) -> String {
 }
 
 #[cfg(test)]
-#[cfg(unix)]
 #[path = "container_tests.rs"]
 mod tests;
