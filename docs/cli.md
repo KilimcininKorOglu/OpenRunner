@@ -224,7 +224,7 @@ The page sends the request of the server to GitHub, and you confirm the App ther
 
 The address is good for one hour and for one use, and the command ends without an App after that hour. A server keeps one App, so the command refuses a server that has one. The exit code is `1` when the server got no App. GitHub registers the App before the command gets it: when the command fails after you confirmed, delete the new App on GitHub (Settings, Developer settings, GitHub Apps) before you start again.
 
-The Registrations page of the web interface connects the App with one button, without this command.
+The Registrations page of the web interface connects the App with one button, without this command. [Registrations Through a GitHub App](github-app.md) tells what the server does with the App.
 
 ## Environment Inputs (`ACTIONS_RUNNER_INPUT_*`)
 

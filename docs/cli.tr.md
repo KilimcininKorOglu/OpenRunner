@@ -224,7 +224,7 @@ Sayfa sunucunun isteğini GitHub'a gönderir ve App'i orada onaylarsınız. GitH
 
 Adres bir saat geçerlidir ve bir kez kullanılır. Bu bir saatin sonunda komut App almadan biter. Bir sunucu tek bir App tutar, bu yüzden komut App'i olan sunucuyu reddeder. Sunucu App alamadığında exit code `1` olur. GitHub, App'i komut onu almadan önce kaydeder: onayınızdan sonra komut başarısız olursa, yeniden başlamadan önce yeni App'i GitHub'da silin (Settings, Developer settings, GitHub Apps).
 
-Web arayüzünün Kayıtlar sayfası App'i bu komut olmadan, tek düğmeyle bağlar.
+Web arayüzünün Kayıtlar sayfası App'i bu komut olmadan, tek düğmeyle bağlar. Sunucunun App ile ne yaptığı [GitHub App ile Kayıt](github-app.tr.md) kılavuzunda anlatılır.
 
 ## Environment Girişleri (`ACTIONS_RUNNER_INPUT_*`)
 

@@ -105,7 +105,7 @@ The language follows your browser and the theme follows your system. You can cha
 |-------------------|------------------------------------------------------------------------------------------------------------------------------------|
 | **Status**        | See the version, each registration with its connection to GitHub, and the latest jobs                                              |
 | **Jobs**          | Open a job to see its steps, logs and summaries, follow a running step live, or cancel the job                                     |
-| **Registrations** | Add a repository, an organization, or an enterprise, or remove one                                                                 |
+| **Registrations** | Add a repository, an organization, or an enterprise, or remove one; connect the server with a [GitHub App](github-app.md)          |
 | **Settings**      | Change the settings of `config.toml`; the page says when each setting is used and locks the ones that an environment variable sets |
 | **System**        | Install a new version or restart the service                                                                                       |
 
@@ -176,21 +176,22 @@ Clients with a JSON configuration often take this form:
 
 ### Tools
 
-| Tool                  | Changes something | What it does                                                                       |
-|-----------------------|-------------------|------------------------------------------------------------------------------------|
-| `get_status`          | No                | Shows the version, a newer version, each registration, and why no new job is taken |
-| `list_jobs`           | No                | Lists the jobs in the history, 25 on a page                                        |
-| `get_job`             | No                | Shows a job with its steps and errors                                              |
-| `get_step_log`        | No                | Reads the log of a step in parts of at most 32 KiB                                 |
-| `get_step_summary`    | No                | Reads the summary of a step in parts of at most 32 KiB                             |
-| `cancel_job`          | Yes               | Cancels a running job                                                              |
-| `get_settings`        | No                | Shows the settings and when a change of each one is used                           |
-| `change_settings`     | Yes               | Changes settings in `config.toml`                                                  |
-| `add_registration`    | Yes               | Adds a repository, an organization, or an enterprise                               |
-| `remove_registration` | Yes               | Removes a registration and its own values in `config.toml`                         |
-| `install_update`      | Yes               | Installs the newer version that `get_status` shows                                 |
-| `get_operation`       | No                | Shows the result of the last added or removed registration or installed version    |
-| `restart_service`     | Yes               | Restarts the service after its running jobs                                        |
+| Tool                  | Changes something | What it does                                                                                        |
+|-----------------------|-------------------|-----------------------------------------------------------------------------------------------------|
+| `get_status`          | No                | Shows the version, a newer version, each registration, and why no new job is taken                  |
+| `list_jobs`           | No                | Lists the jobs in the history, 25 on a page                                                         |
+| `get_job`             | No                | Shows a job with its steps and errors                                                               |
+| `get_step_log`        | No                | Reads the log of a step in parts of at most 32 KiB                                                  |
+| `get_step_summary`    | No                | Reads the summary of a step in parts of at most 32 KiB                                              |
+| `cancel_job`          | Yes               | Cancels a running job                                                                               |
+| `get_settings`        | No                | Shows the settings and when a change of each one is used                                            |
+| `change_settings`     | Yes               | Changes settings in `config.toml`                                                                   |
+| `add_registration`    | Yes               | Adds a repository, an organization, or an enterprise                                                |
+| `connect_github_app`  | Yes               | Gives the address of a page that connects the service with a [GitHub App](github-app.md) of its own |
+| `remove_registration` | Yes               | Removes a registration and its own values in `config.toml`                                          |
+| `install_update`      | Yes               | Installs the newer version that `get_status` shows                                                  |
+| `get_operation`       | No                | Shows the result of the last added or removed registration or installed version                     |
+| `restart_service`     | Yes               | Restarts the service after its running jobs                                                         |
 
 ### Before You Give an AI Client Access
 

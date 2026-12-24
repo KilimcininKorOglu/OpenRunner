@@ -76,6 +76,7 @@ plugins:
             User Guide: Kullanıcı Kılavuzu
             CLI Reference: CLI Referansı
             Configuration: Yapılandırma
+            Registrations Through a GitHub App: GitHub App ile Kayıt
             Web Interface and MCP: Web Arayüzü ve MCP
             Execution Modes: Çalışma Modları
             Job Images: Job Image'ları
@@ -94,6 +95,7 @@ nav:
   - User Guide:
       - CLI Reference: cli.md
       - Configuration: configuration.md
+      - Registrations Through a GitHub App: github-app.md
       - Web Interface and MCP: web-interface.md
       - Execution Modes: execution-modes.md
       - Job Images: job-images.md
