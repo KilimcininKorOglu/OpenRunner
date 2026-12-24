@@ -1,3 +1,4 @@
 .git/
 .minisign/
+.homebrew/
 /target/
