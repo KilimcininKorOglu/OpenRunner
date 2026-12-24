@@ -79,20 +79,28 @@ main {
   overflow: hidden;
   background: var(--page);
   border: 1px solid var(--border);
-  border-top: 4px solid var(--accent);
   border-radius: 12px;
 }
 
-.good main {
-  border-top-color: var(--good);
+/* The strip that tells how the page ends; the card cuts its corners. */
+main::before {
+  display: block;
+  height: 4px;
+  grid-column: 1 / -1;
+  background: var(--accent);
+  content: "";
 }
 
-.wait main {
-  border-top-color: var(--warn);
+.good main::before {
+  background: var(--good);
 }
 
-.bad main {
-  border-top-color: var(--bad);
+.wait main::before {
+  background: var(--warn);
+}
+
+.bad main::before {
+  background: var(--bad);
 }
 
 /* The three steps: a row above the text on a narrow screen. */
