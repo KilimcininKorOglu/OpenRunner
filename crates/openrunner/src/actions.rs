@@ -755,14 +755,7 @@ async fn ensure_materialized(
     }
 
     log_download(out, &item.reference, info)?;
-    let fetched = match downloads.take(&cache_key).await {
-        Some(fetched) => fetched,
-        None => match source.settings.cache.cached_action_dir(&cache_key) {
-            Some(dir) => Ok(dir),
-            None => source.fetch(info, &cache_key, &store.actions_dir).await,
-        },
-    };
-    let cached_dir = fetched.map_err(PrepareActionError::Step)?;
+    let cached_dir = cached_dir(source, downloads, info, &cache_key, &store.actions_dir).await?;
     let dest = repo_dest.to_path_buf();
     off_thread(move || materialize_action(&cached_dir, &dest))
         .await
@@ -770,6 +763,25 @@ async fn ensure_materialized(
     fs::write(&sha_marker, &info.resolved_sha)
         .map_err(|e| PrepareActionError::Step(e.to_string()))?;
     Ok(())
+}
+
+/// The directory of the action in the cache: from the download that was
+/// started for it, from the cache, or from a download of its own.
+async fn cached_dir(
+    source: ActionSource<'_>,
+    downloads: &mut Downloads<'_>,
+    info: &ActionDownloadInfo,
+    key: &ActionCacheKey,
+    actions_dir: &Path,
+) -> Result<PathBuf, PrepareActionError> {
+    let fetched = match downloads.take(key).await {
+        Some(fetched) => fetched,
+        None => match source.settings.cache.cached_action_dir(key) {
+            Some(dir) => Ok(dir),
+            None => source.fetch(info, key, actions_dir).await,
+        },
+    };
+    fetched.map_err(PrepareActionError::Step)
 }
 
 fn is_already_materialized(repo_dest: &Path, sha_marker: &Path, expected_sha: &str) -> bool {
