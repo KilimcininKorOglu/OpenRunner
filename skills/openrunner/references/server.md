@@ -39,7 +39,7 @@ echo "== root-owned shared dirs"; find "$data" -maxdepth 3 -user root -not -path
 '
 ```
 
-Record from the output: the binary version, the unit `User` and hardening values, any `Environment=` keys that start with `OPENRUNNER_` (they override the file, see facts 8), the global `execution_mode` (missing means `auto`), `default_image` (missing means `ubuntu:24.04`), `label` (missing means `openrunner`), `fork_pull_requests_disabled`, `metrics_listen`, every `[registrations.*]` table, the registration names with their repository URLs, CPU count, total and available memory, free disk, Docker version, and root-owned shared directories (facts 21).
+Record from the output: the binary version, the unit `User` and hardening values, any `Environment=` keys that start with `OPENRUNNER_` (they override the file, see facts 8), the global `execution_mode` (missing means `auto`), `default_image` (when it is missing, facts 14 and 30 name the default of the version), `label` (missing means `openrunner`), `fork_pull_requests_disabled`, `metrics_listen`, every `[registrations.*]` table, the registration names with their repository URLs, CPU count, total and available memory, free disk, Docker version, and root-owned shared directories (facts 21).
 
 ## 3. Tool probes
 

@@ -114,7 +114,7 @@ With a host alias:
 
 Stop when OpenRunner is not installed on the server, and point the user to the Quick Start (https://openrunner.keremgok.tr/getting-started/). Installing OpenRunner is not part of this skill.
 
-Without SSH: use the documented defaults from `references/facts.md` (`auto` mode, `ubuntu:24.04`, label `openrunner`) and mark every server value "not measured".
+Without SSH: use the documented defaults from `references/facts.md` (`auto` mode, the default image of facts 14 and 30, label `openrunner`) and mark every server value "not measured".
 
 Work out the effective mode that this repository's registrations would get today: the `[registrations.<name>]` value, else the unit's `OPENRUNNER_EXECUTION_MODE`, else the global `execution_mode`, else `auto` (facts 8, 14).
 
@@ -147,7 +147,8 @@ Both modes:
 Container mode:
 
 - When the effective server mode stays `auto`, add `container: IMAGE` to every moved job, because without it an `auto` server runs the job on the host. Use the server's `default_image` unless the user names another image. When the server mode is `container`, the key is not needed.
-- Add an install step before the first use of each command that the image lacks, for example `sudo apt-get update && sudo apt-get install -y gh upx-ucl`. Check the package names with the throwaway-container install in `references/server.md`, section 3, before you write them.
+- When the image lacks commands that an OpenRunner job image has (facts 30), propose that image: as `container:` for the job, or as `default_image` of the server when the user agrees, because that holds for every registration.
+- Otherwise add an install step before the first use of each command that the image lacks, for example `sudo apt-get update && sudo apt-get install -y gh upx-ucl`. Check the package names with the throwaway-container install in `references/server.md`, section 3, before you write them.
 - Rewrite each workspace bind mount (facts 19). `docker build` with the workspace as context works unchanged; for a container that needs files from the workspace, use `docker create` plus `docker cp`. When the right rewrite is not clear from the workflow, ask the user.
 - Report the tests that skip or fail as root. Changing them is not part of the move unless the user asks.
 

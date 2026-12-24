@@ -25,7 +25,7 @@ Do not tell the user an OpenRunner behavior that is not in this file and that yo
 
 ## Execution modes
 
-14. `auto` (default): a job without `container:` and `services:` runs on the host; a job with `container:` or `services:`, and a Docker or Dockerfile action, runs through Docker. `host`: every job runs on the host, and `container:`, `services:` and Docker actions fail in "Set up job". `container`: every job runs in a container; a job without `container:` runs in `default_image` (default `ubuntu:24.04`). On a macOS server, `container:` and `services:` are refused in "Set up job" in every mode, so its jobs run on the host. Docs: `execution-modes.md`.
+14. `auto` (default): a job without `container:` and `services:` runs on the host; a job with `container:` or `services:`, and a Docker or Dockerfile action, runs through Docker. `host`: every job runs on the host, and `container:`, `services:` and Docker actions fail in "Set up job". `container`: every job runs in a container; a job without `container:` runs in `default_image` (default `ubuntu:24.04` in version 1.3.0 and older versions, fact 30 for newer ones). On a macOS server, `container:` and `services:` are refused in "Set up job" in every mode, so its jobs run on the host. Docs: `execution-modes.md`.
 15. A job that runs in a container has the steps "Initialize containers" and "Stop containers"; a job that runs on the host has neither. Docs: `protocol.md` section 5 (host jobs omit them). Measured: a container-mode job listed both steps.
 16. JavaScript actions get a Node.js runtime that OpenRunner downloads into `data_dir/externals`, on the host and in containers. Docs: `execution-modes.md`.
 
@@ -48,6 +48,10 @@ Do not tell the user an OpenRunner behavior that is not in this file and that yo
 
 26. On an AlmaLinux 9 server reached as root, `sudo -u openrunner openrunner ...` failed with `command not found`, because sudo's `secure_path` does not contain `/usr/local/bin`. The full path `/usr/local/bin/openrunner` worked. Measured.
 27. GitHub rejected new GitHub-hosted jobs on an account with "recent account payments have failed", while jobs on a self-hosted OpenRunner registration of the same account started and passed. Measured once, on 2026-12-20.
+
+## Job images
+
+30. OpenRunner publishes job images for Linux x64 and arm64 as tags of `ghcr.io/kilimcininkoroglu/openrunner-job`: `full` (common build tools, among them `gh`, `upx`, `rsync`, `cmake`, `shellcheck`, `psql`, Node.js, Python and the Docker CLI) and the smaller `go`, `rust`, `node` and `python`. Every version of OpenRunner can use them, in `default_image` or in `container:`. In versions after 1.3.0, `full` is the default of `default_image`. The tags move each week; a tag with a date, such as `go-20270104-12`, never moves. Docs: `job-images.md`. Measured: jobs with `actions/checkout`, the setup actions, `services:`, a Docker action and `docker build` passed in them on a Linux arm64 server.
 
 ## Dependency caches
 
