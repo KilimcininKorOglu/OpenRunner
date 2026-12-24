@@ -26,6 +26,9 @@ fn secret(dir: &Path) -> PathBuf {
     let path = dir.join("secret");
     fs::write(&path, b"x").unwrap();
     change(&path, &["/inheritance:r"]);
+    // The file keeps an entry for the user who made it.
+    let user = std::env::var("USERNAME").unwrap();
+    change(&path, &["/remove:g", &user]);
     change(
         &path,
         &[
