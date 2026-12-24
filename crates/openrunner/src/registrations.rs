@@ -9,6 +9,7 @@
 
 use std::fs::{self, DirBuilder, File};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
@@ -18,6 +19,7 @@ use crate::registration::{Registration, RegistrationDir, RegistrationError};
 pub const REGISTRATIONS_DIR: &str = "registrations";
 
 /// Mode of every directory `OpenRunner` creates here: the files hold a private key.
+#[cfg(unix)]
 const DIR_MODE: u32 = 0o700;
 
 const NEW_SUFFIX: &str = ".new";
@@ -178,17 +180,31 @@ impl Registrations {
     /// cannot be created.
     pub fn prepare(&self, name: &str, replace: bool) -> Result<Staging, StoreError> {
         let staging = self.checked(name, replace)?;
-        DirBuilder::new()
+        private_dirs()
             .recursive(true)
-            .mode(DIR_MODE)
             .create(&self.root)
             .map_err(|e| io_error(&self.root, e))?;
-        DirBuilder::new()
-            .mode(DIR_MODE)
+        private_dirs()
             .create(&staging.new)
             .map_err(|e| io_error(&staging.new, e))?;
         Ok(staging)
     }
+}
+
+/// A builder of directories for the owner only. On Windows a directory
+/// takes the access list of the one it is in.
+#[cfg(unix)]
+fn private_dirs() -> DirBuilder {
+    let mut builder = DirBuilder::new();
+    builder.mode(DIR_MODE);
+    builder
+}
+
+/// A builder of directories that take the access list of the directory
+/// they are in.
+#[cfg(windows)]
+fn private_dirs() -> DirBuilder {
+    DirBuilder::new()
 }
 
 /// `path` exists, as a file, a directory or a link.

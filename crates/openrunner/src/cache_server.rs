@@ -16,7 +16,10 @@ use std::convert::Infallible;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(unix)]
 use std::os::unix::fs::FileExt as _;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -875,8 +878,48 @@ fn write_pieces(archive: &Path, start: u64, mut pieces: mpsc::Receiver<Bytes>) -
     let file = OpenOptions::new().write(true).open(archive)?;
     let mut at = start;
     while let Some(piece) = pieces.blocking_recv() {
-        file.write_all_at(&piece, at)?;
+        write_at(&file, &piece, at)?;
         at += piece.len() as u64;
+    }
+    Ok(())
+}
+
+/// Writes all of `bytes` to `file` from the place `at`.
+#[cfg(unix)]
+fn write_at(file: &File, bytes: &[u8], at: u64) -> io::Result<()> {
+    file.write_all_at(bytes, at)
+}
+
+/// Writes all of `bytes` to `file` from the place `at`.
+#[cfg(windows)]
+fn write_at(file: &File, mut bytes: &[u8], mut at: u64) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let written = file.seek_write(bytes, at)?;
+        if written == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        bytes = &bytes[written..];
+        at += written as u64;
+    }
+    Ok(())
+}
+
+/// Fills `bytes` from the place `at` of `file`.
+#[cfg(unix)]
+fn read_at(file: &File, bytes: &mut [u8], at: u64) -> io::Result<()> {
+    file.read_exact_at(bytes, at)
+}
+
+/// Fills `bytes` from the place `at` of `file`.
+#[cfg(windows)]
+fn read_at(file: &File, mut bytes: &mut [u8], mut at: u64) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let read = file.seek_read(bytes, at)?;
+        if read == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        bytes = &mut bytes[read..];
+        at += read as u64;
     }
     Ok(())
 }
@@ -888,7 +931,7 @@ fn read_pieces(file: &File, (start, end): (u64, u64), pieces: &mpsc::Sender<io::
     while at < end {
         let size = usize::try_from(end - at).map_or(READ_SIZE, |left| left.min(READ_SIZE));
         let mut piece = vec![0; size];
-        let read = file.read_exact_at(&mut piece, at);
+        let read = read_at(file, &mut piece, at);
         let is_read = read.is_ok();
         let sent = pieces.blocking_send(read.map(|()| piece.into()));
         if !is_read || sent.is_err() {
