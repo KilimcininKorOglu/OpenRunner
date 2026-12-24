@@ -49,7 +49,8 @@ git --version
 gh --version | head -n 1
 upx --version | head -n 1
 ldconfig -p | grep -q 'libatomic\.so\.1'
-curl -fsS -o /dev/null https://api.github.com/zen
+# The certificates; the API of GitHub refuses shared addresses at times.
+curl -fsS -o /dev/null https://github.com/robots.txt
 cd "$(mktemp -d)"
 case "$target" in
   go)
