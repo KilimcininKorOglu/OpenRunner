@@ -88,6 +88,10 @@ Runner ortamında ilgili environment variable'lar tanımlandığında OpenRunner
 | `ACTIONS_RUNNER_HOOK_JOB_STARTED`   | `Set up runner`   | Job container başlatılmadan ve workflow adımlarından önce |
 | `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` | `Complete runner` | Workflow adımları ve container temizliğinden sonra        |
 
+Bu environment variable'lar bütün kayıtların job'larında geçerlidir. Bir kayda kendi hook'unu vermek için değeri o kaydın [`extra_env`](configuration.tr.md#bir-kaydn-joblarna-environment-variable-verme) bölümüne yazın. O kaydın job'larında yalnızca bu hook çalışır, genel hook çalışmaz. Boş değer, hook'u o kayıt için kapatır.
+
+`extra_env` web arayüzünden ve MCP'den değiştirilebilir. Bu yüzden şifreyi veya MCP token'ını bilen herkes, sunucuda bulunan bir script'i servise çalıştırtabilir.
+
 ### Desteklenen Hook Script Uzantıları
 
 Hook yolları mevcut bir dosyayı göstermeli ve desteklenen uzantılardan birine sahip olmalıdır:

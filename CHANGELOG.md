@@ -4,6 +4,7 @@
 
 ### Added
 - Job images with the common build tools for `x64` and `arm64`: `ghcr.io/kilimcininkoroglu/openrunner-job` with the tags `full`, `go`, `rust`, `node`, `python`, `php`, `java` (also for Kotlin), `dotnet` and `swift`.
+- `extra_env` under `[registrations.<name>]` gives the jobs of one registration environment variables of their own, as the `.env` file of the official runner does. A registration can also get a hook of its own this way. The web interface, MCP and `openrunner set` can change it, and no restart is needed.
 
 ### Changed
 - When a newer version of a job image arrives, OpenRunner removes the old version after the job, so old versions no longer fill the disk. It removes only images that a job used, and never one that has a tag or that a container uses.

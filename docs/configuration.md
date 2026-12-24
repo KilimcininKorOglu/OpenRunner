@@ -43,7 +43,7 @@ Every TOML key can be overridden by an uppercase environment variable named `OPE
 
 ## Per-Registration Overrides
 
-You can restrict container CPU and memory resources or override `execution_mode` and `cache_server` for individual registrations using `[registrations.<name>]` sections in `config.toml`:
+You can restrict container CPU and memory resources or override `execution_mode`, `cache_server` and environment variables for individual registrations using `[registrations.<name>]` sections in `config.toml`:
 
 ```toml
 [registrations.repo-a]
@@ -61,14 +61,36 @@ Constraints for resource limits:
 - `memory`: Positive number with unit suffix (`B`, `K`/`KB`/`KIB`, `M`/`MB`/`MIB`, `G`/`GB`/`GIB`, `T`/`TB`/`TIB`; passed to `docker create --memory`).
 - `execution_mode`: `auto`, `host`, or `container`.
 - `cache_server`: `true` or `false`, for the [local cache server](#keeping-the-dependency-caches-on-the-server).
+- `extra_env`: [environment variables for the jobs](#environment-variables-for-the-jobs-of-one-registration) of the registration.
 
 When using environment variables instead of TOML:
 
 - `OPENRUNNER_REGISTRATION_LIMITS="<reg>:cpus=<n>;memory=<size>,<reg2>:memory=<size>"`
 - `OPENRUNNER_REGISTRATION_EXECUTION_MODES="<reg>=<auto|host|container>,<reg2>=host"`
 - `OPENRUNNER_REGISTRATION_CACHE_SERVERS="<reg>=<true|false>,<reg2>=false"`
+- `OPENRUNNER_REGISTRATION_EXTRA_ENV='{"<reg>":{"<NAME>":"<value>"}}'` (JSON, so a value can hold any character of a path or a list)
 
 Setting one of these environment variables replaces all matching entries from `config.toml` (an empty value clears the map).
+
+### Environment Variables for the Jobs of One Registration
+
+The jobs get the environment of the service. `extra_env` changes it for the jobs of one registration, as the `.env` file of the official runner does for its runner:
+
+```toml
+[registrations.repo-a.extra_env]
+LANG = "C.UTF-8"
+JAVA_HOME = "/opt/jdk"
+DEBUG = ""
+ACTIONS_RUNNER_HOOK_JOB_STARTED = "/opt/hooks/repo-a.sh"
+```
+
+- A value replaces the value that the service has for the same name. An empty value removes the variable from the jobs.
+- The variables go to the steps and actions that run on the host, and to the [job hooks](security-and-hooks.md#job-lifecycle-hooks). Steps inside a container do not get them. Use `env:` in the workflow for these steps.
+- A value under `env:` in the workflow wins over `extra_env`.
+- Only the jobs get the variables. The settings of the service itself, such as its proxy, still come from the environment of the service.
+- Each value is one line of text. OpenRunner sets `RUNNER_TRACKING_ID` itself, so a value for it has no effect.
+
+The values are not secret. They are not masked in the job logs, and everyone who can open the web interface or has the MCP token can read and change them. Keep tokens and passwords in the secrets of GitHub.
 
 ## Limiting the Jobs of the Server
 

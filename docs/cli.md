@@ -178,9 +178,15 @@ sudo -u openrunner openrunner set fork_pull_requests_disabled repo-a,repo-b
 sudo -u openrunner openrunner set execution_mode container --registration repo-a
 ```
 
-| Option                  | Type   | Description                                                                                                                   |
-|-------------------------|--------|-------------------------------------------------------------------------------------------------------------------------------|
-| `--registration <name>` | String | Change `cpus`, `memory`, `execution_mode`, or `cache_server` only for this registration; the value `""` removes the own value |
+| Option                  | Type   | Description                                                                                                                                |
+|-------------------------|--------|--------------------------------------------------------------------------------------------------------------------------------------------|
+| `--registration <name>` | String | Change `cpus`, `memory`, `execution_mode`, `cache_server`, or `extra_env` only for this registration; the value `""` removes the own value |
+
+`extra_env` takes all [environment variables of the registration](configuration.md#environment-variables-for-the-jobs-of-one-registration) at once, one `NAME=value` on each line. A variable that the new value does not name is removed:
+
+```sh
+sudo -u openrunner openrunner set extra_env $'LANG=C.UTF-8\nJAVA_HOME=/opt/jdk' --registration repo-a
+```
 
 The command keeps the comments and the other lines of the file. It refuses a wrong value, a setting that an environment variable sets, and a change with which the service could not start. The file then stays as it is, and the exit code is `1`. The exit code is also `1` when a running service did not take the change.
 

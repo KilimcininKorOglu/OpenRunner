@@ -43,7 +43,7 @@ Her TOML key'i `OPENRUNNER_<KEY>` biçimindeki büyük harfli environment variab
 
 ## Kayıt Bazlı Geçersiz Kılmalar
 
-`config.toml` içinde `[registrations.<ad>]` bölümleri kullanarak belirli kayıtlar için container CPU/bellek sınırları, `execution_mode` veya `cache_server` değeri tanımlayabilirsiniz:
+`config.toml` içinde `[registrations.<ad>]` bölümleri kullanarak belirli kayıtlar için container CPU/bellek sınırları, `execution_mode` değeri, `cache_server` değeri veya environment variable'lar tanımlayabilirsiniz:
 
 ```toml
 [registrations.repo-a]
@@ -61,14 +61,36 @@ Kaynak sınırı kuralları:
 - `memory`: Birim son ekli pozitif sayı (`B`, `K`/`KB`/`KIB`, `M`/`MB`/`MIB`, `G`/`GB`/`GIB`, `T`/`TB`/`TIB`; `docker create --memory` parametresine aktarılır).
 - `execution_mode`: `auto`, `host` veya `container`.
 - `cache_server`: [Yerel cache sunucusu](#dependency-cachelerini-sunucuda-tutma) için `true` veya `false`.
+- `extra_env`: Kaydın [job'larına verilen environment variable'lar](#bir-kaydn-joblarna-environment-variable-verme).
 
 TOML yerine environment variable kullanırken:
 
 - `OPENRUNNER_REGISTRATION_LIMITS="<kayıt>:cpus=<n>;memory=<boyut>,<kayıt2>:memory=<boyut>"`
 - `OPENRUNNER_REGISTRATION_EXECUTION_MODES="<kayıt>=<auto|host|container>,<kayıt2>=host"`
 - `OPENRUNNER_REGISTRATION_CACHE_SERVERS="<kayıt>=<true|false>,<kayıt2>=false"`
+- `OPENRUNNER_REGISTRATION_EXTRA_ENV='{"<kayıt>":{"<AD>":"<değer>"}}'` (JSON biçimindedir, bu yüzden değerde dosya yolu veya listedeki her karakter kullanılabilir)
 
 Bu environment variable'lar tanımlandığında TOML içindeki ilgili kayıt ayarlarının tamamını ezer (boş değer eşlemeyi temizler).
+
+### Bir Kaydın Job'larına Environment Variable Verme
+
+Job'lar servisin ortamındaki environment variable'ları alır. `extra_env` bunları tek bir kaydın job'ları için değiştirir. Resmi runner'da aynı işi runner'ın `.env` dosyası yapar:
+
+```toml
+[registrations.repo-a.extra_env]
+LANG = "C.UTF-8"
+JAVA_HOME = "/opt/jdk"
+DEBUG = ""
+ACTIONS_RUNNER_HOOK_JOB_STARTED = "/opt/hooks/repo-a.sh"
+```
+
+- Buradaki değer, servisin ortamındaki aynı adlı değerin yerine geçer. Boş değer, environment variable'ı job'lardan kaldırır.
+- Değerler host üzerinde çalışan adımlara, action'lara ve [job hook'larına](security-and-hooks.tr.md#job-yasam-dongusu-hooklar) verilir. Container içindeki adımlar bunları almaz. O adımlar için workflow'daki `env:` alanını kullanın.
+- Workflow'daki `env:` değeri, `extra_env` değerinden önce gelir.
+- Değerleri yalnızca job'lar alır. Servisin kendi ayarları, örneğin proxy, yine servisin ortamından gelir.
+- Her değer tek satırdır. `RUNNER_TRACKING_ID` değerini OpenRunner kendisi belirler, bu yüzden burada verilen değerin etkisi olmaz.
+
+Bu değerler gizli değildir. Job log'larında maskelenmezler. Web arayüzünü açabilen veya MCP token'ını bilen herkes onları okuyabilir ve değiştirebilir. Token ve şifreleri GitHub secret'larında tutun.
 
 ## Sunucudaki Job Sayısını Sınırlama
 

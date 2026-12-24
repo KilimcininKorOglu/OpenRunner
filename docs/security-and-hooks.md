@@ -88,6 +88,10 @@ OpenRunner runs custom host scripts before and after every job when configured v
 | `ACTIONS_RUNNER_HOOK_JOB_STARTED`   | `Set up runner`   | Before job container startup and workflow steps |
 | `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` | `Complete runner` | After workflow steps and container teardown     |
 
+These variables hold for the jobs of every registration. To give one registration a hook of its own, set the variable in its [`extra_env`](configuration.md#environment-variables-for-the-jobs-of-one-registration). Its jobs then run only that hook, and the general one does not run. An empty value turns the hook off for the registration.
+
+The web interface and MCP can change `extra_env`. Everyone with the password or the MCP token can therefore make the service run a script that is on the server.
+
 ### Supported Hook Script Extensions
 
 Hook paths must point to an existing file with one of the supported extensions:
