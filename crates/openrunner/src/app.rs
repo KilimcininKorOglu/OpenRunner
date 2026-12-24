@@ -17,7 +17,10 @@ use openrunner_protocol::vss;
 use openrunner_worker::cache::CacheManager;
 use openrunner_worker::process::Waits;
 use tokio::net::TcpListener;
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
+#[cfg(windows)]
+use tokio::signal::windows::{ctrl_break, ctrl_c};
 use tokio::sync::{mpsc, watch};
 use tokio::task::LocalSet;
 
@@ -1116,7 +1119,20 @@ fn load_registrations(store: &Registrations) -> Result<Vec<Served>, StoreError> 
         .collect())
 }
 
+/// Waits for Ctrl-C or Ctrl-Break and writes a line.
+#[cfg(windows)]
+async fn stop_signal<T: Terminal>(terminal: &Rc<RefCell<T>>) -> io::Result<()> {
+    let mut interrupt = ctrl_c()?;
+    let mut stop = ctrl_break()?;
+    tokio::select! {
+        _ = interrupt.recv() => {}
+        _ = stop.recv() => {}
+    }
+    terminal.borrow_mut().write("Exiting...\n")
+}
+
 /// Waits for SIGINT or SIGTERM. Ctrl-C also writes a line.
+#[cfg(unix)]
 async fn stop_signal<T: Terminal>(terminal: &Rc<RefCell<T>>) -> io::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
