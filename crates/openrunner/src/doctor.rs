@@ -483,6 +483,7 @@ fn refused(name: &str, error: &CallError) -> String {
 /// # Errors
 ///
 /// Fails when the file has none or cannot be read.
+#[cfg(unix)]
 pub fn label(path: &Path) -> io::Result<String> {
     let mut label = [0; 256];
     let length = rustix::fs::getxattr(path, "security.selinux", &mut label[..])?;
