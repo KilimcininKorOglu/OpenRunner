@@ -2,6 +2,8 @@
 //! machine in the manifest, and what GitHub answered about the App. A page
 //! must show each one as text and run no script.
 
+use std::fmt::Write;
+
 use super::*;
 use crate::github_app::tests::example_app;
 
@@ -79,6 +81,59 @@ fn the_page_of_a_connected_app_leads_to_the_choice_of_its_repositories() {
     assert!(page.contains(link), "{page}");
     assert!(page.contains(r#"<p class="name">example-app (example-owner)</p>"#));
     assert!(!page.contains("<form"), "{page}");
+}
+
+/// The list of the three steps with `marks` on its items.
+fn steps(labels: [&str; 3], marks: [&str; 3]) -> String {
+    let mut list = String::from(r#"<ol class="steps">"#);
+    for (label, mark) in labels.iter().zip(marks) {
+        write!(list, "<li{mark}><span>{label}</span></li>").unwrap();
+    }
+    list + "</ol>"
+}
+
+/// The owner asked for the way on the page: approve the App, choose its
+/// repositories, done. The reader must see which step the page is at.
+#[test]
+fn a_page_of_the_way_marks_its_step_and_the_steps_before_it() {
+    const NOW: &str = r#" class="now" aria-current="step""#;
+    const DONE: &str = r#" class="done""#;
+    let english = [
+        "Approve the App on GitHub",
+        "Choose the repositories",
+        "Done",
+    ];
+    let turkish = [
+        "App&#39;i GitHub&#39;da onaylayın",
+        "Repoları seçin",
+        "Bitti",
+    ];
+    let pages = [
+        (Told::Start(form()), [NOW, "", ""]),
+        (Told::Connected(example_app()), [DONE, NOW, ""]),
+        (Told::Taking, [DONE, NOW, ""]),
+    ];
+    for (told, marks) in pages {
+        for (language, labels) in [(Language::En, english), (Language::Tr, turkish)] {
+            let page = told.page(language);
+            assert!(page.contains(&steps(labels, marks)), "{page}");
+            assert_eq!(page.matches("<ol").count(), 1, "{page}");
+            assert!(page.contains(r#"<div class="shell">"#), "{page}");
+        }
+    }
+}
+
+/// These pages are no step of the way, so a list would mark a wrong one.
+#[test]
+fn a_page_beside_the_way_shows_no_steps() {
+    for told in [Told::Busy, Told::Failed, Told::Unknown] {
+        for language in [Language::En, Language::Tr] {
+            let page = told.page(language);
+            assert!(!page.contains("<ol"), "{page}");
+            assert!(!page.contains("<li>") && !page.contains("<li "), "{page}");
+            assert!(page.contains(r#"<div class="shell plain">"#), "{page}");
+        }
+    }
 }
 
 #[test]

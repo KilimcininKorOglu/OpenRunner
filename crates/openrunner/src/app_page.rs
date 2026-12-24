@@ -3,6 +3,8 @@
 //! what the admin reads after GitHub sent the browser back. They hold no
 //! script, and every value in them is written as text.
 
+use std::cmp::Ordering;
+
 use hyper::StatusCode;
 use hyper::header::HeaderMap;
 
@@ -198,20 +200,78 @@ impl Told {
             rest.push_str(&escaped(line));
             rest.push_str("</p>");
         }
+        let way = self.step().map(|now| steps(STEPS[language as usize], now));
+        let shell = if way.is_some() {
+            "shell"
+        } else {
+            "shell plain"
+        };
         format!(
             "<!doctype html>\n<html lang=\"{}\"><head><meta charset=\"utf-8\">\
              <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
              <title>{} - OpenRunner</title>\
              <link rel=\"stylesheet\" href=\"{STYLE_PATH}\"></head>\
-             <body><main><p class=\"brand\">OpenRunner</p><h1>{}</h1><p>{}</p>{}{}</main></body></html>\n",
+             <body{}><div class=\"{shell}\">\
+             <p class=\"top\"><span class=\"brand\">OpenRunner</span>\
+             <span class=\"tag\">GitHub App</span></p>\
+             <main>{}<div class=\"body\"><h1>{}</h1><p>{}</p>{}{}</div></main>\
+             </div></body></html>\n",
             language.name(),
             escaped(texts.title),
+            self.mood(),
+            way.unwrap_or_default(),
             escaped(texts.title),
             escaped(first),
             self.detail(texts.action),
             rest
         )
     }
+
+    /// The place of the page among [`STEPS`]; none for a page beside them.
+    const fn step(&self) -> Option<usize> {
+        match self {
+            Self::Start(_) => Some(0),
+            Self::Connected(_) | Self::Taking => Some(1),
+            Self::Busy | Self::Failed | Self::Unknown => None,
+        }
+    }
+
+    /// The attribute of the page that picks the color of its end.
+    const fn mood(&self) -> &'static str {
+        match self {
+            Self::Start(_) | Self::Taking => "",
+            Self::Connected(_) => " class=\"good\"",
+            Self::Busy => " class=\"wait\"",
+            Self::Failed | Self::Unknown => " class=\"bad\"",
+        }
+    }
+}
+
+/// The steps that connect the App, in English and in Turkish.
+const STEPS: [[&str; 3]; 2] = [
+    [
+        "Approve the App on GitHub",
+        "Choose the repositories",
+        "Done",
+    ],
+    ["App'i GitHub'da onaylayın", "Repoları seçin", "Bitti"],
+];
+
+/// The list of the steps `labels`, with the one at `now` and the ones
+/// before it marked.
+fn steps(labels: [&str; 3], now: usize) -> String {
+    let mut list = String::from("<ol class=\"steps\">");
+    for (place, label) in labels.iter().enumerate() {
+        list.push_str(match place.cmp(&now) {
+            Ordering::Less => "<li class=\"done\"><span>",
+            Ordering::Equal => "<li class=\"now\" aria-current=\"step\"><span>",
+            Ordering::Greater => "<li><span>",
+        });
+        list.push_str(&escaped(label));
+        list.push_str("</span></li>");
+    }
+    list.push_str("</ol>");
+    list
 }
 
 /// `text` as the text of a page or the value of an attribute in quotes.
