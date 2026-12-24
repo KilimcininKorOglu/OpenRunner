@@ -116,6 +116,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Build the Linux packages
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          for arch in x64 arm64; do
+            deploy/package/build.sh "$version" "$arch" "dist/openrunner-linux-$arch" dist
+          done
+          deploy/package/test.sh "$version" dist
       - name: Install minisign
         run: |
           sudo apt-get update -qq
@@ -129,14 +139,14 @@ jobs:
           test -n "${MINISIGN_SECRET_KEY:-}"
           test -n "${MINISIGN_PASSWORD:-}"
           chmod 0755 dist/openrunner-linux-x64 dist/openrunner-linux-arm64 dist/openrunner-darwin-arm64
-          (cd dist && sha256sum openrunner-linux-x64 openrunner-linux-arm64 openrunner-darwin-arm64 > SHA256SUMS)
+          (cd dist && sha256sum openrunner* > SHA256SUMS)
 
           key_file=$(mktemp)
           trap 'rm -f "$key_file"' EXIT
           chmod 0600 "$key_file"
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key_file"
 
-          for item in dist/openrunner-linux-x64 dist/openrunner-linux-arm64 dist/openrunner-darwin-arm64 dist/SHA256SUMS; do
+          for item in dist/*; do
             printf '%s\n' "$MINISIGN_PASSWORD" | minisign -Sm "$item" -s "$key_file"
             minisign -Vm "$item" -P "$PUBLIC_KEY"
           done
@@ -151,13 +161,6 @@ jobs:
           test -s "$notes"
           gh release create "$GITHUB_REF_NAME" \
             -R "$GITHUB_REPOSITORY" \
-            dist/openrunner-linux-x64 \
-            dist/openrunner-linux-x64.minisig \
-            dist/openrunner-linux-arm64 \
-            dist/openrunner-linux-arm64.minisig \
-            dist/openrunner-darwin-arm64 \
-            dist/openrunner-darwin-arm64.minisig \
-            dist/SHA256SUMS \
-            dist/SHA256SUMS.minisig \
+            dist/* \
             --title "$GITHUB_REF_NAME" \
             --notes-file "$notes"
