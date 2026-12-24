@@ -864,6 +864,8 @@ async fn the_lock_is_renewed_while_the_job_runs_and_not_after_it() {
     let tls = TlsMock::start().await;
     held_job(&tls, vec![(renewed(), 100)], Duration::from_millis(600)).await;
     let run = run_renewing(&tls).await;
+    // A renew that the end of the job cut may still reach the server.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let renewed = renews(&tls).await;
     assert!(renewed >= 3, "{renewed}");
     tokio::time::sleep(Duration::from_millis(300)).await;
