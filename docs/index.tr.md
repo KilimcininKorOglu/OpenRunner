@@ -32,6 +32,7 @@ Tek bir `openrunner` süreci birden fazla repository, organization ve enterprise
 | [Yapılandırma](configuration.tr.md)                                | `config.toml`, `OPENRUNNER_*` environment override'ları, sınırlar, proxy ve HTTP ayarları                                       |
 | [Web Arayüzü ve MCP](web-interface.tr.md)                          | İkisini açma, SSH tüneli ve reverse proxy, sayfalar, MCP tool'ları ve yapay zekâ istemcisi bağlamadan önce bilinmesi gerekenler |
 | [Çalışma Modları](execution-modes.tr.md)                           | `auto`, `host` ve `container` modlarının host runtime ve Docker seçim kuralları                                                 |
+| [Job Image'ları](job-images.tr.md)                                 | Sık kullanılan araçları içeren image'lar, dillere özel image'lar, tag'ler ve sabit sürümler                                     |
 | [Güvenlik ve Hook'lar](security-and-hooks.tr.md)                   | Fork PR engelleme, dosya izinleri, secret maskeleme, TLS, sertleştirme ve job hook'ları                                         |
 | [Gözlemlenebilirlik ve Bakım](observability-and-maintenance.tr.md) | Prometheus `/metrics`, açılış crash temizliği, ortak cache'ler ve tanılama logları                                              |
 | [Güncelleme ve Sorun Giderme](updating-and-troubleshooting.tr.md)  | İmzalı `openrunner update`, servis yeniden başlatma ve yaygın hata çözümleri                                                    |

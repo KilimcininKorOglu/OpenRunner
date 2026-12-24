@@ -18,7 +18,7 @@ Her TOML key'i `OPENRUNNER_<KEY>` biçimindeki büyük harfli environment variab
 |-------------------------------|------------------------------------------|----------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `data_dir`                    | `OPENRUNNER_DATA_DIR`                    | `/var/lib/openrunner`                                                | `versions/`, `registrations/`, `work/`, `cache/` (`actions/` ve `tools/`), `externals/`, `history/` ve `pages/` dizinlerini tutan mutlak yol (`deploy/install-macos.sh` `$HOME/.local/share/openrunner` ayarlar) |
 | `execution_mode`              | `OPENRUNNER_EXECUTION_MODE`              | `auto`                                                               | `auto`, `host` veya `container`                                                                                                                                                                                  |
-| `default_image`               | `OPENRUNNER_DEFAULT_IMAGE`               | `ubuntu:24.04`                                                       | `container:` içermeyen `container`-modu veya yalnız servis tanımlı job'ların image'ı; boş, boşluklu, tırnaklı veya `-` ile başlayan değer reddedilir                                                             |
+| `default_image`               | `OPENRUNNER_DEFAULT_IMAGE`               | `ghcr.io/kilimcininkoroglu/openrunner-job:full`                      | `container:` içermeyen `container`-modu veya yalnız servis tanımlı job'ların image'ı ([Job Image'ları](job-images.tr.md) sayfasına bakın); boş, boşluklu, tırnaklı veya `-` ile başlayan değer reddedilir        |
 | `label`                       | `OPENRUNNER_LABEL`                       | `openrunner`                                                         | Kayıtlara eklenen sistem label'ı; en fazla 256 UTF-16 birimi, virgül ve kenar boşluğu içeremez                                                                                                                   |
 | `log_level`                   | `OPENRUNNER_LOG_LEVEL`                   | `info`                                                               | `error`, `warn`, `info`, `debug` veya `trace`                                                                                                                                                                    |
 | `log_format`                  | `OPENRUNNER_LOG_FORMAT`                  | `text`                                                               | `text` veya [her satırı bir JSON nesnesi](observability-and-maintenance.tr.md#json-bicimi) olarak yazan `json`                                                                                                   |
@@ -153,7 +153,7 @@ Hiç kayıt kalmadığında servis açık kalır ve yeni kayıt bekler. Kayıt y
 data_dir = "/var/lib/openrunner"
 bin_link = "/usr/local/bin/openrunner"
 execution_mode = "auto"
-default_image = "ubuntu:24.04"
+default_image = "ghcr.io/kilimcininkoroglu/openrunner-job:full"
 label = "openrunner"
 log_level = "info"
 log_format = "text"

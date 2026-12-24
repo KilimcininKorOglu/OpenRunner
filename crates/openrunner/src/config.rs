@@ -28,8 +28,9 @@ pub const DEFAULT_BIN_LINK: &str = "/usr/local/bin/openrunner";
 pub const DEFAULT_REPORTED_VERSION: &str = "3.0.0";
 /// The system label that marks an `OpenRunner` registration.
 pub const DEFAULT_LABEL: &str = "openrunner";
-/// The image of a job that names no container.
-pub const DEFAULT_IMAGE: &str = "ubuntu:24.04";
+/// The image of a job that names no container: the `full` target of
+/// `images/Dockerfile`, with the tools that jobs expect.
+pub const DEFAULT_IMAGE: &str = "ghcr.io/kilimcininkoroglu/openrunner-job:full";
 /// Default shared action/tool cache limit (10 GiB).
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// Default limit of the local cache server for all repositories (20 GiB).
@@ -1219,7 +1220,7 @@ mod tests {
                 log_level: LogLevel::Info,
                 log_format: LogFormat::Text,
                 label: "openrunner".to_owned(),
-                default_image: "ubuntu:24.04".to_owned(),
+                default_image: "ghcr.io/kilimcininkoroglu/openrunner-job:full".to_owned(),
                 execution_mode: ExecutionPolicy::Auto,
                 fork_pull_requests_disabled: Vec::new(),
                 cache_max_size: DEFAULT_CACHE_MAX_BYTES,

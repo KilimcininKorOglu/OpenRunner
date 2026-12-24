@@ -78,6 +78,7 @@ plugins:
             Configuration: Yapılandırma
             Web Interface and MCP: Web Arayüzü ve MCP
             Execution Modes: Çalışma Modları
+            Job Images: Job Image'ları
             Security and Hooks: Güvenlik ve Hook'lar
             Observability and Maintenance: Gözlemlenebilirlik ve Bakım
             Updating and Troubleshooting: Güncelleme ve Sorun Giderme
@@ -95,6 +96,7 @@ nav:
       - Configuration: configuration.md
       - Web Interface and MCP: web-interface.md
       - Execution Modes: execution-modes.md
+      - Job Images: job-images.md
       - Security and Hooks: security-and-hooks.md
       - Observability and Maintenance: observability-and-maintenance.md
       - Updating and Troubleshooting: updating-and-troubleshooting.md

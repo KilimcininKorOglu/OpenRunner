@@ -6,7 +6,7 @@ OpenRunner, job'ların doğrudan host üzerinde mi yoksa Docker container'ları 
 
 - **`auto` (varsayılan)**: Host çalışma modunda başlar; böylece düz job'lar Linux (`x64`/`arm64`) veya Apple Silicon macOS (`arm64`) üzerinde Docker gerekmeden doğal olarak çalışır. Job bir `container:`, `services:`, Docker registry action veya Dockerfile action adımı kullanıyorsa OpenRunner işi Docker üzerinden yürütür.
 - **`host`**: Tüm job'ları host üzerinde zorlar ve Docker kullanımını yasaklar. `container:` veya `services:` tanımlayan job'lar `Set up job` aşamasında reddedilir; Docker/Dockerfile action adımları açık bir hata döndürür.
-- **`container`**: Job'ları her zaman bir Docker container içinde çalıştırır. Job `container:` tanımlamıyorsa `default_image` (varsayılan `ubuntu:24.04`) başlatılır ve work, workspace, temp, actions, tool cache ve externals dizinleri container içine mount edilir.
+- **`container`**: Job'ları her zaman bir Docker container içinde çalıştırır. Job `container:` tanımlamıyorsa `default_image` (varsayılan olarak `full` [job image'ı](job-images.tr.md)) başlatılır ve work, workspace, temp, actions, tool cache ve externals dizinleri container içine mount edilir.
 
 ## Karar Matrisi
 

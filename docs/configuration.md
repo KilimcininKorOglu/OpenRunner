@@ -18,7 +18,7 @@ Every TOML key can be overridden by an uppercase environment variable named `OPE
 |-------------------------------|------------------------------------------|----------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `data_dir`                    | `OPENRUNNER_DATA_DIR`                    | `/var/lib/openrunner`                                                | Absolute path holding `versions/`, `registrations/`, `work/`, `cache/` (`actions/` and `tools/`), `externals/`, `history/`, and `pages/` (`deploy/install-macos.sh` sets `$HOME/.local/share/openrunner`) |
 | `execution_mode`              | `OPENRUNNER_EXECUTION_MODE`              | `auto`                                                               | `auto`, `host`, or `container`                                                                                                                                                                            |
-| `default_image`               | `OPENRUNNER_DEFAULT_IMAGE`               | `ubuntu:24.04`                                                       | Image for `container`-mode or service-only jobs with no `container:` key; non-empty, no spaces, tabs, double quotes, or leading `-`                                                                       |
+| `default_image`               | `OPENRUNNER_DEFAULT_IMAGE`               | `ghcr.io/kilimcininkoroglu/openrunner-job:full`                      | Image for `container`-mode or service-only jobs with no `container:` key (see [Job Images](job-images.md)); non-empty, no spaces, tabs, double quotes, or leading `-`                                     |
 | `label`                       | `OPENRUNNER_LABEL`                       | `openrunner`                                                         | Non-empty system label added to registrations; max 256 UTF-16 code units, no commas or surrounding spaces                                                                                                 |
 | `log_level`                   | `OPENRUNNER_LOG_LEVEL`                   | `info`                                                               | `error`, `warn`, `info`, `debug`, or `trace`                                                                                                                                                              |
 | `log_format`                  | `OPENRUNNER_LOG_FORMAT`                  | `text`                                                               | `text`, or `json` for [one JSON object per line](observability-and-maintenance.md#json-format)                                                                                                            |
@@ -153,7 +153,7 @@ When no registration is left, the service stays up and waits for the next one. A
 data_dir = "/var/lib/openrunner"
 bin_link = "/usr/local/bin/openrunner"
 execution_mode = "auto"
-default_image = "ubuntu:24.04"
+default_image = "ghcr.io/kilimcininkoroglu/openrunner-job:full"
 label = "openrunner"
 log_level = "info"
 log_format = "text"

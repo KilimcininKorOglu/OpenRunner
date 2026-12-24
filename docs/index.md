@@ -32,6 +32,7 @@ One `openrunner` process serves multiple repository, organization, and enterpris
 | [Configuration](configuration.md)                                 | `config.toml`, `OPENRUNNER_*` environment overrides, limits, proxies, and HTTP tuning                                 |
 | [Web Interface and MCP](web-interface.md)                         | Turning both on, SSH tunnel and reverse proxy, the pages, MCP tools, and what to know before you connect an AI client |
 | [Execution Modes](execution-modes.md)                             | How `auto`, `host`, and `container` modes select host runtimes and Docker containers                                  |
+| [Job Images](job-images.md)                                       | Images with the common build tools and one language each, their tags, and fixed versions                              |
 | [Security and Hooks](security-and-hooks.md)                       | Fork PR blocking, file permissions, secret masking, TLS, hardening, and job hooks                                     |
 | [Observability and Maintenance](observability-and-maintenance.md) | Prometheus `/metrics`, startup crash cleanup, shared caches, and diagnostic logs                                      |
 | [Updating and Troubleshooting](updating-and-troubleshooting.md)   | Signed `openrunner update`, service restarts, and common issue diagnostics                                            |
