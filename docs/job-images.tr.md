@@ -18,7 +18,7 @@ ghcr.io/kilimcininkoroglu/openrunner-job
 
 Bütün image'lar Ubuntu 24.04 tabanlıdır ve `root` olarak çalışır. Hepsinde `bash`, `git`, `curl`, `jq`, `make`, `sudo`, `ssh`, `gh`, `upx`, `rsync`, `tar`, `zstd`, `xz`, `zip` ve `unzip` bulunur. Başka paketleri `apt-get update` ve `apt-get install` ile kurun. Bir dilin başka bir sürümü için o dilin action'ını kullanın, örneğin `actions/setup-go`.
 
-`full`, `default_image` ayarının varsayılan değeridir: container içinde çalışan ve image belirtmeyen job'lar onu kullanır. En büyük image budur ve onu ilk job indirir.
+`full`, `default_image` ayarının varsayılan değeridir: container içinde çalışan ve image belirtmeyen job'lar onu kullanır. En büyük image budur. Onu, ihtiyaç duyan ilk job indirir. Servis açılışta [tool cache sahipliğini](execution-modes.tr.md#tool-cache-sahipligi) onarıyorsa image o sırada iner.
 
 ## Image Kullanma
 

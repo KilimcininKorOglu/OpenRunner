@@ -18,7 +18,7 @@ ghcr.io/kilimcininkoroglu/openrunner-job
 
 Every image is based on Ubuntu 24.04, runs as `root` and has `bash`, `git`, `curl`, `jq`, `make`, `sudo`, `ssh`, `gh`, `upx`, `rsync`, `tar`, `zstd`, `xz`, `zip` and `unzip`. Install other packages with `apt-get update` and `apt-get install`. For another version of a language, use the action for it, for example `actions/setup-go`.
 
-`full` is `default_image`: a job in a container that names no image runs in it. It is the largest of the images, and the first job downloads it.
+`full` is `default_image`: a job in a container that names no image runs in it. It is the largest of the images. The first job that needs it downloads it, or the start of the service when it repairs the [owner of the tool cache](execution-modes.md#tool-cache-owner).
 
 ## Use an Image
 
