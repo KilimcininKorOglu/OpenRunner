@@ -678,6 +678,11 @@ impl Worker {
         // It takes no new job before it loses its settings, since one of
         // them may refuse jobs.
         self.settings.reload().await;
+        // What the service closed for itself may come back under the same
+        // name, and then it has the settings that the admin gave it.
+        if task.reply.is_some() {
+            return Ended::DONE;
+        }
         match self.settings.forget(&task.name) {
             Ok(false) => Ended::DONE,
             Ok(true) => {

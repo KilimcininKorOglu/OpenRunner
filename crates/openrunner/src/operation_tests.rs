@@ -697,6 +697,21 @@ async fn a_removed_registration_goes_with_its_files_and_values() {
     assert_eq!(machine.logged(), Vec::<String>::new());
 }
 
+/// A repository that is chosen again gets its registration back under the
+/// same name, so the values that the admin gave it must still be there.
+#[tokio::test(flavor = "current_thread")]
+async fn a_registration_that_the_service_closed_keeps_its_values() {
+    let tls = TlsMock::start().await;
+    let machine = Machine::new(&tls, WITH_VALUES);
+    removing::registration(&machine.data(), "repo-a", &removing::settings(false));
+    let closed = machine.operations.close_quietly("repo-a").unwrap();
+    let outcome = machine.while_serving(async { closed.await.unwrap() }).await;
+    assert_eq!(outcome.state, State::Done);
+    assert_eq!(machine.registrations(), Vec::<String>::new());
+    assert_eq!(machine.config(), WITH_VALUES);
+    assert_eq!(adding::calls(&tls).await, Vec::<String>::new());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_local_removal_asks_github_nothing() {
     let (tls, machine) = removable("label = \"team\" # kept\n").await;
