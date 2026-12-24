@@ -87,7 +87,7 @@ jobs:
         run: cargo clippy -p openrunner-windows -p openrunner-worker --all-targets -- -D warnings
       - name: Test the system calls
         if: ${{ !cancelled() }}
-        run: cargo test --no-fail-fast -p openrunner-windows
+        run: cargo test --no-fail-fast -p openrunner-windows -- --nocapture
       - name: Test the worker crate
         if: ${{ !cancelled() }}
         run: cargo test --no-fail-fast -p openrunner-worker

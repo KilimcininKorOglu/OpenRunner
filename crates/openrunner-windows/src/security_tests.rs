@@ -63,6 +63,36 @@ fn a_file_of_the_trusted_accounts_is_open_to_no_other_account() {
 }
 
 #[test]
+fn a_file_written_in_a_directory_of_the_trusted_accounts_has_no_other_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("plain");
+    fs::write(&plain, b"x").unwrap();
+    println!("a new file:\n{}", listing(&plain));
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    println!("a new directory:\n{}", listing(&locked));
+    change(&locked, &["/inheritance:r"]);
+    println!("without the inherited entries:\n{}", listing(&locked));
+    change(
+        &locked,
+        &[
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "*S-1-5-20:(OI)(CI)M",
+        ],
+    );
+    let user = std::env::var("USERNAME").unwrap();
+    change(&locked, &["/remove:g", &user]);
+    println!("the directory of the service:\n{}", listing(&locked));
+    let path = locked.join("secret");
+    fs::write(&path, b"x").unwrap();
+    let read = grants(&File::open(&path).unwrap()).unwrap();
+    println!("a file written in it:\n{}{read:?}", listing(&path));
+    assert_eq!(reader(&path), None, "{read:?}");
+}
+
+#[test]
 fn a_file_that_the_users_group_may_read_names_the_group() {
     let dir = tempfile::tempdir().unwrap();
     let path = secret(dir.path());
