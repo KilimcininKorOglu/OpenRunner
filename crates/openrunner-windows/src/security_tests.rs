@@ -25,10 +25,10 @@ fn change(path: &Path, arguments: &[&str]) {
 fn secret(dir: &Path) -> PathBuf {
     let path = dir.join("secret");
     fs::write(&path, b"x").unwrap();
+    change(&path, &["/inheritance:r"]);
     change(
         &path,
         &[
-            "/inheritance:r",
             "/grant:r",
             "*S-1-3-4:F",
             "*S-1-5-18:F",
@@ -45,11 +45,18 @@ fn reader(path: &Path) -> Option<String> {
     other_reader(&owner, list.as_deref())
 }
 
+/// The access list of `path` as the tool of the system prints it.
+fn listing(path: &Path) -> String {
+    let listed = Command::new("icacls").arg(path).output().unwrap();
+    String::from_utf8_lossy(&listed.stdout).into_owned()
+}
+
 #[test]
 fn a_file_of_the_trusted_accounts_is_open_to_no_other_account() {
     let dir = tempfile::tempdir().unwrap();
     let path = secret(dir.path());
-    assert_eq!(reader(&path), None);
+    let read = grants(&File::open(&path).unwrap()).unwrap();
+    assert_eq!(reader(&path), None, "{read:?} {}", listing(&path));
 }
 
 #[test]
