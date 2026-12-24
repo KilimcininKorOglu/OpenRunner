@@ -88,6 +88,9 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO: cargo gc
+      # A collection of the mbx store outlives its build, and the end of the job
+      # would kill it halfway. The other builds of this Mac collect the store.
+      MBX_GC_AUTO: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
