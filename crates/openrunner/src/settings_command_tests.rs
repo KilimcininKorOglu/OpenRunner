@@ -236,6 +236,34 @@ fn set_changes_and_removes_the_value_of_one_registration() {
 }
 
 #[test]
+fn the_variables_of_a_registration_are_set_as_lines_and_shown_one_by_one() {
+    let machine = Machine::new("");
+    registration(&machine.data(), "api", &settings(false));
+    let of_api = |value| ["set", "extra_env", value, "--registration", "api"];
+    let (code, written) = machine.run(&of_api("TOOLS=/a:/b\nLANG=C"));
+    assert_eq!(code.unwrap(), 0, "{written}");
+    let table = "[registrations.api.extra_env]\nLANG = \"C\"\nTOOLS = \"/a:/b\"\n";
+    assert!(machine.text().contains(table), "{}", machine.text());
+    let (_, shown) = machine.run(&["settings"]);
+    let rows: Vec<Vec<&str>> = shown
+        .lines()
+        .filter(|row| row.starts_with("extra_env --registration api "))
+        .map(|row| row.split_whitespace().collect())
+        .collect();
+    let values: Vec<_> = rows.iter().map(|row| row[3]).collect();
+    assert_eq!(values, ["LANG=C", "TOOLS=/a:/b"], "{shown}");
+
+    let before = machine.text();
+    let (code, written) = machine.run(&of_api("TOOLS"));
+    assert!(!matches!(code, Ok(0)), "{written}");
+    assert_eq!(machine.text(), before);
+
+    let (code, written) = machine.run(&of_api(""));
+    assert_eq!(code.unwrap(), 0, "{written}");
+    assert!(!machine.text().contains("extra_env"), "{}", machine.text());
+}
+
+#[test]
 fn settings_shows_what_holds_and_no_secret() {
     let hash = crate::token::TokenHash::of("a-token-for-the-test").to_string();
     let machine = Machine::new(&format!("mcp_token_hash = \"{hash}\"\nlabel = \"gpu\"\n"));

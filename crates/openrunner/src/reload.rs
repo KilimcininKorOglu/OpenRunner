@@ -335,6 +335,8 @@ impl Reloader {
             .clone_from(&next.registration_limits);
         jobs.registration_execution_modes
             .clone_from(&next.registration_execution_modes);
+        jobs.registration_extra_env
+            .clone_from(&next.registration_extra_env);
         jobs.cache_server.is_on = next.cache_server;
         jobs.cache_server
             .registrations

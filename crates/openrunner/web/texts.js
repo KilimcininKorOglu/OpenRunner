@@ -136,6 +136,8 @@ export const TEXTS = {
     "settings.registrations": "Settings of each registration",
     "settings.default": "As in the general settings",
     "settings.no_limit": "No limit",
+    "settings.extra_env":
+      "Environment variables of the jobs of this registration, one NAME=value on each line. Steps inside a container do not get them. Everyone who can open this page sees the values.",
     "settings.no_names": "There is no registration.",
     "settings.locked": "An environment variable sets this, so it cannot be changed here.",
     "settings.save": "Save changes",
@@ -424,6 +426,8 @@ export const TEXTS = {
     "settings.registrations": "Kayıtların kendi ayarları",
     "settings.default": "Genel ayarla aynı",
     "settings.no_limit": "Sınır yok",
+    "settings.extra_env":
+      "Bu kaydın job'larına verilen environment variable'lar. Her satıra bir AD=değer yazılır. Container içindeki adımlar bunları almaz. Bu sayfayı açabilen herkes değerleri görür.",
     "settings.no_names": "Hiç kayıt yok.",
     "settings.locked":
       "Bu değeri bir environment variable belirliyor. Bu yüzden değer buradan değiştirilemez.",

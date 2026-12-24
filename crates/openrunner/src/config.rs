@@ -207,6 +207,10 @@ impl FromStr for ExecutionPolicy {
     }
 }
 
+/// The values of environment variables by their names. An empty value removes
+/// the variable.
+pub type Variables = BTreeMap<String, String>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     /// Holds registrations, caches and work directories.
@@ -239,6 +243,8 @@ pub struct Config {
     pub registration_limits: BTreeMap<String, ResourceLimits>,
     /// Optional per-registration execution mode overrides.
     pub registration_execution_modes: BTreeMap<String, ExecutionPolicy>,
+    /// The registrations with environment variables of their own.
+    pub registration_extra_env: BTreeMap<String, Variables>,
     /// Optional TCP socket address for Prometheus `/metrics`.
     pub metrics_listen: Option<SocketAddr>,
     /// The loopback address of the web interface and of MCP, which are off
@@ -264,6 +270,7 @@ struct FileRegistrationLimits {
     memory: Option<String>,
     execution_mode: Option<String>,
     cache_server: Option<bool>,
+    extra_env: Option<Variables>,
 }
 
 /// The keys of `config.toml`, all optional. Unknown keys are ignored, so a
@@ -369,10 +376,7 @@ impl Config {
             pick("execution_mode", file.execution_mode.clone(), origin, env),
             ExecutionPolicy::Auto,
         )?;
-        let registration_execution_modes =
-            parse_registration_execution_modes(file.registrations.as_ref(), origin, env)?;
-        let registration_cache_servers =
-            parse_registration_cache_servers(file.registrations.as_ref(), origin, env)?;
+        let own = parse_registration_settings(file.registrations, origin, env)?;
         Ok(Self {
             data_dir: core.data_dir,
             reported_version: core.reported_version,
@@ -389,11 +393,12 @@ impl Config {
             cache_max_size: limits.cache_max_size,
             cache_server: limits.cache_server,
             cache_server_max_size: limits.cache_server_max_size,
-            registration_cache_servers,
+            registration_cache_servers: own.cache_servers,
             history: limits.history,
             gate: limits.gate,
-            registration_limits: parse_registration_limits(file.registrations, origin, env)?,
-            registration_execution_modes,
+            registration_limits: own.limits,
+            registration_execution_modes: own.execution_modes,
+            registration_extra_env: own.extra_env,
             metrics_listen: servers.metrics_listen,
             web_listen: servers.web_listen,
             web_url: servers.web_url,
@@ -532,6 +537,27 @@ fn parse_server_settings(
     })
 }
 
+/// The own values of the registrations, by their names.
+struct RegistrationSettings {
+    limits: BTreeMap<String, ResourceLimits>,
+    execution_modes: BTreeMap<String, ExecutionPolicy>,
+    cache_servers: BTreeMap<String, bool>,
+    extra_env: BTreeMap<String, Variables>,
+}
+
+fn parse_registration_settings(
+    file: Option<BTreeMap<String, FileRegistrationLimits>>,
+    origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<RegistrationSettings, ConfigError> {
+    Ok(RegistrationSettings {
+        execution_modes: parse_registration_execution_modes(file.as_ref(), origin, env)?,
+        cache_servers: parse_registration_cache_servers(file.as_ref(), origin, env)?,
+        extra_env: parse_registration_extra_env(file.as_ref(), origin, env)?,
+        limits: parse_registration_limits(file, origin, env)?,
+    })
+}
+
 fn parse_registration_limits(
     file_value: Option<BTreeMap<String, FileRegistrationLimits>>,
     file_origin: &str,
@@ -651,6 +677,74 @@ fn parse_registration_cache_servers(
         }
     }
     Ok(out)
+}
+
+/// The registrations with environment variables of their own. No error repeats
+/// a value, because it may be a secret.
+fn parse_registration_extra_env(
+    file_value: Option<&BTreeMap<String, FileRegistrationLimits>>,
+    file_origin: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<BTreeMap<String, Variables>, ConfigError> {
+    const KEY: &str = "registration_extra_env";
+    let env_name = env_name(KEY);
+    let (origin, entries) = match env(&env_name) {
+        Some(raw) => (
+            format!("environment variable {env_name}"),
+            parse_env_variables(&raw),
+        ),
+        None => (file_origin.to_owned(), Ok(file_variables(file_value))),
+    };
+    entries
+        .and_then(checked_variables)
+        .map_err(|reason| ConfigError::Invalid {
+            origin,
+            key: KEY,
+            reason,
+        })
+}
+
+fn file_variables(
+    file_value: Option<&BTreeMap<String, FileRegistrationLimits>>,
+) -> BTreeMap<String, Variables> {
+    let entries = file_value.into_iter().flatten();
+    entries
+        .filter_map(|(name, item)| Some((name.clone(), item.extra_env.clone()?)))
+        .collect()
+}
+
+fn parse_env_variables(raw: &str) -> Result<BTreeMap<String, Variables>, String> {
+    if raw.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    serde_json::from_str(raw)
+        .map_err(|_| r#"must be JSON of the form {"<registration>":{"<NAME>":"<value>"}}"#.into())
+}
+
+/// `entries` without the registrations that have no variable.
+fn checked_variables(
+    mut entries: BTreeMap<String, Variables>,
+) -> Result<BTreeMap<String, Variables>, String> {
+    for (registration, variables) in &entries {
+        check_reg_name(registration)?;
+        for (name, value) in variables {
+            check_variable(name, value)?;
+        }
+    }
+    entries.retain(|_, variables| !variables.is_empty());
+    Ok(entries)
+}
+
+/// Refuses what an environment or a line `NAME=value` cannot hold.
+fn check_variable(name: &str, value: &str) -> Result<(), String> {
+    const BREAKS: [char; 3] = ['\0', '\n', '\r'];
+    if name.is_empty() || name.contains('=') || name.contains(BREAKS) {
+        return Err("the name of a variable must not be empty or hold '=' or a line break".into());
+    }
+    if value.contains(BREAKS) {
+        return Err("the value of a variable must be one line".into());
+    }
+    Ok(())
 }
 
 /// The entries `<registration>=<value>` of `raw` with a comma between them;
@@ -1236,6 +1330,7 @@ mod tests {
                 },
                 registration_limits: BTreeMap::new(),
                 registration_execution_modes: BTreeMap::new(),
+                registration_extra_env: BTreeMap::new(),
                 metrics_listen: None,
                 web_listen: None,
                 web_url: None,
@@ -2015,6 +2110,49 @@ mod tests {
                 ),
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_variables_of_a_registration_come_from_the_file_or_the_environment() {
+        const NAME: &str = "OPENRUNNER_REGISTRATION_EXTRA_ENV";
+        let read = |text: &str, env: &[(&str, &str)]| {
+            Config::parse(text, Path::new("config.toml"), &env_of(env))
+        };
+        let file = "[registrations.repo-a]\ncpus = 1\n[registrations.repo-a.extra_env]\nPATHS = \"/a:/b,c;d=e\"\nLANG = \"\"\n[registrations.repo-b.extra_env]\n";
+        let pairs = [("LANG", ""), ("PATHS", "/a:/b,c;d=e")];
+        let pairs = pairs.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let expected = BTreeMap::from([("repo-a".to_owned(), BTreeMap::from(pairs))]);
+        let config = read(file, &[]).unwrap();
+        assert_eq!(config.registration_extra_env, expected);
+
+        let json = r#"{"repo-a":{"PATHS":"/a:/b,c;d=e","LANG":""},"repo-b":{}}"#;
+        let config = read("", &[(NAME, json)]).unwrap();
+        assert_eq!(config.registration_extra_env, expected);
+        // The variable replaces what the file has.
+        let config = read(file, &[(NAME, "")]).unwrap();
+        assert_eq!(config.registration_extra_env, BTreeMap::new());
+
+        for bad in [
+            "s3cret",
+            r#"["s3cret"]"#,
+            r#"{"a":{"X":["s3cret"]}}"#,
+            r#"{"../a":{"X":"s3cret"}}"#,
+            r#"{"a":{"":"s3cret"}}"#,
+            r#"{"a":{"X=Y":"s3cret"}}"#,
+            r#"{"a":{"X\u0000":"s3cret"}}"#,
+            r#"{"a":{"X":"s3cret\u0000"}}"#,
+            r#"{"a":{"X":"s3cret\nY=1"}}"#,
+        ] {
+            let error = read("", &[(NAME, bad)]).unwrap_err();
+            assert_eq!(error.key(), Some("registration_extra_env"), "{bad}");
+            assert!(!error.to_string().contains("s3cret"), "{error}");
+        }
+        for bad in ["X = [\"s3cret\"]", "\"X=Y\" = \"s3cret\"", "X = 7531"] {
+            let text = format!("[registrations.a.extra_env]\n{bad}\n");
+            let error = read(&text, &[]).unwrap_err().to_string();
+            assert!(!error.contains("s3cret"), "{error}");
+            assert!(!error.contains("7531"), "{error}");
         }
     }
 

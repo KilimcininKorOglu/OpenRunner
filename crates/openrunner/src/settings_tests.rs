@@ -175,8 +175,65 @@ async fn a_value_of_a_registration_can_be_removed() {
         memory: None,
         execution_mode: None,
         cache_server: None,
+        extra_env: None,
     };
     assert_eq!(shown.registrations, [none]);
+}
+
+/// The page and MCP send the variables of a registration as text with a line
+/// for each, and the file has a table.
+#[tokio::test(start_paused = true)]
+async fn the_variables_of_a_registration_can_be_changed() {
+    let text = "[registrations.a]\ncpus = 1\n\n[registrations.a.extra_env]\n# The tools.\nTOOLS = \"/old\" # here\nGONE = \"1\"\n\n[registrations.b]\ncpus = 2\n";
+    let mut file = File::new(Some(text), &[]);
+    let change = |value: Option<&str>| json!({ "registrations": { "a": { "extra_env": value } } });
+    let shown = |file: &File| file.view().registrations[0].extra_env.clone();
+    assert_eq!(shown(&file).as_deref(), Some("GONE=1\nTOOLS=/old"));
+
+    file.change(change(Some("TOOLS=/new:/x,y;z=1\n\nEMPTY=\n")))
+        .await
+        .unwrap();
+    let expected = "[registrations.a]\ncpus = 1\n\n[registrations.a.extra_env]\n# The tools.\nTOOLS = \"/new:/x,y;z=1\" # here\nEMPTY = \"\"\n\n[registrations.b]\ncpus = 2\n";
+    assert_eq!(file.text(), expected);
+    let lines = "EMPTY=\nTOOLS=/new:/x,y;z=1";
+    assert_eq!(shown(&file).as_deref(), Some(lines));
+    // The process is asked to take the change.
+    assert!(file.requests.try_recv().is_ok());
+
+    for wrong in ["NAME", "A=1\nB", "=1", "A=1\u{0}", "A=1\rB=2"] {
+        let error = file.refused(change(Some(wrong))).await;
+        assert!(
+            matches!(error, SettingsError::Type(_) | SettingsError::Invalid(_)),
+            "{error}"
+        );
+    }
+    // The file holds at most 64 KiB.
+    let large = format!("A={}", "x".repeat(64 * 1024));
+    let error = file.refused(change(Some(&large))).await;
+    assert!(matches!(error, SettingsError::TooLarge), "{error}");
+
+    for none in [None, Some("")] {
+        file.change(change(Some("A=1"))).await.unwrap();
+        assert_eq!(shown(&file).as_deref(), Some("A=1"));
+        file.change(change(none)).await.unwrap();
+        assert_eq!(shown(&file), None);
+        assert!(!file.text().contains("extra_env"), "{}", file.text());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_variables_that_the_environment_sets_are_locked() {
+    let json = r#"{"a":{"X":"1"}}"#;
+    let mut file = File::new(Some(""), &[("OPENRUNNER_REGISTRATION_EXTRA_ENV", json)]);
+    let view = file.view();
+    assert_eq!(view.registrations_locked, ["extra_env"]);
+    assert_eq!(view.registrations[0].extra_env.as_deref(), Some("X=1"));
+    let change = json!({ "registrations": { "a": { "extra_env": "X=2" } } });
+    let error = file.refused(change).await;
+    assert!(
+        matches!(error, SettingsError::Locked("extra_env")),
+        "{error}"
+    );
 }
 
 /// The page and MCP send the values of a registration as texts, and the file

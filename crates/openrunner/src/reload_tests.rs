@@ -271,6 +271,24 @@ async fn a_changed_file_gives_later_jobs_its_settings() {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn later_jobs_get_the_changed_variables_of_their_registration() {
+    let service = Service::new(Some(""), &[]);
+    let running = service.jobs.get();
+    service
+        .while_running(async {
+            service.write("[registrations.repo-b.extra_env]\nTOOLS = \"/t\"");
+            sleep(NOTICED).await;
+        })
+        .await;
+    let own = |jobs, name| JobSettings::for_registration(jobs, name).variable("TOOLS");
+    let next = service.jobs.get();
+    assert_eq!(own(next.clone(), "repo-b").as_deref(), Some("/t"));
+    assert_eq!(own(next, "repo-a"), None);
+    assert_eq!(own(running, "repo-b"), None);
+    assert_eq!(service.logged("Settings reloaded"), 1);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn the_cache_server_can_be_turned_on_without_a_restart() {
     let service = Service::new(Some(""), &[]);
     let running = service.jobs.get();

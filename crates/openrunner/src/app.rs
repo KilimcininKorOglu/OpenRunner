@@ -838,6 +838,7 @@ fn runner_host(
         registration_limits: config.registration_limits.clone(),
         execution_mode: config.execution_mode,
         registration_execution_modes: config.registration_execution_modes.clone(),
+        registration_extra_env: config.registration_extra_env.clone(),
         metrics: Rc::new(Metrics::new()),
         live: Rc::default(),
         gate: Rc::new(Gate::new(config.gate, &config.data_dir)),

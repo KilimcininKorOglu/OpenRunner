@@ -548,8 +548,15 @@ fieldset {
   gap: 4px;
 }
 
+.registration > .wide,
 .registration > p {
   grid-column: 1 / -1;
+}
+
+.registration textarea {
+  width: 100%;
+  font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: vertical;
 }
 
 .settings > .failure {

@@ -105,6 +105,7 @@ pub(crate) fn no_results() -> JobSettings {
         registration_limits: std::collections::BTreeMap::new(),
         execution_mode: crate::config::ExecutionPolicy::Container,
         registration_execution_modes: std::collections::BTreeMap::new(),
+        registration_extra_env: std::collections::BTreeMap::new(),
         metrics: Rc::new(crate::metrics::Metrics::new()),
         live: Rc::default(),
         gate: crate::gate::tests::open(),

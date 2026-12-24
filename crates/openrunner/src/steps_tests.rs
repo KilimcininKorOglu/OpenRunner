@@ -2142,6 +2142,64 @@ async fn host_job_hooks_run_around_job_and_propagate_env_and_path() {
     );
 }
 
+/// The variables of a registration replace those of the process: one with a
+/// value is set, and one with an empty value is gone.
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_gets_the_variables_and_the_hook_of_its_registration_only() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    body["steps"] = json!([script_step("01", "s1", "success()", "echo step")]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let root = TempDir::new().unwrap();
+    let (mut settings, dir) = on_workflow_fake(&root, &[ok_exec()]);
+    enable_host_sh(root.path());
+    let hook = |name: &str| {
+        let seen = root.path().join(format!("{name}.seen"));
+        let script = format!(
+            "echo \"$OWN|$SHARED|${{REMOVED-gone}}|$OTHER\" > '{}'\n",
+            seen.display()
+        );
+        let path = root.path().join(format!("{name}.sh"));
+        fs::write(&path, script).unwrap();
+        (path.display().to_string(), seen)
+    };
+    let (process_hook, process_seen) = hook("process");
+    let (own_hook, own_seen) = hook("own");
+    let text = |(name, value): (&str, &str)| (name.to_owned(), value.to_owned());
+    settings.env.extend(
+        [
+            ("SHARED", "process"),
+            ("REMOVED", "process"),
+            (HOOK_JOB_STARTED, &process_hook),
+        ]
+        .map(text),
+    );
+    let own = [
+        ("OWN", "a=b"),
+        ("SHARED", "own"),
+        ("REMOVED", ""),
+        (HOOK_JOB_STARTED, &own_hook),
+    ];
+    let other = [("OTHER", "x"), ("SHARED", "other")];
+    // The listener of the tests serves the registration "runner".
+    settings.registration_extra_env = BTreeMap::from([
+        ("runner".to_owned(), BTreeMap::from(own.map(text))),
+        ("other".to_owned(), BTreeMap::from(other.map(text))),
+    ]);
+
+    run_job(&tls, hosting(settings)).await;
+    assert_eq!(completion(&tls).await.0, "succeeded");
+    assert!(!process_seen.exists());
+    assert_eq!(fs::read_to_string(own_seen).unwrap(), "a=b|own|gone|\n");
+    // A step in the container of the job gets none of them.
+    let calls = logged(&dir, "exec_calls");
+    for name in ["OWN", "SHARED", HOOK_JOB_STARTED] {
+        let mut words = calls[0].split([' ', '=']);
+        assert!(!words.any(|word| word == name), "{calls:?}");
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn failed_started_hook_skips_initialize_and_steps_while_completed_hook_still_runs() {
     let tls = TlsMock::start().await;

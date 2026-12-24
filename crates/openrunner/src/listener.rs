@@ -40,7 +40,7 @@ use crate::retries::{
     PollRetries, PollStep, SESSION_RETRY_WAIT, SessionFailure, SessionRetries, SessionStep,
 };
 use crate::service_log::JobEvent;
-use crate::setup::{CurrentSettings, to_boolean};
+use crate::setup::{CurrentSettings, JobSettings, to_boolean};
 
 /// The lines a listener writes for the user. A clone writes to
 /// the same place, so a job can write while the listener polls.
@@ -1194,7 +1194,7 @@ where
             .original_text(ConfigType::Runner)
             .map(|text| instance_label(&text))
             .map_err(|_| UNREADABLE_RUNNER.to_owned());
-        let settings = self.jobs.get();
+        let settings = JobSettings::for_registration(self.jobs.get(), &self.name);
         JobInputs {
             output: self.output.clone(),
             client: self.client.clone(),

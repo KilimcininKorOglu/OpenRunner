@@ -19,7 +19,7 @@ use toml_edit::{Array, DocumentMut, Item, RawString, Table, TableLike, Value};
 
 use crate::app::lookup;
 use crate::config::{
-    Config, ConfigError, ExecutionPolicy, LogFormat, LogLevel, env_name, read_file,
+    Config, ConfigError, ExecutionPolicy, LogFormat, LogLevel, Variables, env_name, read_file,
 };
 use crate::files::{self, FileError, MAX_FILE_BYTES};
 use crate::restart::{StartCheck, StartError};
@@ -193,6 +193,7 @@ pub const SETTINGS: [Setting; 25] = [
         old.registration_limits != new.registration_limits
             || old.registration_execution_modes != new.registration_execution_modes
             || old.registration_cache_servers != new.registration_cache_servers
+            || old.registration_extra_env != new.registration_extra_env
     }),
     shown(
         "max_concurrent_jobs",
@@ -305,15 +306,20 @@ const FORK_PULL_REQUESTS: &str = "fork_pull_requests_disabled";
 
 /// The values a registration can have in the file, each with the setting
 /// whose environment variable replaces it.
-const REGISTRATION_FIELDS: [(&str, &str); 4] = [
+const REGISTRATION_FIELDS: [(&str, &str); 5] = [
     ("cpus", "registration_limits"),
     ("memory", "registration_limits"),
     ("execution_mode", "registration_execution_modes"),
     (CACHE_SERVER, "registration_cache_servers"),
+    (EXTRA_ENV, "registration_extra_env"),
 ];
 
 /// The one of them that is true or false in the file.
 const CACHE_SERVER: &str = "cache_server";
+
+/// The one of them that is a table in the file: environment variables. A
+/// change and the view have it as text with a line `NAME=value` for each.
+const EXTRA_ENV: &str = "extra_env";
 
 fn address_text(address: Option<std::net::SocketAddr>) -> String {
     address.map_or_default(|address| address.to_string())
@@ -388,6 +394,7 @@ pub struct RegistrationView {
     pub memory: Option<String>,
     pub execution_mode: Option<&'static str>,
     pub cache_server: Option<&'static str>,
+    pub extra_env: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -649,9 +656,7 @@ impl SettingsStore {
         for (name, values) in &change.registrations {
             for (field, value) in values {
                 self.check_field(field)?;
-                let value = value.as_deref().map(|value| field_value(field, value));
-                let value = value.transpose()?;
-                edit_registration(document.as_table_mut(), name, field, value)?;
+                edit_registration(document.as_table_mut(), name, field, value.as_deref())?;
             }
         }
         Ok(document.to_string())
@@ -705,6 +710,7 @@ fn registrations_of(config: &Config, names: Vec<String>) -> Vec<RegistrationView
     let names: BTreeSet<String> = limited
         .chain(config.registration_execution_modes.keys())
         .chain(config.registration_cache_servers.keys())
+        .chain(config.registration_extra_env.keys())
         .chain(&config.fork_pull_requests_disabled)
         .cloned()
         .chain(names)
@@ -720,6 +726,7 @@ fn registrations_of(config: &Config, names: Vec<String>) -> Vec<RegistrationView
                 memory: limits.and_then(|limits| limits.memory.clone()),
                 execution_mode: mode.map(|mode| mode.name()),
                 cache_server: cache_server.map(|is_on| if *is_on { "true" } else { "false" }),
+                extra_env: config.registration_extra_env.get(&name).map(lines_of),
                 name,
             }
         })
@@ -754,7 +761,7 @@ fn edit_registration(
     root: &mut dyn TableLike,
     name: &str,
     field: &str,
-    value: Option<Value>,
+    value: Option<&str>,
 ) -> Result<(), SettingsError> {
     if value.is_none() && !has_registration(root, name) {
         return Ok(());
@@ -764,12 +771,47 @@ fn edit_registration(
     all.set_implicit(true);
     let registration = child(child(root, REGISTRATIONS, all)?, name, Table::new())?;
     match value {
-        Some(value) => put(registration, field, value),
+        Some(text) if field == EXTRA_ENV => edit_variables(registration, text)?,
+        Some(text) => put(registration, field, field_value(field, text)?),
         None => {
             registration.remove(field);
         }
     }
     Ok(())
+}
+
+/// Gives `registration` the environment variables of `text` and no others. A
+/// variable that is there keeps its place and the comments around it.
+fn edit_variables(registration: &mut dyn TableLike, text: &str) -> Result<(), SettingsError> {
+    let lines = text.lines().filter(|line| !line.is_empty());
+    let variables = lines
+        .map(|line| line.split_once('='))
+        .collect::<Option<BTreeMap<_, _>>>()
+        .ok_or(SettingsError::Type(EXTRA_ENV))?;
+    if variables.is_empty() {
+        registration.remove(EXTRA_ENV);
+        return Ok(());
+    }
+    let table = child(registration, EXTRA_ENV, Table::new())?;
+    let names: Vec<_> = table.iter().map(|(name, _)| name.to_owned()).collect();
+    for name in names {
+        if !variables.contains_key(name.as_str()) {
+            table.remove(&name);
+        }
+    }
+    for (name, value) in variables {
+        put(table, name, value.into());
+    }
+    Ok(())
+}
+
+/// `variables` with a line `NAME=value` for each.
+fn lines_of(variables: &Variables) -> String {
+    let lines = variables.iter();
+    let lines: Vec<_> = lines
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    lines.join("\n")
 }
 
 fn has_registration(root: &dyn TableLike, name: &str) -> bool {

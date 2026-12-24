@@ -124,10 +124,14 @@ fn registration_rows(registration: &RegistrationView) -> impl Iterator<Item = Ve
         ("execution_mode", registration.execution_mode),
         ("cache_server", registration.cache_server),
     ];
-    values.into_iter().filter_map(move |(field, value)| {
+    let values = values
+        .into_iter()
+        .filter_map(|(field, value)| Some((field, value?)));
+    let variables = registration.extra_env.iter().flat_map(|text| text.lines());
+    let variables = variables.map(|variable| ("extra_env", variable));
+    values.chain(variables).map(move |(field, value)| {
         let key = format!("{field} --registration {name}");
-        let note = when(Applies::NewJobs).to_owned();
-        Some(vec![key, value?.to_owned(), note])
+        vec![key, value.to_owned(), when(Applies::NewJobs).to_owned()]
     })
 }
 

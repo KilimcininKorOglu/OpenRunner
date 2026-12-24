@@ -45,7 +45,7 @@ use tokio::sync::watch;
 
 use crate::actions::{self, ActionStore, PreStepSpec, PrepareActionError, PreparedActions};
 use crate::cache_server::CacheServing;
-use crate::config::{ExecutionPolicy, LogLevel, ResourceLimits};
+use crate::config::{ExecutionPolicy, LogLevel, ResourceLimits, Variables};
 use crate::contexts::{self, JobContexts, RunnerFacts};
 use crate::display_name::StepDisplayName;
 use crate::expression_log::{ExpressionLog, traced};
@@ -156,6 +156,8 @@ pub struct JobSettings {
     pub execution_mode: ExecutionPolicy,
     /// Optional per-registration execution mode overrides.
     pub registration_execution_modes: BTreeMap<String, ExecutionPolicy>,
+    /// The registrations with environment variables of their own.
+    pub registration_extra_env: BTreeMap<String, Variables>,
     /// Single-thread process metrics registry.
     pub metrics: Rc<Metrics>,
     /// What each registration does now.
@@ -179,6 +181,21 @@ impl JobSettings {
             .get(work_name)
             .copied()
             .unwrap_or(self.execution_mode)
+    }
+
+    /// `settings` with the environment variables of the registration
+    /// `work_name` in place of those of the process.
+    #[must_use]
+    pub fn for_registration(settings: Rc<Self>, work_name: &str) -> Rc<Self> {
+        let Some(variables) = settings.registration_extra_env.get(work_name) else {
+            return settings;
+        };
+        let mut own = Self::clone(&settings);
+        own.env.retain(|(name, _)| !variables.contains_key(name));
+        let set = variables.iter().filter(|(_, value)| !value.is_empty());
+        own.env
+            .extend(set.map(|(name, value)| (name.clone(), value.clone())));
+        Rc::new(own)
     }
 
     /// The value of the process variable `name`; the name matches with case.

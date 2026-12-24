@@ -16,7 +16,7 @@ const GROUPS = [
 ];
 
 /** The values that a registration can have of its own. */
-const FIELDS = ["execution_mode", "cpus", "memory", "cache_server"];
+const FIELDS = ["execution_mode", "cpus", "memory", "cache_server", "extra_env"];
 
 /** The kinds that the server takes as a number. */
 const NUMBERS = ["days", "count"];
@@ -154,6 +154,25 @@ function settingControl(id, { kind, value, locked }, registrations) {
   return control(el("input", { id, type, value, disabled: locked, spellcheck: "false" }));
 }
 
+/** The environment variables of a registration, a line for each. */
+function variables(id, value, disabled) {
+  const attributes = { id, disabled, rows: "3", placeholder: "NAME=value", spellcheck: "false" };
+  return control(el("textarea", attributes, value));
+}
+
+/** The control for one value of a registration. */
+function fieldControl(id, field, value, disabled, choices) {
+  if (field === "extra_env") {
+    return variables(id, value, disabled);
+  }
+  if (choices) {
+    const options = choices.map((name) => [name, name]);
+    return choice(id, value, [["", t("settings.default")], ...options], disabled);
+  }
+  const placeholder = t("settings.no_limit");
+  return control(el("input", { id, value, disabled, placeholder, spellcheck: "false" }));
+}
+
 function lockNote(locked) {
   return locked && el("p", { class: "muted" }, t("settings.locked"));
 }
@@ -267,13 +286,11 @@ class Form {
       const id = `registration-${index}-${field}`;
       const value = registration[field] ?? "";
       const disabled = this.#view.registrations_locked.includes(field);
-      const placeholder = t("settings.no_limit");
-      const options = choices[field]?.map((name) => [name, name]);
-      const made = options
-        ? choice(id, value, [["", t("settings.default")], ...options], disabled)
-        : control(el("input", { id, value, disabled, placeholder, spellcheck: "false" }));
+      const made = fieldControl(id, field, value, disabled, choices[field]);
       controls.set(field, made);
-      return el("div", {}, el("label", { for: id }, el("code", {}, field)), made.element);
+      const about = field === "extra_env" && el("p", { class: "muted" }, t("settings.extra_env"));
+      const label = el("label", { for: id }, el("code", {}, field));
+      return el("div", { class: about && "wide" }, label, about, made.element);
     });
     this.#registrations.set(registration.name, controls);
     return el(

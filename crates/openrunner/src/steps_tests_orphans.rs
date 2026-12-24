@@ -23,6 +23,8 @@ use crate::setup::JobSettings;
 use crate::setup::tests::{blobs, job_body, run_job, serving, settings};
 use crate::steps::HOOK_JOB_STARTED;
 
+use std::collections::BTreeMap;
+
 const CLEANING: &str = "Cleaning up orphan processes";
 const INHERITED: &str = "id-of-the-service";
 
@@ -132,6 +134,28 @@ async fn serve(tls: &TlsMock, steps: &[Value], variables: &[(&str, &str)]) {
     body["steps"] = json!(steps);
     serving(tls, &body).await;
     blobs(tls, 201).await;
+}
+
+/// A registration cannot turn the clean-up off with its own variables.
+#[tokio::test(flavor = "current_thread")]
+async fn the_variables_of_a_registration_do_not_release_the_processes() {
+    for value in ["", "chosen"] {
+        let tls = TlsMock::start().await;
+        let place = Place::new();
+        let script = format!("{}\necho \"id $RUNNER_TRACKING_ID\"", place.leave("step"));
+        let steps = [script_step("01", "leave", "success()", &script)];
+        serve(&tls, &steps, &[]).await;
+        let mut settings = place.settings();
+        let own = BTreeMap::from([(VARIABLE.to_owned(), value.to_owned())]);
+        settings.registration_extra_env = BTreeMap::from([("runner".to_owned(), own)]);
+        run_job(&tls, hosting(settings)).await;
+        let log = job_log(&tls).await;
+        assert!(place.ends("step").await, "{log:#?}");
+        assert!(
+            log.iter().any(|line| line.contains("id github_")),
+            "{log:#?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

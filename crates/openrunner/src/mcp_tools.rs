@@ -131,8 +131,10 @@ pub(crate) const TOOLS: [Tool; 13] = [
                 "registrations": {
                     "type": "object",
                     "description": "For each registration its new values as texts: 'cpus', \
-                                    'memory', 'execution_mode' or 'cache_server' ('true' or \
-                                    'false'). null removes a value.",
+                                    'memory', 'execution_mode', 'cache_server' ('true' or \
+                                    'false') or 'extra_env' (all environment variables of its \
+                                    jobs, a line NAME=value for each; one without a value is \
+                                    removed from the jobs). null removes a value.",
                     "additionalProperties": {
                         "type": "object",
                         "additionalProperties": { "type": ["string", "null"] },
