@@ -10,6 +10,7 @@
 - A server without `default_image` uses the `full` job image and no longer `ubuntu:24.04`. It downloads about 700 MB when it needs the image for the first time. `default_image = "ubuntu:24.04"` brings the old image back. A server that sets `default_image` keeps its image.
 
 ### Fixed
+- When a problem matcher finds a line but its message is empty or its severity is unknown, the next matcher gets the line.
 - `actions/setup-dotnet` and other actions whose problem matcher looks ahead or behind in its pattern run. Earlier versions failed the step with "look-around, including look-ahead and look-behind, is not supported".
 
 ## [1.3.0] - 2026-12-24

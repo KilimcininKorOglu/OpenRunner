@@ -262,6 +262,29 @@ fn a_backtracking_pattern_searches_a_very_long_line() {
 }
 
 #[test]
+fn a_match_without_an_issue_leaves_the_line_to_the_next_matcher() {
+    let (_tmp, workspace, container) = repo_fixture();
+    let config = r#"{"problemMatcher":[
+        {"owner":"next","pattern":[{"regexp":"^E: (.*)$","message":1}]},
+        {"owner":"severity","pattern":[{"regexp":"^(E): (.*)$","severity":1,"message":2}]},
+        {"owner":"empty","pattern":[{"regexp":"^E:( )","message":1}]}
+    ]}"#;
+    let mut set = MatcherSet::default();
+    let config = IssueMatchersConfig::parse_json(config).unwrap();
+    set.add_config(&config).unwrap();
+    let workspace = workspace.to_string_lossy().into_owned();
+    let ctx = MatchContext {
+        container: Some(&container),
+        workspace: &workspace,
+        server_url: "https://github.com",
+        repository: "owner/repo",
+    };
+    let resolved = set.match_line("E: broken", &ctx);
+    assert_eq!(resolved.issue.unwrap().message, "broken");
+    assert_eq!(resolved.debug.len(), 2, "{:?}", resolved.debug);
+}
+
+#[test]
 fn winning_matcher_resets_other_multiline_matchers() {
     let (_tmp, workspace, container) = repo_fixture();
     let cfg_json = r#"{

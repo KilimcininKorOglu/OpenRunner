@@ -464,9 +464,9 @@ impl MatcherSet {
         removed
     }
 
-    /// Strips ANSI color sequences and evaluates active matchers in order.
-    /// When any matcher matches, all other matchers are reset. A matcher whose
-    /// pattern backtracks over the limit is removed.
+    /// Strips ANSI color sequences and evaluates the active matchers in order
+    /// until one gives an issue. Each match resets all other matchers. A
+    /// matcher whose pattern backtracks over the limit is removed.
     #[must_use]
     pub fn match_line(&mut self, raw_line: &str, ctx: &MatchContext<'_>) -> ResolvedLine {
         let mut resolved = ResolvedLine {
@@ -474,40 +474,37 @@ impl MatcherSet {
             debug: Vec::new(),
             issue: None,
         };
-        if self.matchers.is_empty() {
-            return resolved;
-        }
         let stripped = strip_ansi(raw_line);
-        let Some((winner, found)) = self.first_match(&stripped, &mut resolved.warnings) else {
-            return resolved;
-        };
+        let line = &*stripped;
+        let mut idx = 0;
+        while let Some(matcher) = self.matchers.get_mut(idx) {
+            match matcher.match_line(line) {
+                Ok(Some(found)) => {
+                    self.reset_others(idx);
+                    resolved.issue = convert_match(&found, line, ctx, &mut resolved.debug);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let owner = self.matchers.remove(idx).owner;
+                    let text = format!("Removing issue matcher '{owner}'. Error: {error}");
+                    resolved.warnings.push(text);
+                    continue;
+                }
+            }
+            if resolved.issue.is_some() {
+                break;
+            }
+            idx += 1;
+        }
+        resolved
+    }
+
+    fn reset_others(&mut self, winner: usize) {
         for (idx, matcher) in self.matchers.iter_mut().enumerate() {
             if idx != winner {
                 matcher.reset();
             }
         }
-        resolved.issue = convert_match(&found, &stripped, ctx, &mut resolved.debug);
-        resolved
-    }
-
-    /// The first matcher that `line` completes, by its place.
-    fn first_match(
-        &mut self,
-        line: &str,
-        warnings: &mut Vec<String>,
-    ) -> Option<(usize, IssueMatch)> {
-        let mut idx = 0;
-        while let Some(matcher) = self.matchers.get_mut(idx) {
-            match matcher.match_line(line) {
-                Ok(Some(found)) => return Some((idx, found)),
-                Ok(None) => idx += 1,
-                Err(error) => {
-                    let owner = self.matchers.remove(idx).owner;
-                    warnings.push(format!("Removing issue matcher '{owner}'. Error: {error}"));
-                }
-            }
-        }
-        None
     }
 }
 
@@ -537,7 +534,7 @@ pub fn strip_ansi(line: &str) -> Cow<'_, str> {
 
 fn convert_match(
     found: &IssueMatch,
-    stripped: &str,
+    line: &str,
     ctx: &MatchContext<'_>,
     debug: &mut Vec<String>,
 ) -> Option<Issue> {
@@ -572,7 +569,7 @@ fn convert_match(
         start_column,
         end_column: start_column,
         title: None,
-        log_override: Some(stripped.to_owned()),
+        log_override: Some(line.to_owned()),
     })
 }
 
