@@ -2,7 +2,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -39,7 +38,9 @@ pub const VERSIONS: &str = "versions";
 /// The file name of the binary in the directory of its version, and of the
 /// link beside these directories that the service can replace.
 const BINARY: &str = "openrunner";
+#[cfg(unix)]
 const VERSION_DIR_MODE: u32 = 0o755;
+#[cfg(unix)]
 const BINARY_MODE: u32 = 0o755;
 
 #[derive(Debug, thiserror::Error)]
@@ -776,7 +777,7 @@ fn check_magic_prefix(
     Ok(())
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &byte in bytes {
@@ -787,19 +788,37 @@ fn hex_lower(bytes: &[u8]) -> String {
 }
 
 fn open_exec_temp(path: &Path) -> Result<File, UpdateError> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(BINARY_MODE)
-        .open(path)
-        .map_err(|e| io_err(path, e))
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, BINARY_MODE);
+    options.open(path).map_err(|e| io_err(path, e))
+}
+
+/// Lets every user enter the directory of a version.
+#[cfg(unix)]
+fn open_to_all(version_dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(version_dir, fs::Permissions::from_mode(VERSION_DIR_MODE))
+}
+
+/// Makes `link` a link to the binary `target`.
+#[cfg(unix)]
+fn link_to(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Makes no link: a version is not installed on Windows.
+#[cfg(windows)]
+fn link_to(_target: &Path, _link: &Path) -> io::Result<()> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 fn ensure_version_dir(version_dir: &Path) -> Result<DirGuard, UpdateError> {
     let existed = version_dir.exists();
     fs::create_dir_all(version_dir).map_err(|e| io_err(version_dir, e))?;
-    fs::set_permissions(version_dir, fs::Permissions::from_mode(VERSION_DIR_MODE))
-        .map_err(|e| io_err(version_dir, e))?;
+    #[cfg(unix)]
+    open_to_all(version_dir).map_err(|e| io_err(version_dir, e))?;
     Ok(DirGuard {
         path: version_dir.to_path_buf(),
         remove_if_created: !existed,
@@ -828,16 +847,14 @@ fn replace_symlink_atomic(target: &Path, bin_link: &Path) -> Result<(), UpdateEr
     fs::create_dir_all(link_dir).map_err(|e| io_err(link_dir, e))?;
     let temp_link = unique_temp_path(link_dir, ".openrunner.link.tmp");
     let mut guard = TempPathGuard::new(temp_link.clone());
-    symlink(target, &temp_link).map_err(|e| io_err(&temp_link, e))?;
+    link_to(target, &temp_link).map_err(|e| io_err(&temp_link, e))?;
     fs::rename(&temp_link, bin_link).map_err(|e| io_err(bin_link, e))?;
     guard.disarm();
     sync_dir(link_dir)
 }
 
 fn sync_dir(dir: &Path) -> Result<(), UpdateError> {
-    File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| io_err(dir, e))
+    crate::files::sync_dir(dir).map_err(|e| io_err(dir, e))
 }
 
 fn unique_temp_path(dir: &Path, prefix: &str) -> PathBuf {

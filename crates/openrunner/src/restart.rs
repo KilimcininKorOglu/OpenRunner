@@ -5,14 +5,15 @@
 use std::fs;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::time::Duration;
 
 use tokio::sync::watch;
 
 use crate::app::lookup;
+#[cfg(unix)]
 use crate::cli;
 use crate::config::{Config, ConfigError};
 use crate::files::{FileId, can_make_files, file_id};
@@ -30,8 +31,12 @@ pub struct Installed {
 impl Installed {
     /// The binary behind `link` when this process runs it. A process started
     /// from another file is not replaced by what is installed at `link`.
+    /// Neither is a Windows process, which cannot replace itself.
     #[must_use]
     pub fn running(link: &Path) -> Option<Self> {
+        if cfg!(windows) {
+            return None;
+        }
         let running = std::env::current_exe().and_then(|path| file_id(&path));
         Self::matching(link, running.ok()?)
     }
@@ -59,9 +64,18 @@ impl Installed {
     /// Replaces this process with `run` of the binary behind the link. The
     /// process id, the environment and the current directory stay. Returns
     /// only when that fails.
+    #[cfg(unix)]
     #[must_use]
     pub fn restart(&self) -> io::Error {
+        use std::os::unix::process::CommandExt;
         Command::new(&self.link).arg(cli::RUN).exec()
+    }
+
+    /// Replaces nothing: a Windows process cannot replace itself.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn restart(&self) -> io::Error {
+        io::Error::from(io::ErrorKind::Unsupported)
     }
 
     /// The link this process was started through.
