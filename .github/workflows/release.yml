@@ -119,7 +119,8 @@ jobs:
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             asset: openrunner-windows-arm64.exe
-            machine: Aarch64
+            # The name depends on the version of `file`.
+            machine: Aarch64|ARM64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -146,8 +147,8 @@ jobs:
         shell: bash
         run: |
           bin="target/${{ matrix.target }}/release/openrunner.exe"
-          file "$bin"
-          file "$bin" | grep -q '${{ matrix.machine }}'
+          file -b "$bin"
+          file -b "$bin" | grep -Eq '${{ matrix.machine }}'
           "$bin" --version
           mkdir -p dist
           cp "$bin" "dist/${{ matrix.asset }}"
