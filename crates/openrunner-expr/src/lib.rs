@@ -7,6 +7,7 @@ mod error;
 mod eval;
 mod functions;
 mod glob;
+mod glob_path;
 mod hash_files;
 mod json;
 mod lexer;

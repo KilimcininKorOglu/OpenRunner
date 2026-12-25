@@ -1,17 +1,18 @@
-//! File globbing on Linux with inclusion/exclusion patterns, implicit
-//! descendants, and optional symlink following.
+//! File globbing with inclusion/exclusion patterns, implicit descendants, and
+//! optional symlink following.
 
 use std::collections::HashMap;
 use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::error::EvalError;
+use crate::glob_path::{HOST, Paths};
 
 pub(crate) struct GlobOptions {
     pub follow_symlinks: bool,
     pub root: String,
     pub home: Option<String>,
+    pub paths: Paths,
 }
 
 /// Finds files and directories under `options.root` matching the newline-separated
@@ -21,7 +22,7 @@ pub(crate) fn glob_paths(patterns: &str, options: &GlobOptions) -> Result<Vec<St
     if base_patterns.is_empty() {
         return Ok(Vec::new());
     }
-    let search_paths = collect_search_paths(&base_patterns);
+    let search_paths = collect_search_paths(&base_patterns, options.paths);
     let expanded = expand_implicit_descendants(base_patterns);
     let mut stack = init_stack(&search_paths)?;
     let mut chain: Vec<PathBuf> = Vec::new();
@@ -78,25 +79,30 @@ fn push_children(
     stack: &mut Vec<(String, usize)>,
 ) -> Result<(), EvalError> {
     let mut children = Vec::new();
-    let entries =
-        fs::read_dir(dir).map_err(|err| glob_err(format!("Failed to read '{dir}': {err}")))?;
+    let entries = fs::read_dir(HOST.on_disk(dir))
+        .map_err(|err| glob_err(format!("Failed to read '{dir}': {err}")))?;
     for entry in entries {
         let entry = entry.map_err(|err| glob_err(format!("Failed reading '{dir}': {err}")))?;
         let name = entry.file_name();
         let child = join_child(dir, &name.to_string_lossy());
         children.push((child, child_level));
     }
-    children.sort_by(|a, b| a.0.cmp(&b.0));
+    // The order decides the hash. On Windows it is the one of the file
+    // system, which does not look at the case of a name.
+    if !HOST.windows {
+        children.sort_by(|a, b| a.0.cmp(&b.0));
+    }
     children.reverse();
     stack.extend(children);
     Ok(())
 }
 
 fn join_child(dir: &str, name: &str) -> String {
-    if dir == "/" {
-        format!("/{name}")
+    let separator = HOST.separator();
+    if dir.ends_with(separator) {
+        format!("{dir}{name}")
     } else {
-        format!("{dir}/{name}")
+        format!("{dir}{separator}{name}")
     }
 }
 
@@ -106,20 +112,21 @@ fn stat_entry(
     follow_symlinks: bool,
     chain: &mut Vec<PathBuf>,
 ) -> Result<Option<bool>, EvalError> {
+    let on_disk = HOST.on_disk(path);
     if !follow_symlinks {
-        let meta = fs::symlink_metadata(path)
+        let meta = fs::symlink_metadata(on_disk)
             .map_err(|err| glob_err(format!("Failed to stat '{path}': {err}")))?;
         return Ok(Some(meta.is_dir()));
     }
-    let meta = match fs::metadata(path) {
+    let meta = match fs::metadata(&on_disk) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if HOST.is_missing(&err) => return Ok(None),
         Err(err) => return Err(glob_err(format!("Failed to stat '{path}': {err}"))),
     };
     if !meta.is_dir() {
         return Ok(Some(false));
     }
-    let real = fs::canonicalize(path)
+    let real = fs::canonicalize(on_disk)
         .map_err(|err| glob_err(format!("Failed to resolve '{path}': {err}")))?;
     while chain.len() >= level {
         chain.pop();
@@ -134,9 +141,9 @@ fn stat_entry(
 fn init_stack(search_paths: &[String]) -> Result<Vec<(String, usize)>, EvalError> {
     let mut stack = Vec::new();
     for path in search_paths.iter().rev() {
-        match fs::symlink_metadata(path) {
+        match fs::symlink_metadata(HOST.on_disk(path)) {
             Ok(_) => stack.push((path.clone(), 1)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) if HOST.is_missing(&err) => {}
             Err(err) => return Err(glob_err(format!("Failed to inspect '{path}': {err}"))),
         }
     }
@@ -187,6 +194,7 @@ struct Pattern {
     match_segments: Vec<PatSegment>,
     search_path: String,
     root_segment: String,
+    paths: Paths,
 }
 
 #[derive(Clone)]
@@ -209,17 +217,17 @@ enum GlobAtom {
 }
 
 fn parse_patterns(input: &str, options: &GlobOptions) -> Result<Vec<Pattern>, EvalError> {
+    let paths = options.paths;
+    let root = paths.plain(&options.root);
+    let root = paths.trimmed(&root);
+    let home = options.home.as_deref().map(|home| paths.plain(home));
     let mut patterns = Vec::new();
-    for raw in input.split('\n') {
+    for raw in input.split(|ch| ch == '\n' || paths.windows && ch == '\r') {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        patterns.push(Pattern::parse(
-            trimmed,
-            &options.root,
-            options.home.as_deref(),
-        )?);
+        patterns.push(Pattern::parse(trimmed, root, home.as_deref(), paths)?);
     }
     Ok(patterns)
 }
@@ -229,43 +237,41 @@ fn expand_implicit_descendants(base: Vec<Pattern>) -> Vec<Pattern> {
     for pat in base {
         let needs_desc =
             pat.trailing_separator || pat.raw_segments.last().is_none_or(|seg| seg != "**");
-        let negate = pat.negate;
+        let (negate, paths) = (pat.negate, pat.paths);
         let mut child_segs = pat.raw_segments.clone();
         expanded.push(pat);
         if needs_desc {
             child_segs.push("**".to_owned());
-            expanded.push(Pattern::from_raw_segments(negate, true, child_segs));
+            expanded.push(Pattern::build(negate, false, true, child_segs, paths));
         }
     }
     expanded
 }
 
-fn collect_search_paths(patterns: &[Pattern]) -> Vec<String> {
+/// The paths where the search starts, as the system writes them.
+fn collect_search_paths(patterns: &[Pattern], paths: Paths) -> Vec<String> {
     let mut candidates: HashMap<String, bool> = HashMap::new();
     for pat in patterns.iter().filter(|p| !p.negate) {
-        candidates.insert(pat.search_path.clone(), false);
+        candidates.insert(paths.key(&pat.search_path), false);
     }
     let mut result = Vec::new();
     for pat in patterns.iter().filter(|p| !p.negate) {
-        if candidates.get(&pat.search_path) == Some(&true) {
+        let key = paths.key(&pat.search_path);
+        if candidates.get(&key) == Some(&true) {
             continue;
         }
-        if !has_ancestor_candidate(&pat.search_path, &candidates) {
-            candidates.insert(pat.search_path.clone(), true);
-            result.push(pat.search_path.clone());
+        if !has_ancestor_candidate(&key, &candidates, paths) {
+            candidates.insert(key, true);
+            result.push(paths.shown(&pat.search_path));
         }
     }
     result
 }
 
-fn has_ancestor_candidate(path: &str, candidates: &HashMap<String, bool>) -> bool {
-    let mut current = Path::new(path);
-    while let Some(parent) = current.parent() {
-        if parent == current {
-            break;
-        }
-        let parent_str = parent.to_string_lossy();
-        if candidates.contains_key(parent_str.as_ref()) {
+fn has_ancestor_candidate(key: &str, candidates: &HashMap<String, bool>, paths: Paths) -> bool {
+    let mut current = key;
+    while let Some(parent) = paths.parent(current) {
+        if candidates.contains_key(parent) {
             return true;
         }
         current = parent;
@@ -282,22 +288,24 @@ fn match_patterns(patterns: &[Pattern], item_path: &str) -> MatchKind {
 }
 
 impl Pattern {
-    fn parse(raw: &str, root: &str, home: Option<&str>) -> Result<Self, EvalError> {
+    /// Reads `raw`; the directories `root` and `home` are plain paths.
+    fn parse(raw: &str, root: &str, home: Option<&str>, paths: Paths) -> Result<Self, EvalError> {
         let (negate, pattern) = strip_negation(raw);
         if pattern.is_empty() {
             return Err(glob_err("pattern cannot be empty"));
         }
-        validate_pattern(pattern)?;
-        let expanded = expand_pattern_root(pattern, root, home)?;
-        let normalized = normalize_slashes(&expanded);
+        validate_pattern(pattern, paths)?;
+        let normalized = paths.plain(&expand_pattern_root(pattern, root, home, paths)?);
         let trailing_separator = normalized.ends_with('/');
-        let trimmed = trim_trailing_slash(&normalized);
-        let raw_segments = split_segments(trimmed);
-        Ok(Self::build(negate, trailing_separator, false, raw_segments))
-    }
-
-    fn from_raw_segments(negate: bool, is_implicit: bool, raw_segments: Vec<String>) -> Self {
-        Self::build(negate, false, is_implicit, raw_segments)
+        let segments = paths.segments(paths.trimmed(&normalized));
+        let raw_segments = segments.into_iter().map(str::to_owned).collect();
+        Ok(Self::build(
+            negate,
+            trailing_separator,
+            false,
+            raw_segments,
+            paths,
+        ))
     }
 
     fn build(
@@ -305,6 +313,7 @@ impl Pattern {
         trailing_separator: bool,
         is_implicit: bool,
         raw_segments: Vec<String>,
+        paths: Paths,
     ) -> Self {
         let search_segments: Vec<String> = raw_segments
             .iter()
@@ -325,11 +334,12 @@ impl Pattern {
             match_segments,
             search_path,
             root_segment,
+            paths,
         }
     }
 
     fn match_path(&self, item_path: &str) -> MatchKind {
-        let normalized = normalize_slashes(item_path);
+        let normalized = self.paths.plain(item_path);
         let prepared = if self.raw_segments.last().is_some_and(|s| s == "**") {
             if !normalized.ends_with('/') && !self.is_implicit {
                 format!("{normalized}/")
@@ -337,10 +347,10 @@ impl Pattern {
                 normalized
             }
         } else {
-            trim_trailing_slash(&normalized).to_owned()
+            self.paths.trimmed(&normalized).to_owned()
         };
-        let file_segs = split_match_segments(&prepared);
-        if match_segments(&file_segs, &self.match_segments, false) {
+        let file_segs = self.paths.segments(&prepared);
+        if match_segments(&file_segs, &self.match_segments, false, self.paths) {
             if self.trailing_separator {
                 MatchKind::DIR
             } else {
@@ -352,13 +362,13 @@ impl Pattern {
     }
 
     fn partial_match(&self, item_path: &str) -> bool {
-        let slashed = normalize_slashes(item_path);
-        let normalized = trim_trailing_slash(&slashed);
-        if normalized == "/" {
-            return self.root_segment == "/";
+        let slashed = self.paths.plain(item_path);
+        let normalized = self.paths.trimmed(&slashed);
+        if normalized.len() == self.paths.root_len(normalized) {
+            return self.paths.same(&self.root_segment, normalized);
         }
-        let file_segs = split_match_segments(normalized);
-        match_segments(&file_segs, &self.match_segments, true)
+        let file_segs = self.paths.segments(normalized);
+        match_segments(&file_segs, &self.match_segments, true, self.paths)
     }
 }
 
@@ -371,10 +381,9 @@ fn strip_negation(mut pattern: &str) -> (bool, &str) {
     (negate, pattern)
 }
 
-fn validate_pattern(pattern: &str) -> Result<(), EvalError> {
-    let slashed = normalize_slashes(pattern);
-    let normalized = trim_trailing_slash(&slashed);
-    let segs = split_segments(normalized);
+fn validate_pattern(pattern: &str, paths: Paths) -> Result<(), EvalError> {
+    let normalized = paths.plain(pattern);
+    let segs = paths.segments(paths.trimmed(&normalized));
     let literals: Vec<String> = segs.iter().map(|s| segment_literal(s)).collect();
     for (idx, lit) in literals.iter().enumerate() {
         if (lit == "." && idx > 0) || lit == ".." {
@@ -383,7 +392,7 @@ fn validate_pattern(pattern: &str) -> Result<(), EvalError> {
             )));
         }
     }
-    if pattern.starts_with('/') && literals.first().is_some_and(String::is_empty) {
+    if paths.root_len(&normalized) > 0 && literals.first().is_some_and(String::is_empty) {
         return Err(glob_err(format!(
             "Invalid pattern '{pattern}'. Root segment must not contain globs."
         )));
@@ -391,19 +400,30 @@ fn validate_pattern(pattern: &str) -> Result<(), EvalError> {
     Ok(())
 }
 
-fn expand_pattern_root(pattern: &str, root: &str, home: Option<&str>) -> Result<String, EvalError> {
-    let norm = normalize_slashes(pattern);
-    if norm == "." || norm.starts_with("./") {
-        return Ok(format!("{}{}", glob_escape(root), &norm[1..]));
+fn expand_pattern_root(
+    pattern: &str,
+    root: &str,
+    home: Option<&str>,
+    paths: Paths,
+) -> Result<String, EvalError> {
+    let norm = paths.plain(pattern);
+    if let Some(rest) = below(&norm, '.') {
+        return Ok(format!("{}{rest}", glob_escape(root)));
     }
-    if norm == "~" || norm.starts_with("~/") {
+    if let Some(rest) = below(&norm, '~') {
         let home = home
-            .filter(|h| h.starts_with('/'))
+            .filter(|h| paths.is_absolute(h))
             .ok_or_else(|| glob_err("Unable to determine HOME directory"))?;
-        return Ok(format!("{}{}", glob_escape(home), &norm[1..]));
+        return Ok(format!("{}{rest}", glob_escape(home)));
+    }
+    if paths.is_absolute(&norm) {
+        return Ok(norm);
+    }
+    if let Some((base, rest)) = paths.drive_base(&norm, root) {
+        return Ok(format!("{}{rest}", glob_escape(&base)));
     }
     if norm.starts_with('/') {
-        return Ok(norm);
+        return Err(glob_err(format!("'{root}' has no drive for '{pattern}'")));
     }
     let escaped_root = glob_escape(root);
     if escaped_root.ends_with('/') {
@@ -413,55 +433,10 @@ fn expand_pattern_root(pattern: &str, root: &str, home: Option<&str>) -> Result<
     }
 }
 
-fn normalize_slashes(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut prev_slash = false;
-    for ch in path.chars() {
-        if ch == '/' {
-            if !prev_slash {
-                out.push('/');
-            }
-            prev_slash = true;
-        } else {
-            prev_slash = false;
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn trim_trailing_slash(path: &str) -> &str {
-    if path.len() > 1 && path.ends_with('/') {
-        &path[..path.len() - 1]
-    } else {
-        path
-    }
-}
-
-fn split_segments(path: &str) -> Vec<String> {
-    if path == "/" {
-        return vec!["/".to_owned()];
-    }
-    if let Some(rest) = path.strip_prefix('/') {
-        let mut out = vec!["/".to_owned()];
-        out.extend(rest.split('/').map(str::to_owned));
-        out
-    } else {
-        path.split('/').map(str::to_owned).collect()
-    }
-}
-
-fn split_match_segments(path: &str) -> Vec<&str> {
-    if path == "/" {
-        return vec!["/"];
-    }
-    if let Some(rest) = path.strip_prefix('/') {
-        let mut out = vec!["/"];
-        out.extend(rest.split('/'));
-        out
-    } else {
-        path.split('/').collect()
-    }
+/// What follows the first part of `path` when that part is only `mark`.
+fn below(path: &str, mark: char) -> Option<&str> {
+    let rest = path.strip_prefix(mark)?;
+    (rest.is_empty() || rest.starts_with('/')).then_some(rest)
 }
 
 fn join_segments(segments: &[String]) -> String {
@@ -663,54 +638,54 @@ fn read_class_char(chars: &[char], idx: &mut usize) -> Option<char> {
     Some(c)
 }
 
-fn match_segments(file: &[&str], pattern: &[PatSegment], partial: bool) -> bool {
+fn match_segments(file: &[&str], pattern: &[PatSegment], partial: bool, paths: Paths) -> bool {
     if pattern.is_empty() {
         return file.is_empty();
     }
     if matches!(pattern[0], PatSegment::GlobStar) {
-        return match_globstar(file, &pattern[1..], partial);
+        return match_globstar(file, &pattern[1..], partial, paths);
     }
     let Some((&head, rest_file)) = file.split_first() else {
         return partial;
     };
-    if !segment_matches(&pattern[0], head) {
+    if !segment_matches(&pattern[0], head, paths) {
         return false;
     }
-    match_segments(rest_file, &pattern[1..], partial)
+    match_segments(rest_file, &pattern[1..], partial, paths)
 }
 
-fn match_globstar(file: &[&str], rest_pattern: &[PatSegment], partial: bool) -> bool {
-    if rest_pattern.is_empty() {
+fn match_globstar(file: &[&str], rest: &[PatSegment], partial: bool, paths: Paths) -> bool {
+    if rest.is_empty() {
         return partial || !file.is_empty();
     }
     for start in 0..=file.len() {
-        if match_segments(&file[start..], rest_pattern, partial) {
+        if match_segments(&file[start..], rest, partial, paths) {
             return true;
         }
     }
     false
 }
 
-fn segment_matches(pattern: &PatSegment, text: &str) -> bool {
+fn segment_matches(pattern: &PatSegment, text: &str, paths: Paths) -> bool {
     match pattern {
         PatSegment::GlobStar => true,
-        PatSegment::Exact(lit) => text == lit,
+        PatSegment::Exact(lit) => paths.same(text, lit),
         PatSegment::Wildcard(atoms) => {
             if text.is_empty() {
                 return false;
             }
             let chars: Vec<char> = text.chars().collect();
-            match_atoms(atoms, &chars)
+            match_atoms(atoms, &chars, paths)
         }
     }
 }
 
-fn match_atoms(atoms: &[GlobAtom], chars: &[char]) -> bool {
+fn match_atoms(atoms: &[GlobAtom], chars: &[char], paths: Paths) -> bool {
     let mut ai = 0;
     let mut ci = 0;
     let mut star: Option<(usize, usize)> = None;
     while ci < chars.len() {
-        if ai < atoms.len() && atom_matches_char(&atoms[ai], chars[ci]) {
+        if ai < atoms.len() && atom_matches_char(&atoms[ai], chars[ci], paths) {
             ai += 1;
             ci += 1;
         } else if ai < atoms.len() && matches!(atoms[ai], GlobAtom::Star) {
@@ -730,17 +705,18 @@ fn match_atoms(atoms: &[GlobAtom], chars: &[char]) -> bool {
         .all(|atom| matches!(atom, GlobAtom::Star))
 }
 
-fn atom_matches_char(atom: &GlobAtom, ch: char) -> bool {
+fn atom_matches_char(atom: &GlobAtom, ch: char, paths: Paths) -> bool {
     match atom {
         GlobAtom::Question => true,
-        GlobAtom::Literal(lit) => ch == *lit,
+        GlobAtom::Literal(lit) => paths.letters(ch).contains(lit),
         GlobAtom::Class {
             negated,
             ranges,
             singles,
         } => {
-            let in_set =
-                singles.contains(&ch) || ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&ch));
+            let in_set = paths.letters(ch).iter().any(|ch| {
+                singles.contains(ch) || ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(ch))
+            });
             in_set ^ *negated
         }
         GlobAtom::Star => false,
@@ -750,3 +726,7 @@ fn atom_matches_char(atom: &GlobAtom, ch: char) -> bool {
 fn glob_err(message: impl Into<String>) -> EvalError {
     EvalError::HashFiles(message.into())
 }
+
+#[cfg(test)]
+#[path = "glob_tests.rs"]
+mod tests;

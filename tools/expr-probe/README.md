@@ -99,6 +99,14 @@ dotnet C:\zip-out\ZipProbe.dll tests\fixtures\zip\cases.jsonl tests\fixtures\zip
 
 In `tests/fixtures/zip/`, `cases.jsonl` holds one case per line: a name and the `entries` of the archive (`name`, `data`, an octal Unix `mode`, `stored` for no compression). `edits` change bytes of the finished archive: each one writes `hex` at `offset` after every place that holds the bytes `at`. `cut` removes bytes from the end, and `raw` gives the whole file as hex. `results.jsonl` holds, for each case, the archive as hex, the exception type and message, and every file and directory below the case's directory. The archive is unpacked to `a/b` of that directory, so an entry that leaves it is in the list too.
 
+`hash-files/probe.js` runs the script of `hashFiles` (`src/Misc/layoutbin/hashFiles/index.js`) on Windows with the Node.js version that OpenRunner downloads. It needs no .NET SDK:
+
+```bat
+node tools\expr-probe\hash-files\probe.js C:\actions-runner\src\Misc\layoutbin\hashFiles\index.js tests\fixtures\hash-files\windows-cases.json tests\fixtures\hash-files\windows-results.json
+```
+
+In `tests/fixtures/hash-files/`, `windows-cases.json` holds the file `trees` and the `cases` (a tree, the patterns and `follow` for `--follow-symbolic-links`). `windows-results.json` holds the same trees and, for each case, the lines that the script wrote, the hash (`null` when the script failed, empty when it found no file) and the exit code. `<root>` stands for the workspace; the comment at the top of the probe names the other marks.
+
 ## Run
 
 Docker must run Linux containers, and both paths must be visible to Docker. On the project's OrbStack machine:

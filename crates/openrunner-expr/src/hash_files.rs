@@ -11,6 +11,7 @@ use crate::casing::eq_ignore_case;
 use crate::error::EvalError;
 use crate::eval::Evaluator;
 use crate::glob::{GlobOptions, glob_paths};
+use crate::glob_path::HOST;
 use crate::node::Node;
 use crate::trace::{Trace, note};
 use crate::value::{Data, DataKind, Value};
@@ -30,7 +31,13 @@ impl<'v, 'd: 'v, D: Data<'d>> Evaluator<'v, '_, D> {
         let (follow_symlinks, patterns) = self.read_hash_args(arguments, level)?;
         let trace = self.tracer.as_ref().map(|tracer| tracer.out);
         note_search(trace, &workspace, follow_symlinks, &patterns);
-        let digest = hash_workspace(&workspace, follow_symlinks, &patterns, trace)?;
+        let options = GlobOptions {
+            follow_symlinks,
+            root: workspace,
+            home: std::env::home_dir().map(|home| home.to_string_lossy().into_owned()),
+            paths: HOST,
+        };
+        let digest = hash_workspace(&options, &patterns, trace)?;
         note(trace, format_args!("Hash result: '{digest}'"));
         note(trace, format_args!("undefined"));
         Ok(Value::String(Cow::Owned(digest)))
@@ -97,25 +104,20 @@ fn note_search(
     note(trace, format_args!("Match Pattern: {given}"));
 }
 
-fn hash_workspace(
-    workspace: &str,
-    follow_symlinks: bool,
+pub(crate) fn hash_workspace(
+    options: &GlobOptions,
     patterns: &[String],
     trace: Option<&dyn Trace>,
 ) -> Result<String, EvalError> {
     let deadline = Instant::now() + HASH_TIMEOUT;
-    let options = GlobOptions {
-        follow_symlinks,
-        root: workspace.to_owned(),
-        home: std::env::var("HOME").ok(),
-    };
+    let workspace = &options.root;
     let joined = patterns.join("\n");
-    let boundary = if workspace.ends_with('/') {
-        workspace.to_owned()
-    } else {
-        format!("{workspace}/")
-    };
-    let paths = glob_paths(&joined, &options)?;
+    // The comparison with it looks at the case, also on Windows.
+    let mut boundary = HOST.shown(HOST.trimmed(&HOST.plain(workspace)));
+    if !boundary.ends_with(HOST.separator()) {
+        boundary.push(HOST.separator());
+    }
+    let paths = glob_paths(&joined, options)?;
     let mut outer = Context::new(&SHA256);
     let mut count = 0_usize;
     let mut buffer = vec![0_u8; CHUNK_BYTES];
@@ -149,11 +151,12 @@ fn hash_one_file(
     workspace: &str,
     patterns: &[String],
 ) -> Result<bool, EvalError> {
-    let meta = fs::metadata(path).map_err(|_| fail_error(patterns, workspace))?;
+    let on_disk = HOST.on_disk(path);
+    let meta = fs::metadata(&on_disk).map_err(|_| fail_error(patterns, workspace))?;
     if meta.is_dir() {
         return Ok(false);
     }
-    let mut file = File::open(path).map_err(|_| fail_error(patterns, workspace))?;
+    let mut file = File::open(on_disk).map_err(|_| fail_error(patterns, workspace))?;
     let mut inner = Context::new(&SHA256);
     loop {
         let read = file
