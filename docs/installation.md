@@ -292,8 +292,7 @@ Restart-Service openrunner
 
 ### Tools for Jobs on Windows
 
-- **Git**: Install Git for Windows. `actions/checkout` uses it, and `shell: bash` needs it on `PATH`.
-- **`actions/cache`**: Add `C:\Program Files\Git\usr\bin` to `PATH` and restart the service. The action needs the `gzip` program in this directory to save a cache.
+- **Git**: Install Git for Windows in its default directory. `actions/checkout` uses it. `actions/cache` needs the `gzip` program of Git to save a cache. OpenRunner puts `C:\Program Files\Git\usr\bin` at the end of the `PATH` of each job, so you do not have to set it. The `PATH` of the computer does not change.
 - **`actions/setup-dotnet`**: The action installs .NET below `C:\Program Files` by default, and the default service account cannot write there. Set `DOTNET_INSTALL_DIR` for the step, for example to `${{ runner.temp }}\dotnet`.
 - **Letters outside ASCII in a script**: Windows PowerShell 5.1 reads a script without a byte order mark in the code page of the system. Pass such text through `env`, or install PowerShell 7. Steps without a `shell` then use PowerShell 7.
 - **Containers**: `container:`, `services:`, and Docker actions do not run on Windows. See [Execution Modes](execution-modes.md).

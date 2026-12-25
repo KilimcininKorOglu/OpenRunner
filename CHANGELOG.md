@@ -4,7 +4,7 @@
 
 ### Added
 - A server can add its registrations itself through a GitHub App of its own. You connect the server once from the web interface, with `openrunner app connect`, or with the MCP tool `connect_github_app`, and then choose the repositories on GitHub. The server adds a registration for each chosen repository within 5 minutes, and removes the one that it added when you take the repository out of the choice. It never changes a registration that you added with a token. `github_app_sync = false` turns the automatic registrations off.
-- Windows `x64` and `arm64`. `install.ps1` installs OpenRunner as a Windows service that runs the jobs of all registrations on the machine, by default under the account `NT AUTHORITY\NetworkService`. `openrunner update`, the web interface and `auto_update` install later versions, and the running jobs end first. `container:`, `services:` and Docker actions do not run on Windows, as with the official runner.
+- Windows `x64` and `arm64`. `install.ps1` installs OpenRunner as a Windows service that runs the jobs of all registrations on the machine, by default under the account `NT AUTHORITY\NetworkService`. `openrunner update`, the web interface and `auto_update` install later versions, and the running jobs end first. `container:`, `services:` and Docker actions do not run on Windows, as with the official runner. A job finds the programs that Git for Windows brings, such as the `gzip` that `actions/cache` needs, without a change of `PATH`.
 
 ### Changed
 - A job downloads up to four of its actions at the same time. "Set up job" takes less time for a job with several actions, and its log keeps the same lines in the same order.

@@ -292,8 +292,7 @@ Restart-Service openrunner
 
 ### Windows'ta Job'lar İçin Araçlar
 
-- **Git**: Git for Windows'u kurun. `actions/checkout` onu kullanır, `shell: bash` için de `PATH`'te olması gerekir.
-- **`actions/cache`**: `C:\Program Files\Git\usr\bin` dizinini `PATH`'e ekleyin ve servisi yeniden başlatın. Action, cache kaydetmek için bu dizindeki `gzip` programını kullanır.
+- **Git**: Git for Windows'u varsayılan dizinine kurun. `actions/checkout` onu kullanır. `actions/cache` de cache kaydetmek için Git'in `gzip` programına ihtiyaç duyar. OpenRunner, `C:\Program Files\Git\usr\bin` dizinini her job'ın `PATH`'inin sonuna ekler, bu yüzden sizin ayar yapmanız gerekmez. Bilgisayarın `PATH`'i değişmez.
 - **`actions/setup-dotnet`**: Action, .NET'i varsayılan olarak `C:\Program Files` altına kurar. Varsayılan servis hesabı oraya yazamaz. Adıma `DOTNET_INSTALL_DIR` değişkenini verin, örneğin `${{ runner.temp }}\dotnet`.
 - **Script içinde ASCII dışı harfler**: Windows PowerShell 5.1, byte order mark içermeyen bir script'i sistemin kod sayfasıyla okur. Böyle metinleri `env` ile verin veya PowerShell 7'yi kurun. `shell` belirtmeyen adımlar o zaman PowerShell 7 kullanır.
 - **Container'lar**: `container:`, `services:` ve Docker action'ları Windows'ta çalışmaz. Bkz. [Çalışma Modları](execution-modes.tr.md).

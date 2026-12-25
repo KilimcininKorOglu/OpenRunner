@@ -52,6 +52,7 @@ use crate::display_name::StepDisplayName;
 use crate::expression_log::{ExpressionLog, traced};
 use crate::files::create_private_dir;
 use crate::gate::Gate;
+use crate::git_programs;
 use crate::history::{History, Recorded, Recorder};
 use crate::job::{JobInputs, Stop, printable};
 use crate::job_images::JobImages;
@@ -184,10 +185,24 @@ impl JobSettings {
             .unwrap_or(self.execution_mode)
     }
 
-    /// `settings` with the environment variables of the registration
-    /// `work_name` in place of those of the process.
+    /// `settings` with the environment that a job of the registration
+    /// `work_name` starts from.
     #[must_use]
     pub fn for_registration(settings: Rc<Self>, work_name: &str) -> Rc<Self> {
+        let settings = Self::with_extra_env(settings, work_name);
+        let names = EnvNames::HOST;
+        let path = cfg!(windows).then(|| git_programs::search_path(&settings.env, names));
+        let Some(path) = path.flatten() else {
+            return settings;
+        };
+        let mut own = Self::clone(&settings);
+        names.set(&mut own.env, names.path().to_owned(), path);
+        Rc::new(own)
+    }
+
+    /// `settings` with the environment variables of the registration
+    /// `work_name` in place of those of the process.
+    fn with_extra_env(settings: Rc<Self>, work_name: &str) -> Rc<Self> {
         let Some(variables) = settings.registration_extra_env.get(work_name) else {
             return settings;
         };
