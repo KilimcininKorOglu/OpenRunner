@@ -76,7 +76,7 @@ fn on_the_host(root: &Path) -> JobSettings {
     let mut settings = settings(root);
     settings.execution_mode = ExecutionPolicy::Auto;
     settings.cwd = root.display().to_string();
-    settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    settings.env = vec![("PATH".to_owned(), crate::test_files::shell_path())];
     settings.docker_waits = Waits {
         interrupt: Duration::from_millis(200),
         terminate: Duration::from_millis(200),

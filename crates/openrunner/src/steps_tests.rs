@@ -1,3 +1,7 @@
+// The tests of container jobs are left out on Windows, so their helpers have
+// no user there.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,7 +28,7 @@ use crate::setup::tests::{
     JOB_BLOB, JOB_METADATA, blobs, job_body, records, run_job, serving, with_docker,
 };
 use crate::setup::{JobSettings, Ran, run_steps};
-use crate::test_files::shell_path;
+use crate::test_files::{docker_in, shell_path};
 
 /// The docker commands of the recorded run, one JSON object per line: the
 /// arguments, the exit code and both streams.
@@ -68,6 +72,9 @@ pub(crate) enum Answer {
 }
 
 const UNREACHABLE: &str = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
+
+// A test whose steps run in a container is only for Unix: Windows refuses
+// containers, and the fake docker is a shell script.
 
 /// The fake docker: it counts its calls, writes each call's arguments,
 /// working directory and `PATH` as one line each to `calls`, `directories`
@@ -139,7 +146,7 @@ pub(crate) fn on_fake(root: &TempDir, answers: &[Answer]) -> (JobSettings, PathB
         write_answer(&dir, at + 1, *answer);
     }
     let script = FAKE.replace("DIR", &dir.display().to_string());
-    fs::write(root.path().join("bin/docker"), script).unwrap();
+    fs::write(docker_in(&root.path().join("bin")), script).unwrap();
     (settings, dir)
 }
 
@@ -311,6 +318,7 @@ async fn steps_after(tls: &TlsMock, host: Host, stop: Stop) -> Ran {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_job_whose_container_starts_runs_both_container_steps_and_fails() {
     // "Set up job" adds "Initialize containers", which registers "Stop
     // containers". Docker gets the recorded commands for them, in the same
@@ -337,6 +345,7 @@ async fn a_job_whose_container_starts_runs_both_container_steps_and_fails() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn the_end_of_a_job_removes_the_old_version_of_its_image_alone() {
     let tls = TlsMock::start().await;
     serve(&tls).await;
@@ -362,6 +371,7 @@ async fn the_end_of_a_job_removes_the_old_version_of_its_image_alone() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn the_docker_commands_get_the_arguments_and_the_lines_of_the_step() {
     let tls = TlsMock::start().await;
     serve(&tls).await;
@@ -398,6 +408,7 @@ async fn the_docker_commands_get_the_arguments_and_the_lines_of_the_step() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_docker_that_cannot_reach_its_engine_fails_both_container_steps() {
     // "Stop containers" is registered before the failure and fails without
     // a network.
@@ -430,6 +441,7 @@ async fn a_docker_that_cannot_reach_its_engine_fails_both_container_steps() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_failed_pull_still_removes_the_network_the_step_made() {
     // The pull is tried three times; the post step removes what the failed
     // step made.
@@ -454,6 +466,7 @@ async fn a_failed_pull_still_removes_the_network_the_step_made() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_cancel_during_a_listing_lets_it_end_and_cuts_the_next_command() {
     // A command that returns lines runs to its end; the first command that
     // returns an exit code is cut. Nothing was made, so "Stop containers"
@@ -482,6 +495,7 @@ async fn a_cancel_during_a_listing_lets_it_end_and_cuts_the_next_command() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_cancel_during_the_pull_lets_the_post_step_remove_the_network() {
     // "Stop containers" has the condition always(): a cancel lets it run.
     let tls = TlsMock::start().await;
@@ -505,6 +519,7 @@ async fn a_cancel_during_the_pull_lets_the_post_step_remove_the_network() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_cancel_during_the_create_keeps_the_container_for_the_post_step() {
     // The create runs to its end, so its container is known and "Stop
     // containers" removes it with the network.
@@ -536,6 +551,7 @@ async fn a_cancel_during_the_create_keeps_the_container_for_the_post_step() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_shutdown_during_the_pull_skips_the_post_step_and_logs_its_line_once() {
     // A shutdown is not checked against always(), so the post step is
     // skipped. The job context's line comes before the step's error, and
@@ -571,6 +587,7 @@ async fn a_shutdown_during_the_pull_skips_the_post_step_and_logs_its_line_once()
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_cancel_during_the_post_step_lets_it_end_and_cancels_the_job() {
     // A cancel while a step runs marks the job canceled; the step of
     // always() goes on.
@@ -593,6 +610,7 @@ async fn a_cancel_during_the_post_step_lets_it_end_and_cancels_the_job() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_shutdown_during_the_post_step_cuts_it() {
     // The cut removal ends the step before the network.
     let tls = TlsMock::start().await;
@@ -613,6 +631,7 @@ async fn a_shutdown_during_the_post_step_cuts_it() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_stop_after_the_last_step_leaves_the_job_succeeded() {
     // Completing the job keeps the result the steps gave. The job log
     // metadata answers late, so the cancel comes while the queues drain.
@@ -632,6 +651,7 @@ async fn a_stop_after_the_last_step_leaves_the_job_succeeded() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_stop_before_the_container_step_skips_it_and_registers_no_post_step() {
     // The step starts first, then the stop is read; the post step is
     // registered only by the step's own work.
@@ -775,7 +795,7 @@ fn on_workflow_fake(root: &TempDir, execs: &[ExecSpec]) -> (JobSettings, PathBuf
         }
     }
     let script = WF_FAKE.replace("DIR", &dir.display().to_string());
-    assert!(fs::write(root.path().join("bin/docker"), script).is_ok());
+    assert!(fs::write(docker_in(&root.path().join("bin")), script).is_ok());
     (settings, dir)
 }
 
@@ -793,6 +813,15 @@ fn script_step(id_suffix: &str, name: &str, condition: &str, script: &str) -> Va
             "map": [{ "Key": { "type": 0, "lit": "script" }, "Value": { "type": 0, "lit": script } }]
         }
     })
+}
+
+/// [`script_step`] with the shell `sh`, which every machine of the tests has.
+fn sh_step(id_suffix: &str, name: &str, condition: &str, script: &str) -> Value {
+    let mut step = script_step(id_suffix, name, condition, script);
+    step["inputs"]["map"].as_array_mut().unwrap().push(json!({
+        "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "sh" }
+    }));
+    step
 }
 
 async fn step_orders(tls: &TlsMock) -> Vec<(String, i64)> {
@@ -848,6 +877,7 @@ fn merge_task_results_matches_all_transitions() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn recorded_basic_job_runs_all_script_steps_and_completes_as_succeeded() {
     let tls = TlsMock::start().await;
     serving(&tls, &job_body(&tls)).await;
@@ -911,6 +941,7 @@ async fn recorded_basic_job_runs_all_script_steps_and_completes_as_succeeded() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn step_env_overrides_job_env_and_failure_marks_step_failed_and_skips_later_success() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -969,6 +1000,7 @@ async fn step_env_overrides_job_env_and_failure_marks_step_failed_and_skips_late
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn step_conditions_handle_false_failure_always_cancelled_and_expression_errors() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -1017,6 +1049,7 @@ async fn step_conditions_handle_false_failure_always_cancelled_and_expression_er
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn continue_on_error_records_failure_outcome_and_success_conclusion() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -1066,6 +1099,7 @@ async fn continue_on_error_records_failure_outcome_and_success_conclusion() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn continue_on_error_expression_error_logs_two_errors_and_fails_job() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -1094,6 +1128,7 @@ async fn continue_on_error_expression_error_logs_two_errors_and_fails_job() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn cancel_during_running_step_re_evaluates_conditions_and_runs_always_and_cancelled() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -1142,6 +1177,7 @@ async fn cancel_during_running_step_re_evaluates_conditions_and_runs_always_and_
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn shutdown_cuts_running_step_skips_always_and_stop_and_logs_signal_once() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -1188,6 +1224,7 @@ async fn shutdown_cuts_running_step_skips_always_and_stop_and_logs_signal_once()
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn job_defaults_run_flows_to_script_steps_and_logs_debug_lines() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -1234,6 +1271,7 @@ async fn job_defaults_run_flows_to_script_steps_and_logs_debug_lines() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn always_step_after_failed_initialize_fails_cleanly_without_container_id() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -1286,10 +1324,7 @@ async fn assert_containers_refused(os: &str, policy: ExecutionPolicy, error: &st
         let tls = TlsMock::start().await;
         let mut body = job_body(&tls);
         body[field] = value;
-        let mut last = script_step("02", "s2", "always()", "echo hi");
-        last["inputs"]["map"].as_array_mut().unwrap().push(json!({
-            "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "sh" }
-        }));
+        let last = sh_step("02", "s2", "always()", "echo hi");
         body["steps"] = json!([script_step("01", "s1", "success()", "echo no"), last]);
         serving(&tls, &body).await;
         blobs(&tls, 201).await;
@@ -1403,6 +1438,7 @@ async fn set_up_tells_that_no_image_is_prepared_where_only_linux_has_containers(
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn cancel_during_running_always_step_lets_it_finish_and_completes_as_canceled() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -1479,6 +1515,7 @@ fn assert_step_entry(
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn completejob_payload_carries_empty_outputs_step_results_and_telemetry_omitted() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -1605,6 +1642,7 @@ async fn temp_directory_is_cleaned_before_and_after_job() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn actions_send_job_level_annotations_gates_shutdown_annotation() {
     for enabled in [false, true] {
         let tls = TlsMock::start().await;
@@ -1646,6 +1684,7 @@ async fn actions_send_job_level_annotations_gates_shutdown_annotation() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn file_command_summary_uploads_and_command_failed_respects_continue_on_error() {
     let tls = TlsMock::start().await;
     let s1 = script_step("01", "s1", "success()", "echo one");
@@ -1749,6 +1788,7 @@ async fn file_command_summary_uploads_and_command_failed_respects_continue_on_er
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn workflow_commands_end_to_end_mask_annotation_and_stop_token_continue_on_error() {
     let tls = TlsMock::start().await;
     let mut s1 = script_step("01", "s1", "success()", "echo cmd");
@@ -1839,6 +1879,7 @@ fn parse_stored_zip_entry(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn job_outputs_evaluates_skips_empty_or_secrets_and_completes_with_masked_telemetry() {
     let tls = TlsMock::start().await;
     let s1 = script_step("01", "s1", "success()", "echo outputs");
@@ -1909,6 +1950,7 @@ async fn job_outputs_evaluates_skips_empty_or_secrets_and_completes_with_masked_
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn job_outputs_evaluation_failure_fails_complete_job_and_job_conclusion() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -1946,6 +1988,7 @@ async fn job_outputs_evaluation_failure_fails_complete_job_and_job_conclusion() 
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn runner_debug_uploads_diagnostic_log_zip_with_worker_log_entry() {
     let tls = TlsMock::start().await;
     let diag_url_path =
@@ -2019,6 +2062,7 @@ async fn runner_debug_uploads_diagnostic_log_zip_with_worker_log_entry() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn problem_matcher_emits_repo_annotation_and_tagged_raw_line_end_to_end() {
     let tls = TlsMock::start().await;
     let body = job_body(&tls);
@@ -2172,6 +2216,7 @@ async fn run_cleanup_case(exec_fail: bool, run_fail: bool) -> (Vec<String>, Vec<
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn stop_containers_cleans_workspace_via_exec_then_fallback_and_fails_when_non_empty() {
     let (calls1, recs1, conc1) = run_cleanup_case(false, false).await;
     assert_eq!(calls1.len(), 1);
@@ -2191,12 +2236,95 @@ async fn stop_containers_cleans_workspace_via_exec_then_fallback_and_fails_when_
     assert_eq!(conc3, "failed");
 }
 
+/// The steps, their conditions, the hooks and the outputs of a job that runs
+/// on the machine itself.
+#[tokio::test(flavor = "current_thread")]
+async fn a_job_on_the_machine_runs_its_hooks_conditions_and_outputs() {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    let script = "echo \"hook $FROM_HOOK\"; echo pub=hello >> \"$GITHUB_OUTPUT\"; exit 3";
+    let mut first = sh_step("01", "s1", "success()", script);
+    first["continueOnError"] = json!({ "type": 5, "bool": true });
+    let mut second = sh_step("02", "s2", "success()", "echo \"seen $SEEN\"; exit 4");
+    let seen = "format('{0}-{1}-{2}', steps.s1.outcome, steps.s1.conclusion, steps.s1.outputs.pub)";
+    second["environment"] = json!({ "type": 2, "map": [mapping_entry("SEEN", seen)] });
+    body["steps"] = json!([
+        first,
+        second,
+        sh_step("03", "s3", "success()", "echo ran s3"),
+        sh_step("04", "s4", "failure()", "echo ran s4"),
+        sh_step("05", "s5", "cancelled()", "echo ran s5"),
+        sh_step("06", "s6", "always()", "echo ran s6"),
+    ]);
+    body["jobOutputs"] = json!({
+        "type": 2, "map": [mapping_entry("out", "steps.s1.outputs.pub")]
+    });
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let root = TempDir::new().unwrap();
+    let mut settings = crate::setup::tests::settings(root.path());
+    settings.execution_mode = ExecutionPolicy::Auto;
+    settings.cwd = root.path().display().to_string();
+    settings.env = vec![("PATH".to_owned(), shell_path())];
+    let marker = root.path().join("completed.ran");
+    let ended = format!("printf done > '{}'\n", marker.display());
+    for (variable, name, script) in [
+        (
+            HOOK_JOB_STARTED,
+            "started.sh",
+            "echo FROM_HOOK=yes >> \"$GITHUB_ENV\"\n",
+        ),
+        (HOOK_JOB_COMPLETED, "completed.sh", &ended),
+    ] {
+        let path = root.path().join(name);
+        fs::write(&path, script).unwrap();
+        let path = path.display().to_string();
+        settings.env.push((variable.to_owned(), path));
+    }
+    run_job(&tls, hosting(settings)).await;
+
+    let log = job_log(&tls).await;
+    assert_eq!(
+        records(&tls).await,
+        [
+            step("Set up job", SUCCESS),
+            step(SET_UP_RUNNER, SUCCESS),
+            step("s1", SUCCESS),
+            step("s2", FAILURE),
+            step("s3", SKIPPED),
+            step("s4", SUCCESS),
+            step("s5", SKIPPED),
+            step("s6", SUCCESS),
+            step(COMPLETE_RUNNER, SUCCESS),
+            step(COMPLETE_JOB, SUCCESS),
+        ],
+        "{log:#?}"
+    );
+    let wrote = |line: &&String| {
+        ["hook ", "seen ", "ran "]
+            .iter()
+            .any(|start| line.starts_with(start))
+    };
+    let written: Vec<_> = log.iter().filter(wrote).collect();
+    assert_eq!(
+        written,
+        ["hook yes", "seen failure-success-hello", "ran s4", "ran s6"]
+    );
+    assert_eq!(fs::read_to_string(marker).unwrap(), "done");
+    let completes = requests(&tls, "POST", "/job/completejob").await;
+    let sent = complete_body(&completes[0].body);
+    assert_eq!(sent["conclusion"], "failed");
+    assert_eq!(sent["outputs"], json!({ "out": { "value": "hello" } }));
+}
+
+#[cfg(unix)]
 fn enable_host_sh(root: &Path) {
     let sh_path = root.join("bin/sh");
     assert!(crate::test_files::symlink("/bin/sh", &sh_path).is_ok());
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn host_job_hooks_run_around_job_and_propagate_env_and_path() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -2286,6 +2414,7 @@ async fn host_job_hooks_run_around_job_and_propagate_env_and_path() {
 /// The variables of a registration replace those of the process: one with a
 /// value is set, and one with an empty value is gone.
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_job_gets_the_variables_and_the_hook_of_its_registration_only() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -2342,6 +2471,7 @@ async fn a_job_gets_the_variables_and_the_hook_of_its_registration_only() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn failed_started_hook_skips_initialize_and_steps_while_completed_hook_still_runs() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -2388,6 +2518,7 @@ async fn failed_started_hook_skips_initialize_and_steps_while_completed_hook_sti
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn failed_completed_hook_fails_job_and_shutdown_skips_completed_hook() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -2446,10 +2577,12 @@ async fn failed_completed_hook_fails_job_and_shutdown_skips_completed_hook() {
     );
 }
 
+#[cfg(unix)]
 #[path = "steps_tests_actions.rs"]
 mod action_tests;
 #[path = "steps_tests_composite_cancel.rs"]
 mod composite_cancel_tests;
+#[cfg(unix)]
 #[path = "steps_tests_containers.rs"]
 mod container_tests;
 #[path = "steps_tests_expressions.rs"]

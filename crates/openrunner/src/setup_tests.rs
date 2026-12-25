@@ -119,8 +119,9 @@ pub(crate) fn settings(root: &Path) -> JobSettings {
 pub(crate) fn with_docker(root: &Path) -> JobSettings {
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
-    fs::write(bin.join("docker"), "").unwrap();
-    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+    let docker = crate::test_files::docker_in(&bin);
+    fs::write(&docker, "").unwrap();
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(root.join("cgroup"), "0::/\n").unwrap();
     settings(root)
 }
@@ -1108,7 +1109,7 @@ async fn linux_auto_runs_plain_job_on_host_without_docker() {
     let mut job_settings = settings(root.path());
     job_settings.execution_mode = crate::config::ExecutionPolicy::Auto;
     job_settings.cwd = root.path().display().to_string();
-    job_settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    job_settings.env = vec![("PATH".to_owned(), crate::test_files::shell_path())];
     let mut host = hosting(job_settings);
     host.identity.os = "Linux".to_owned();
     host.identity.architecture = "ARM64".to_owned();
@@ -1221,7 +1222,7 @@ async fn macos_job_uploads_step_summary_before_temp_cleanup() {
     let mut job_settings = settings(root.path());
     job_settings.execution_mode = crate::config::ExecutionPolicy::Auto;
     job_settings.cwd = root.path().display().to_string();
-    job_settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    job_settings.env = vec![("PATH".to_owned(), crate::test_files::shell_path())];
     let mut host = hosting(job_settings);
     host.identity.os = "macOS".to_owned();
     host.identity.architecture = "ARM64".to_owned();

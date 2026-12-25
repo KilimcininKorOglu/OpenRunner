@@ -118,7 +118,7 @@ pub(super) async fn run(tls: &TlsMock, root: &Path) {
     let mut settings = settings(root);
     settings.execution_mode = ExecutionPolicy::Auto;
     settings.cwd = root.display().to_string();
-    settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    settings.env = crate::test_files::host_env();
     run_job(tls, hosting(settings)).await;
 }
 

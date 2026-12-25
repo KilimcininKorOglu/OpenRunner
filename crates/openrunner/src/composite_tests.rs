@@ -1,3 +1,7 @@
+// The tests of steps in a container are left out on Windows, so their helpers
+// have no user there.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -296,6 +300,7 @@ fn find_step_entry<'a>(
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn composite_action_isolates_steps_sets_action_path_and_propagates_outputs() {
     let Ok(root) = TempDir::new() else {
         panic!("tempdir");
@@ -437,6 +442,7 @@ async fn prepare_jit_node_env(root: &Path) -> TlsMock {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn composite_action_local_jit_collects_lifo_posts_and_refuses_deep_recursion() {
     let Ok(root) = TempDir::new() else {
         panic!("tempdir");
@@ -739,6 +745,7 @@ fn setup_fake_docker_cli(root: &Path, calls_file: &Path) -> PathBuf {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn host_auto_runs_docker_and_dockerfile_actions_and_errors_without_docker() {
     let Ok(root) = TempDir::new() else {
         panic!("tempdir");

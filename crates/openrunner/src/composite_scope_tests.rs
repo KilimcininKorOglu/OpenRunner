@@ -2,6 +2,10 @@
 //! run on the host, and each child writes a line of what it sees to the file
 //! `seen` of the workspace.
 
+// The test of the container names is left out on Windows, so its helpers have
+// no user there.
+#![cfg_attr(windows, allow(dead_code))]
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};

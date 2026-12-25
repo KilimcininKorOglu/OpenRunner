@@ -226,6 +226,8 @@ async fn off_thread<T: Send + 'static>(
     done.map_err(|error| error.to_string())?
 }
 
+// The docker of these tests is a script.
 #[cfg(test)]
+#[cfg(unix)]
 #[path = "job_images_tests.rs"]
 mod tests;

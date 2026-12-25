@@ -188,6 +188,7 @@ impl Machine {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_machine_without_a_fault_has_only_good_lines_and_shows_no_secret() {
     let machine = Machine::new().await;
     machine.registration("api", |_| {});
@@ -314,6 +315,7 @@ async fn docker_is_not_looked_at_where_no_job_runs_in_a_container() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_docker_engine_that_cannot_be_used_is_named_with_its_reason() {
     let mut machine = Machine::new().await;
     machine.limit = Duration::from_secs(1);

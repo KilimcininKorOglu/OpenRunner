@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::listener::UNREADABLE_RUNNER;
 use crate::listener::tests::fixture_body;
-use crate::test_files::{PermissionsExt, symlink};
+use crate::test_files::{PermissionsExt, docker_in, symlink};
 
 const ACQUIRE: &str =
     include_str!("../../../tests/fixtures/protocol/official/post-acquirejob-200-basic.json");
@@ -73,8 +73,9 @@ fn settings(root: &Path) -> JobSettings {
 fn add_docker(root: &Path) {
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
-    fs::write(bin.join("docker"), "").unwrap();
-    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+    let docker = docker_in(&bin);
+    fs::write(&docker, "").unwrap();
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// The recorded job message after `change`.
@@ -102,13 +103,13 @@ fn prepared(root: &Path, body: &JobBody) -> Result<Prepared, String> {
 #[test]
 fn a_job_is_prepared_in_the_workspace_of_its_repository() {
     // The text after the last '/' names the directory, and the workspace is
-    // {work}/{name}/{name}. The docker path is the PATH part and "/docker".
+    // {work}/{name}/{name}. The docker path is the PATH part and the program.
     let root = TempDir::new().unwrap();
     add_docker(root.path());
     let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello-world" }]));
     let prepared = prepared(root.path(), &body).unwrap();
     let bin = root.path().join("bin");
-    assert_eq!(prepared.docker, format!("{}/docker", bin.display()));
+    assert_eq!(Path::new(&prepared.docker), docker_in(&bin));
     let work = root.path().join("work").join("runner");
     assert!(work.join("hello-world").join("hello-world").is_dir());
     assert_eq!(prepared.directories.work, work);
@@ -498,7 +499,8 @@ fn prepare_for_macos_respects_execution_policy() {
     assert_eq!(ctr_prep.mode, ExecutionMode::Container);
     assert!(ctr_prep.allow_docker_actions);
     assert!(ctr_prep.container.is_some());
-    assert!(ctr_prep.docker.ends_with("/bin/docker"));
+    let docker = docker_in(&root.path().join("bin"));
+    assert_eq!(Path::new(&ctr_prep.docker), docker);
 }
 
 #[test]
@@ -541,5 +543,6 @@ fn prepare_for_linux_supports_auto_host_and_container_policies() {
     assert_eq!(ctr_prep.mode, ExecutionMode::Container);
     assert!(ctr_prep.allow_docker_actions);
     assert!(ctr_prep.container.is_some());
-    assert!(ctr_prep.docker.ends_with("/bin/docker"));
+    let docker = docker_in(&root.path().join("bin"));
+    assert_eq!(Path::new(&ctr_prep.docker), docker);
 }

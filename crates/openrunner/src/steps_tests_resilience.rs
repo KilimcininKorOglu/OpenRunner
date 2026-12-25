@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{
-    COMPLETE_JOB, FAILURE, INITIALIZE, SKIPPED, STOP, SUCCESS, complete_body, job_log, script_step,
+    COMPLETE_JOB, FAILURE, INITIALIZE, SKIPPED, STOP, SUCCESS, complete_body, job_log, sh_step,
     step,
 };
 use crate::config::ExecutionPolicy;
@@ -26,14 +26,14 @@ async fn a_live_feed_that_the_server_closes_during_a_job_is_a_warning() {
     let endpoint = &mut body["resources"]["endpoints"][0];
     endpoint["data"] = json!({ "FeedStreamUrl": server.url("/ingest.sock") });
     let script = "echo before; sleep 1; echo after";
-    body["steps"] = json!([script_step("01", "talk", "success()", script)]);
+    body["steps"] = json!([sh_step("01", "talk", "success()", script)]);
     serving(&tls, &body).await;
     blobs(&tls, 201).await;
     let root = TempDir::new().unwrap();
     let mut jobs = settings(root.path());
     jobs.execution_mode = ExecutionPolicy::Auto;
     jobs.cwd = root.path().display().to_string();
-    jobs.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    jobs.env = vec![("PATH".to_owned(), crate::test_files::shell_path())];
     jobs.feed_client = server.trusting(upgrade_builder()).build().unwrap();
     let lines = run_job(&tls, hosting(jobs)).await;
     assert!(
@@ -121,6 +121,7 @@ fn timeout_script_step(id_suffix: &str, name: &str, condition: &str, script: &st
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn step_timeout_minutes_fails_step_and_runs_failure_not_cancelled() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -164,6 +165,7 @@ async fn step_timeout_minutes_fails_step_and_runs_failure_not_cancelled() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn step_timeout_minutes_respects_continue_on_error_and_invalid_timeout_logs_error() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);
@@ -228,6 +230,7 @@ async fn step_timeout_minutes_respects_continue_on_error_and_invalid_timeout_log
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn action_step_timeout_minutes_fails_hanging_container_action() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);

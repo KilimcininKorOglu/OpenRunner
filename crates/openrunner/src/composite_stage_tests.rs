@@ -1,5 +1,9 @@
 //! The ids and the stages of the children of a composite action.
 
+// The test of the container names is left out on Windows, so its helpers have
+// no user there.
+#![cfg_attr(windows, allow(unused_imports))]
+
 use std::collections::HashSet;
 
 use openrunner_protocol::job_message::{Step, Token};
@@ -432,6 +436,7 @@ runs:
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn every_container_of_a_composite_has_the_name_of_the_workflow_step() {
     let mut bench = Bench::new(&[]);
     bench.log_container_names();

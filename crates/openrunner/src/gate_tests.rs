@@ -1,3 +1,7 @@
+// The tests that run a docker are left out on Windows, so their helpers have
+// no user there.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 use std::collections::BTreeMap;
 
 use tempfile::TempDir;
@@ -172,6 +176,7 @@ async fn a_disk_that_fills_up_is_seen_without_a_job_and_told_once() {
 
 /// The images of docker may be on a disk of their own.
 #[tokio::test]
+#[cfg(unix)]
 async fn the_disk_of_docker_keeps_new_jobs_out_too() {
     let root = TempDir::new().unwrap();
     let images = root.path().join("images");
@@ -218,6 +223,7 @@ async fn without_docker_only_the_disk_of_the_data_directory_counts() {
 
 /// Two recorded answers: images held by containerd, and held by docker.
 #[test]
+#[cfg(unix)]
 fn the_images_are_looked_for_where_docker_keeps_them() {
     let dirs = |lines: &[&str]| {
         let lines: Vec<_> = lines.iter().map(|&line| line.to_owned()).collect();

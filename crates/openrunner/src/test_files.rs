@@ -37,6 +37,25 @@ pub(crate) fn shell_path() -> String {
     }
 }
 
+/// An environment in which `sh` and the default shell of this machine run a
+/// script.
+pub(crate) fn host_env() -> Vec<(String, String)> {
+    if cfg!(windows) {
+        let policy = "PSExecutionPolicyPreference".to_owned();
+        std::env::vars()
+            .filter(|(name, _)| *name != policy)
+            .chain([(policy.clone(), "Bypass".to_owned())])
+            .collect()
+    } else {
+        vec![("PATH".to_owned(), shell_path())]
+    }
+}
+
+/// The file that is the program `docker` of the directory `dir`.
+pub(crate) fn docker_in(dir: &Path) -> PathBuf {
+    dir.join(format!("docker{}", std::env::consts::EXE_SUFFIX))
+}
+
 /// Puts a `node` that runs its script with `sh` where the runtime of this
 /// machine belongs below `externals`. Gives its path.
 pub(crate) fn install_node(externals: &Path) -> PathBuf {

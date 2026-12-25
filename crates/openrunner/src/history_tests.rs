@@ -1,3 +1,7 @@
+// The test of a container job is left out on Windows, so its helpers have no
+// user there.
+#![cfg_attr(windows, allow(unused_imports))]
+
 use std::future::ready;
 
 use openrunner_testkit::TlsMock;
@@ -176,6 +180,7 @@ async fn a_job_that_cannot_run_is_in_the_history_with_its_reason() {
 /// The line of a shutdown is in the job log alone, which the history does
 /// not keep. The job is stopped while an image is pulled.
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn the_error_of_a_shutdown_is_in_the_record_with_every_step() {
     let tls = TlsMock::start().await;
     serve(&tls).await;

@@ -88,13 +88,22 @@ async fn the_run_defaults_of_the_job_do_not_reach_a_composite_action() {
     let workspace = root.path().join(WORKSPACE);
     fs::create_dir_all(workspace.join("sub")).unwrap();
     fs::create_dir_all(workspace.join("local")).unwrap();
-    let manifest = "name: Probe
+    // Without the defaults of the job the child runs in the default shell of
+    // the machine.
+    let name = if cfg!(windows) {
+        "Split-Path -Leaf $PWD"
+    } else {
+        "basename \"$PWD\""
+    };
+    let manifest = format!(
+        "name: Probe
 runs:
   using: composite
   steps:
-    - shell: ${{ format('') }}
-      run: echo \"in $(basename \"$PWD\")\"
-";
+    - shell: ${{{{ format('') }}}}
+      run: echo \"in $({name})\"
+"
+    );
     fs::write(workspace.join("local/action.yml"), manifest).unwrap();
     run(&tls, root.path()).await;
 

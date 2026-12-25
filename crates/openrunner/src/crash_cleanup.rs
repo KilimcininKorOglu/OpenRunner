@@ -388,6 +388,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn install_fake_docker(root: &Path) -> std::path::PathBuf {
         let log = root.join("docker.calls");
         assert!(fs::write(&log, "").is_ok());
@@ -402,6 +403,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    #[cfg(unix)]
     async fn startup_cleanup_removes_pages_containers_networks_temp_and_workspaces() {
         let Ok(root) = tempfile::tempdir() else {
             panic!("temp dir");
@@ -480,6 +482,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    #[cfg(unix)]
     async fn an_added_registration_is_cleaned_and_the_files_of_running_jobs_stay() {
         let root = tempfile::tempdir().unwrap();
         let settings = JobSettings {
@@ -688,6 +691,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    #[cfg(unix)]
     async fn startup_cleanup_run_cleans_docker_when_available_and_silences_missing_daemon() {
         let Ok(root) = tempfile::tempdir() else {
             panic!("temp dir");
@@ -720,6 +724,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    #[cfg(unix)]
     async fn startup_cleanup_honors_per_registration_execution_policy() {
         let Ok(root) = tempfile::tempdir() else {
             panic!("temp dir");

@@ -1,3 +1,7 @@
+// The test of a container job is left out on Windows, so its helpers have no
+// user there.
+#![cfg_attr(windows, allow(dead_code))]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1290,6 +1294,7 @@ async fn mount_container_job_with_cancel(
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[cfg(unix)]
 async fn a_cancel_timeout_cuts_a_held_stop_containers_step_and_completes_as_canceled() {
     use crate::setup::tests::{JOB_BLOB, records, uploaded};
     use crate::steps::tests::{Answer, CANCELLED, START, calls, on_fake, recorded};

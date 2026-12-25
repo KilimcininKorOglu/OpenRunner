@@ -1,3 +1,7 @@
+// The tests of steps in a container are left out on Windows, so their helpers
+// have no user there.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 use std::fs::{self, Permissions};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -629,6 +633,7 @@ fn github(contexts: &JobContexts, name: &str) -> Result<Option<ContextData>, ()>
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_run_step_writes_its_details_then_runs_its_script_file_in_the_container() {
     let fixture = fixture();
     fixture.answer("lookup", "\n/opt/tools/bash\n", 0);
@@ -673,6 +678,7 @@ async fn a_run_step_writes_its_details_then_runs_its_script_file_in_the_containe
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn output_lines_of_both_streams_are_written_with_the_action_markers_escaped() {
     let fixture = fixture();
     fixture.answer("run", "##[start-action x\n\n", 0);
@@ -686,6 +692,7 @@ async fn output_lines_of_both_streams_are_written_with_the_action_markers_escape
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn the_variables_go_to_docker_by_name_and_with_container_paths_by_value() {
     let fixture = fixture();
     let body = with_inputs(&[("script", "true"), ("shell", "bash")]);
@@ -726,6 +733,7 @@ async fn the_variables_go_to_docker_by_name_and_with_container_paths_by_value() 
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn the_file_command_paths_are_host_paths_in_the_context_and_container_paths_in_the_step() {
     let fixture = fixture();
     let body = with_inputs(&[("script", "true"), ("shell", "bash")]);
@@ -744,6 +752,7 @@ async fn the_file_command_paths_are_host_paths_in_the_context_and_container_path
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn the_file_command_files_are_made_empty_under_one_name_before_the_inputs() {
     let fixture = fixture();
     let body = with_script_expression("github.output");
@@ -791,6 +800,7 @@ fn with_script_expression(expression: &str) -> JobBody {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_script_that_exits_with_a_code_fails_the_step_with_that_code() {
     let fixture = fixture();
     fixture.answer("run", "", 3);
@@ -857,6 +867,7 @@ async fn a_shell_option_with_an_empty_command_ends_the_step_after_its_details() 
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn the_default_shell_is_looked_up_once_per_job_and_is_sh_without_bash() {
     let fixture = fixture();
     fixture.answer("lookup", "", 1);
@@ -873,6 +884,7 @@ async fn the_default_shell_is_looked_up_once_per_job_and_is_sh_without_bash() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn an_empty_shell_input_takes_the_job_default_shell() {
     let fixture = fixture();
     let body = with_inputs(&[("script", "true"), ("shell", "")]);
@@ -909,6 +921,7 @@ async fn working_directory(inputs: &[(&str, &str)], defaults: &[(String, String)
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn the_working_directory_is_the_input_else_the_job_default_under_the_workspace() {
     let defaults = [("working-directory".to_owned(), "sub".to_owned())];
     let base = [("script", "true"), ("shell", "bash")];
@@ -929,6 +942,7 @@ async fn the_working_directory_is_the_input_else_the_job_default_under_the_works
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_cancel_stops_the_script_and_cancels_the_step() {
     let fixture = fixture();
     fixture.mark("run.hold", "");
@@ -983,6 +997,7 @@ fn orchestration(flag: &str) -> JobBody {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn the_orchestration_id_goes_to_the_step_only_when_the_job_turns_it_on() {
     let (_, on) = variables_of(&orchestration(" True ")).await;
     assert_eq!(
@@ -1024,6 +1039,7 @@ async fn the_id_token_needs_one_system_connection_and_its_token() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn an_empty_id_token_url_gives_no_id_token_variables() {
     let body = body(|body| {
         step_inputs(body);
@@ -1036,6 +1052,7 @@ async fn an_empty_id_token_url_gives_no_id_token_variables() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn variable_names_reach_docker_exec_as_written_and_a_nul_fails_the_start() {
     let fixture = fixture();
     let body = with_inputs(&[("script", "true"), ("shell", "bash")]);
@@ -1068,6 +1085,7 @@ async fn inputs_that_cannot_be_evaluated_end_the_step_before_any_detail() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn the_event_payload_file_is_written_before_inputs_and_replaced_between_steps() {
     let fixture = fixture();
     let body = with_script_expression("github.event_path");
@@ -1105,6 +1123,7 @@ async fn the_event_payload_file_is_written_before_inputs_and_replaced_between_st
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn without_github_event_the_workflow_directory_is_made_without_an_event_file() {
     let fixture = fixture();
     let body = body(|body| {
@@ -1160,6 +1179,7 @@ async fn null_or_repeated_key_github_event_fails_before_details_and_docker() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn step_inputs_translate_container_paths_only_when_feature_flag_is_true() {
     let expr = "format('{0}|{1}|{2}|{3}|{4}|{5}|{6}', github.workspace, github.event_path, github.output, runner.temp, runner.tool_cache, github['host-workspace'], github.event.quoted)";
     let make_body = |flag: Option<&str>| {
@@ -1237,6 +1257,7 @@ async fn step_inputs_translate_container_paths_only_when_feature_flag_is_true() 
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn step_debug_lines_follow_the_step_order_and_default_overwrites() {
     let fixture = fixture();
     let body = with_inputs(&[("script", "true")]);
@@ -1271,6 +1292,7 @@ async fn step_debug_lines_follow_the_step_order_and_default_overwrites() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn empty_working_directory_input_suppresses_default_debug_while_empty_shell_keeps_it() {
     let fixture = fixture();
     let defaults = [
@@ -1357,6 +1379,7 @@ fn write_step_code(fixture: &Fixture, call: usize, code: i32) {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn file_commands_update_env_output_path_state_and_queue_masked_summary() {
     let fixture = fixture();
     install_file_cmd_docker(&fixture);
@@ -1453,6 +1476,7 @@ async fn file_commands_update_env_output_path_state_and_queue_masked_summary() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn file_commands_reject_bad_env_with_command_failed_and_block_node_options() {
     let fixture = fixture();
     install_file_cmd_docker(&fixture);
@@ -1751,6 +1775,7 @@ fn the_path_of_an_issue_keeps_a_backslash_where_it_is_part_of_a_name() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn workflow_commands_mask_stop_tokens_issues_echo_and_escape_action_markers() {
     let fixture = fixture();
     fixture.answer(
@@ -1832,6 +1857,7 @@ async fn workflow_commands_mask_stop_tokens_issues_echo_and_escape_action_marker
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn workflow_commands_gate_notice_unsecure_commands_and_stop_tokens() {
     let fixture = fixture();
     fixture.answer(
@@ -1871,6 +1897,7 @@ async fn workflow_commands_gate_notice_unsecure_commands_and_stop_tokens() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn workflow_commands_apply_unsecure_env_path_and_dedup_deprecation_telemetry() {
     let fixture = fixture();
     fixture.answer(
@@ -1973,6 +2000,7 @@ fn setup_matcher_repo(fixture: &Fixture, contexts: &mut JobContexts) -> PathBuf 
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn workflow_commands_add_and_remove_problem_matchers() {
     let fixture = fixture();
     let body = body(|_| {});
@@ -2026,6 +2054,7 @@ async fn workflow_commands_add_and_remove_problem_matchers() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_matcher_that_backtracks_without_end_goes_with_a_warning_and_the_line_stays() {
     let fixture = fixture();
     let body = body(|_| {});
@@ -2046,6 +2075,7 @@ async fn a_matcher_that_backtracks_without_end_goes_with_a_warning_and_the_line_
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn workflow_commands_remove_matcher_by_file_and_fail_on_invalid_matcher() {
     let fixture = fixture();
     let body = body(|_| {});
@@ -2082,7 +2112,15 @@ async fn workflow_commands_remove_matcher_by_file_and_fail_on_invalid_matcher() 
     );
 }
 
-fn make_hook_shell_bin(root: &Path, with_bash: bool) -> (String, PathBuf) {
+/// A `PATH` that holds `sh`, and `bash` when `with_bash` asks for it.
+#[cfg(windows)]
+fn make_hook_shell_bin(_root: &Path, _with_bash: bool) -> String {
+    shell_path()
+}
+
+/// A `PATH` that holds `sh`, and `bash` only when `with_bash` asks for it.
+#[cfg(unix)]
+fn make_hook_shell_bin(root: &Path, with_bash: bool) -> String {
     let bin = root.join("hook_bin");
     assert!(fs::create_dir_all(&bin).is_ok());
     let sh_link = bin.join("sh");
@@ -2092,7 +2130,7 @@ fn make_hook_shell_bin(root: &Path, with_bash: bool) -> (String, PathBuf) {
         assert!(fs::write(&fake_bash, "#!/bin/sh\nexec /bin/sh \"$@\"\n").is_ok());
         assert!(fs::set_permissions(&fake_bash, Permissions::from_mode(0o755)).is_ok());
     }
-    (bin.to_string_lossy().into_owned(), bin)
+    bin.to_string_lossy().into_owned()
 }
 
 /// A client whose every request fails, so no test downloads a runtime.
@@ -2127,7 +2165,7 @@ async fn run_hook_sh_processes_files_commands_masks_and_warnings() {
         .work
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let (bin_path, _) = make_hook_shell_bin(&root, true);
+    let bin_path = make_hook_shell_bin(&root, true);
     let ws = PathBuf::from(&fixture.workspace);
     assert!(fs::create_dir_all(ws.join("src")).is_ok());
     let hook_path = root.join("started.sh");
@@ -2137,7 +2175,7 @@ async fn run_hook_sh_processes_files_commands_masks_and_warnings() {
          printf '/hook/bin\\n' >> \"$GITHUB_PATH\"\n\
          printf '::add-mask::hook-sec\\n'\n\
          printf 'leak=hook-sec\\n'\n\
-         printf '::warning file={}/src/a.rs,line=4::hook warn\\n'\n",
+         printf '::warning file=%s/src/a.rs,line=4::hook warn\\n' '{}'\n",
         ws.display()
     );
     assert!(fs::write(&hook_path, hook_body).is_ok());
@@ -2378,7 +2416,7 @@ async fn run_hook_failing_script_still_processes_env_file() {
         .work
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let (bin_path, _) = make_hook_shell_bin(&root, false);
+    let bin_path = make_hook_shell_bin(&root, false);
     let env = vec![("PATH".to_owned(), bin_path)];
     let host = HookHost {
         directories: &fixture.directories,
@@ -2456,7 +2494,8 @@ async fn host_script_runs_without_docker_and_handles_files_and_workdir() {
                 "condition": "always()",
                 "reference": { "type": "script" },
                 "inputs": { "type": 2, "map": [
-                    { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 3, "expr": "format('echo {0}:{1}; hello-tool', env.MY_ENV, steps.s1.outputs.ans)" } }
+                    { "Key": { "type": 0, "lit": "script" }, "Value": { "type": 3, "expr": "format('echo {0}:{1}; hello-tool', env.MY_ENV, steps.s1.outputs.ans)" } },
+                    { "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "sh" } }
                 ]}
             }
         ]);
@@ -2464,6 +2503,7 @@ async fn host_script_runs_without_docker_and_handles_files_and_workdir() {
     let mut contexts = fixture.contexts(&body);
     let mut job_state = job(&body);
     let cwd = fixture.directories.work.to_string_lossy().into_owned();
+    let env = [("PATH".to_owned(), shell_path())];
     let host = Host {
         docker: "",
         directories: &fixture.directories,
@@ -2471,7 +2511,7 @@ async fn host_script_runs_without_docker_and_handles_files_and_workdir() {
         id: None,
         runtime_path: None,
         cwd: &cwd,
-        env: &fixture.env,
+        env: &env,
         waits: WAITS,
     };
 
