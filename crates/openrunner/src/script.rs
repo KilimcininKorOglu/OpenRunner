@@ -28,6 +28,7 @@ use openrunner_worker::file_commands::{
 use openrunner_worker::mask;
 use openrunner_worker::matcher::{IssueMatchersConfig, MatchContext, MatcherSet};
 use openrunner_worker::node::{self, NodeArch, NodeLocks};
+use openrunner_worker::output::file_text;
 use openrunner_worker::process::{self, Cancel, Command, Ended, Stream, Waits};
 use openrunner_worker::script::{self as text, Exec, Shell};
 use openrunner_worker::timeline::Issue;
@@ -1254,10 +1255,10 @@ impl FileRunner<'_, '_> {
         let Ok(path) = github_text(self.contexts, "path") else {
             return;
         };
-        let Ok(contents) = fs::read_to_string(&path) else {
+        let Ok(contents) = fs::read(&path) else {
             return;
         };
-        for entry in parse_path_file(&contents) {
+        for entry in parse_path_file(&file_text(&contents)) {
             append_prepend_path(&mut self.job.prepend_path, &entry);
         }
     }
@@ -1269,7 +1270,7 @@ impl FileRunner<'_, '_> {
         let Some(contents) = read_env_text(&path, self.log)? else {
             return Ok(());
         };
-        for_each_env_entry(&contents, |key, value| {
+        for_each_env_entry(&contents, text::LINE_END, |key, value| {
             if is_blocked_env(&key) {
                 let canonical = SET_ENV_BLOCKLIST
                     .iter()
@@ -1313,7 +1314,7 @@ impl FileRunner<'_, '_> {
             return Ok(());
         };
         let entry = self.job.step_states.entry(step_id.to_owned()).or_default();
-        for_each_env_entry(&contents, |key, value| {
+        for_each_env_entry(&contents, text::LINE_END, |key, value| {
             set_ignore_case(entry, key.clone(), value.clone());
             self.log
                 .debug(&format!("Save intra-action state {key} = {value}"));
@@ -1328,7 +1329,7 @@ impl FileRunner<'_, '_> {
         let Some(contents) = read_env_text(&path, self.log)? else {
             return Ok(());
         };
-        for_each_env_entry(&contents, |key, value| {
+        for_each_env_entry(&contents, text::LINE_END, |key, value| {
             self.contexts.set_step_output(step_name, &key, &value);
             self.log.debug(&format!("Set output {key} = {value}"));
         })
@@ -1337,8 +1338,8 @@ impl FileRunner<'_, '_> {
 }
 
 fn read_env_text(path: &str, log: &mut dyn Sink) -> Result<Option<String>, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
+    match fs::read(path) {
+        Ok(contents) => Ok(Some(file_text(&contents))),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             log.debug(&format!("File does not exist '{path}'"));
             Ok(None)

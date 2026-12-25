@@ -1,10 +1,12 @@
 //! Parsers and helpers for workflow file commands.
 
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use crate::env_names::EnvNames;
+use crate::output::LineReader;
+use crate::script::LINE_END;
 
 /// Environment variable names blocked from modification through file or
 /// workflow commands.
@@ -55,34 +57,39 @@ pub fn blocked_env_message(blocked: &str) -> String {
     format!("Can't store {blocked} output parameter using '$GITHUB_ENV' command.")
 }
 
-/// Parses `NAME=VALUE` and `NAME<<EOF` heredoc entries using LF line endings.
+/// Parses `NAME=VALUE` and `NAME<<EOF` heredoc entries. A line ends with LF;
+/// with a `line_end` of CRLF, a CR before that LF is part of the line end.
 ///
 /// # Errors
 ///
 /// Fails on a malformed line, empty heredoc name or delimiter, missing closing
 /// delimiter, or missing newline before EOF while reading a heredoc value.
-pub fn parse_env_file(contents: &str) -> Result<Vec<(String, String)>, FileCommandError> {
+pub fn parse_env_file(
+    contents: &str,
+    line_end: &str,
+) -> Result<Vec<(String, String)>, FileCommandError> {
     let mut pairs = Vec::new();
-    for_each_env_entry(contents, |key, value| pairs.push((key, value)))?;
+    for_each_env_entry(contents, line_end, |key, value| pairs.push((key, value)))?;
     Ok(pairs)
 }
 
-/// Streams parsed `NAME=VALUE` and `NAME<<EOF` entries in file order, invoking
-/// `visit` for each entry as soon as it finishes parsing.
+/// Streams the entries of [`parse_env_file`] in file order, invoking `visit`
+/// for each entry as soon as it finishes parsing.
 ///
 /// # Errors
 ///
 /// Stops at and returns the first malformed line or unterminated heredoc.
 pub fn for_each_env_entry(
     contents: &str,
+    line_end: &str,
     mut visit: impl FnMut(String, String),
 ) -> Result<(), FileCommandError> {
     let mut index = 0;
-    while let Some((line, _)) = read_line(contents, &mut index) {
+    while let Some((line, _)) = read_line(contents, line_end, &mut index) {
         if line.is_empty() {
             continue;
         }
-        let (key, value) = parse_env_entry(contents, line, &mut index)?;
+        let (key, value) = parse_env_entry(contents, line_end, line, &mut index)?;
         visit(key, value);
     }
     Ok(())
@@ -90,6 +97,7 @@ pub fn for_each_env_entry(
 
 fn parse_env_entry(
     contents: &str,
+    line_end: &str,
     line: &str,
     index: &mut usize,
 ) -> Result<(String, String), FileCommandError> {
@@ -104,7 +112,7 @@ fn parse_env_entry(
     if let Some(hd) = heredoc_idx
         && eq_idx.is_none_or(|eq| hd < eq)
     {
-        return parse_heredoc_entry(contents, line, hd, index);
+        return parse_heredoc_entry(contents, line_end, line, hd, index);
     }
     Err(FileCommandError::InvalidFormat {
         line: line.to_owned(),
@@ -113,6 +121,7 @@ fn parse_env_entry(
 
 fn parse_heredoc_entry(
     contents: &str,
+    line_end: &str,
     line: &str,
     heredoc_idx: usize,
     index: &mut usize,
@@ -127,7 +136,7 @@ fn parse_heredoc_entry(
     let start = *index;
     let mut end = *index;
     loop {
-        let Some((temp_line, newline_len)) = read_line(contents, index) else {
+        let Some((temp_line, newline_len)) = read_line(contents, line_end, index) else {
             return Err(FileCommandError::DelimiterNotFound {
                 delimiter: delimiter.to_owned(),
             });
@@ -148,7 +157,8 @@ fn parse_heredoc_entry(
     Ok((key.to_owned(), value.to_owned()))
 }
 
-fn read_line<'a>(text: &'a str, index: &mut usize) -> Option<(&'a str, usize)> {
+/// The line at `index` and the length of its line end.
+fn read_line<'a>(text: &'a str, line_end: &str, index: &mut usize) -> Option<(&'a str, usize)> {
     if *index >= text.len() {
         return None;
     }
@@ -156,7 +166,11 @@ fn read_line<'a>(text: &'a str, index: &mut usize) -> Option<(&'a str, usize)> {
     if let Some(offset) = text[start..].find('\n') {
         let end = start + offset;
         *index = end + 1;
-        return Some((&text[start..end], 1));
+        let line = &text[start..end];
+        return match line.strip_suffix('\r') {
+            Some(line) if line_end == "\r\n" => Some((line, 2)),
+            _ => Some((line, 1)),
+        };
     }
     *index = text.len();
     Some((&text[start..], 0))
@@ -257,15 +271,14 @@ fn write_masked_lines(
     dst: &Path,
     mask: impl Fn(&str) -> String,
 ) -> Result<(), io::Error> {
-    let mut reader = BufReader::new(File::open(src)?);
+    let mut lines = Vec::new();
+    let mut reader = LineReader::default();
+    reader.read(&fs::read(src)?, &mut lines);
+    reader.finish(&mut lines);
     let mut writer = BufWriter::new(File::create(dst)?);
-    let mut line = String::new();
-    while reader.read_line(&mut line)? > 0 {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        let masked = mask(trimmed);
-        writer.write_all(masked.as_bytes())?;
-        writer.write_all(b"\n")?;
-        line.clear();
+    for line in lines {
+        writer.write_all(mask(&line).as_bytes())?;
+        writer.write_all(LINE_END.as_bytes())?;
     }
     writer.flush()
 }

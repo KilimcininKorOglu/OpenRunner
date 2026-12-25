@@ -144,6 +144,77 @@ async fn a_powershell_step_stops_at_an_error_and_fails_with_its_last_program() {
     assert!(!lines.contains(&"after".to_owned()), "{lines:?}");
 }
 
+/// The file commands of the default shell: `>>` writes UTF-16 and
+/// `Out-File -Encoding utf8` a byte order mark.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_powershell_step_sets_variables_in_every_encoding_it_writes() {
+    let fixture = fixture();
+    let script = "\"A=$([char]0xE7)\" >> $env:GITHUB_ENV\n\
+        \"added\" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append\n\
+        \"B<<EOF`none`r`ntwo`r`nEOF\" | Out-File -FilePath $env:GITHUB_STATE -Encoding utf8 -Append";
+    let body = with_inputs(&[("script", script), ("shell", "powershell")]);
+    let mut contexts = fixture.contexts(&body);
+    let mut env: Vec<(String, String)> = std::env::vars().collect();
+    let policy = "PSExecutionPolicyPreference".to_owned();
+    set(&mut env, policy, "Bypass".to_owned());
+    let host = Host {
+        docker: "",
+        container: None,
+        id: None,
+        runtime_path: None,
+        env: &env,
+        ..fixture.host()
+    };
+    let mut job = job(&body);
+    let (ran, sink) = run_step_with_host(&host, &mut job, &body.steps[0], &mut contexts).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded, "{:?}", sink.lines);
+    assert_eq!(job.env, [("A".to_owned(), "\u{e7}".to_owned())]);
+    assert_eq!(job.prepend_path, ["added"]);
+    let states: Vec<_> = job.step_states.values().flatten().collect();
+    assert_eq!(states, [&("B".to_owned(), "one\r\ntwo".to_owned())]);
+}
+
+#[test]
+fn the_files_of_a_step_are_read_in_the_encoding_of_their_byte_order_mark() {
+    let fixture = fixture();
+    let body = with_inputs(&[]);
+    let mut contexts = fixture.contexts(&body);
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend("A=\u{e7}\n".encode_utf16().flat_map(u16::to_le_bytes));
+    let files: [(&str, &[u8]); 4] = [
+        ("env", &utf16),
+        ("path", b"\xEF\xBB\xBF/opt/a\n"),
+        ("state", b"\xEF\xBB\xBFB=2\n"),
+        ("output", b"C=\xE7\n"),
+    ];
+    for (name, contents) in files {
+        let path = Path::new(&fixture.workspace).join(name);
+        fs::write(&path, contents).unwrap();
+        let path = ContextData::String(path.to_str().unwrap().to_owned());
+        contexts.set_github(name, Some(path));
+    }
+    let mut job = job(&body);
+    let mut log = DebugLines::default();
+    let mut failed = false;
+    FileRunner {
+        job: &mut job,
+        contexts: &mut contexts,
+        log: &mut log,
+    }
+    .process_files("record", "state", "step", &mut failed);
+    assert!(!failed, "{:?}", log.lines);
+    assert_eq!(job.prepend_path, ["/opt/a"]);
+    assert_eq!(
+        log.lines,
+        [
+            "##[debug]A='\u{e7}'",
+            "##[debug]Save intra-action state B = 2",
+            "##[debug]Set output C = \u{FFFD}",
+        ]
+    );
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn a_cmd_step_runs_every_line_of_its_script() {

@@ -69,16 +69,20 @@ impl LineReader {
     /// Adds the last lines once the stream ends: a character left incomplete
     /// becomes U+FFFD, and a line with no end is kept unless it is empty.
     pub fn finish(mut self, lines: &mut Vec<String>) {
-        let replacements = match self.encoding {
-            // A held high surrogate and a held odd byte are one each.
-            Encoding::Utf16 { .. } => self.held.len() / 2 + self.held.len() % 2,
-            Encoding::Utf8 | Encoding::Utf32 { .. } => usize::from(!self.held.is_empty()),
-        };
-        for _ in 0..replacements {
+        for _ in 0..self.replacements() {
             self.split("\u{FFFD}", lines);
         }
         if !self.line.is_empty() {
             lines.push(mem::take(&mut self.line));
+        }
+    }
+
+    /// The number of U+FFFD that the held bytes become at the end.
+    fn replacements(&self) -> usize {
+        match self.encoding {
+            // A held high surrogate and a held odd byte are one each.
+            Encoding::Utf16 { .. } => self.held.len() / 2 + self.held.len() % 2,
+            Encoding::Utf8 | Encoding::Utf32 { .. } => usize::from(!self.held.is_empty()),
         }
     }
 
@@ -184,6 +188,21 @@ impl LineReader {
         }
         self.line.push_str(text);
     }
+}
+
+/// The text of a whole file: UTF-8, unless a byte order mark at its start
+/// says otherwise. The mark is dropped, and what is no text becomes U+FFFD.
+#[must_use]
+pub fn file_text(bytes: &[u8]) -> String {
+    let mut reader = LineReader::default();
+    let bytes = reader.detect(bytes);
+    let mut text = match reader.encoding {
+        Encoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        Encoding::Utf16 { big_endian } => reader.utf16(bytes, big_endian),
+        Encoding::Utf32 { big_endian } => reader.utf32(bytes, big_endian),
+    };
+    text.extend(std::iter::repeat_n('\u{FFFD}', reader.replacements()));
+    text
 }
 
 /// The bytes start a UTF-8 sequence that more bytes can complete.

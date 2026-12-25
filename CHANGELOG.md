@@ -12,6 +12,7 @@
 ### Fixed
 - A `run` step in host mode shows the full path of its shell in the `shell:` line, as the official runner does. A shell that the machine does not have ends the step with `<shell>: command not found`. A step without `shell:` uses the `bash` of a directory that an earlier step added to `GITHUB_PATH`.
 - In host mode, the directories of `GITHUB_PATH` stay in front of the search path when a step sets its own `PATH` in `env`. Earlier versions lost them in such a step. When the search path already starts with them, they are not added a second time.
+- The files that a step writes to (`GITHUB_ENV`, `GITHUB_OUTPUT`, `GITHUB_STATE`, `GITHUB_PATH` and `GITHUB_STEP_SUMMARY`) can start with a byte order mark and can be UTF-16, as the official runner allows. A byte that is not valid UTF-8 no longer fails the step.
 
 ## [1.4.0] - 2026-12-24
 

@@ -26,7 +26,7 @@ impl Drop for TempDir {
 #[test]
 fn parse_env_file_handles_single_line_and_heredoc() {
     let input = "\nFOO=bar=baz\nMULTI<<EOF\nline1\nline2\nEOF\nEMPTY<<END\nEND";
-    let Ok(pairs) = parse_env_file(input) else {
+    let Ok(pairs) = parse_env_file(input, "\n") else {
         panic!("parse_env_file failed");
     };
     assert_eq!(
@@ -42,7 +42,7 @@ fn parse_env_file_handles_single_line_and_heredoc() {
 #[test]
 fn parse_env_file_picks_first_delimiter_when_both_appear() {
     let input = "URL=https://example.com?q=a<<b\nHD<<EOF\na=b\nEOF\n";
-    let Ok(pairs) = parse_env_file(input) else {
+    let Ok(pairs) = parse_env_file(input, "\n") else {
         panic!("parse_env_file failed");
     };
     assert_eq!(
@@ -57,33 +57,65 @@ fn parse_env_file_picks_first_delimiter_when_both_appear() {
 #[test]
 fn parse_env_file_rejects_malformed_and_unterminated_inputs() {
     assert_eq!(
-        parse_env_file("NO_SEPARATOR\n"),
+        parse_env_file("NO_SEPARATOR\n", "\n"),
         Err(FileCommandError::InvalidFormat {
             line: "NO_SEPARATOR".to_owned()
         })
     );
     assert_eq!(
-        parse_env_file("KEY<<\nval\n"),
+        parse_env_file("KEY<<\nval\n", "\n"),
         Err(FileCommandError::EmptyHeredocPart {
             line: "KEY<<".to_owned()
         })
     );
     assert_eq!(
-        parse_env_file("<<EOF\nval\nEOF\n"),
+        parse_env_file("<<EOF\nval\nEOF\n", "\n"),
         Err(FileCommandError::EmptyHeredocPart {
             line: "<<EOF".to_owned()
         })
     );
     assert_eq!(
-        parse_env_file("KEY<<EOF\nval\n"),
+        parse_env_file("KEY<<EOF\nval\n", "\n"),
         Err(FileCommandError::DelimiterNotFound {
             delimiter: "EOF".to_owned()
         })
     );
     assert_eq!(
-        parse_env_file("KEY<<EOF\nval_without_newline"),
+        parse_env_file("KEY<<EOF\nval_without_newline", "\n"),
         Err(FileCommandError::MissingNewline)
     );
+}
+
+#[test]
+fn a_cr_before_the_lf_is_part_of_a_line_end_of_crlf_only() {
+    let lines = [
+        "MY_ENV<<=EOF",
+        "hello",
+        "one",
+        "=EOF",
+        "MY_ENV_2<<EOF",
+        "hello",
+        "",
+        "three",
+        "",
+        "EOF",
+        "MY_ENV_3=a\rb",
+        "",
+    ];
+    let pairs = |file: &str, line_end| parse_env_file(file, line_end).unwrap();
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    assert_eq!(
+        pairs(&lines.join("\r\n"), "\r\n"),
+        [
+            pair("MY_ENV", "hello\r\none"),
+            pair("MY_ENV_2", "hello\r\n\r\nthree\r\n"),
+            pair("MY_ENV_3", "a\rb"),
+        ]
+    );
+    let file = "MY_ENV<<EOF\nhello\nworld\nEOF";
+    assert_eq!(pairs(file, "\r\n"), [pair("MY_ENV", "hello\nworld")]);
+    let file = "A=1\r\nB<<EOF\r\nx\r\nEOF\r\n";
+    assert_eq!(pairs(file, "\n"), [pair("A", "1\r"), pair("B", "x\r")]);
 }
 
 #[test]
@@ -151,7 +183,7 @@ fn scrub_summary_masks_lines_and_skips_empty() -> Result<(), Box<dyn std::error:
     fs::write(&small, b"hello secret\r\nworld")?;
     let outcome = scrub_summary_file(&small, &dst, |line| line.replace("secret", "***"))?;
     let written = fs::read_to_string(&dst)?;
-    assert_eq!(written, "hello ***\nworld\n");
+    assert_eq!(written, format!("hello ***{LINE_END}world{LINE_END}"));
     assert_eq!(
         outcome,
         SummaryOutcome::Written {
@@ -159,6 +191,27 @@ fn scrub_summary_masks_lines_and_skips_empty() -> Result<(), Box<dyn std::error:
         }
     );
     Ok(())
+}
+
+#[test]
+fn a_summary_of_another_encoding_is_masked_and_written_as_utf8() {
+    let dir = TempDir::new("summary-encoding").unwrap();
+    let (src, dst) = (dir.0.join("summary"), dir.0.join("out-scrubbed"));
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(
+        "secret \u{e7}\rb\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes),
+    );
+    fs::write(&src, bytes).unwrap();
+    let mask = |line: &str| line.replace("secret", "***");
+    scrub_summary_file(&src, &dst, mask).unwrap();
+    let expected = format!("*** \u{e7}{LINE_END}b{LINE_END}");
+    assert_eq!(fs::read_to_string(&dst).unwrap(), expected);
+    fs::write(&src, b"secret \xE7\n").unwrap();
+    scrub_summary_file(&src, &dst, mask).unwrap();
+    let expected = format!("*** \u{FFFD}{LINE_END}");
+    assert_eq!(fs::read_to_string(&dst).unwrap(), expected);
 }
 
 #[test]

@@ -193,6 +193,31 @@ fn invalid_bytes_read_one_by_one_are_each_a_replacement() {
     assert_eq!(lines, ["\u{FFFD}".repeat(bytes.len())]);
 }
 
+/// The bytes are what PowerShell writes with `>>`, with
+/// `Out-File -Encoding utf8` and with `Add-Content`.
+#[test]
+fn the_text_of_a_file_follows_its_byte_order_mark() {
+    let cases = [
+        (
+            "fffe41003d00e7000d000a0042003d0032000d000a00",
+            "A=\u{e7}\r\nB=2\r\n",
+        ),
+        ("efbbbf413dc3a70d0a423d320d0a", "A=\u{e7}\r\nB=2\r\n"),
+        ("413de70d0a423d320d0a", "A=\u{FFFD}\r\nB=2\r\n"),
+        ("feff0041003d", "A="),
+        ("fffe000041000000", "A"),
+        ("0000feff00000041", "A"),
+        ("fffe41003dd8", "A\u{FFFD}"),
+        ("fffe410042", "A\u{FFFD}"),
+        ("41c3", "A\u{FFFD}"),
+        ("", ""),
+        ("41", "A"),
+    ];
+    for (hex, expected) in cases {
+        assert_eq!(file_text(&bytes_of_hex(hex)), expected, "{hex}");
+    }
+}
+
 /// Hostile UTF-16 output of high surrogates only: each is one U+FFFD (as
 /// `utf16le-lone-high` and `utf16le-high-at-end` record).
 #[test]
