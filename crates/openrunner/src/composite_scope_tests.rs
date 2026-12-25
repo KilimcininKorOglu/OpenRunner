@@ -38,6 +38,8 @@ pub(super) struct Bench {
     states: HashMap<String, Vec<(String, String)>>,
     /// Whether the job is cancelled once a child wrote to `seen`.
     pub(super) cancelled: bool,
+    /// Whether the job runs on a system without containers.
+    without_containers: bool,
 }
 
 impl Bench {
@@ -64,6 +66,7 @@ impl Bench {
             env: Vec::new(),
             states: HashMap::new(),
             cancelled: false,
+            without_containers: false,
         }
     }
 
@@ -107,6 +110,10 @@ impl Bench {
         let mut host = make_host(&self.fix, &client);
         host.container = None;
         host.container_id = None;
+        if self.without_containers {
+            host.allow_docker_actions = false;
+            host.is_linux = false;
+        }
         let mut job = new_script_job(&self.body);
         job.env = std::mem::take(&mut self.env);
         job.step_states = std::mem::take(&mut self.states);
@@ -323,6 +330,26 @@ runs:
 
 /// Only `cancelled()` asks for the job. The other functions ask for the
 /// composite action, which no child failed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_local_composite_tells_that_the_image_of_a_child_is_not_prepared() {
+    let mut bench = Bench::new(&[]);
+    bench.without_containers = true;
+    let manifest =
+        "name: Local\nruns:\n  using: composite\n  steps:\n    - uses: docker://alpine:3.20\n";
+    bench.put_local_action("local", &[("action.yml", manifest)]);
+    let (ran, sink) = bench.run(&local_outer("local"), Stage::Main).await;
+    assert_ne!(ran.ran.outcome, Outcome::Succeeded);
+    let line = "Container action is only supported on Linux, skip pull and build docker images.";
+    let told: Vec<_> = sink.outputs.iter().filter(|text| *text == line).collect();
+    assert_eq!(told.len(), 1, "{:?}", sink.outputs);
+    let error = "Container action is only supported on Linux";
+    assert!(
+        sink.errors.iter().any(|text| text == error),
+        "{:?}",
+        sink.errors
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_child_of_a_cancelled_job_sees_that_it_is_cancelled() {
     let children = ["cancelled()", "success()", "failure()"].map(|condition| {

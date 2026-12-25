@@ -36,6 +36,9 @@ pub const ACTIONS_DIR: &str = "_actions";
 /// The line before the actions of the job, or of a local composite action,
 /// are looked up; it does not depend on whether there are any.
 pub(crate) const PREPARE_ACTIONS: &str = "Prepare all required actions";
+/// The images of the actions are not prepared, because their steps fail.
+pub(crate) const SKIP_IMAGES: &str =
+    "Container action is only supported on Linux, skip pull and build docker images.";
 const LAUNCH_ENDPOINT_VAR: &str = "system.github.launch_endpoint";
 const USE_BEARER_CODELOAD_VAR: &str = "actions_use_bearer_token_for_codeload";
 pub const MAX_COMPOSITE_DEPTH: usize = 10;
@@ -96,6 +99,8 @@ pub struct ActionStore {
     /// directory; none while they are looked up.
     hooks: HashMap<PathBuf, Option<Hooks>>,
     self_repository: SelfRepository,
+    /// Whether an action prepared so far runs in an image.
+    needs_image: bool,
 }
 
 impl ActionStore {
@@ -112,7 +117,18 @@ impl ActionStore {
             child_ids: HashMap::new(),
             hooks: HashMap::new(),
             self_repository: SelfRepository::default(),
+            needs_image: false,
         }
+    }
+
+    /// Whether an action prepared since the last call runs in an image.
+    pub(crate) fn take_needs_image(&mut self) -> bool {
+        std::mem::take(&mut self.needs_image)
+    }
+
+    /// Notes an image that the step value `uses` names.
+    pub(crate) fn note_image(&mut self, uses: &str) {
+        self.needs_image |= uses.starts_with("docker://");
     }
 
     /// The action of a repository that `uses` names in a file of `holder`,
@@ -324,6 +340,9 @@ pub async fn prepare_actions<S: Sender>(
         directories.work.join(ACTIONS_DIR),
     );
     store.self_repository = SelfRepository::of(body);
+    store.needs_image = steps
+        .iter()
+        .any(|step| matches!(step.reference, StepReference::ContainerRegistry { .. }));
     let top_level = collect_remote_steps(steps, display_names)?;
     if top_level.is_empty() {
         return Ok(PreparedActions {
@@ -668,7 +687,7 @@ async fn download_and_inspect(
 }
 
 fn inspect_nested_actions(
-    store: &ActionStore,
+    store: &mut ActionStore,
     reference: &ActionReference,
     action_dir: PathBuf,
     depth: usize,
@@ -679,6 +698,7 @@ fn inspect_nested_actions(
     if !visited_dirs.insert(action_dir) {
         return Ok(());
     }
+    store.needs_image |= matches!(manifest.runs, ActionRuns::Docker(_));
     let ActionRuns::Composite(comp) = &manifest.runs else {
         return Ok(());
     };
@@ -1017,7 +1037,7 @@ fn collect_remote_steps(
 
 /// Adds the actions that the composite action `parent` uses in `steps`.
 fn collect_composite_uses(
-    store: &ActionStore,
+    store: &mut ActionStore,
     parent: &ActionReference,
     steps: &[openrunner_template::CompositeStep],
     out: &mut Vec<PendingRepoRef>,
@@ -1027,6 +1047,7 @@ fn collect_composite_uses(
         let CompositeStepKind::Uses { uses, .. } = &cstep.kind else {
             continue;
         };
+        store.note_image(uses);
         let Some(reference) = store.remote_use(uses, holder)? else {
             continue;
         };

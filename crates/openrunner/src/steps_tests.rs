@@ -1389,6 +1389,20 @@ async fn windows_refuses_a_docker_action_also_with_docker_on_the_path() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn set_up_tells_that_no_image_is_prepared_where_only_linux_has_containers() {
+    let line = "Container action is only supported on Linux, skip pull and build docker images.";
+    for (os, policy, count) in [
+        ("Windows", ExecutionPolicy::Auto, 1),
+        ("macOS", ExecutionPolicy::Host, 1),
+        ("Linux", ExecutionPolicy::Host, 0),
+    ] {
+        let log = log_of_refused_image_step(os, policy).await;
+        let found = log.iter().filter(|written| *written == line).count();
+        assert_eq!(found, count, "{os}: {log:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn cancel_during_running_always_step_lets_it_finish_and_completes_as_canceled() {
     let tls = TlsMock::start().await;
     let mut body = job_body(&tls);

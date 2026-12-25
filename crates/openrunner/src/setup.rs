@@ -900,7 +900,7 @@ async fn prepare_job_state<S: Sender, O>(
         inputs,
         job,
         body,
-        &prepared.directories,
+        &prepared,
         &display_names,
     )
     .await?;
@@ -934,17 +934,17 @@ async fn prepare_job_actions<S: Sender, O>(
     inputs: &JobInputs<O>,
     job: &AcquiredJob,
     body: &JobBody,
-    directories: &Directories,
+    prepared: &Prepared,
     display_names: &[StepDisplayName],
 ) -> Result<PreparedActions, PrepareStepError> {
-    actions::prepare_actions(
+    let mut actions = actions::prepare_actions(
         timeline,
         step_log,
         &inputs.client,
         &inputs.settings,
         job,
         body,
-        directories,
+        &prepared.directories,
         &body.steps,
         display_names,
     )
@@ -952,7 +952,11 @@ async fn prepare_job_actions<S: Sender, O>(
     .map_err(|error| match error {
         PrepareActionError::Step(msg) => PrepareStepError::Step(msg),
         PrepareActionError::Log(err) => PrepareStepError::Log(err),
-    })
+    })?;
+    if actions.store.take_needs_image() && !prepared.allow_docker_actions && !prepared.is_linux {
+        timeline.output(step_log, actions::SKIP_IMAGES)?;
+    }
+    Ok(actions)
 }
 
 fn build_job_contexts<S: Sender, O>(

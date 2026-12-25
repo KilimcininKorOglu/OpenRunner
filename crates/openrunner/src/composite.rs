@@ -282,17 +282,16 @@ pub(crate) async fn prepare_local_jit_uses(
     log.output(actions::PREPARE_ACTIONS);
     let mut refs = Vec::new();
     for cstep in &comp.steps {
-        if let CompositeStepKind::Uses { uses, .. } = &cstep.kind
-            && let Some(action) = actions.remote_use(uses, None)?
-        {
+        let CompositeStepKind::Uses { uses, .. } = &cstep.kind else {
+            continue;
+        };
+        actions.note_image(uses);
+        if let Some(action) = actions.remote_use(uses, None)? {
             if self_repository::path_of(uses).is_some() {
                 log.debug(&self_repository::note(&action));
             }
             refs.push(action);
         }
-    }
-    if refs.is_empty() {
-        return Ok(());
     }
     actions::prepare_jit_uses(
         host.http_client,
@@ -304,7 +303,11 @@ pub(crate) async fn prepare_local_jit_uses(
         &refs,
         log,
     )
-    .await
+    .await?;
+    if actions.take_needs_image() && !host.allow_docker_actions && !host.is_linux {
+        log.output(actions::SKIP_IMAGES);
+    }
+    Ok(())
 }
 
 #[expect(clippy::too_many_arguments, reason = "composite child step executor")]

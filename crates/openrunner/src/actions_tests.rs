@@ -330,11 +330,13 @@ async fn prepare_actions_downloads_caches_and_extracts_pre_steps() {
     let _ = StepReference::Script;
 }
 
-/// Serves `org/comp@v1`, a composite action that uses `org/hello@v1`, which
-/// has a pre stage.
-async fn mount_composite_mocks(tls: &TlsMock, root: &Path) {
+const HELLO: &str =
+    "name: Hello\nruns:\n  using: node24\n  pre: pre.js\n  pre-if: success()\n  main: main.js\n";
+
+/// Serves `org/comp@v1`, a composite action that uses `org/hello@v1`, whose
+/// manifest is `hello`.
+async fn mount_composite_mocks(tls: &TlsMock, root: &Path, hello: &str) {
     let composite = "name: Comp\nruns:\n  using: composite\n  steps:\n    - uses: org/hello@v1\n";
-    let hello = "name: Hello\nruns:\n  using: node24\n  pre: pre.js\n  pre-if: success()\n  main: main.js\n";
     let mut actions = serde_json::Map::new();
     for (name, manifest, sha) in [
         ("comp", composite, "c".repeat(40)),
@@ -367,10 +369,42 @@ async fn mount_composite_mocks(tls: &TlsMock, root: &Path) {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_image_of_an_action_inside_a_composite_is_noted_once() {
+    let docker = "name: Hello\nruns:\n  using: docker\n  image: Dockerfile\n";
+    for (hello, expected) in [(docker, true), (HELLO, false)] {
+        let root = TempDir::new().unwrap();
+        let tls = TlsMock::start().await;
+        mount_composite_mocks(&tls, root.path(), hello).await;
+        let h = new_harness(root.path(), &tls, "org/comp", "v1");
+        let dirs = work_dirs(&h, root.path(), "work1");
+        let mut timeline = new_timeline(&h);
+        let mut step = timeline
+            .step("55555555-5555-5555-5555-555555555555", SET_UP_JOB)
+            .unwrap();
+        let display_names = [crate::display_name::StepDisplayName::new(&h.body.steps[0])];
+        let mut prepared = prepare_actions(
+            &mut timeline,
+            &mut step,
+            &h.client,
+            &h.settings,
+            &h.job,
+            &h.body,
+            &dirs,
+            &h.body.steps,
+            &display_names,
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.store.take_needs_image(), expected, "{hello}");
+        assert!(!prepared.store.take_needs_image());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_composite_has_a_pre_step_when_a_child_has_a_pre_stage() {
     let root = TempDir::new().unwrap();
     let tls = TlsMock::start().await;
-    mount_composite_mocks(&tls, root.path()).await;
+    mount_composite_mocks(&tls, root.path(), HELLO).await;
     let h = new_harness(root.path(), &tls, "org/comp", "v1");
     let dirs = work_dirs(&h, root.path(), "work1");
     let mut timeline = new_timeline(&h);
