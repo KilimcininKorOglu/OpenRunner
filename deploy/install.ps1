@@ -42,6 +42,9 @@ param(
 
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
+# A program below another edition of PowerShell hands on a module path that
+# leads to the modules of that edition first, and those do not load here.
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
 
 $ServiceName = 'openrunner'
 $DefaultConfigDir = 'C:\ProgramData\openrunner'

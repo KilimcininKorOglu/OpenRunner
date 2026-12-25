@@ -43,7 +43,12 @@ impl Machine {
     }
 
     fn run(&self, more: &[&str]) -> Output {
-        Command::new("powershell")
+        self.command_line(more).output().unwrap()
+    }
+
+    fn command_line(&self, more: &[&str]) -> Command {
+        let mut command = Command::new("powershell");
+        command
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy"])
             .args(["Bypass", "-File"])
             .arg(script())
@@ -56,9 +61,8 @@ impl Machine {
             .arg(self.path("config"))
             .arg("-BinDir")
             .arg(self.path("bin"))
-            .args(more)
-            .output()
-            .unwrap()
+            .args(more);
+        command
     }
 
     fn install(&self, more: &[&str]) {
@@ -148,6 +152,33 @@ fn another_version_moves_the_link_and_keeps_the_config_and_the_first_version() {
     let first = versions.join("1.0.0").join("openrunner.exe");
     assert_eq!(fs::read(first).unwrap(), b"first");
     assert_eq!(fs::read_to_string(config).unwrap(), "log_level = 'debug'\n");
+}
+
+/// The module path of the caller can lead to modules first that the shell of
+/// the script cannot load.
+#[test]
+fn the_modules_of_another_edition_do_not_stop_the_installation() {
+    let machine = Machine::new();
+    let modules = machine.path("modules");
+    let module = modules.join("Microsoft.PowerShell.Security");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(
+        module.join("Microsoft.PowerShell.Security.psd1"),
+        "@{\r\nModuleVersion = '7.0.0.0'\r\nPowerShellVersion = '7.0'\r\n\
+         CompatiblePSEditions = @('Core')\r\n\
+         CmdletsToExport = @('Get-Acl', 'Set-Acl')\r\n}\r\n",
+    )
+    .unwrap();
+    let mut path = modules.into_os_string();
+    path.push(";");
+    path.push(std::env::var_os("PSModulePath").unwrap_or_default());
+    let output = machine
+        .command_line(&["-Apply"])
+        .env("PSModulePath", path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(machine.command(), b"first");
 }
 
 /// The service takes a registration whose files were touched for a new one.
