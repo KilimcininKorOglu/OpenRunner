@@ -1,9 +1,16 @@
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::ClientOptions;
+use windows_sys::Win32::Security::{
+    AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::{ACCESS, Unreached, open, open_with, reach};
 use crate::readers::other_reader;
@@ -43,9 +50,51 @@ async fn a_further_pipe_on_the_name_serves_the_next_client() {
     assert_eq!(rest, b"");
 }
 
+/// Turns on the privilege that lets this process name any account as the owner
+/// of a new pipe. The administrators hold it, but it is off when a process
+/// starts, unless its parent turned it on.
+fn allow_any_owner() {
+    let mut token = ptr::null_mut();
+    // SAFETY: the call takes nothing and only names the own process.
+    let process = unsafe { GetCurrentProcess() };
+    let rights = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
+    // SAFETY: the handle of the own process is always valid, and `token` is
+    // writable.
+    let opened = unsafe { OpenProcessToken(process, rights, &raw mut token) };
+    assert_ne!(opened, 0, "{}", io::Error::last_os_error());
+    // SAFETY: the handle is open and nothing else closes it.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut wanted = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        ..Default::default()
+    };
+    wanted.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    let luid = &raw mut wanted.Privileges[0].Luid;
+    // SAFETY: the name ends with a zero, and `luid` is writable.
+    let known = unsafe { LookupPrivilegeValueW(ptr::null(), SE_RESTORE_NAME, luid) };
+    assert_ne!(known, 0, "{}", io::Error::last_os_error());
+    // SAFETY: the token is open, `wanted` holds the one privilege that it
+    // counts, and no old state is asked for.
+    let changed = unsafe {
+        AdjustTokenPrivileges(
+            token.as_raw_handle(),
+            0,
+            &raw const wanted,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    };
+    // The call also succeeds when the account does not hold the privilege;
+    // only the last error tells.
+    let error = io::Error::last_os_error();
+    assert!(changed != 0 && error.raw_os_error() == Some(0), "{error}");
+}
+
 /// `BU` is the group of the users, which holds every account of the machine.
 #[tokio::test]
 async fn a_client_refuses_a_pipe_that_an_untrusted_account_owns() {
+    allow_any_owner();
     let name = name("stranger");
     let mut server = open_with(OsStr::new(&name), true, &format!("O:BU{ACCESS}")).unwrap();
     let refused = reach(OsStr::new(&name)).map(drop);
