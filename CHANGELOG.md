@@ -9,6 +9,9 @@
 - A job downloads up to four of its actions at the same time. "Set up job" takes less time for a job with several actions, and its log keeps the same lines in the same order.
 - The clean-up of the action and tool caches at the end of a job no longer holds up the live logs and the lock renewals of the other jobs. During a clean-up, a directory whose name ends with `.evicted` and a number can show up in these caches.
 
+### Fixed
+- A `run` step in host mode shows the full path of its shell in the `shell:` line, as the official runner does. A shell that the machine does not have ends the step with `<shell>: command not found`. A step without `shell:` uses the `bash` of a directory that an earlier step added to `GITHUB_PATH`.
+
 ## [1.4.0] - 2026-12-24
 
 ### Added

@@ -48,8 +48,19 @@ fn the_case_of_a_variable_does_not_count_when_a_program_is_looked_up() {
     prepend_to_path(&mut env, std::slice::from_ref(&added));
     assert_eq!(env.len(), 2, "{env:?}");
     assert_eq!(env[0].1, format!("{added};C:\\missing"));
-    let found = resolve_host_program("tool", &env, &added);
-    assert_eq!(Path::new(&found), tool);
+    let directories = Directories::new(dir.path().into(), dir.path().into(), &|_| None);
+    let host = Host {
+        docker: "",
+        directories: &directories,
+        container: None,
+        id: None,
+        runtime_path: None,
+        cwd: &added,
+        env: &env,
+        waits: WAITS,
+    };
+    let shell = host_shell(&host, &[], Some("tool {0}")).unwrap();
+    assert_eq!(Path::new(&shell.program), tool);
 }
 
 /// The fake docker: it counts its calls and writes each call's arguments
@@ -1328,6 +1339,120 @@ async fn run_step_with_host(
     let mut sink = Lines::default();
     let ran = run(host, job, step, contexts, &mut cancel, &mut sink).await;
     (ran, sink)
+}
+
+/// Runs a step with the inputs `inputs` on the machine itself, with `path`
+/// as the search path of the step and `added` as the added directories.
+#[cfg(unix)]
+async fn run_on_machine(
+    fixture: &Fixture,
+    inputs: &[(&str, &str)],
+    path: Option<&str>,
+    added: &[&Path],
+) -> (Ran, Vec<String>) {
+    let body = with_inputs(inputs);
+    let mut contexts = fixture.contexts(&body);
+    if let Some(path) = path {
+        contexts.set_env("PATH", path);
+    }
+    let mut job = job(&body);
+    job.prepend_path = added
+        .iter()
+        .map(|directory| directory.to_str().unwrap().to_owned())
+        .collect();
+    let host = Host {
+        docker: "",
+        container: None,
+        id: None,
+        runtime_path: None,
+        ..fixture.host()
+    };
+    let (ran, sink) = run_step_with_host(&host, &mut job, &body.steps[0], &mut contexts).await;
+    (ran, sink.lines)
+}
+
+/// A directory with a program `name` that runs `sh` after it wrote `line`.
+#[cfg(unix)]
+fn shell_directory(fixture: &Fixture, directory: &str, name: &str, line: &str) -> PathBuf {
+    let directory = fixture.fake.join(directory);
+    fs::create_dir_all(&directory).unwrap();
+    let program = directory.join(name);
+    let text = format!("#!/bin/sh\necho {line}\nexec /bin/sh \"$@\"\n");
+    fs::write(&program, text).unwrap();
+    fs::set_permissions(&program, Permissions::from_mode(0o755)).unwrap();
+    directory
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shell_on_the_machine_is_shown_and_run_with_its_path() {
+    let fixture = fixture();
+    let own = shell_directory(&fixture, "own", "myshell", "from-own");
+    let inputs = [("script", "echo ran"), ("shell", "myshell -e {0}")];
+    let (ran, lines) = run_on_machine(&fixture, &inputs, None, &[&own]).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded, "{lines:?}");
+    assert_eq!(ran.shell.as_deref(), Some("myshell"));
+    assert_eq!(
+        lines[2],
+        format!("shell: {}/myshell -e {{0}}", own.display())
+    );
+    assert_eq!(lines[lines.len() - 2..], ["from-own", "ran"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_default_shell_on_the_machine_follows_the_added_directories() {
+    let fixture = fixture();
+    let own = shell_directory(&fixture, "own", "bash", "from-own");
+    let body = with_inputs(&[("script", "true")]);
+    let mut contexts = fixture.contexts(&body);
+    let mut job = job(&body);
+    let host = Host {
+        container: None,
+        id: None,
+        ..fixture.host()
+    };
+    let step = &body.steps[0];
+    let (_, first) = run_step_with_host(&host, &mut job, step, &mut contexts).await;
+    assert!(!first.lines.contains(&"from-own".to_owned()));
+    job.prepend_path = vec![own.to_str().unwrap().to_owned()];
+    let (_, second) = run_step_with_host(&host, &mut job, step, &mut contexts).await;
+    let line = format!("shell: {}/bash -e {{0}}", own.display());
+    assert_eq!(second.lines[2], line);
+    assert_eq!(second.lines.last().unwrap(), "from-own");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shell_that_the_machine_lacks_ends_the_step_after_the_script_lines() {
+    let cases = [
+        ("no-such-shell {0}", "no-such-shell: command not found"),
+        (" bash {0}", EMPTY_COMMAND),
+    ];
+    for (shell, message) in cases {
+        let fixture = fixture();
+        let inputs = [("script", "echo ran"), ("shell", shell)];
+        let (ran, lines) = run_on_machine(&fixture, &inputs, None, &[]).await;
+        assert_eq!(ran.outcome, Outcome::Error(message.to_owned()));
+        assert_eq!(ran.shell, None);
+        assert_eq!(
+            lines,
+            ["##[group]Run echo ran".to_owned(), cyan("echo ran")]
+        );
+        let scripts = fs::read_dir(fixture.directories.temp())
+            .unwrap()
+            .filter(|entry| {
+                !entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_str()
+                    .unwrap()
+                    .starts_with('_')
+            })
+            .count();
+        assert_eq!(scripts, 0);
+    }
 }
 
 #[tokio::test]

@@ -522,8 +522,11 @@ impl Run<'_, '_, '_, '_> {
         self.log.debug("Loading env");
         let env = env_context(self.contexts);
         let script = input(&inputs, "script").unwrap_or_default();
+        for line in text::script_lines(script) {
+            self.log.output(&line);
+        }
         let shell = self.shell(&inputs).await?;
-        self.log_details(script, &shell, &env);
+        self.log_details(&shell, &env);
         let workdir = self.working_directory(&inputs)?;
         self.log_shell_default(&inputs);
         if shell.command.is_empty() {
@@ -572,11 +575,8 @@ impl Run<'_, '_, '_, '_> {
         }
     }
 
-    /// Writes the step's script, shell and env detail lines to the log.
-    fn log_details(&mut self, script: &str, shell: &Shell, env: &[(String, String)]) {
-        for line in text::script_lines(script) {
-            self.log.output(&line);
-        }
+    /// Writes the step's shell and env detail lines to the log.
+    fn log_details(&mut self, shell: &Shell, env: &[(String, String)]) {
         self.log.output(&shell.line());
         for line in text::env_lines(env) {
             self.log.output(&line);
@@ -614,21 +614,23 @@ impl Run<'_, '_, '_, '_> {
             .job
             .defaults
             .and_then(|defaults| input(defaults, "shell"));
-        match given.or(defaults).filter(|shell| !shell.is_empty()) {
+        let option = given.or(defaults).filter(|shell| !shell.is_empty());
+        let Some(id) = self.host.id else {
+            return host_shell(self.host, &self.job.prepend_path, option);
+        };
+        match option {
             Some(option) => Ok(Shell::from_option(option)),
-            None => Ok(Shell::default_with(&self.default_shell().await?)),
+            None => Ok(Shell::default_with(&self.default_shell(id).await?)),
         }
     }
 
-    /// The program of the default shell, looked up once per job.
-    async fn default_shell(&mut self) -> Result<String, Outcome> {
+    /// The program of the default shell of the job container `id`, looked up
+    /// once per job.
+    async fn default_shell(&mut self, id: &str) -> Result<String, Outcome> {
         if let Some(program) = &self.job.default_shell {
             return Ok(program.clone());
         }
-        let program = match self.host.id {
-            Some(id) => self.container_default_shell(id).await?,
-            None => host_default_shell(self.host, self.job),
-        };
+        let program = self.container_default_shell(id).await?;
         self.job.default_shell = Some(program.clone());
         Ok(program)
     }
@@ -724,14 +726,28 @@ pub(crate) struct ContainerExecSpec<'a> {
     pub step_name: &'a str,
 }
 
-fn host_default_shell(host: &Host<'_>, job: &Job<'_>) -> String {
+/// The shell of a step that runs on the machine itself: the shell option
+/// `option`, or the default shell. Its program is looked up in the added
+/// directories `added` and then in the search path of `host`; the
+/// environment of the step does not count.
+fn host_shell(host: &Host<'_>, added: &[String], option: Option<&str>) -> Result<Shell, Outcome> {
     let existing = lookup_env(host.env, EnvNames::HOST.path());
-    let effective = prepended(&job.prepend_path, existing.as_deref()).or(existing);
-    let path_ref = effective.as_deref();
-    let var = |name: &str| lookup_env(host.env, name);
-    which::find_command("bash", path_ref, host.cwd, &var)
-        .or_else(|_| which::find_command("sh", path_ref, host.cwd, &var))
-        .unwrap_or_else(|_| text::DEFAULT_COMMAND.to_owned())
+    let path = prepended(added, existing.as_deref()).or(existing);
+    let find = |command: &str| {
+        let var = |name: &str| lookup_env(host.env, name);
+        which::find_command(command, path.as_deref(), host.cwd, &var)
+            .map_err(|failure| error(&failure))
+    };
+    let Some(option) = option else {
+        let program = find("bash").or_else(|_| find(text::DEFAULT_COMMAND))?;
+        return Ok(Shell::default_with(&program));
+    };
+    let mut shell = Shell::from_option(option);
+    if shell.command.is_empty() {
+        return Err(error(&EMPTY_COMMAND));
+    }
+    shell.program = find(&shell.command)?;
+    Ok(shell)
 }
 
 pub(crate) async fn run_container_command(
@@ -782,15 +798,6 @@ pub(crate) async fn run_container_command(
     .await
 }
 
-fn resolve_host_program(program: &str, env: &[(String, String)], cwd: &str) -> String {
-    if program.starts_with('/') {
-        return program.to_owned();
-    }
-    let path = lookup_env(env, EnvNames::HOST.path());
-    which::find_command(program, path.as_deref(), cwd, &|name| lookup_env(env, name))
-        .unwrap_or_else(|_| program.to_owned())
-}
-
 async fn run_host_command(
     host: &Host<'_>,
     job: &mut Job<'_>,
@@ -805,9 +812,8 @@ async fn run_host_command(
     for (name, value) in spec.env {
         set(&mut process_env, name.clone(), value.clone());
     }
-    let program = resolve_host_program(spec.program, &process_env, host.cwd);
     let run_spec = DockerProcessSpec {
-        program: &program,
+        program: spec.program,
         arguments: spec.arguments,
         env: &process_env,
         state_id: spec.state_id,
