@@ -1,0 +1,78 @@
+name: Windows probe
+
+# Temporary: finds the test that never ends on the arm64 machine. Each group
+# has its own step, because only the state of a step shows while a job runs.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-probe.yml
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  probe:
+    name: Find the stuck test
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    env:
+      OPENRUNNER_ICU_DIR: ${{ github.workspace }}\.icu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Restore the ICU libraries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .icu/aarch64-pc-windows-msvc
+          key: icu-${{ runner.os }}-aarch64-pc-windows-msvc-${{ hashFiles('tools/icu/build.sh', 'tools/icu/build-msvc.sh', 'tools/icu/filter.json') }}
+          fail-on-cache-miss: true
+      - name: Show the shells and write the watch script
+        timeout-minutes: 2
+        run: |
+          "parent: $PSHOME $($PSVersionTable.PSVersion)"
+          "powershell: $((Get-Command powershell).Source)"
+          $env:PSModulePath -split ';'
+          @'
+          param([int]$Seconds, [string]$Line)
+          $p = Start-Process cargo -ArgumentList $Line -NoNewWindow -PassThru
+          $null = $p.Handle
+          if ($p.WaitForExit($Seconds * 1000)) { exit $p.ExitCode }
+          "STUCK after $Seconds s: cargo $Line"
+          Get-CimInstance Win32_Process | Sort-Object CreationDate | Select-Object -Last 40 |
+              ForEach-Object { "$($_.ProcessId) < $($_.ParentProcessId) $($_.CreationDate.ToString('HH:mm:ss')) $($_.Name) $($_.CommandLine)" }
+          taskkill /T /F /PID $p.Id
+          exit 1
+          '@ | Set-Content "$env:RUNNER_TEMP\watch.ps1"
+      - name: Build the tests
+        timeout-minutes: 6
+        run: cargo test --workspace --all-targets --no-run
+      - name: Library tests
+        timeout-minutes: 5
+        run: '& "$env:RUNNER_TEMP\watch.ps1" 240 "test -p openrunner --lib"'
+      - name: install_ps1, all tests together
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: '& "$env:RUNNER_TEMP\watch.ps1" 90 "test -p openrunner --test install_ps1"'
+      - name: install_ps1, one after the other
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: '& "$env:RUNNER_TEMP\watch.ps1" 90 "test -p openrunner --test install_ps1 -- --test-threads=1 --nocapture"'
+      - name: service_host
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: '& "$env:RUNNER_TEMP\watch.ps1" 90 "test -p openrunner --test service_host"'
+      - name: step_host
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: '& "$env:RUNNER_TEMP\watch.ps1" 90 "test -p openrunner --test step_host"'
+      - name: The other crates
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: '& "$env:RUNNER_TEMP\watch.ps1" 180 "test --workspace --exclude openrunner --all-targets --no-fail-fast"'
