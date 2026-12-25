@@ -23,6 +23,16 @@ pub const WORK_NAME: &str = "The registration name is not one plain directory na
 /// A fork pull request job whose registration disables fork pull requests.
 pub const FORK_PULL_REQUEST: &str = "Fork pull request jobs are disabled for this registration.";
 
+/// Why a job that may not start containers cannot have the ones it asks for.
+#[must_use]
+pub const fn container_refusal(is_linux: bool) -> &'static str {
+    if is_linux {
+        "Container operations are disabled in host execution mode"
+    } else {
+        "Container operations are only supported on Linux runners"
+    }
+}
+
 /// How a prepared job executes its steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionMode {
@@ -44,8 +54,8 @@ impl ExecutionMode {
 /// What the steps of a job that was set up start from.
 pub struct Prepared {
     pub mode: ExecutionMode,
-    /// Whether the target runner OS is `macOS`.
-    pub is_macos: bool,
+    /// Whether the target runner OS is `Linux`.
+    pub is_linux: bool,
     /// The docker path that is printed (empty in host mode).
     pub docker: String,
     /// The pipeline directory on the host (`{work}/{repo}`).
@@ -84,7 +94,8 @@ pub fn prepare(
 }
 
 /// Prepares the job of `body` on `os`. The execution policy of the
-/// registration, not `os`, picks host or container execution.
+/// registration, not `os`, picks host or container execution. On Windows no
+/// container starts under any policy.
 ///
 /// # Errors
 ///
@@ -97,8 +108,9 @@ pub fn prepare_for_os(
 ) -> Result<Prepared, String> {
     let policy = settings.execution_policy(registered.work_name);
     let mode = ExecutionMode::for_policy(policy);
-    let is_macos = os.eq_ignore_ascii_case("macOS");
-    let allow_docker_actions = mode == ExecutionMode::Container || policy != ExecutionPolicy::Host;
+    let is_linux = os.eq_ignore_ascii_case("Linux");
+    let allow_docker_actions =
+        policy != ExecutionPolicy::Host && !os.eq_ignore_ascii_case("Windows");
     registrations::check_name(registered.work_name).map_err(|_| WORK_NAME.to_owned())?;
     check_fork_allowed(settings, registered.work_name, body)?;
     let variable = |name: &str| settings.variable(name);
@@ -112,13 +124,13 @@ pub fn prepare_for_os(
         .map_err(|error| error.to_string())?;
     let mut pipeline_dir = directories.work.join(name);
     let mut workspace = prepare::set_up(&directories, name).map_err(|error| error.to_string())?;
-    if mode == ExecutionMode::Host || is_macos {
+    if mode == ExecutionMode::Host || !is_linux {
         canonicalize_host_paths(&mut directories, &mut pipeline_dir, &mut workspace);
     }
     prepare_with_mode(
         settings,
         registered,
-        (mode, is_macos, allow_docker_actions),
+        (mode, is_linux, allow_docker_actions),
         directories,
         pipeline_dir,
         workspace,
@@ -128,16 +140,16 @@ pub fn prepare_for_os(
 fn prepare_with_mode(
     settings: &JobSettings,
     registered: &Registered<'_>,
-    (mode, is_macos, allow_docker_actions): (ExecutionMode, bool, bool),
+    (mode, is_linux, allow_docker_actions): (ExecutionMode, bool, bool),
     directories: Directories,
     pipeline_dir: PathBuf,
     workspace: PathBuf,
 ) -> Result<Prepared, String> {
-    if mode == ExecutionMode::Host {
+    if mode == ExecutionMode::Host || !allow_docker_actions {
         let label = resolve_label(registered)?;
         return Ok(Prepared {
             mode,
-            is_macos,
+            is_linux,
             docker: String::new(),
             pipeline_dir,
             workspace,
@@ -146,7 +158,7 @@ fn prepare_with_mode(
             services: Vec::new(),
             directories,
             allow_docker_actions,
-            refusal: None,
+            refusal: (mode == ExecutionMode::Container).then(|| container_refusal(is_linux)),
         });
     }
     let docker = find_docker_path(settings)?;
@@ -163,7 +175,7 @@ fn prepare_with_mode(
     )?;
     Ok(Prepared {
         mode,
-        is_macos,
+        is_linux,
         docker,
         pipeline_dir,
         workspace,

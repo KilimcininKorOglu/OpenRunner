@@ -265,7 +265,7 @@ pub(super) fn make_host<'a>(fix: &'a CompFixture, client: &'a reqwest::Client) -
         job_id: "33333333-3333-3333-3333-333333333333",
         selinux: false,
         allow_docker_actions: true,
-        is_macos: false,
+        is_linux: true,
         stop: &fix.stopped,
         deadline: None,
     }
@@ -665,7 +665,7 @@ async fn host_mode_runs_composite_script_and_refuses_docker_action() {
     let docker_step = make_local_comp_step("docker-act-id", "docker_act", "./docker-act");
     assert_docker_refusal(
         &mut host,
-        true,
+        /* is_linux */ false,
         &mut script_job,
         &mut store,
         &mut contexts,
@@ -676,7 +676,7 @@ async fn host_mode_runs_composite_script_and_refuses_docker_action() {
     .await;
     assert_docker_refusal(
         &mut host,
-        false,
+        /* is_linux */ true,
         &mut script_job,
         &mut store,
         &mut contexts,
@@ -690,7 +690,7 @@ async fn host_mode_runs_composite_script_and_refuses_docker_action() {
 #[expect(clippy::too_many_arguments, reason = "test helper for docker refusal")]
 async fn assert_docker_refusal(
     host: &mut ActionHost<'_>,
-    is_macos: bool,
+    is_linux: bool,
     script_job: &mut ScriptJob<'_>,
     store: &mut ActionStore,
     contexts: &mut JobContexts,
@@ -698,7 +698,7 @@ async fn assert_docker_refusal(
     loaded: &LoadedAction,
     expected: &str,
 ) {
-    host.is_macos = is_macos;
+    host.is_linux = is_linux;
     let mut libc = None;
     let pend = pin!(std::future::pending::<()>());
     let mut cancel = Cancel::new(pend);

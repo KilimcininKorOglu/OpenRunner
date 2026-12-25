@@ -68,7 +68,7 @@ pub struct ActionHost<'a> {
     pub job_id: &'a str,
     pub selinux: bool,
     pub allow_docker_actions: bool,
-    pub is_macos: bool,
+    pub is_linux: bool,
     /// The stop of the job, which each child of a composite action follows
     /// by itself.
     pub stop: &'a watch::Receiver<Stop>,
@@ -78,11 +78,11 @@ pub struct ActionHost<'a> {
 
 /// Returns the refusal error message when Docker container actions are disabled on host.
 #[must_use]
-pub(crate) const fn docker_action_refusal(is_macos: bool) -> &'static str {
-    if is_macos {
-        "Container action is only supported on Linux"
-    } else {
+pub(crate) const fn docker_action_refusal(is_linux: bool) -> &'static str {
+    if is_linux {
         "Container action is disabled in host execution mode"
+    } else {
+        "Container action is only supported on Linux"
     }
 }
 
@@ -470,7 +470,7 @@ async fn execute_non_composite_stage(
                 )
                 .await
             } else {
-                Outcome::Error(docker_action_refusal(host.is_macos).to_owned())
+                Outcome::Error(docker_action_refusal(host.is_linux).to_owned())
             }
         }
         ActionRuns::Plugin(name) => Outcome::Error(format!("Unsupported action plugin '{name}'")),

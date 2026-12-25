@@ -1266,16 +1266,22 @@ async fn always_step_after_failed_initialize_fails_cleanly_without_container_id(
 /// A job on `os` that asks for a container and one that asks only for a
 /// service. Each is refused with `error` in "Initialize containers", which
 /// leaves nothing to stop, and docker is not called. A step that always runs
-/// has no container to run in, but runs on the host next to a service.
+/// has no container to run in, but runs on the host next to a service, unless
+/// the policy wants every job in a container.
 async fn assert_containers_refused(os: &str, policy: ExecutionPolicy, error: &str) {
     let image = json!({ "type": 0, "lit": "alpine:3.20" });
     let services = json!({
         "type": 2,
         "map": [{ "Key": { "type": 0, "lit": "redis" }, "Value": image }]
     });
+    let beside_service = if policy == ExecutionPolicy::Container {
+        FAILURE
+    } else {
+        SUCCESS
+    };
     for (field, value, always) in [
         ("jobContainer", image.clone(), FAILURE),
-        ("jobServiceContainers", services, SUCCESS),
+        ("jobServiceContainers", services, beside_service),
     ] {
         let tls = TlsMock::start().await;
         let mut body = job_body(&tls);
@@ -1330,6 +1336,56 @@ async fn a_registration_that_runs_only_on_the_host_refuses_containers() {
     ] {
         assert_containers_refused(os, ExecutionPolicy::Host, error).await;
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn windows_refuses_containers_also_with_docker_on_the_path() {
+    let error = "Container operations are only supported on Linux runners";
+    for policy in [
+        ExecutionPolicy::Auto,
+        ExecutionPolicy::Host,
+        ExecutionPolicy::Container,
+    ] {
+        assert_containers_refused("Windows", policy, error).await;
+    }
+}
+
+/// Runs a job on `os` whose one step uses an image. The step must fail
+/// without a call of docker. Gives the job log.
+async fn log_of_refused_image_step(os: &str, policy: ExecutionPolicy) -> Vec<String> {
+    let tls = TlsMock::start().await;
+    let mut body = job_body(&tls);
+    let mut image = script_step("01", "s1", "success()", "");
+    image["reference"] = json!({ "type": "containerRegistry", "image": "alpine:3.20" });
+    image["inputs"] = json!(null);
+    body["steps"] = json!([image]);
+    serving(&tls, &body).await;
+    blobs(&tls, 201).await;
+    let root = TempDir::new().unwrap();
+    let (mut settings, dir) = on_fake(&root, &[Answer::Unreachable]);
+    settings.execution_mode = policy;
+    let mut host = hosting(settings);
+    host.identity.os = os.to_owned();
+    run_job(&tls, host).await;
+    let log = job_log(&tls).await;
+    assert_eq!(
+        records(&tls).await,
+        [
+            step("Set up job", SUCCESS),
+            step("s1", FAILURE),
+            step(COMPLETE_JOB, SUCCESS),
+        ],
+        "{log:?}"
+    );
+    assert_eq!(calls(&dir), Vec::<String>::new());
+    log
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn windows_refuses_a_docker_action_also_with_docker_on_the_path() {
+    let log = log_of_refused_image_step("Windows", ExecutionPolicy::Auto).await;
+    let error = "##[error]Container action is only supported on Linux";
+    assert!(log.contains(&error.to_owned()), "{log:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -41,7 +41,7 @@ pub(crate) async fn run_docker_stage(
     command_failed: &mut bool,
 ) -> Outcome {
     if !host.allow_docker_actions {
-        return Outcome::Error(crate::action_exec::docker_action_refusal(host.is_macos).to_owned());
+        return Outcome::Error(crate::action_exec::docker_action_refusal(host.is_linux).to_owned());
     }
     let docker_bin = match resolve_docker_binary(host) {
         Ok(path) => path,

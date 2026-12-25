@@ -60,7 +60,9 @@ use crate::live::Live;
 use crate::metrics::Metrics;
 use crate::registrations;
 use crate::self_repository;
-use crate::set_up::{ExecutionMode, Prepared, Registered, prepare_for_os, promote_to_container};
+use crate::set_up::{
+    ExecutionMode, Prepared, Registered, container_refusal, prepare_for_os, promote_to_container,
+};
 use crate::steps::{self, RunPlan};
 
 const RESULTS_ENDPOINT: &str = "system.github.results_endpoint";
@@ -74,8 +76,6 @@ const PROCESS_CLEAN: &str = "process.clean";
 /// The name of the `SystemVssConnection` endpoint.
 const SYSTEM_CONNECTION: &str = "SystemVssConnection";
 const FEED_STREAM_URL: &str = "FeedStreamUrl";
-const CONTAINER_OPS_LINUX_ONLY: &str = "Container operations are only supported on Linux runners";
-const CONTAINER_OPS_HOST_MODE: &str = "Container operations are disabled in host execution mode";
 
 /// The settings the next job starts with. A job keeps the ones it started
 /// with when others are put in place.
@@ -1021,11 +1021,7 @@ const fn refuses_containers(prepared: &mut Prepared) -> bool {
     if prepared.allow_docker_actions {
         return false;
     }
-    prepared.refusal = Some(if prepared.is_macos {
-        CONTAINER_OPS_LINUX_ONLY
-    } else {
-        CONTAINER_OPS_HOST_MODE
-    });
+    prepared.refusal = Some(container_refusal(prepared.is_linux));
     true
 }
 
