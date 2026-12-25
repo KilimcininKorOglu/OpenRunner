@@ -23,6 +23,29 @@ fn of_message(more: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+#[test]
+fn an_input_that_is_too_long_warns_on_windows_when_the_action_starts_a_program() {
+    let node = ActionRuns::Node(NodeRuns {
+        using: "node24".to_owned(),
+        main: "main.js".to_owned(),
+        pre: None,
+        pre_if: "always()".to_owned(),
+        post: None,
+        post_if: "always()".to_owned(),
+    });
+    let composite = ActionRuns::Composite(openrunner_template::CompositeRuns { steps: Vec::new() });
+    let inputs = [("my value".to_owned(), "x".repeat(32_767))];
+    for (runs, warnings) in [(node, usize::from(cfg!(windows))), (composite, 0)] {
+        let mut log = crate::script::tests::Lines::default();
+        let mut env = Vec::new();
+        add_inputs(&runs, &inputs, &mut env, &mut log);
+        assert_eq!(value(&env, "INPUT_MY_VALUE").unwrap().len(), 32_767);
+        assert_eq!(log.lines.len(), warnings);
+        let named = |line: &String| line.contains("'INPUT_MY_VALUE'");
+        assert!(log.lines.iter().all(named));
+    }
+}
+
 /// A job whose settings have the use of a server on the loopback address.
 async fn with_lease(root: &TempDir) -> JobSettings {
     let mut settings = crate::setup::tests::settings(root.path());

@@ -171,7 +171,7 @@ async fn run_hook_inner(
     .arguments(&text::quoted_path(script_path))
     .map_err(|failure| error(&failure))?;
     let workdir = github_text(contexts, "workspace")?;
-    let mut process_env = build_hook_env(host, job, contexts)?;
+    let mut process_env = build_hook_env(host, job, contexts, log)?;
     if shell.is_node {
         apply_node_extra_lib_env(None, Path::new(&shell.program), &mut process_env);
     }
@@ -195,6 +195,9 @@ struct HookShell {
     is_node: bool,
 }
 
+/// The most UTF-16 units that the value of a variable can have on Windows.
+const LONGEST_VALUE: usize = 32_766;
+
 fn lookup_env(env: &[(String, String)], name: &str) -> Option<String> {
     EnvNames::HOST.get(env, name)
 }
@@ -208,7 +211,7 @@ fn prepended(paths: &[String], current: Option<&str>) -> Option<String> {
 /// `env`. A job variable with the name of the search path replaces the one
 /// of `env` then. A search path that starts with these directories stays as
 /// it is.
-fn prepend_to_path(env: &mut Vec<(String, String)>, job: &Job<'_>) {
+fn prepend_to_path(env: &mut Vec<(String, String)>, job: &Job<'_>, log: &mut dyn Sink) {
     let Some(added) = prepended(&job.prepend_path, None) else {
         return;
     };
@@ -225,7 +228,28 @@ fn prepend_to_path(env: &mut Vec<(String, String)>, job: &Job<'_>) {
     } else {
         format!("{added}{separator}{current}")
     };
+    warn_of_long_value(name, &updated, log);
     set(env, name.to_owned(), updated);
+}
+
+/// Writes a warning when `value` is too long for the variable `name`. Only
+/// Windows has a limit.
+pub(crate) fn warn_of_long_value(name: &str, value: &str, log: &mut dyn Sink) {
+    if cfg!(windows)
+        && let Some(text) = long_value(name, value)
+    {
+        log.warning(&text);
+    }
+}
+
+/// The warning for a value of more than [`LONGEST_VALUE`] UTF-16 units.
+fn long_value(name: &str, value: &str) -> Option<String> {
+    let length = value.encode_utf16().count();
+    (length > LONGEST_VALUE).then(|| {
+        format!(
+            "Environment variable '{name}' exceeds the maximum supported length. Environment variable length: {length} , Maximum supported length: {LONGEST_VALUE}"
+        )
+    })
 }
 
 /// Whether `path` starts with `lead`. Only Linux tells the case of file names
@@ -318,9 +342,10 @@ fn build_hook_env(
     host: &HookHost<'_>,
     job: &Job<'_>,
     contexts: &JobContexts,
+    log: &mut dyn Sink,
 ) -> Result<Vec<(String, String)>, Outcome> {
     let mut env = host.env.to_vec();
-    prepend_to_path(&mut env, job);
+    prepend_to_path(&mut env, job, log);
     for (name, value) in contexts.step_variables() {
         set(&mut env, name, value);
     }
@@ -845,7 +870,7 @@ async fn run_host_command(
     for (name, value) in spec.env {
         set(&mut process_env, name.clone(), value.clone());
     }
-    prepend_to_path(&mut process_env, job);
+    prepend_to_path(&mut process_env, job, log);
     let run_spec = DockerProcessSpec {
         program: spec.program,
         arguments: spec.arguments,
@@ -1563,4 +1588,4 @@ pub(crate) fn orchestration_id(body: &JobBody, env: &mut Vec<(String, String)>) 
 
 #[cfg(test)]
 #[path = "script_tests.rs"]
-mod tests;
+pub(crate) mod tests;

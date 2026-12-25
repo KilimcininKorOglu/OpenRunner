@@ -48,7 +48,7 @@ fn the_case_of_a_variable_does_not_count_when_a_program_is_looked_up() {
     let body = body(|_| {});
     let mut job = job(&body);
     job.prepend_path = vec![added.clone()];
-    prepend_to_path(&mut env, &job);
+    prepend_to_path(&mut env, &job, &mut Lines::default());
     assert_eq!(env.len(), 2, "{env:?}");
     assert_eq!(env[0].1, format!("{added};C:\\missing"));
     let directories = Directories::new(dir.path().into(), dir.path().into(), &|_| None);
@@ -262,8 +262,8 @@ const WAITS: Waits = Waits {
     clippy::struct_field_names,
     reason = "test sink keeps short `lines` field for assertions"
 )]
-struct Lines {
-    lines: Vec<String>,
+pub(crate) struct Lines {
+    pub(crate) lines: Vec<String>,
     summaries: Vec<(String, PathBuf)>,
     issues: Vec<openrunner_worker::timeline::Issue>,
     masks: Vec<String>,
@@ -1641,10 +1641,10 @@ fn a_job_variable_replaces_the_search_path_only_when_a_directory_is_added() {
     let body = body(|body| body["variables"]["PATH"] = json!({ "value": "of-the-job" }));
     let mut job = job(&body);
     let mut env = vec![(name.to_owned(), "of-the-step".to_owned())];
-    prepend_to_path(&mut env, &job);
+    prepend_to_path(&mut env, &job, &mut Lines::default());
     assert_eq!(env[0].1, "of-the-step");
     job.prepend_path = vec!["first".to_owned(), "second".to_owned()];
-    prepend_to_path(&mut env, &job);
+    prepend_to_path(&mut env, &job, &mut Lines::default());
     assert_eq!(
         env[0].1,
         format!("second{separator}first{separator}of-the-job")
@@ -1674,13 +1674,40 @@ fn only_linux_tells_the_case_of_the_added_directories_apart() {
     job.prepend_path = vec!["added".to_owned()];
     let held = format!("ADDED{separator}rest");
     let mut env = vec![(name.to_owned(), held.clone())];
-    prepend_to_path(&mut env, &job);
+    prepend_to_path(&mut env, &job, &mut Lines::default());
     let expected = if cfg!(target_os = "linux") {
         format!("added{separator}{held}")
     } else {
         held
     };
     assert_eq!(env[0].1, expected);
+}
+
+#[test]
+fn a_value_of_more_than_32766_utf16_units_is_too_long() {
+    assert_eq!(long_value("A", &"x".repeat(32_766)), None);
+    assert_eq!(long_value("A", &"\u{1F600}".repeat(16_383)), None);
+    let text = "Environment variable 'A' exceeds the maximum supported length. Environment variable length: 32768 , Maximum supported length: 32766";
+    assert_eq!(
+        long_value("A", &"\u{1F600}".repeat(16_384)).as_deref(),
+        Some(text)
+    );
+    let text = text.replace("32768", "32767");
+    assert_eq!(long_value("A", &"x".repeat(32_767)), Some(text));
+}
+
+#[test]
+fn a_search_path_that_is_too_long_is_set_with_a_warning_on_windows_only() {
+    let body = body(|_| {});
+    let mut job = job(&body);
+    let mut log = Lines::default();
+    let mut env = Vec::new();
+    prepend_to_path(&mut env, &job, &mut log);
+    assert_eq!(log.lines, [""; 0]);
+    job.prepend_path = vec!["x".repeat(32_767)];
+    prepend_to_path(&mut env, &job, &mut log);
+    assert_eq!(env[0].1.len(), 32_767);
+    assert_eq!(log.lines.len(), usize::from(cfg!(windows)));
 }
 
 #[tokio::test]

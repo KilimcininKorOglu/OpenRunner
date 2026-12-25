@@ -24,7 +24,8 @@ use crate::job::Stop;
 use crate::script::{
     ContainerExecSpec, FileRunner, Host as ScriptHost, Job as ScriptJob, Outcome, Ran as ScriptRan,
     Sink as ScriptSink, env_context, error, github_text, id_token, initialize_files,
-    orchestration_id, run_container_command, set, system_connection, write_event,
+    orchestration_id, run_container_command, set, system_connection, warn_of_long_value,
+    write_event,
 };
 use crate::setup::JobSettings;
 
@@ -417,6 +418,7 @@ async fn execute_non_composite_stage(
         ids.state_id,
         &inputs,
         context_env,
+        log,
     )
     .map_err(|outcome| err_ran(outcome, true, false))?;
 
@@ -999,6 +1001,24 @@ fn use_cache_server(settings: &JobSettings, in_container: bool, env: &mut Vec<(S
     set(env, "NO_PROXY".to_owned(), direct);
 }
 
+/// Adds the variable of each input. An action that starts a program of its own
+/// gets a warning for a value that is too long.
+fn add_inputs(
+    runs: &ActionRuns,
+    inputs: &[(String, String)],
+    env: &mut Vec<(String, String)>,
+    log: &mut dyn ScriptSink,
+) {
+    let starts_program = matches!(runs, ActionRuns::Node(_) | ActionRuns::Docker(_));
+    for (k, v) in inputs {
+        let name = format!("INPUT_{}", k.replace(' ', "_").to_ascii_uppercase());
+        if starts_program {
+            warn_of_long_value(&name, v, log);
+        }
+        set(env, name, v.clone());
+    }
+}
+
 fn build_action_env(
     job: &ScriptJob<'_>,
     contexts: &JobContexts,
@@ -1006,11 +1026,9 @@ fn build_action_env(
     state_id: &str,
     inputs: &[(String, String)],
     mut env: Vec<(String, String)>,
+    log: &mut dyn ScriptSink,
 ) -> Result<Vec<(String, String)>, Outcome> {
-    for (k, v) in inputs {
-        let name = format!("INPUT_{}", k.replace(' ', "_").to_ascii_uppercase());
-        set(&mut env, name, v.clone());
-    }
+    add_inputs(runs, inputs, &mut env, log);
     for (name, value) in contexts.step_variables() {
         set(&mut env, name, value);
     }
