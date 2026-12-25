@@ -110,6 +110,45 @@ pub(crate) fn make_writable(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes a file, a link or a directory with its content; the target of a
+/// link stays.
+///
+/// # Errors
+///
+/// It is not there, or could not be removed.
+pub fn remove_entry(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return remove_file(path);
+    }
+    fs::remove_dir_all(path)
+}
+
+/// Removes the file or the link `path`; the target of a link stays.
+///
+/// # Errors
+///
+/// It is not there, or could not be removed.
+#[cfg(unix)]
+pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)
+}
+
+/// Removes the file or the link `path`; the target of a link stays. A link
+/// to a directory is itself a directory here.
+///
+/// # Errors
+///
+/// It is not there, or could not be removed.
+#[cfg(windows)]
+pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::FileTypeExt;
+    if fs::symlink_metadata(path)?.file_type().is_symlink_dir() {
+        return fs::remove_dir(path);
+    }
+    fs::remove_file(path)
+}
+
 /// Makes the symbolic link `link` that leads to `target`.
 ///
 /// # Errors

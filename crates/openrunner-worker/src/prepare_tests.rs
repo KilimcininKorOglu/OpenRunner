@@ -4,11 +4,9 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
-use super::clean_temp;
 use super::{
-    NAME_LIMIT, PrepareError, cgroup, check_workspace_empty, enforces, foreign_owned, init_temp,
-    is_dir_empty, mount, set_up, workspace, workspace_name,
+    NAME_LIMIT, PrepareError, cgroup, check_workspace_empty, clean_temp, enforces, foreign_owned,
+    init_temp, is_dir_empty, mount, set_up, workspace, workspace_name,
 };
 use crate::container::Directories;
 
@@ -303,6 +301,24 @@ fn init_temp_removes_a_file_and_a_directory_with_the_read_only_mark() {
     init_temp(&temp).unwrap();
     assert!(temp.is_dir());
     assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+}
+
+#[test]
+fn a_link_to_a_directory_goes_and_the_directory_stays() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as symlink;
+    let root = tempfile::tempdir().unwrap();
+    let temp = root.path().join("_temp");
+    let outside = root.path().join("outside");
+    fs::create_dir(&temp).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("kept.txt"), b"keep").unwrap();
+    symlink(&outside, temp.join("link")).unwrap();
+    clean_temp(&temp);
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+    assert!(outside.join("kept.txt").is_file());
 }
 
 #[cfg(unix)]

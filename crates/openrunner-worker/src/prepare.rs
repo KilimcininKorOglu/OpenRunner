@@ -190,7 +190,7 @@ fn remove_entry(path: &Path) {
     };
     if meta.file_type().is_symlink() || !meta.is_dir() {
         make_writable(path);
-        let _ = fs::remove_file(path);
+        let _ = modes::remove_file(path);
         return;
     }
     make_writable(path);

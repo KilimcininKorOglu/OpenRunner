@@ -223,7 +223,7 @@ fn remove_existing_non_dir(path: &Path) -> Result<(), ArchiveError> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && (meta.file_type().is_symlink() || !meta.is_dir())
     {
-        fs::remove_file(path)?;
+        crate::modes::remove_file(path)?;
     }
     Ok(())
 }

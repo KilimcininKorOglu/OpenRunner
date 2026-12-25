@@ -23,10 +23,10 @@ use openrunner_protocol::results::{Step, StepConclusion, StepStatus};
 use openrunner_protocol::run_service::AcquiredJob;
 use openrunner_protocol::timestamp::millisecond_utc;
 use openrunner_worker::cache::dir_size;
+use openrunner_worker::modes::remove_entry;
 use openrunner_worker::queue::{QueueError, Sender, Upload, UploadKind};
 use serde::{Deserialize, Serialize};
 
-use crate::crash_cleanup::remove_entry;
 use crate::files::{self, FileError};
 use crate::history_reader::{
     self as reader, Cursor, JobDetail, JobPage, LogPart, ReadError, SummaryPart,

@@ -8,6 +8,7 @@ use std::pin::pin;
 use super::args::{self, Ps};
 use super::{Run, ToolsOwner};
 use crate::containers::Cli;
+use crate::modes::remove_entry;
 use crate::prepare::{self, PrepareError};
 use crate::process::{Cancel, Ended, Stream, Waits};
 
@@ -394,7 +395,7 @@ async fn remove_workspace_entry<R: Run>(
     spec: &StaleCleanup<'_>,
     report: &mut CleanupReport,
 ) {
-    if off_thread(path, remove_host_entry).await.is_ok() {
+    if off_thread(path, remove_entry).await.is_ok() {
         report.workspaces_removed += 1;
         return;
     }
@@ -403,21 +404,13 @@ async fn remove_workspace_entry<R: Run>(
     {
         push_docker_warning(report, spec, warning);
     }
-    match off_thread(path, remove_host_entry).await {
+    match off_thread(path, remove_entry).await {
         Ok(()) => report.workspaces_removed += 1,
         Err(error) => report.warnings.push(format!(
             "Cannot remove stale workspace '{}': {error}",
             path.display()
         )),
     }
-}
-
-fn remove_host_entry(path: &Path) -> std::io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return fs::remove_file(path);
-    }
-    fs::remove_dir_all(path)
 }
 
 async fn run_fallback_clean<R: Run>(
