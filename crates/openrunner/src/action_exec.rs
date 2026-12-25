@@ -7,6 +7,7 @@ use openrunner_protocol::guid::{RandomError, new_guid};
 use openrunner_protocol::job_message::{ContextData, JobBody, Step, StepReference};
 use openrunner_template::{ActionRuns, Contexts, Functions, NodeRuns, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
+use openrunner_worker::env_names::EnvNames;
 use openrunner_worker::node::{
     ContainerLibc, NodeArch, NodeLocks, detect_container_libc, ensure_node, host_bundle_spec,
     host_libc,
@@ -981,10 +982,11 @@ fn use_cache_server(settings: &JobSettings, in_container: bool, env: &mut Vec<(S
     };
     set(env, "ACTIONS_CACHE_URL".to_owned(), lease.url(&host));
     // The server speaks the first version of the protocol.
-    env.retain(|(name, _)| name != CACHE_SERVICE_V2_VARIABLE);
+    let names = EnvNames::HOST;
+    env.retain(|(name, _)| !names.same(name, CACHE_SERVICE_V2_VARIABLE));
     let held = |name: &str| {
         let mut variables = env.iter().chain(&settings.env);
-        let found = variables.find(|(key, value)| key == name && !value.is_empty());
+        let found = variables.find(|(key, value)| names.same(key, name) && !value.is_empty());
         found.map(|(_, value)| value.clone())
     };
     if !PROXY_VARIABLES.iter().any(|name| held(name).is_some()) {

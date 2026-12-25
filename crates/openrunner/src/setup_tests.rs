@@ -752,22 +752,23 @@ fn evaluate_job_env_and_defaults_evaluate_mappings_and_reject_bad_tokens() {
     let Ok(mut contexts) = JobContexts::from_message(&body) else {
         panic!("valid contexts");
     };
-    assert_eq!(
-        evaluate_job_env(&body, &mut contexts, None),
-        Ok(vec![
-            ("FIRST".to_owned(), "override".to_owned()),
-            ("KEPT".to_owned(), "yes".to_owned()),
-            ("first".to_owned(), "refs/heads/topic".to_owned()),
-        ])
-    );
+    let mut expected = vec![
+        ("FIRST".to_owned(), "override".to_owned()),
+        ("KEPT".to_owned(), "yes".to_owned()),
+    ];
+    let directory = match EnvNames::HOST {
+        EnvNames::Exact => {
+            expected.push(("first".to_owned(), "refs/heads/topic".to_owned()));
+            "dir/refs/heads/topic"
+        }
+        EnvNames::IgnoreCase => "dir/override",
+    };
+    assert_eq!(evaluate_job_env(&body, &mut contexts, None), Ok(expected));
     assert_eq!(
         evaluate_job_defaults(&body, &contexts, None),
         Ok(Some(vec![
             ("shell".to_owned(), "bash".to_owned()),
-            (
-                "working-directory".to_owned(),
-                "dir/refs/heads/topic".to_owned()
-            ),
+            ("working-directory".to_owned(), directory.to_owned()),
         ]))
     );
 

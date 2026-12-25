@@ -1,5 +1,6 @@
 use openrunner_protocol::github::Secret;
 use openrunner_protocol::job_message::{ContextData, JobBody, VariableValue};
+use openrunner_worker::env_names::EnvNames;
 
 use super::{JobContexts, RunnerFacts, StepResult, upper_invariant};
 
@@ -357,7 +358,7 @@ fn upper_invariant_matches_the_recorded_table_for_every_scalar_value() {
 
 #[test]
 fn env_keys_compare_exactly_and_each_step_starts_with_an_empty_env() {
-    let mut contexts = JobContexts::from_message(&github_only()).unwrap();
+    let mut contexts = JobContexts::with_names(&github_only(), EnvNames::Exact).unwrap();
     contexts.set_env("NAME", "upper");
     contexts.set_env("name", "lower");
     contexts.set_env("NAME", "again");
@@ -369,6 +370,22 @@ fn env_keys_compare_exactly_and_each_step_starts_with_an_empty_env() {
     ));
     contexts.clear_env();
     assert_eq!(pairs_of(&contexts, "env"), Pairs::new());
+}
+
+#[test]
+fn env_keys_without_case_keep_the_first_spelling_and_the_last_value() {
+    let mut contexts = JobContexts::with_names(&github_only(), EnvNames::IgnoreCase).unwrap();
+    contexts.set_env("Name", "job");
+    contexts.set_step_env("NAME", "step");
+    let expected = owned(&[("Name", Some(text("step")))]);
+    assert_eq!(pairs_of(&contexts, "env"), expected);
+    assert!(contexts.is_step_env("NAME"));
+    assert!(!contexts.is_step_env("Name"));
+    contexts.clear_env();
+    contexts.set_env("name", "next");
+    contexts.set_env("NAME", "last");
+    let expected = owned(&[("name", Some(text("last")))]);
+    assert_eq!(pairs_of(&contexts, "env"), expected);
 }
 
 fn step_record(outcome: &str, conclusion: &str) -> ContextData {

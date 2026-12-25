@@ -34,6 +34,24 @@ const TOKEN: &str = "id-token-access-value";
 /// The job container id in these tests.
 const ID: &str = "cid";
 
+#[cfg(windows)]
+#[test]
+fn the_case_of_a_variable_does_not_count_when_a_program_is_looked_up() {
+    let dir = TempDir::new().unwrap();
+    let tool = dir.path().join("tool.TST");
+    fs::write(&tool, "").unwrap();
+    let mut env = vec![
+        ("PATH".to_owned(), "C:\\missing".to_owned()),
+        ("pathext".to_owned(), ".TST".to_owned()),
+    ];
+    let added = dir.path().to_str().unwrap().to_owned();
+    prepend_to_path(&mut env, std::slice::from_ref(&added));
+    assert_eq!(env.len(), 2, "{env:?}");
+    assert_eq!(env[0].1, format!("{added};C:\\missing"));
+    let found = resolve_host_program("tool", &env, &added);
+    assert_eq!(Path::new(&found), tool);
+}
+
 /// The fake docker: it counts its calls and writes each call's arguments
 /// and environment, NUL separated, and its working directory. A call whose
 /// second argument is `-i` runs a script; any other call looks up bash.

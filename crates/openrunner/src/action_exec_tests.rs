@@ -90,8 +90,9 @@ async fn a_proxy_does_not_get_the_requests_to_the_local_cache_server() {
         ] {
             let mut env = of_message(&more);
             use_cache_server(&settings, false, &mut env);
-            assert_eq!(value(&env, "no_proxy"), Some(direct));
-            assert_eq!(value(&env, "NO_PROXY"), Some(direct));
+            for name in ["no_proxy", "NO_PROXY"] {
+                assert_eq!(EnvNames::HOST.get(&env, name).as_deref(), Some(direct));
+            }
         }
         // The proxy of the service itself reaches a job on the host too.
         let (name, address) = proxy;

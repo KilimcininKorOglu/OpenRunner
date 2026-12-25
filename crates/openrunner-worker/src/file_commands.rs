@@ -4,6 +4,8 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
+use crate::env_names::EnvNames;
+
 /// Environment variable names blocked from modification through file or
 /// workflow commands.
 pub const SET_ENV_BLOCKLIST: [&str; 1] = ["NODE_OPTIONS"];
@@ -199,17 +201,22 @@ pub fn append_prepend_path(paths: &mut Vec<String>, entry: &str) {
     paths.push(entry.to_owned());
 }
 
-/// Formats `paths` in reverse order joined by `:`, followed by `runtime_path`
-/// when present and non-empty.
+/// Formats `paths` in reverse order joined by the path separator of `names`,
+/// followed by `runtime_path` when present and non-empty.
 #[must_use]
-pub fn format_prepend_path(paths: &[String], runtime_path: Option<&str>) -> Option<String> {
+pub fn format_prepend_path(
+    names: EnvNames,
+    paths: &[String],
+    runtime_path: Option<&str>,
+) -> Option<String> {
     if paths.is_empty() {
         return None;
     }
+    let separator = names.path_separator();
     let joined: Vec<&str> = paths.iter().rev().map(String::as_str).collect();
-    let prepended = joined.join(":");
+    let prepended = joined.join(&separator.to_string());
     match runtime_path.filter(|path| !path.is_empty()) {
-        Some(runtime) => Some(format!("{prepended}:{runtime}")),
+        Some(runtime) => Some(format!("{prepended}{separator}{runtime}")),
         None => Some(prepended),
     }
 }

@@ -16,6 +16,7 @@ use openrunner_protocol::proxy::Proxies;
 use openrunner_protocol::retry::random_millis;
 use openrunner_protocol::vss;
 use openrunner_worker::cache::CacheManager;
+use openrunner_worker::env_names::EnvNames;
 use openrunner_worker::process::Waits;
 use tokio::net::TcpListener;
 #[cfg(unix)]
@@ -369,10 +370,10 @@ fn is_read(name: &str) -> bool {
             .any(|proxy| name.eq_ignore_ascii_case(proxy))
 }
 
-/// The value of `name` in `env`; the name matches with case.
+/// The value of the variable `name` in `env`.
 pub(crate) fn lookup(env: &[(String, String)], name: &str) -> Option<String> {
     env.iter()
-        .find(|(key, _)| key == name)
+        .find(|(key, _)| EnvNames::HOST.same(key, name))
         .map(|(_, value)| value.clone())
 }
 

@@ -30,6 +30,7 @@ use openrunner_worker::cache::CacheManager;
 use openrunner_worker::container::{
     ContainerOptions, Directories, JobContainer, Names, RegistryCredentials, ServiceSpec,
 };
+use openrunner_worker::env_names::EnvNames;
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask::{self, SecretMasker};
 use openrunner_worker::node::NodeLocks;
@@ -191,19 +192,21 @@ impl JobSettings {
             return settings;
         };
         let mut own = Self::clone(&settings);
-        own.env.retain(|(name, _)| !variables.contains_key(name));
-        let set = variables.iter().filter(|(_, value)| !value.is_empty());
+        let names = EnvNames::HOST;
         own.env
-            .extend(set.map(|(name, value)| (name.clone(), value.clone())));
+            .retain(|(name, _)| !variables.keys().any(|key| names.same(key, name)));
+        for (name, value) in variables.iter().filter(|(_, value)| !value.is_empty()) {
+            names.set(&mut own.env, name.clone(), value.clone());
+        }
         Rc::new(own)
     }
 
-    /// The value of the process variable `name`; the name matches with case.
+    /// The value of the process variable `name`.
     #[must_use]
     pub fn variable(&self, name: &str) -> Option<String> {
         self.env
             .iter()
-            .find(|(key, _)| key == name)
+            .find(|(key, _)| EnvNames::HOST.same(key, name))
             .map(|(_, value)| value.clone())
     }
 
@@ -211,7 +214,9 @@ impl JobSettings {
     /// job.
     fn tracked(&self, id: &str) -> Self {
         let mut settings = self.clone();
-        settings.env.retain(|(name, _)| name != orphans::VARIABLE);
+        settings
+            .env
+            .retain(|(name, _)| !EnvNames::HOST.same(name, orphans::VARIABLE));
         let variable = (orphans::VARIABLE.to_owned(), id.to_owned());
         settings.env.push(variable);
         settings
@@ -1196,10 +1201,7 @@ pub(crate) fn evaluate_job_env(
             .map_err(|error| error.to_string())?;
         for (key, value) in pairs {
             contexts.set_env(&key, &value);
-            match job_env.iter_mut().find(|(held, _)| *held == key) {
-                Some((_, held)) => *held = value,
-                None => job_env.push((key, value)),
-            }
+            EnvNames::HOST.set(&mut job_env, key, value);
         }
     }
     Ok(job_env)

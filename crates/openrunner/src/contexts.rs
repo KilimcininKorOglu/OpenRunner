@@ -9,6 +9,7 @@
 use openrunner_expr::{JobStatus, eq_ignore_case, ordinal_upper};
 use openrunner_protocol::job_message::{ContextData, JobBody, JobMessageError, VariableValue};
 use openrunner_template::Contexts;
+use openrunner_worker::env_names::EnvNames;
 
 /// The variable whose `true` value turns step debug output on.
 pub const STEP_DEBUG: &str = "ACTIONS_STEP_DEBUG";
@@ -107,6 +108,8 @@ impl StepResult {
 #[derive(Clone)]
 pub struct JobContexts {
     values: Pairs,
+    /// How the names of `env` compare.
+    names: EnvNames,
     /// The names of the `env` values that come from the step itself.
     step_env: Vec<String>,
 }
@@ -126,6 +129,11 @@ impl JobContexts {
     /// is not a dictionary, or whose `vars` dictionary repeats a key when
     /// the debug variables are looked up in it.
     pub fn from_message(body: &JobBody) -> Result<Self, JobMessageError> {
+        Self::with_names(body, EnvNames::HOST)
+    }
+
+    /// The contexts of the job message whose `env` compares names by `names`.
+    fn with_names(body: &JobBody, names: EnvNames) -> Result<Self, JobMessageError> {
         let mut values = Pairs::new();
         for (name, value) in &body.context_data {
             set_pair(&mut values, name, value.clone(), false);
@@ -142,9 +150,10 @@ impl JobContexts {
         set_pair(&mut values, "runner", Some(dictionary(Pairs::new())), false);
         set_pair(&mut values, "job", Some(dictionary(job)), false);
         set_pair(&mut values, "github", Some(dictionary(github)), false);
-        set_pair(&mut values, "env", Some(empty_env()), false);
+        set_pair(&mut values, "env", Some(empty_env(names)), false);
         let mut contexts = Self {
             values,
+            names,
             step_env: Vec::new(),
         };
         if debug {
@@ -272,7 +281,7 @@ impl JobContexts {
         self.set_in("github", name, value);
     }
 
-    /// Sets `env.<name>`; names compare exactly.
+    /// Sets `env.<name>`; names compare as those of environment variables.
     pub fn set_env(&mut self, name: &str, value: &str) {
         self.set_in("env", name, Some(ContextData::String(value.to_owned())));
     }
@@ -285,7 +294,8 @@ impl JobContexts {
         }
     }
 
-    /// Whether `env.<name>` comes from the step itself.
+    /// Whether `env.<name>` comes from the step itself; the case of the name
+    /// always counts.
     #[must_use]
     pub fn is_step_env(&self, name: &str) -> bool {
         self.step_env.iter().any(|held| held == name)
@@ -293,7 +303,7 @@ impl JobContexts {
 
     /// Replaces `env` with an empty one, as each step starts.
     pub fn clear_env(&mut self) {
-        set_pair(&mut self.values, "env", Some(empty_env()), false);
+        set_pair(&mut self.values, "env", Some(empty_env(self.names)), false);
         self.step_env.clear();
     }
 
@@ -506,8 +516,11 @@ fn resolve_value(data: &mut ContextData, resolve: &dyn Fn(&str) -> String) {
     }
 }
 
-fn empty_env() -> ContextData {
-    ContextData::CaseSensitiveDictionary(Pairs::new())
+fn empty_env(names: EnvNames) -> ContextData {
+    match names {
+        EnvNames::Exact => ContextData::CaseSensitiveDictionary(Pairs::new()),
+        EnvNames::IgnoreCase => dictionary(Pairs::new()),
+    }
 }
 
 fn dictionary(pairs: Pairs) -> ContextData {

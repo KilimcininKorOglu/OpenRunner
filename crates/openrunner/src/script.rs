@@ -19,6 +19,7 @@ use openrunner_protocol::job_message::{ContextData, Endpoint, JobBody, Step};
 use openrunner_protocol::run_service::{AnnotationLevel, Telemetry};
 use openrunner_template::{Functions, Templates};
 use openrunner_worker::container::{Directories, JobContainer};
+use openrunner_worker::env_names::EnvNames;
 use openrunner_worker::event;
 use openrunner_worker::file_commands::{
     self, SET_ENV_BLOCKLIST, SummaryOutcome, append_prepend_path, blocked_env_message,
@@ -194,9 +195,20 @@ struct HookShell {
 }
 
 fn lookup_env(env: &[(String, String)], name: &str) -> Option<String> {
-    env.iter()
-        .rfind(|(key, _)| key == name)
-        .map(|(_, value)| value.clone())
+    EnvNames::HOST.get(env, name)
+}
+
+/// `paths` in front of `current`, or `None` without `paths`.
+fn prepended(paths: &[String], current: Option<&str>) -> Option<String> {
+    file_commands::format_prepend_path(EnvNames::HOST, paths, current)
+}
+
+/// Puts `paths` in front of the search path of `env`.
+fn prepend_to_path(env: &mut Vec<(String, String)>, paths: &[String]) {
+    let name = EnvNames::HOST.path();
+    if let Some(updated) = prepended(paths, lookup_env(env, name).as_deref()) {
+        set(env, name.to_owned(), updated);
+    }
 }
 
 fn find_host_cmd(
@@ -213,9 +225,8 @@ async fn resolve_hook_shell(
     prepend_path: &[String],
     script_path: &str,
 ) -> Result<HookShell, Outcome> {
-    let host_path = lookup_env(host.env, "PATH");
-    let effective =
-        file_commands::format_prepend_path(prepend_path, host_path.as_deref()).or(host_path);
+    let host_path = lookup_env(host.env, EnvNames::HOST.path());
+    let effective = prepended(prepend_path, host_path.as_deref()).or(host_path);
     let path_ref = effective.as_deref();
     match Path::new(script_path).extension().and_then(OsStr::to_str) {
         Some("sh") => resolve_sh_hook(host, path_ref),
@@ -282,12 +293,7 @@ fn build_hook_env(
     contexts: &JobContexts,
 ) -> Result<Vec<(String, String)>, Outcome> {
     let mut env = host.env.to_vec();
-    let existing = lookup_env(&env, "PATH");
-    if let Some(updated) =
-        file_commands::format_prepend_path(&job.prepend_path, existing.as_deref())
-    {
-        set(&mut env, "PATH".to_owned(), updated);
-    }
+    prepend_to_path(&mut env, &job.prepend_path);
     for (name, value) in contexts.step_variables() {
         set(&mut env, name, value);
     }
@@ -719,9 +725,8 @@ pub(crate) struct ContainerExecSpec<'a> {
 }
 
 fn host_default_shell(host: &Host<'_>, job: &Job<'_>) -> String {
-    let existing = lookup_env(host.env, "PATH");
-    let effective =
-        file_commands::format_prepend_path(&job.prepend_path, existing.as_deref()).or(existing);
+    let existing = lookup_env(host.env, EnvNames::HOST.path());
+    let effective = prepended(&job.prepend_path, existing.as_deref()).or(existing);
     let path_ref = effective.as_deref();
     let var = |name: &str| lookup_env(host.env, name);
     which::find_command("bash", path_ref, host.cwd, &var)
@@ -742,7 +747,7 @@ pub(crate) async fn run_container_command(
         return run_host_command(host, job, contexts, cancel, log, &spec, command_failed).await;
     };
     let names: Vec<&str> = spec.env.iter().map(|(name, _)| name.as_str()).collect();
-    let prepend_path = file_commands::format_prepend_path(&job.prepend_path, host.runtime_path);
+    let prepend_path = prepended(&job.prepend_path, host.runtime_path);
     let exec = Exec {
         workdir: spec.workdir,
         names: &names,
@@ -781,7 +786,7 @@ fn resolve_host_program(program: &str, env: &[(String, String)], cwd: &str) -> S
     if program.starts_with('/') {
         return program.to_owned();
     }
-    let path = lookup_env(env, "PATH");
+    let path = lookup_env(env, EnvNames::HOST.path());
     which::find_command(program, path.as_deref(), cwd, &|name| lookup_env(env, name))
         .unwrap_or_else(|_| program.to_owned())
 }
@@ -796,12 +801,7 @@ async fn run_host_command(
     command_failed: &mut bool,
 ) -> Result<Outcome, Outcome> {
     let mut process_env = host.env.to_vec();
-    let existing = lookup_env(&process_env, "PATH");
-    if let Some(updated) =
-        file_commands::format_prepend_path(&job.prepend_path, existing.as_deref())
-    {
-        set(&mut process_env, "PATH".to_owned(), updated);
-    }
+    prepend_to_path(&mut process_env, &job.prepend_path);
     for (name, value) in spec.env {
         set(&mut process_env, name.clone(), value.clone());
     }
@@ -930,17 +930,9 @@ fn command_config(
 }
 
 fn flag_from_env(host_env: &[(String, String)], step_env: &[(String, String)], name: &str) -> bool {
-    let from_host = host_env
-        .iter()
-        .rfind(|(key, _)| key == name)
-        .is_some_and(|(_, val)| contexts::is_true(val));
-    if from_host {
-        return true;
-    }
-    step_env
-        .iter()
-        .rfind(|(key, _)| key == name)
-        .is_some_and(|(_, val)| contexts::is_true(val))
+    [host_env, step_env]
+        .into_iter()
+        .any(|env| lookup_env(env, name).is_some_and(|value| contexts::is_true(&value)))
 }
 
 fn handle_output_line(rt: &mut OutputRuntime<'_, '_>, line: &str) {
@@ -1409,12 +1401,10 @@ fn input<'p>(pairs: &'p [(String, String)], name: &str) -> Option<&'p str> {
         .map(|(_, value)| value.as_str())
 }
 
-/// Sets `name` to `value`: a held name keeps its place.
+/// Sets the environment variable `name` to `value`: a held name keeps its
+/// place.
 pub(crate) fn set(pairs: &mut Vec<(String, String)>, name: String, value: String) {
-    match pairs.iter_mut().find(|(key, _)| *key == name) {
-        Some((_, held)) => *held = value,
-        None => pairs.push((name, value)),
-    }
+    EnvNames::HOST.set(pairs, name, value);
 }
 
 /// The text pairs of the `env` context, which holds text values only.

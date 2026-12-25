@@ -109,15 +109,25 @@ fn path_file_parsing_and_prepend_ordering() {
     append_prepend_path(&mut prepended, "/opt/a");
     assert_eq!(prepended, vec!["/opt/b", "/opt/c", "/opt/a"]);
 
+    let exact = EnvNames::Exact;
     assert_eq!(
-        format_prepend_path(&prepended, Some("/usr/bin:/bin")),
+        format_prepend_path(exact, &prepended, Some("/usr/bin:/bin")),
         Some("/opt/a:/opt/c:/opt/b:/usr/bin:/bin".to_owned())
     );
     assert_eq!(
-        format_prepend_path(&prepended, Some("")),
+        format_prepend_path(exact, &prepended, Some("")),
         Some("/opt/a:/opt/c:/opt/b".to_owned())
     );
-    assert_eq!(format_prepend_path(&[], Some("/usr/bin")), None);
+    assert_eq!(format_prepend_path(exact, &[], Some("/usr/bin")), None);
+}
+
+#[test]
+fn a_path_with_drives_is_joined_by_semicolons() {
+    let paths = ["C:\\a".to_owned(), "D:\\b".to_owned()];
+    assert_eq!(
+        format_prepend_path(EnvNames::IgnoreCase, &paths, Some("C:\\Windows")).as_deref(),
+        Some("D:\\b;C:\\a;C:\\Windows")
+    );
 }
 
 #[test]
