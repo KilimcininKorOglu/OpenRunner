@@ -303,6 +303,41 @@ fn init_temp_removes_a_file_and_a_directory_with_the_read_only_mark() {
     assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
 }
 
+/// Every account can make a junction, so a job can leave one behind.
+#[cfg(windows)]
+#[test]
+fn a_junction_goes_and_what_it_leads_to_stays() {
+    let root = tempfile::tempdir().unwrap();
+    let temp = root.path().join("_temp");
+    let outside = root.path().join("outside");
+    let kept = outside.join("kept.txt");
+    fs::create_dir_all(temp.join("nested")).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(&kept, b"keep").unwrap();
+    let junction = |at: &Path| {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/D", "/C", "mklink", "/J"]).arg(at);
+        assert!(command.arg(&outside).output().unwrap().status.success());
+    };
+    junction(&temp.join("link"));
+    junction(&temp.join("nested").join("link"));
+    clean_temp(&temp);
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+    assert!(kept.is_file());
+
+    junction(&temp.join("link"));
+    crate::modes::remove_entry(&temp.join("link")).unwrap();
+    assert!(!temp.join("link").exists());
+    junction(&temp.join("link"));
+    crate::modes::remove_entry(&temp).unwrap();
+    assert!(!temp.exists());
+    assert!(kept.is_file());
+
+    junction(&temp);
+    clean_temp(&temp);
+    assert!(kept.is_file());
+}
+
 #[test]
 fn a_link_to_a_directory_goes_and_the_directory_stays() {
     #[cfg(unix)]

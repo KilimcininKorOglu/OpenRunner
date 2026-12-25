@@ -207,6 +207,26 @@ async fn a_batch_file_runs_as_the_program() {
     assert_eq!(ran.stdout, ["[a b] [c]"]);
 }
 
+/// The path of a script holds the name of a directory that somebody else may
+/// have chosen, and `&` is a letter like any other in a name.
+#[tokio::test]
+async fn the_name_of_a_directory_cannot_start_a_command() {
+    let dir = temporary();
+    let named = dir.path().join("a & echo out & b");
+    std::fs::create_dir(&named).expect("a directory");
+    let path = named.join("s.cmd");
+    std::fs::write(&path, "@echo off\r\necho in\r\nexit /b 3\r\n").expect("write the script");
+    let path = path.to_str().expect("a UTF-8 path");
+    let arguments = format!("/D /E:ON /V:OFF /S /C \"CALL \"{path}\"\"");
+    for ran in [
+        run_in(&named, &system("cmd.exe"), &arguments, WAITS, None).await,
+        run_in(&named, path, "", WAITS, None).await,
+    ] {
+        assert_eq!(ran.stdout, ["in"], "{:?}", ran.stderr);
+        assert_eq!(ran.ended.expect("a run"), Ended::Exited(3));
+    }
+}
+
 #[tokio::test]
 async fn every_exit_code_comes_back() {
     for (code, expected) in [("0", 0), ("300", 300), ("-1073741819", -1_073_741_819)] {
