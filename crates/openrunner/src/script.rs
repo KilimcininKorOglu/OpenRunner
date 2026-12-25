@@ -203,10 +203,15 @@ fn prepended(paths: &[String], current: Option<&str>) -> Option<String> {
     file_commands::format_prepend_path(EnvNames::HOST, paths, current)
 }
 
-/// Puts `paths` in front of the search path of `env`.
-fn prepend_to_path(env: &mut Vec<(String, String)>, paths: &[String]) {
+/// Puts the directories that the job added in front of the search path of
+/// `env`. A job variable with the name of the search path replaces the one
+/// of `env` then.
+fn prepend_to_path(env: &mut Vec<(String, String)>, job: &Job<'_>) {
     let name = EnvNames::HOST.path();
-    if let Some(updated) = prepended(paths, lookup_env(env, name).as_deref()) {
+    let current = contexts::variable(job.body, name)
+        .map(str::to_owned)
+        .or_else(|| lookup_env(env, name));
+    if let Some(updated) = prepended(&job.prepend_path, current.as_deref()) {
         set(env, name.to_owned(), updated);
     }
 }
@@ -293,7 +298,7 @@ fn build_hook_env(
     contexts: &JobContexts,
 ) -> Result<Vec<(String, String)>, Outcome> {
     let mut env = host.env.to_vec();
-    prepend_to_path(&mut env, &job.prepend_path);
+    prepend_to_path(&mut env, job);
     for (name, value) in contexts.step_variables() {
         set(&mut env, name, value);
     }
@@ -808,10 +813,10 @@ async fn run_host_command(
     command_failed: &mut bool,
 ) -> Result<Outcome, Outcome> {
     let mut process_env = host.env.to_vec();
-    prepend_to_path(&mut process_env, &job.prepend_path);
     for (name, value) in spec.env {
         set(&mut process_env, name.clone(), value.clone());
     }
+    prepend_to_path(&mut process_env, job);
     let run_spec = DockerProcessSpec {
         program: spec.program,
         arguments: spec.arguments,

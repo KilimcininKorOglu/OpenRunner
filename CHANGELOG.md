@@ -11,6 +11,7 @@
 
 ### Fixed
 - A `run` step in host mode shows the full path of its shell in the `shell:` line, as the official runner does. A shell that the machine does not have ends the step with `<shell>: command not found`. A step without `shell:` uses the `bash` of a directory that an earlier step added to `GITHUB_PATH`.
+- In host mode, the directories of `GITHUB_PATH` stay in front of the search path when a step sets its own `PATH` in `env`. Earlier versions lost them in such a step.
 
 ## [1.4.0] - 2026-12-24
 

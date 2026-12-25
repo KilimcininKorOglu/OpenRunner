@@ -45,7 +45,10 @@ fn the_case_of_a_variable_does_not_count_when_a_program_is_looked_up() {
         ("pathext".to_owned(), ".TST".to_owned()),
     ];
     let added = dir.path().to_str().unwrap().to_owned();
-    prepend_to_path(&mut env, std::slice::from_ref(&added));
+    let body = body(|_| {});
+    let mut job = job(&body);
+    job.prepend_path = vec![added.clone()];
+    prepend_to_path(&mut env, &job);
     assert_eq!(env.len(), 2, "{env:?}");
     assert_eq!(env[0].1, format!("{added};C:\\missing"));
     let directories = Directories::new(dir.path().into(), dir.path().into(), &|_| None);
@@ -1453,6 +1456,37 @@ async fn a_shell_that_the_machine_lacks_ends_the_step_after_the_script_lines() {
             .count();
         assert_eq!(scripts, 0);
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_added_directories_come_before_the_search_path_of_the_step() {
+    let fixture = fixture();
+    let own = shell_directory(&fixture, "own", "tool", "tool");
+    let step = shell_directory(&fixture, "step", "sh", "wrong-shell");
+    let path = format!("{}:/usr/bin:/bin", step.display());
+    let inputs = [("script", "echo \"$PATH\""), ("shell", "sh")];
+    let (ran, lines) = run_on_machine(&fixture, &inputs, Some(&path), &[&own]).await;
+    assert_eq!(ran.outcome, Outcome::Succeeded, "{lines:?}");
+    assert_eq!(*lines.last().unwrap(), format!("{}:{path}", own.display()));
+    assert!(!lines.contains(&"wrong-shell".to_owned()), "{lines:?}");
+}
+
+#[test]
+fn a_job_variable_replaces_the_search_path_only_when_a_directory_is_added() {
+    let name = EnvNames::HOST.path();
+    let separator = EnvNames::HOST.path_separator();
+    let body = body(|body| body["variables"]["PATH"] = json!({ "value": "of-the-job" }));
+    let mut job = job(&body);
+    let mut env = vec![(name.to_owned(), "of-the-step".to_owned())];
+    prepend_to_path(&mut env, &job);
+    assert_eq!(env[0].1, "of-the-step");
+    job.prepend_path = vec!["first".to_owned(), "second".to_owned()];
+    prepend_to_path(&mut env, &job);
+    assert_eq!(
+        env[0].1,
+        format!("second{separator}first{separator}of-the-job")
+    );
 }
 
 #[tokio::test]
