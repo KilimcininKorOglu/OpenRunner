@@ -727,11 +727,10 @@ fn repo_git_patterns(server_url: &str, repository: &str) -> [String; 2] {
 }
 
 fn matches_git_remote(config_text: &str, patterns: &[String; 2]) -> bool {
-    config_text.lines().map(str::trim).any(|line| {
-        patterns
-            .iter()
-            .any(|pattern| line.eq_ignore_ascii_case(pattern))
-    })
+    config_text
+        .lines()
+        .map(str::trim)
+        .any(|line| patterns.iter().any(|pattern| eq_ignore_case(line, pattern)))
 }
 
 #[cfg(test)]

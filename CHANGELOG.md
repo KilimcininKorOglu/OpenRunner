@@ -19,7 +19,7 @@
 - `~` in a pattern of `hashFiles` works without the variable `HOME`: it is then the home directory that the system has for the user.
 - An action finds an input whose name has letters outside `a`-`z`. The variable of the input `şehir` is now `INPUT_ŞEHIR`, as with the official runner. Earlier versions left such letters in lower case.
 - The file of a problem matcher, `action.yml` and `.git/config` can start with a byte order mark and can be UTF-16, as the official runner allows. A problem matcher file without content no longer fails the step.
-- The owners of two problem matchers are the same when they differ only in upper and lower case, also with letters outside `a`-`z`.
+- The owners of two problem matchers are the same when they differ only in upper and lower case, also with letters outside `a`-`z`. The same holds for the address of the repository in `.git/config`, which decides whether an annotation gets its file.
 
 ## [1.4.0] - 2026-12-24
 

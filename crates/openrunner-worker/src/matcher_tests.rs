@@ -80,6 +80,14 @@ fn the_git_config_of_a_repository_is_read_in_every_encoding() {
 }
 
 #[test]
+fn the_url_of_a_repository_has_no_case_in_any_alphabet() {
+    let patterns = repo_git_patterns("https://github.com", "owner/\u{e7}i");
+    let config = |name: &str| format!("[remote \"origin\"]\n\turl = https://github.com/{name}\n");
+    assert!(matches_git_remote(&config("OWNER/\u{c7}I"), &patterns));
+    assert!(!matches_git_remote(&config("owner/ci"), &patterns));
+}
+
+#[test]
 fn parses_validates_and_rejects_hostile_matcher_configs() {
     let bad_empty_owner =
         r#"{"problemMatcher":[{"owner":"","pattern":[{"regexp":"(.*)","message":1}]}]}"#;
