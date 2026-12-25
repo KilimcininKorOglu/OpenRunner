@@ -193,6 +193,34 @@ fn invalid_bytes_read_one_by_one_are_each_a_replacement() {
     assert_eq!(lines, ["\u{FFFD}".repeat(bytes.len())]);
 }
 
+/// Each recording of one write is a file with the same text.
+#[test]
+fn the_text_of_a_file_has_the_recorded_lines() {
+    let recorded: HashMap<String, Vec<String>> = fixture("lines.jsonl")
+        .iter()
+        .filter(|entry| entry["stream"] == "stdout")
+        .map(|entry| {
+            let lines = serde_json::from_value(entry["lines"].clone()).expect("lines");
+            (entry["name"].as_str().expect("a name").to_owned(), lines)
+        })
+        .collect();
+    let mut compared = 0;
+    for case in fixture("cases.jsonl") {
+        let writes = case["writes"].as_array().expect("writes");
+        let [write] = writes.as_slice() else {
+            continue;
+        };
+        let parts = write.as_array().expect("parts");
+        let bytes: Vec<u8> = parts.iter().flat_map(part_bytes).collect();
+        let text = file_text(&bytes).replace("\r\n", "\n").replace('\r', "\n");
+        let lines: Vec<&str> = text.split_terminator('\n').collect();
+        let name = case["name"].as_str().expect("a name");
+        assert_eq!(lines, recorded[name], "{name}");
+        compared += 1;
+    }
+    assert!(compared > 30, "{compared}");
+}
+
 /// The bytes are what PowerShell writes with `>>`, with
 /// `Out-File -Encoding utf8` and with `Add-Content`.
 #[test]
