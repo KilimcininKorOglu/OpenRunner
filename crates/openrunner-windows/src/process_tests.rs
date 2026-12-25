@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{end, list, variable};
-use crate::tree::{Listed, ending_order};
+use super::{end, list, tree, variable};
+use crate::tree::Listed;
 
 const NAME: &str = "OPENRUNNER_TEST_VARIABLE";
 
@@ -56,7 +56,7 @@ fn leaves_the_list(pid: u32) -> bool {
 
 /// Ends `shell` and the processes below it.
 fn stop(mut shell: Child) {
-    for pid in ending_order(shell.id(), &list().unwrap()) {
+    for pid in tree(shell.id()).unwrap() {
         end(pid).unwrap();
     }
     shell.wait().unwrap();
@@ -125,10 +125,10 @@ fn end_stops_the_process_and_no_other() {
 }
 
 #[test]
-fn ending_order_of_the_list_has_the_program_a_shell_started() {
+fn tree_has_the_program_a_shell_started() {
     let shell = waiting("cmd.exe", "tree");
     let program = started_by(&shell);
-    let order = ending_order(shell.id(), &list().unwrap());
+    let order = tree(shell.id()).unwrap();
     let root = shell.id();
     stop(shell);
     assert!(program.name.eq_ignore_ascii_case("ping"), "{program:?}");

@@ -32,8 +32,22 @@ pub fn short_name(file: &[u16]) -> String {
 
 /// The ids of `root` and of every process below it in `listed`, each one
 /// once and after all the processes it started, so `root` is the last.
+///
+/// `started` tells when a process started. One that is older than its parent
+/// belongs to an earlier process with the same id, and one whose time is not
+/// known may be such a process, so both are left out.
 #[must_use]
-pub fn ending_order(root: u32, listed: &[Listed]) -> Vec<u32> {
+pub fn ending_order(
+    root: u32,
+    listed: &[Listed],
+    started: impl Fn(u32) -> Option<u64>,
+) -> Vec<u32> {
+    let is_child = |parent: u32, process: &Listed| {
+        process.parent == parent
+            && started(parent)
+                .zip(started(process.pid))
+                .is_some_and(|(first, then)| first <= then)
+    };
     let mut order = Vec::new();
     let mut seen = HashSet::from([root]);
     // A process and whether its children are on the stack already.
@@ -44,8 +58,8 @@ pub fn ending_order(root: u32, listed: &[Listed]) -> Vec<u32> {
             continue;
         }
         pending.push((pid, true));
-        for child in listed.iter().filter(|process| process.parent == pid) {
-            // An id that was given out again can make a circle.
+        for child in listed.iter().filter(|process| is_child(pid, process)) {
+            // Processes that started at the same time can make a circle.
             if seen.insert(child.pid) {
                 pending.push((child.pid, false));
             }

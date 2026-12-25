@@ -441,11 +441,10 @@ fn signalled(child: &Child, signal: Signal) -> bool {
 /// process below it that cannot be ended stays.
 #[cfg(windows)]
 pub(crate) fn end_tree(root: u32) -> io::Result<()> {
-    use openrunner_windows::{process, tree};
+    use openrunner_windows::process;
 
-    let listed = process::list()?;
     let mut ended = Ok(());
-    for pid in tree::ending_order(root, &listed) {
+    for pid in process::tree(root)? {
         ended = process::end(pid);
     }
     ended

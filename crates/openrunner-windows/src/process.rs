@@ -11,8 +11,8 @@ use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessWow64Information,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, HANDLE, INVALID_HANDLE_VALUE,
-    STILL_ACTIVE,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
+    INVALID_HANDLE_VALUE, STILL_ACTIVE,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -20,13 +20,13 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQueryEx};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_BASIC_INFORMATION,
-    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-    PROCESS_VM_READ, TerminateProcess,
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS,
+    PROCESS_BASIC_INFORMATION, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, PROCESS_VM_READ, TerminateProcess,
 };
 
 use crate::environment;
-use crate::tree::{Listed, short_name};
+use crate::tree::{Listed, ending_order, short_name};
 
 /// Where a 64-bit process block holds the address of its parameters, and
 /// where they hold the address of the environment block.
@@ -78,6 +78,38 @@ pub fn list() -> io::Result<Vec<Listed>> {
             return Ok(found);
         }
     }
+}
+
+/// The ids of the process `root` and of every process below it, each one
+/// after the ones it started. A process whose start time cannot be read is
+/// left out.
+///
+/// # Errors
+///
+/// The processes could not be listed.
+pub fn tree(root: u32) -> io::Result<Vec<u32>> {
+    Ok(ending_order(root, &list()?, |pid| started(pid).ok()))
+}
+
+/// When the process `pid` started, by the clock of the system. A clock that
+/// is set back can make a process older than the one that started it.
+fn started(pid: u32) -> io::Result<u64> {
+    let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let [mut start, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: each of the four values is writable for one time.
+    let read = unsafe {
+        GetProcessTimes(
+            process.0,
+            &raw mut start,
+            &raw mut exit,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
 }
 
 /// Ends the process `pid`, and no other one.
