@@ -89,11 +89,13 @@ async fn the_run_defaults_of_the_job_do_not_reach_a_composite_action() {
     fs::create_dir_all(workspace.join("sub")).unwrap();
     fs::create_dir_all(workspace.join("local")).unwrap();
     // Without the defaults of the job the child runs in the default shell of
-    // the machine.
-    let name = if cfg!(windows) {
-        "Split-Path -Leaf $PWD"
+    // the machine. The script for PowerShell calls no command, because the
+    // search for one reads every module of the machine and can take longer
+    // than the test may run.
+    let script = if cfg!(windows) {
+        "\"in $([IO.Path]::GetFileName($PWD))\""
     } else {
-        "basename \"$PWD\""
+        "echo \"in $(basename \"$PWD\")\""
     };
     let manifest = format!(
         "name: Probe
@@ -101,7 +103,8 @@ runs:
   using: composite
   steps:
     - shell: ${{{{ format('') }}}}
-      run: echo \"in $({name})\"
+      run: |
+        {script}
 "
     );
     fs::write(workspace.join("local/action.yml"), manifest).unwrap();
