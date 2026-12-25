@@ -1,10 +1,9 @@
-//! The owner and the access list of an open file.
+//! The owner and the access list of an open file or pipe.
 
 use std::ffi::c_void;
-use std::fs::File;
 use std::io;
 use std::mem::offset_of;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
@@ -26,7 +25,7 @@ const DENIES: u8 = 1;
 const INHERIT_ONLY: u8 = 8;
 
 /// Memory that the system allocated, freed when it is dropped.
-struct Local(*mut c_void);
+pub(crate) struct Local(pub(crate) *mut c_void);
 
 impl Drop for Local {
     fn drop(&mut self) {
@@ -43,7 +42,7 @@ impl Drop for Local {
 ///
 /// The security information could not be read, or the list has an entry of
 /// a type that is neither a plain allow nor a plain deny.
-pub fn grants(file: &File) -> io::Result<(String, Option<Vec<Grant>>)> {
+pub fn grants(file: &impl AsHandle) -> io::Result<(String, Option<Vec<Grant>>)> {
     let mut owner: PSID = ptr::null_mut();
     let mut list: *mut ACL = ptr::null_mut();
     let mut descriptor = ptr::null_mut();
@@ -51,7 +50,7 @@ pub fn grants(file: &File) -> io::Result<(String, Option<Vec<Grant>>)> {
     // owner and the list point into the descriptor that the call allocates.
     let failed = unsafe {
         GetSecurityInfo(
-            file.as_raw_handle(),
+            file.as_handle().as_raw_handle(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             &raw mut owner,

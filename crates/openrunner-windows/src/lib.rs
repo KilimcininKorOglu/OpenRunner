@@ -13,6 +13,8 @@ pub mod host;
 #[cfg(windows)]
 pub mod identity;
 #[cfg(windows)]
+pub mod pipe;
+#[cfg(windows)]
 pub mod process;
 pub mod readers;
 #[cfg(windows)]

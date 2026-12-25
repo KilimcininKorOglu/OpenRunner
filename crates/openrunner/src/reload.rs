@@ -5,16 +5,22 @@
 //! `openrunner status` for what the process does.
 
 use std::cell::{Cell, RefCell};
-use std::fs::{self, Permissions};
 use std::io;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
+
+#[cfg(unix)]
+#[path = "reload_unix.rs"]
+mod control;
+#[cfg(windows)]
+#[path = "reload_windows.rs"]
+mod control;
+
+use control::{Client, ControlSocket, Stream};
 
 use crate::access::Access;
 use crate::app::lookup;
@@ -119,7 +125,7 @@ type Report = Vec<Result<String, String>>;
 enum Cause {
     Change,
     /// A client of the socket asks for it.
-    Client(io::Result<UnixStream>),
+    Client(io::Result<Client>),
     /// This process asks for it and is told when it is done.
     Process(oneshot::Sender<()>),
 }
@@ -194,7 +200,7 @@ impl Reloader {
         status: impl Fn() -> String,
         terminal: &Rc<RefCell<T>>,
     ) -> io::Result<()> {
-        let socket = match ControlSocket::bind(&self.config.data_dir).await {
+        let mut socket = match ControlSocket::bind(&self.config.data_dir).await {
             Ok(socket) => Some(socket),
             Err(error) => {
                 let line = format!(
@@ -205,7 +211,7 @@ impl Reloader {
             }
         };
         loop {
-            match self.cause(socket.as_ref()).await {
+            match self.cause(socket.as_mut()).await {
                 Cause::Change => write_report(&self.reload(), terminal)?,
                 Cause::Client(client) => self.serve(client, &status, terminal).await?,
                 Cause::Process(done) => {
@@ -217,7 +223,7 @@ impl Reloader {
         }
     }
 
-    async fn cause(&mut self, socket: Option<&ControlSocket>) -> Cause {
+    async fn cause(&mut self, socket: Option<&mut ControlSocket>) -> Cause {
         let change = changed_look(&self.path, &self.followed, &self.seen);
         tokio::select! {
             () = change => Cause::Change,
@@ -235,7 +241,7 @@ impl Reloader {
     /// still end.
     async fn serve<T: Terminal>(
         &mut self,
-        client: io::Result<UnixStream>,
+        client: io::Result<Client>,
         status: impl Fn() -> String,
         terminal: &Rc<RefCell<T>>,
     ) -> io::Result<()> {
@@ -440,7 +446,7 @@ async fn within<R>(limit: Duration, work: impl Future<Output = io::Result<R>>) -
 }
 
 /// The client and what it asks for, once it has sent that.
-async fn read_request(client: io::Result<UnixStream>) -> io::Result<(Request, UnixStream)> {
+async fn read_request(client: io::Result<Client>) -> io::Result<(Request, Client)> {
     let mut client = client?;
     let mut sent = Request::Reload.bytes();
     within(CLIENT_LIMIT, client.read_exact(&mut sent)).await?;
@@ -453,53 +459,16 @@ async fn read_request(client: io::Result<UnixStream>) -> io::Result<(Request, Un
 
 /// The next client; without a socket there is never one. An accept that
 /// fails returns after a wait, since the next one may fail at once too.
-async fn next_client(socket: Option<&ControlSocket>) -> io::Result<UnixStream> {
+async fn next_client(socket: Option<&mut ControlSocket>) -> io::Result<Client> {
     let Some(socket) = socket else {
         return std::future::pending().await;
     };
-    match socket.listener.accept().await {
-        Ok((client, _)) => Ok(client),
+    match socket.accept().await {
+        Ok(client) => Ok(client),
         Err(error) => {
             tokio::time::sleep(CHECK_INTERVAL).await;
             Err(error)
         }
-    }
-}
-
-/// The socket a serving process answers on; its file goes with it.
-struct ControlSocket {
-    listener: UnixListener,
-    path: PathBuf,
-}
-
-impl ControlSocket {
-    /// Fails when another process answers at the path or something other
-    /// than a socket is there. A socket nobody answers is replaced.
-    async fn bind(data_dir: &Path) -> io::Result<Self> {
-        let path = data_dir.join(SOCKET);
-        if let Ok(file) = fs::symlink_metadata(&path) {
-            if !file.file_type().is_socket() {
-                return Err(in_use(&path, "is not a socket"));
-            }
-            match UnixStream::connect(&path).await {
-                Ok(_) => return Err(in_use(&path, "belongs to another running process")),
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                    fs::remove_file(&path)?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        let listener = UnixListener::bind(&path)?;
-        let socket = Self { listener, path };
-        fs::set_permissions(&socket.path, Permissions::from_mode(0o600))?;
-        Ok(socket)
-    }
-}
-
-impl Drop for ControlSocket {
-    fn drop(&mut self) {
-        // A file that stays is replaced by the next process.
-        fs::remove_file(&self.path).ok();
     }
 }
 
@@ -537,11 +506,7 @@ pub async fn ask<T: Terminal>(
 ///
 /// Fails when no process answers.
 pub async fn send(data_dir: &Path, request: Request) -> Result<(bool, String), RequestError> {
-    let path = data_dir.join(SOCKET);
-    let stream = match UnixStream::connect(&path).await {
-        Ok(stream) => stream,
-        Err(source) => return Err(RequestError::NoProcess { path, source }),
-    };
+    let stream = control::connect(data_dir).await?;
     let answer = within(ANSWER_LIMIT, exchange(stream, request))
         .await
         .map_err(RequestError::NoAnswer)?;
@@ -556,7 +521,7 @@ pub async fn send(data_dir: &Path, request: Request) -> Result<(bool, String), R
     }
 }
 
-async fn exchange(mut stream: UnixStream, request: Request) -> io::Result<String> {
+async fn exchange(mut stream: Stream, request: Request) -> io::Result<String> {
     stream.write_all(&request.bytes()).await?;
     let mut answer = String::new();
     stream.take(MAX_ANSWER).read_to_string(&mut answer).await?;
@@ -565,4 +530,4 @@ async fn exchange(mut stream: UnixStream, request: Request) -> io::Result<String
 
 #[cfg(test)]
 #[path = "reload_tests.rs"]
-mod tests;
+pub(crate) mod tests;

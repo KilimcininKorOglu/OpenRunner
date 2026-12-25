@@ -73,6 +73,16 @@ fn the_account_that_runs_the_process_may_read_a_file_of_the_administrators() {
 }
 
 #[test]
+fn only_the_own_and_the_managing_accounts_are_trusted() {
+    for account in [OWNER, SYSTEM, NETWORK_SERVICE, ADMINISTRATORS] {
+        assert!(is_trusted(&[OWNER], account), "{account}");
+    }
+    for account in [ANOTHER_USER, USERS, AUTHENTICATED_USERS, EVERYONE, ""] {
+        assert!(!is_trusted(&[OWNER], account), "{account}");
+    }
+}
+
+#[test]
 fn each_right_that_reads_the_data_counts() {
     for rights in [0x1, GENERIC_READ, GENERIC_ALL, FULL] {
         let grants = [grant(USERS, rights)];

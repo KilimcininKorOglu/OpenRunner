@@ -1,4 +1,4 @@
-use std::os::unix::fs::MetadataExt;
+use std::fs;
 use std::time::SystemTime;
 
 use tempfile::TempDir;
@@ -20,6 +20,19 @@ const NOTICED: Duration = Duration::from_secs(12);
 
 /// What the process tells the one who asks for its status.
 const STATUS: &str = "first line\nerror\n";
+
+/// A process that serves `data_dir` and gives `answer` to one request. It is
+/// there for commands once this returns, and its work ends with the request.
+pub(crate) async fn answering(data_dir: &Path, answer: &str) -> impl Future<Output = [u8; 7]> {
+    let mut socket = ControlSocket::bind(data_dir).await.unwrap();
+    async move {
+        let mut client = socket.accept().await.unwrap();
+        let mut request = [0; 7];
+        client.read_exact(&mut request).await.unwrap();
+        client.write_all(answer.as_bytes()).await.unwrap();
+        request
+    }
+}
 
 /// Records each written text and error; the input is closed.
 #[derive(Default)]
@@ -100,10 +113,6 @@ impl Service {
 
     fn config(&self) -> PathBuf {
         self.dir.path().join("config.toml")
-    }
-
-    fn socket(&self) -> PathBuf {
-        self.dir.path().join(SOCKET)
     }
 
     /// Puts `settings` and the data directory in the config file.
@@ -202,12 +211,8 @@ async fn a_status_request_is_answered_and_reloads_nothing() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_process_that_does_not_know_the_request_is_called_an_older_version() {
     let service = Service::new(Some(""), &[]);
-    let listener = UnixListener::bind(service.socket()).unwrap();
-    let older = async {
-        let (mut client, _) = listener.accept().await.unwrap();
-        client.read_exact(&mut [0; 7]).await.unwrap();
-    };
-    let ((), (result, shown)) = tokio::join!(older, service.ask(Request::Status));
+    let older = answering(service.dir.path(), "").await;
+    let (_, (result, shown)) = tokio::join!(older, service.ask(Request::Status));
     let error = result.unwrap_err().to_string();
     assert!(error.contains("older version"), "{error}");
     assert_eq!(shown, "");
@@ -702,13 +707,13 @@ async fn a_client_that_sends_something_else_or_nothing_is_refused() {
         .while_running(async {
             sleep(Duration::from_millis(50)).await;
             service.write("default_image = \"example/next:1\"");
-            let mut client = UnixStream::connect(service.socket()).await.unwrap();
+            let mut client = control::connect(service.dir.path()).await.unwrap();
             client.write_all(&[b'x'; 4096]).await.unwrap();
             sleep(Duration::from_millis(100)).await;
             assert_eq!(service.logged("error: The request of a command failed"), 1);
             assert_eq!(service.image(), "ubuntu:24.04");
             // This one stays connected and silent while the next one asks.
-            let silent = UnixStream::connect(service.socket()).await.unwrap();
+            let silent = control::connect(service.dir.path()).await.unwrap();
             let (result, _) = service.request().await;
             assert!(result.unwrap());
             drop(silent);
@@ -719,34 +724,26 @@ async fn a_client_that_sends_something_else_or_nothing_is_refused() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn only_the_owner_reaches_the_socket_and_it_goes_with_the_process() {
+async fn no_one_answers_a_command_after_the_process_ended() {
     let service = Service::new(Some(""), &[]);
     service
         .while_running(async {
             sleep(Duration::from_millis(50)).await;
-            let mode = fs::metadata(service.socket()).unwrap().mode();
-            assert_eq!(mode & 0o777, 0o600);
+            assert!(service.ask(Request::Status).await.0.unwrap());
         })
         .await;
-    assert!(!service.socket().exists());
+    // This process goes on, and its runtime may need a turn to close the end
+    // that waited for the next client.
+    let closed = async {
+        while control::connect(service.dir.path()).await.is_ok() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let limit = Duration::from_secs(5);
+    tokio::time::timeout(limit, closed).await.unwrap();
     let (result, _) = service.request().await;
     assert!(
         matches!(result, Err(RequestError::NoProcess { .. })),
         "{result:?}"
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn the_socket_of_a_crashed_process_is_replaced_and_no_other_file_is() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(SOCKET);
-    drop(UnixListener::bind(&path).unwrap());
-    let first = ControlSocket::bind(dir.path()).await.unwrap();
-    let second = ControlSocket::bind(dir.path()).await.map(drop);
-    assert_eq!(second.unwrap_err().kind(), io::ErrorKind::AddrInUse);
-    assert!(UnixStream::connect(&path).await.is_ok());
-    drop(first);
-    fs::write(&path, "kept").unwrap();
-    assert!(ControlSocket::bind(dir.path()).await.is_err());
-    assert_eq!(fs::read_to_string(&path).unwrap(), "kept");
 }

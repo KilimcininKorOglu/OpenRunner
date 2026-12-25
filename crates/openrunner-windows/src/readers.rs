@@ -39,8 +39,15 @@ pub fn other_reader(own: &[&str], grants: Option<&[Grant]>) -> Option<String> {
         .iter()
         .filter(|grant| !grant.inherit_only && grant.rights & READS != 0)
         .map(|grant| grant.account.as_str())
-        .find(|account| !own.contains(account) && !TRUSTED.contains(account))
+        .find(|account| !is_trusted(own, account))
         .map(str::to_owned)
+}
+
+/// Whether `account` is one of the accounts `own` or one of those that
+/// manage the machine and the service.
+#[must_use]
+pub fn is_trusted(own: &[&str], account: &str) -> bool {
+    own.contains(&account) || TRUSTED.contains(&account)
 }
 
 #[cfg(test)]
