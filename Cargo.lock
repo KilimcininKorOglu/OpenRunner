@@ -1082,6 +1082,7 @@ name = "openrunner-windows"
 version = "1.4.0"
 dependencies = [
  "tempfile",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 

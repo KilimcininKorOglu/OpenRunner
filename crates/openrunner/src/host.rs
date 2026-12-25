@@ -1,15 +1,15 @@
 //! What this host reports about itself in a configure.
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::io;
 
 use crate::config::Config;
 use crate::configure::Host;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const HOSTNAME_FILE: &str = "/proc/sys/kernel/hostname";
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const OSRELEASE_FILE: &str = "/proc/sys/kernel/osrelease";
 /// The registration name when the host has none.
 const DEFAULT_NAME: &str = "myrunner";
@@ -35,6 +35,8 @@ pub fn target_labels(os: &str, arch: &str) -> Result<(&'static str, &'static str
         ("linux", "x86_64") => Ok(("Linux", "X64")),
         ("linux", "aarch64") => Ok(("Linux", "ARM64")),
         ("macos", "aarch64") => Ok(("macOS", "ARM64")),
+        ("windows", "x86_64") => Ok(("Windows", "X64")),
+        ("windows", "aarch64") => Ok(("Windows", "ARM64")),
         _ => Err(HostError::UnsupportedTarget {
             os: os.to_owned(),
             arch: arch.to_owned(),
@@ -63,9 +65,18 @@ pub fn detect(config: &Config) -> Result<Host, HostError> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn kernel_facts() -> Result<(Option<String>, Option<String>), HostError> {
     Ok((read(HOSTNAME_FILE)?, read(OSRELEASE_FILE)?))
+}
+
+#[cfg(windows)]
+fn kernel_facts() -> Result<(Option<String>, Option<String>), HostError> {
+    use openrunner_windows::host;
+    let failed = |path| move |source| HostError::Read { path, source };
+    let name = host::computer_name().map_err(failed("computer name"))?;
+    let release = host::version().map_err(failed("system version"))?;
+    Ok((Some(name), Some(release)))
 }
 
 #[cfg(target_os = "macos")]
@@ -78,7 +89,7 @@ fn kernel_facts() -> Result<(Option<String>, Option<String>), HostError> {
 }
 
 /// A kernel value; `None` where the kernel has no such file.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn read(path: &'static str) -> Result<Option<String>, HostError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -105,10 +116,10 @@ pub fn machine_name(hostname: Option<&str>) -> String {
 /// `<OS> <kernel release>`, or `<OS>` when the release cannot be read.
 #[must_use]
 pub fn os_description_for(target_os: &str, release: Option<&str>) -> String {
-    let prefix = if target_os == "macos" {
-        "Darwin"
-    } else {
-        "Linux"
+    let prefix = match target_os {
+        "macos" => "Darwin",
+        "windows" => "Microsoft Windows",
+        _ => "Linux",
     };
     match release.map(str::trim).filter(|release| !release.is_empty()) {
         Some(release) => format!("{prefix} {release}"),
@@ -153,6 +164,30 @@ mod tests {
         );
         assert_eq!(os_description_for("macos", Some(" \n")), "Darwin");
         assert_eq!(os_description_for("macos", None), "Darwin");
+        assert_eq!(
+            os_description_for("windows", Some("10.0.26100")),
+            "Microsoft Windows 10.0.26100"
+        );
+    }
+
+    /// The name and the version of the system that runs the test.
+    #[test]
+    fn this_host_has_a_name_and_the_labels_of_its_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::load(&dir.path().join("config.toml"), false, &|_| None).unwrap();
+        let host = detect(&config).unwrap();
+        assert_ne!(host.default_name, DEFAULT_NAME);
+        let (os, described) = match std::env::consts::OS {
+            "macos" => ("macOS", "Darwin "),
+            "windows" => ("Windows", "Microsoft Windows 10.0."),
+            _ => ("Linux", "Linux "),
+        };
+        assert_eq!(host.os, os);
+        assert!(
+            host.os_description.starts_with(described),
+            "{}",
+            host.os_description
+        );
     }
 
     #[test]
@@ -173,8 +208,16 @@ mod tests {
             target_labels("macos", "x86_64"),
             Err(HostError::UnsupportedTarget { ref os, ref arch }) if os == "macos" && arch == "x86_64"
         ));
+        assert_eq!(
+            target_labels("windows", "x86_64").ok(),
+            Some(("Windows", "X64"))
+        );
+        assert_eq!(
+            target_labels("windows", "aarch64").ok(),
+            Some(("Windows", "ARM64"))
+        );
         assert!(matches!(
-            target_labels("windows", "x86_64"),
+            target_labels("windows", "x86"),
             Err(HostError::UnsupportedTarget { .. })
         ));
     }

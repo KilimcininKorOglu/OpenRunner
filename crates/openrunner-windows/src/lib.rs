@@ -9,6 +9,8 @@ pub mod dirs;
 pub mod disk;
 pub mod environment;
 #[cfg(windows)]
+pub mod host;
+#[cfg(windows)]
 pub mod identity;
 #[cfg(windows)]
 pub mod process;
