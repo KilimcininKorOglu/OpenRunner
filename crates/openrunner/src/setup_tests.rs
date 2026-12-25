@@ -972,59 +972,6 @@ async fn macos_job_without_docker_sets_up_and_skips_initialize_containers() {
     assert_eq!(entries(&work.join("_temp")), Some(Vec::new()));
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn macos_host_policy_refuses_job_container_and_service_containers() {
-    for (field, val) in [
-        ("jobContainer", json!({ "type": 0, "lit": "alpine:3.20" })),
-        (
-            "jobServiceContainers",
-            json!({
-                "type": 2,
-                "map": [{
-                    "Key": { "type": 0, "lit": "redis" },
-                    "Value": { "type": 0, "lit": "redis:7" }
-                }]
-            }),
-        ),
-    ] {
-        let tls = TlsMock::start().await;
-        let mut body = job_body(&tls);
-        body[field] = val;
-        serving(&tls, &body).await;
-        blobs(&tls, 201).await;
-        let Ok(root) = TempDir::new() else {
-            panic!("create temp dir");
-        };
-        let mut job_settings = settings(root.path());
-        job_settings.execution_mode = crate::config::ExecutionPolicy::Host;
-        let mut host = hosting(job_settings);
-        host.identity.os = "macOS".to_owned();
-        host.identity.architecture = "ARM64".to_owned();
-        let message = job_request(&tls);
-        let _ = with_host(
-            &tls,
-            &registration(&tls, false),
-            no_files(),
-            vss::CONNECTION,
-            host,
-            async |listener| {
-                let Ok(()) = listener.open().await else {
-                    panic!("open listener");
-                };
-                handle_and_run(listener, &message, &mut AcquireThrottle::default()).await
-            },
-        )
-        .await;
-        let log = uploaded(&tls, JOB_BLOB).await;
-        assert!(
-            log.iter().any(|line| {
-                line.contains("##[error]Container operations are only supported on Linux runners")
-            }),
-            "{field}: {log:?}"
-        );
-    }
-}
-
 async fn run_os_container_setup_case(
     os: &str,
     field: Option<(&str, Value)>,
@@ -1188,37 +1135,6 @@ async fn linux_auto_runs_plain_job_on_host_without_docker() {
         log.iter().any(|line| line.contains("linux host ok")),
         "{log:?}"
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn linux_host_policy_refuses_job_container_and_service_containers() {
-    for (field, val) in [
-        ("jobContainer", json!({ "type": 0, "lit": "alpine:3.20" })),
-        (
-            "jobServiceContainers",
-            json!({
-                "type": 2,
-                "map": [{
-                    "Key": { "type": 0, "lit": "redis" },
-                    "Value": { "type": 0, "lit": "redis:7" }
-                }]
-            }),
-        ),
-    ] {
-        let (_, log) = run_os_container_setup_case(
-            "Linux",
-            Some((field, val)),
-            crate::config::ExecutionPolicy::Host,
-            false,
-        )
-        .await;
-        assert!(
-            log.iter().any(|line| {
-                line.contains("##[error]Container operations are disabled in host execution mode")
-            }),
-            "{field}: {log:?}"
-        );
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]

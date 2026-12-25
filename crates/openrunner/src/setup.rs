@@ -675,7 +675,8 @@ fn finish_setup<S: Sender>(
         steps::HOOK_JOB_STARTED,
         (&ids.hook_started, steps::SET_UP_RUNNER, false),
     )?;
-    let initialize = (state.prepared.mode == ExecutionMode::Container)
+    let prepared = &state.prepared;
+    let initialize = (prepared.mode == ExecutionMode::Container || prepared.refusal.is_some())
         .then(|| timeline.step(&ids.initialize, steps::INITIALIZE))
         .transpose()?;
     let pre_steps = build_pre_runs(timeline, state.prepared_actions.pre_steps)?;
@@ -1014,16 +1015,18 @@ fn evaluate_job_containers<S: Sender, O>(
     Ok(())
 }
 
-fn ensure_container_allowed(prepared: &Prepared) -> Result<(), PrepareStepError> {
-    if prepared.mode == ExecutionMode::Host && !prepared.allow_docker_actions {
-        let message = if prepared.is_macos {
-            CONTAINER_OPS_LINUX_ONLY
-        } else {
-            CONTAINER_OPS_HOST_MODE
-        };
-        return Err(PrepareStepError::Step(message.to_owned()));
+/// Whether the job may not start containers. "Initialize containers" then
+/// fails with the reason.
+const fn refuses_containers(prepared: &mut Prepared) -> bool {
+    if prepared.allow_docker_actions {
+        return false;
     }
-    Ok(())
+    prepared.refusal = Some(if prepared.is_macos {
+        CONTAINER_OPS_LINUX_ONLY
+    } else {
+        CONTAINER_OPS_HOST_MODE
+    });
+    true
 }
 
 fn apply_primary_container<S: Sender>(
@@ -1042,7 +1045,11 @@ fn apply_primary_container<S: Sender>(
         return Ok(());
     };
     mask_credentials(timeline, spec.credentials.as_ref())?;
-    ensure_container_allowed(prepared)?;
+    if refuses_containers(prepared) {
+        // The steps belong to the container, so none of them runs on the host.
+        prepared.mode = ExecutionMode::Container;
+        return Ok(());
+    }
     let image = spec.image.clone();
     let options = to_container_options(spec, limits);
     promote_to_container(prepared, settings, work_name, Some((&image, options)))
@@ -1074,7 +1081,9 @@ fn apply_service_containers<S: Sender>(
             continue;
         };
         mask_credentials(timeline, spec.credentials.as_ref())?;
-        ensure_container_allowed(prepared)?;
+        if refuses_containers(prepared) {
+            continue;
+        }
         if prepared.mode == ExecutionMode::Host {
             promote_to_container(prepared, settings, work_name, None)
                 .map_err(PrepareStepError::Step)?;

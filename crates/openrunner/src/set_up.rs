@@ -58,6 +58,8 @@ pub struct Prepared {
     pub directories: Directories,
     /// Whether Docker/Dockerfile actions are allowed inside a host job.
     pub allow_docker_actions: bool,
+    /// Why the containers that the job asks for do not start.
+    pub refusal: Option<&'static str>,
 }
 
 /// What a registration gives the set up of its job.
@@ -144,6 +146,7 @@ fn prepare_with_mode(
             services: Vec::new(),
             directories,
             allow_docker_actions,
+            refusal: None,
         });
     }
     let docker = find_docker_path(settings)?;
@@ -169,6 +172,7 @@ fn prepare_with_mode(
         services: Vec::new(),
         directories,
         allow_docker_actions,
+        refusal: None,
     })
 }
 

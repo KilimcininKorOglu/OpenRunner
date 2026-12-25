@@ -440,7 +440,8 @@ async fn finish_job_phases<S: Sender>(
         state,
     )
     .await?;
-    if container_job.prepared.mode == ExecutionMode::Host {
+    let prepared = container_job.prepared;
+    if prepared.mode == ExecutionMode::Host || prepared.refusal.is_some() {
         prepare::clean_temp(&container_job.prepared.workspace);
     }
     let job_outputs = complete_job_step(timeline, complete_id, body, settings, state).await?;
@@ -813,19 +814,16 @@ async fn initialize_step<S: Sender>(
 ) -> Result<(bool, Option<StepRun>), LogError> {
     initialize.set_telemetry("runner", Some("initialize_containers".to_owned()));
     timeline.start(&mut initialize);
-    let before = *state.stop.borrow();
-    if before != Stop::Run || to_job_status(state.job_result) != JobStatus::Success {
-        if before != Stop::Run {
-            record_stop(
-                timeline,
-                before,
-                state.logged,
-                &mut state.job_result,
-                &mut state.contexts,
-            )?;
-        }
+    if !host_can_start(timeline, state)? {
         timeline.complete(initialize, TaskResult::Skipped)?;
         return Ok((false, None));
+    }
+    if let Some(reason) = job.prepared.refusal {
+        let refused = Ok(Initialized::Failed(reason.to_owned()));
+        return Ok((
+            complete_initialize(timeline, initialize, refused, state)?,
+            None,
+        ));
     }
     let mut post = timeline.post_step(job.stop_id, STOP)?;
     post.set_telemetry("runner", Some("stop_containers".to_owned()));

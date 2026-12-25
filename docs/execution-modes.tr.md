@@ -5,7 +5,7 @@ OpenRunner, job'ların doğrudan host üzerinde mi yoksa Docker container'ları 
 ## Mod Özeti
 
 - **`auto` (varsayılan)**: Host çalışma modunda başlar; böylece düz job'lar Linux (`x64`/`arm64`) veya Apple Silicon macOS (`arm64`) üzerinde Docker gerekmeden doğal olarak çalışır. Job bir `container:`, `services:`, Docker registry action veya Dockerfile action adımı kullanıyorsa OpenRunner işi Docker üzerinden yürütür.
-- **`host`**: Tüm job'ları host üzerinde zorlar ve Docker kullanımını yasaklar. `container:` veya `services:` tanımlayan job'lar `Set up job` aşamasında reddedilir; Docker/Dockerfile action adımları açık bir hata döndürür.
+- **`host`**: Tüm job'ları host üzerinde zorlar ve Docker kullanımını yasaklar. `container:` veya `services:` tanımlayan job'lar `Initialize containers` adımında hata verir; Docker/Dockerfile action adımları açık bir hata döndürür.
 - **`container`**: Job'ları her zaman bir Docker container içinde çalıştırır. Job `container:` tanımlamıyorsa `default_image` (varsayılan olarak `full` [job image'ı](job-images.tr.md)) başlatılır ve work, workspace, temp, actions, tool cache ve externals dizinleri container içine mount edilir.
 
 ## Karar Matrisi
@@ -13,14 +13,14 @@ OpenRunner, job'ların doğrudan host üzerinde mi yoksa Docker container'ları 
 | Job Tanımı                                      | `execution_mode = "auto"`                                                      | `execution_mode = "host"`                                                                                                           | `execution_mode = "container"`                           |
 |-------------------------------------------------|--------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------|
 | Düz step'ler ve JavaScript/composite action'lar | Doğrudan host üzerinde çalışır                                                 | Doğrudan host üzerinde çalışır                                                                                                      | `default_image` container içinde çalışır                 |
-| `container:` tanımlı job                        | Docker container moduna yükseltilir                                            | `Set up job` aşamasında reddedilir                                                                                                  | Belirtilen container içinde çalışır                      |
-| `services:` tanımlı job (`container:` yok)      | Ortak Docker ağı üzerinde `default_image` + service container'ları ile çalışır | `Set up job` aşamasında reddedilir                                                                                                  | `default_image` + service container'ları ile çalışır     |
+| `container:` tanımlı job                        | Docker container moduna yükseltilir                                            | `Initialize containers` adımında reddedilir                                                                                         | Belirtilen container içinde çalışır                      |
+| `services:` tanımlı job (`container:` yok)      | Ortak Docker ağı üzerinde `default_image` + service container'ları ile çalışır | `Initialize containers` adımında reddedilir                                                                                         | `default_image` + service container'ları ile çalışır     |
 | Docker registry veya Dockerfile action          | `docker build` / `docker run` ile çalışır                                      | Reddedilir (Linux'ta `Container action is disabled in host execution mode`, macOS'ta `Container action is only supported on Linux`) | Docker socket üzerinden sibling container olarak çalışır |
 
 Container veya service kullanan job'larda açılan tüm container'lar ve job'a özel Docker ağları job bitince temizlenir.
 
 !!! note "macOS container davranışı"
-    `Set up job` aşaması kaydın bildirdiği işletim sistemini (`macOS` / `Linux`) kontrol eder. Kayıt işletim sistemi `macOS` olduğunda `container:` ve `services:` blokları `Container operations are only supported on Linux runners` mesajıyla reddedilir; `host` modunda Docker action adımları `Container action is only supported on Linux` hatası verir. macOS üzerinde `auto` modunda düz job'lar `darwin-arm64` Node.js paketleriyle doğal olarak çalışır.
+    `auto` modunda macOS düz job'ları `darwin-arm64` Node.js paketiyle doğrudan çalıştırır. `container:`, `services:` ve Docker action'larını `docker` CLI ile çalıştırır, bu yüzden bu job'lar için Mac'te çalışan bir Docker gerekir. `host` modunda `Initialize containers` adımı `Container operations are only supported on Linux runners` hatası, Docker action adımı ise `Container action is only supported on Linux` hatası verir.
 
 ## Docker Olmayan Makinelerde Çalıştırma
 

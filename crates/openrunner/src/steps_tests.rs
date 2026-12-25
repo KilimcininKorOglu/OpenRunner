@@ -11,6 +11,7 @@ use tempfile::TempDir;
 use tokio::sync::watch;
 
 use super::*;
+use crate::config::ExecutionPolicy;
 use crate::dispatch::Dispatcher;
 use crate::job::tests::job_request;
 use crate::job::{handle, run, tell};
@@ -23,6 +24,7 @@ use crate::setup::tests::{
     JOB_BLOB, JOB_METADATA, blobs, job_body, records, run_job, serving, with_docker,
 };
 use crate::setup::{JobSettings, Ran, run_steps};
+use crate::test_files::shell_path;
 
 /// The docker commands of the recorded run, one JSON object per line: the
 /// arguments, the exit code and both streams.
@@ -1259,6 +1261,75 @@ async fn always_step_after_failed_initialize_fails_cleanly_without_container_id(
         "{log:?}"
     );
     assert_eq!(completion(&tls).await, (json!("failed"), json!([])));
+}
+
+/// A job on `os` that asks for a container and one that asks only for a
+/// service. Each is refused with `error` in "Initialize containers", which
+/// leaves nothing to stop, and docker is not called. A step that always runs
+/// has no container to run in, but runs on the host next to a service.
+async fn assert_containers_refused(os: &str, policy: ExecutionPolicy, error: &str) {
+    let image = json!({ "type": 0, "lit": "alpine:3.20" });
+    let services = json!({
+        "type": 2,
+        "map": [{ "Key": { "type": 0, "lit": "redis" }, "Value": image }]
+    });
+    for (field, value, always) in [
+        ("jobContainer", image.clone(), FAILURE),
+        ("jobServiceContainers", services, SUCCESS),
+    ] {
+        let tls = TlsMock::start().await;
+        let mut body = job_body(&tls);
+        body[field] = value;
+        let mut last = script_step("02", "s2", "always()", "echo hi");
+        last["inputs"]["map"].as_array_mut().unwrap().push(json!({
+            "Key": { "type": 0, "lit": "shell" }, "Value": { "type": 0, "lit": "sh" }
+        }));
+        body["steps"] = json!([script_step("01", "s1", "success()", "echo no"), last]);
+        serving(&tls, &body).await;
+        blobs(&tls, 201).await;
+        let root = TempDir::new().unwrap();
+        let (mut settings, dir) = on_fake(&root, &[Answer::Unreachable]);
+        settings.execution_mode = policy;
+        let shells = shell_path();
+        let mut search = vec![root.path().join("bin")];
+        search.extend(std::env::split_paths(&shells));
+        let search = std::env::join_paths(search).unwrap();
+        settings.env = vec![("PATH".to_owned(), search.into_string().unwrap())];
+        let mut host = hosting(settings);
+        host.identity.os = os.to_owned();
+        run_job(&tls, host).await;
+        let log = job_log(&tls).await;
+        assert_eq!(
+            records(&tls).await,
+            [
+                step("Set up job", SUCCESS),
+                step(INITIALIZE, FAILURE),
+                step("s1", SKIPPED),
+                step("s2", always),
+                step(COMPLETE_JOB, SUCCESS),
+            ],
+            "{os} {field}: {log:?}"
+        );
+        assert!(log.contains(&format!("##[error]{error}")), "{log:?}");
+        assert_eq!(calls(&dir), Vec::<String>::new());
+        assert_eq!(completion(&tls).await.0, json!("failed"));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_registration_that_runs_only_on_the_host_refuses_containers() {
+    for (os, error) in [
+        (
+            "macOS",
+            "Container operations are only supported on Linux runners",
+        ),
+        (
+            "Linux",
+            "Container operations are disabled in host execution mode",
+        ),
+    ] {
+        assert_containers_refused(os, ExecutionPolicy::Host, error).await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
