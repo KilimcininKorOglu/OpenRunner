@@ -1137,8 +1137,9 @@ fn add_matcher_from_file(
     rt: &mut OutputRuntime<'_, '_>,
     path: &Path,
 ) -> Result<Vec<String>, String> {
-    let text = fs::read_to_string(path).map_err(|err| err.to_string())?;
-    let config = IssueMatchersConfig::parse_json(&text).map_err(|err| err.to_string())?;
+    let contents = fs::read(path).map_err(|err| err.to_string())?;
+    let config =
+        IssueMatchersConfig::parse_json(&file_text(&contents)).map_err(|err| err.to_string())?;
     if config.matchers.is_empty() {
         return Ok(Vec::new());
     }
@@ -1187,8 +1188,8 @@ fn handle_remove_matcher(
 }
 
 fn load_matcher_owners(path: &Path) -> Result<Vec<String>, String> {
-    let text = fs::read_to_string(path).map_err(|err| err.to_string())?;
-    IssueMatchersConfig::parse_json_owners(&text).map_err(|err| err.to_string())
+    let contents = fs::read(path).map_err(|err| err.to_string())?;
+    IssueMatchersConfig::parse_json_owners(&file_text(&contents)).map_err(|err| err.to_string())
 }
 
 fn format_owner_list(owners: &[String]) -> String {

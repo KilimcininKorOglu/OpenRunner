@@ -19,6 +19,7 @@ use openrunner_worker::cache::{ActionCacheKey, CacheLease, materialize_action};
 use openrunner_worker::container::Directories;
 use openrunner_worker::log::LogError;
 use openrunner_worker::mask;
+use openrunner_worker::output::file_text;
 use openrunner_worker::queue::Sender;
 use openrunner_worker::timeline::{StepRun, Timeline};
 use reqwest::Client;
@@ -964,9 +965,9 @@ fn parse_manifest_from_dir(action_dir: &Path) -> Result<ActionManifest, String> 
     for candidate in ["action.yml", "action.yaml"] {
         let path = action_dir.join(candidate);
         if path.is_file() {
-            let text = fs::read_to_string(&path)
-                .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-            return parse_action_manifest(&text, None)
+            let contents =
+                fs::read(&path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+            return parse_action_manifest(&file_text(&contents), None)
                 .map_err(|e| format!("Failed to load {candidate}: {e}"));
         }
     }

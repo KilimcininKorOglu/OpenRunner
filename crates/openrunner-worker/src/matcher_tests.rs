@@ -38,6 +38,48 @@ fn repo_fixture() -> (TempDir, PathBuf, JobContainer) {
 }
 
 #[test]
+fn the_owner_of_a_matcher_has_no_case_in_any_alphabet() {
+    let matcher = |owner: &str| {
+        format!(r#"{{"owner":"{owner}","pattern":[{{"regexp":"(.*)","message":1}}]}}"#)
+    };
+    let config = |matchers: &str| {
+        IssueMatchersConfig::parse_json(&format!(r#"{{"problemMatcher":[{matchers}]}}"#))
+    };
+    let (lower, upper) = (matcher("\u{e7}"), matcher("\u{c7}"));
+    assert!(matches!(
+        config(&format!("{lower},{upper}")),
+        Err(MatcherError::DuplicateOwner(_))
+    ));
+    let mut set = MatcherSet::default();
+    for one in [lower, upper] {
+        let Ok(one) = config(&one) else {
+            panic!("a config with one matcher");
+        };
+        assert!(set.add_config(&one).is_ok());
+    }
+    assert_eq!(set.remove_owners(&["\u{e7}"]), ["\u{c7}"]);
+    assert!(set.is_empty());
+}
+
+#[test]
+fn the_git_config_of_a_repository_is_read_in_every_encoding() {
+    let text =
+        "[user]\n\tname = \u{e7}\n[remote \"origin\"]\n\turl = https://github.com/owner/repo\n";
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    let (_dir, workspace, _) = repo_fixture();
+    let other = text.replace('\u{e7}', "?").into_bytes();
+    let invalid = other.iter().map(|&b| if b == b'?' { 0xE7 } else { b });
+    for contents in [utf16, invalid.collect()] {
+        assert!(fs::write(workspace.join(".git").join("config"), contents).is_ok());
+        let mut debug = Vec::new();
+        let file = workspace.join("main.rs");
+        let root = find_repository_root(&file, "https://github.com", "owner/repo", &mut debug);
+        assert_eq!(root.as_ref(), Some(&workspace), "{debug:?}");
+    }
+}
+
+#[test]
 fn parses_validates_and_rejects_hostile_matcher_configs() {
     let bad_empty_owner =
         r#"{"problemMatcher":[{"owner":"","pattern":[{"regexp":"(.*)","message":1}]}]}"#;

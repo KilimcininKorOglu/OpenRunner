@@ -2112,6 +2112,68 @@ async fn workflow_commands_remove_matcher_by_file_and_fail_on_invalid_matcher() 
     );
 }
 
+#[tokio::test]
+#[cfg(unix)]
+async fn a_matcher_file_is_read_in_the_encoding_of_its_byte_order_mark() {
+    let json = |owner: &str| {
+        format!(
+            r#"{{"problemMatcher":[{{"owner":"{owner}","pattern":[{{"regexp":"^E: (.*)$","message":1}}]}}]}}"#
+        )
+    };
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend(json("m\u{e7}").encode_utf16().flat_map(u16::to_le_bytes));
+    let mut invalid = json("m").into_bytes();
+    let owner = invalid
+        .windows(3)
+        .position(|part| part == b"\"m\"")
+        .unwrap();
+    invalid[owner + 1] = 0xE7;
+    let files = [
+        (format!("\u{feff}{}", json("m")).into_bytes(), "m"),
+        (utf16, "m\u{e7}"),
+        (invalid, "\u{FFFD}"),
+    ];
+    for (contents, owner) in files {
+        let fixture = fixture();
+        let body = body(|_| {});
+        let mut contexts = fixture.contexts(&body);
+        let ws = setup_matcher_repo(&fixture, &mut contexts);
+        fs::write(ws.join("m.json"), contents).unwrap();
+        let output = "::add-matcher::m.json\nE: hit\n::remove-matcher::m.json\nE: plain\n";
+        fixture.answer("run", output, 0);
+        let mut job_state = job(&body);
+        let mut sink = DebugLines::default();
+        let ran = run_with_log(&fixture, &mut job_state, &mut contexts, &mut sink).await;
+        assert!(!ran.command_failed, "{:?}", sink.lines);
+        assert!(job_state.matchers.is_empty());
+        assert_eq!(sink.issues.len(), 1);
+        let removed = format!("##[debug]Removed matchers: '{owner}'");
+        assert!(sink.lines.contains(&removed), "{:?}", sink.lines);
+    }
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn a_matcher_file_without_a_value_changes_nothing() {
+    for contents in ["", "\u{feff}", " \n", "null"] {
+        let fixture = fixture();
+        let body = body(|_| {});
+        let mut contexts = fixture.contexts(&body);
+        let ws = setup_matcher_repo(&fixture, &mut contexts);
+        fs::write(ws.join("m.json"), contents).unwrap();
+        fixture.answer(
+            "run",
+            "::add-matcher::m.json\n::remove-matcher::m.json\n",
+            0,
+        );
+        let mut job_state = job(&body);
+        let mut sink = DebugLines::default();
+        let ran = run_with_log(&fixture, &mut job_state, &mut contexts, &mut sink).await;
+        assert!(!ran.command_failed, "{contents:?}: {:?}", sink.lines);
+        assert!(job_state.matchers.is_empty());
+    }
+}
+
 /// A `PATH` that holds `sh`, and `bash` when `with_bash` asks for it.
 #[cfg(windows)]
 fn make_hook_shell_bin(_root: &Path, _with_bash: bool) -> String {

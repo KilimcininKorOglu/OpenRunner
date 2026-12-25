@@ -46,6 +46,20 @@ fn an_input_that_is_too_long_warns_on_windows_when_the_action_starts_a_program()
     }
 }
 
+/// The upper cases are those of `tests/fixtures/unicode/upper-invariant.txt`.
+#[test]
+fn the_variable_of_an_input_has_every_letter_in_upper_case() {
+    let composite = ActionRuns::Composite(openrunner_template::CompositeRuns { steps: Vec::new() });
+    let inputs = [("\u{15F}ehir \u{E7}i".to_owned(), "value".to_owned())];
+    let mut log = crate::script::tests::Lines::default();
+    let mut env = Vec::new();
+    add_inputs(&composite, &inputs, &mut env, &mut log);
+    assert_eq!(
+        env,
+        [("INPUT_\u{15E}EHIR_\u{C7}I".to_owned(), "value".to_owned())]
+    );
+}
+
 /// A job whose settings have the use of a server on the loopback address.
 async fn with_lease(root: &TempDir) -> JobSettings {
     let mut settings = crate::setup::tests::settings(root.path());

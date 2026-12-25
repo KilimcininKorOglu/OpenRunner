@@ -17,6 +17,9 @@
 - In host mode, a job with `container:` or `services:` fails in the step "Initialize containers", as with the official runner. Earlier versions failed it in "Set up job", so steps with `if: always()` or `if: failure()` did not run. In a job with only `services:`, these steps run on the host.
 - The annotation of a file whose name has a backslash shows the right file on Linux and macOS. On macOS, the path of an annotation can differ from the workspace in upper and lower case.
 - `~` in a pattern of `hashFiles` works without the variable `HOME`: it is then the home directory that the system has for the user.
+- An action finds an input whose name has letters outside `a`-`z`. The variable of the input `şehir` is now `INPUT_ŞEHIR`, as with the official runner. Earlier versions left such letters in lower case.
+- The file of a problem matcher, `action.yml` and `.git/config` can start with a byte order mark and can be UTF-16, as the official runner allows. A problem matcher file without content no longer fails the step.
+- The owners of two problem matchers are the same when they differ only in upper and lower case, also with letters outside `a`-`z`.
 
 ## [1.4.0] - 2026-12-24
 

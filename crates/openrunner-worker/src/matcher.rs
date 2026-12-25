@@ -4,11 +4,13 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use openrunner_expr::{eq_ignore_case, ordinal_upper};
 use openrunner_protocol::run_service::AnnotationLevel;
 use serde::{Deserialize, Deserializer};
 
 use crate::container::JobContainer;
 use crate::line_pattern::LinePattern;
+use crate::output::file_text;
 use crate::timeline::Issue;
 
 const DEFAULT_SERVER_URL: &str = "https://github.com";
@@ -111,9 +113,17 @@ impl IssueMatchersConfig {
     ///
     /// Returns [`MatcherError`] when JSON is invalid or validation fails.
     pub fn parse_json(text: &str) -> Result<Self, MatcherError> {
-        let config: Self = serde_json::from_str(text)?;
+        let config = Self::decode(text)?;
         config.validate()?;
         Ok(config)
+    }
+
+    /// Reads the JSON. An empty text and `null` hold no matcher.
+    fn decode(text: &str) -> Result<Self, MatcherError> {
+        if text.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        Ok(serde_json::from_str::<Option<Self>>(text)?.unwrap_or_default())
     }
 
     /// Parses problem matcher owner names from JSON without full regex validation.
@@ -122,7 +132,7 @@ impl IssueMatchersConfig {
     ///
     /// Returns [`MatcherError`] when JSON cannot be decoded.
     pub fn parse_json_owners(text: &str) -> Result<Vec<String>, MatcherError> {
-        let config: Self = serde_json::from_str(text)?;
+        let config = Self::decode(text)?;
         Ok(config.matchers.into_iter().map(|m| m.owner).collect())
     }
 
@@ -135,8 +145,8 @@ impl IssueMatchersConfig {
         let mut seen_owners = HashSet::new();
         for matcher in &self.matchers {
             matcher.validate()?;
-            let lower = matcher.owner.to_ascii_lowercase();
-            if !seen_owners.insert(lower) {
+            let key: String = matcher.owner.chars().map(ordinal_upper).collect();
+            if !seen_owners.insert(key) {
                 return Err(MatcherError::DuplicateOwner(matcher.owner.clone()));
             }
         }
@@ -439,7 +449,7 @@ impl MatcherSet {
         for cfg in &config.matchers {
             added.push(cfg.owner.clone());
             self.matchers
-                .retain(|existing| !existing.owner.eq_ignore_ascii_case(&cfg.owner));
+                .retain(|existing| !eq_ignore_case(&existing.owner, &cfg.owner));
             if !cfg.pattern.is_empty() {
                 self.matchers.insert(0, CompiledMatcher::from_config(cfg)?);
             }
@@ -454,7 +464,7 @@ impl MatcherSet {
         self.matchers.retain(|matcher| {
             let hit = owners
                 .iter()
-                .any(|owner| matcher.owner.eq_ignore_ascii_case(owner.as_ref()));
+                .any(|owner| eq_ignore_case(&matcher.owner, owner.as_ref()));
             if hit {
                 removed.push(matcher.owner.clone());
             }
@@ -679,8 +689,10 @@ fn find_repository_root(
         }
         let git_config = dir.join(".git").join("config");
         if git_config.is_file() {
-            return match fs::read_to_string(&git_config) {
-                Ok(text) => matches_git_remote(&text, &patterns).then(|| dir.to_path_buf()),
+            return match fs::read(&git_config) {
+                Ok(contents) => {
+                    matches_git_remote(&file_text(&contents), &patterns).then(|| dir.to_path_buf())
+                }
                 Err(err) => {
                     debug.push(format!(
                         "Error when attempting to determine whether the path '{}' is under the workflow repository: {err}",

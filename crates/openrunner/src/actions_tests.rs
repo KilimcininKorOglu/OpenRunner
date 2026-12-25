@@ -752,6 +752,27 @@ async fn actions_are_downloaded_at_the_same_time_and_logged_in_their_order() {
     assert!(arrivals[names.len() - 1] - arrivals[0] < delay);
 }
 
+#[test]
+fn the_file_of_an_action_is_read_in_the_encoding_of_its_byte_order_mark() {
+    let text = "name: a\u{e7}\nruns:\n  using: node24\n  main: main.js\n";
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    let files = [
+        (format!("\u{feff}{text}").into_bytes(), "a\u{e7}"),
+        (utf16, "a\u{e7}"),
+        (
+            b"name: a\xE7\nruns:\n  using: node24\n  main: main.js\n".to_vec(),
+            "a\u{FFFD}",
+        ),
+    ];
+    for (contents, name) in files {
+        let root = TempDir::new().unwrap();
+        fs::write(root.path().join("action.yml"), contents).unwrap();
+        let manifest = parse_manifest_from_dir(root.path());
+        assert_eq!(manifest.map(|manifest| manifest.name).as_deref(), Ok(name));
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_download_ends_the_log_at_its_action() {
     let root = TempDir::new().unwrap();

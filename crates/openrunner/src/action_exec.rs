@@ -1011,7 +1011,7 @@ fn add_inputs(
 ) {
     let starts_program = matches!(runs, ActionRuns::Node(_) | ActionRuns::Docker(_));
     for (k, v) in inputs {
-        let name = format!("INPUT_{}", k.replace(' ', "_").to_ascii_uppercase());
+        let name = format!("INPUT_{}", contexts::upper_invariant(&k.replace(' ', "_")));
         if starts_program {
             warn_of_long_value(&name, v, log);
         }

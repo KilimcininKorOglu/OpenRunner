@@ -753,7 +753,7 @@ fn runner_variable((key, value): &(String, Option<ContextData>)) -> Option<(Stri
 
 /// Invariant upper-casing (`tests/fixtures/unicode/upper-invariant.txt`):
 /// the case-insensitive comparison's mapping, with `ſ` (U+017F) to `S`.
-fn upper_invariant(text: &str) -> String {
+pub(crate) fn upper_invariant(text: &str) -> String {
     text.chars()
         .map(|c| {
             if c == '\u{17F}' {
