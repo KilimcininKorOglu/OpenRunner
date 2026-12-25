@@ -1,7 +1,7 @@
 name: Windows
 
-# The Windows port grows here until the whole workspace builds; then its jobs
-# move to ci.yml.
+# The Windows port grows here until the tests of the whole workspace pass; then
+# its jobs move to ci.yml. The openrunner crate is only linted so far.
 on:
   push:
     branches: [main]
@@ -83,8 +83,8 @@ jobs:
         run: cargo test --no-fail-fast -p openrunner-icu
       - name: Test the other ported crates
         run: cargo test --no-fail-fast -p openrunner-expr -p openrunner-template -p openrunner-protocol
-      - name: Lint the crates of the port
-        run: cargo clippy -p openrunner-windows -p openrunner-worker --all-targets -- -D warnings
+      - name: Lint the workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test the system calls
         if: ${{ !cancelled() }}
         run: cargo test --no-fail-fast -p openrunner-windows -- --nocapture
