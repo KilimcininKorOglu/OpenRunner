@@ -142,8 +142,7 @@ fn tell(state: u32, error: u32) {
             0
         },
         dwWin32ExitCode: error,
-        // Counts only with the error of a service.
-        dwServiceSpecificExitCode: 1,
+        dwServiceSpecificExitCode: u32::from(error == ERROR_SERVICE_SPECIFIC_ERROR),
         dwCheckPoint: 0,
         dwWaitHint: if state == SERVICE_STOP_PENDING {
             STOP_LIMIT.get().copied().unwrap_or_default()
