@@ -7,12 +7,13 @@
 //! deletes it after the new one is in place. A `.new` or `.old` directory
 //! left by a configure that stopped is reported, never reused or deleted.
 
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, DirBuilder};
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
+use crate::files;
 use crate::registration::{Registration, RegistrationDir, RegistrationError};
 
 /// The subdirectory of the data directory that holds the registrations.
@@ -217,9 +218,7 @@ fn exists(path: &Path) -> Result<bool, StoreError> {
 }
 
 fn sync_dir(path: &Path) -> Result<(), StoreError> {
-    File::open(path)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| io_error(path, e))
+    files::sync_dir(path).map_err(|e| io_error(path, e))
 }
 
 /// A created `.<name>.new/` directory, waiting for the registration files.

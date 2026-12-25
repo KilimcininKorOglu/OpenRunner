@@ -327,7 +327,7 @@ fn write_atomic(
     let temp = temp_path(path);
     let result = write_new(&temp, contents, prepare).and_then(|()| {
         fs::rename(&temp, path).map_err(|e| io_error(path, e))?;
-        sync_dir(dir)
+        sync_dir(dir).map_err(|e| io_error(dir, e))
     });
     let Err(cause) = result else {
         return Ok(());
@@ -344,18 +344,16 @@ fn write_atomic(
     }
 }
 
-/// Makes the new name in `dir` durable.
+/// Makes the new names in `dir` durable.
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> Result<(), FileError> {
-    File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| io_error(dir, e))
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
 }
 
 /// A directory cannot be opened as a file here, so nothing is synced.
 #[cfg(windows)]
 #[expect(clippy::unnecessary_wraps, reason = "the other systems can fail here")]
-fn sync_dir(_dir: &Path) -> Result<(), FileError> {
+pub(crate) fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
