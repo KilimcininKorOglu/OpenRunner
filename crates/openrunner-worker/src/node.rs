@@ -24,6 +24,8 @@ const MAX_EXTRA_LIB_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_APK_MEMBER_BYTES: u64 = 4 * 1024 * 1024;
 /// The file of an installed runtime that names the archives it came from.
 const MARKER: &str = ".completed";
+/// Where the import library is in a runtime.
+const IMPORT_LIB: &str = "bin/node.lib";
 
 /// Supported CPU architectures for downloaded Node.js runtimes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +88,13 @@ const ALPINE_ARM64_LIBGCC: ExtraSharedLib = ExtraSharedLib {
     target_rel: "lib/libgcc_s.so.1",
 };
 
+/// Pinned import library of a Node.js program, which native add-ons link to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportLib {
+    pub url: &'static str,
+    pub sha256: &'static str,
+}
+
 /// Pinned Node.js archive coordinates and SHA-256 verification metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeBundleSpec {
@@ -96,6 +105,8 @@ pub struct NodeBundleSpec {
     pub sha256: &'static str,
     pub strip_top_dir: bool,
     pub extra_lib: Option<ExtraSharedLib>,
+    /// Set when `url` is the program itself and not an archive.
+    pub import_lib: Option<ImportLib>,
 }
 
 impl NodeBundleSpec {
@@ -103,8 +114,20 @@ impl NodeBundleSpec {
     /// so a runtime of another version does not pass for this one.
     #[must_use]
     pub fn marker(&self) -> String {
-        let extra = self.extra_lib.map_or("", |lib| lib.sha256);
-        format!("{}\n{extra}\n", self.sha256)
+        let extra = self.extra_lib.map(|lib| lib.sha256);
+        let extra = extra.or(self.import_lib.map(|lib| lib.sha256));
+        format!("{}\n{}\n", self.sha256, extra.unwrap_or_default())
+    }
+
+    /// The program of the runtime in the directory `root`.
+    #[must_use]
+    pub fn program(&self, root: &Path) -> PathBuf {
+        let name = if self.import_lib.is_some() {
+            "node.exe"
+        } else {
+            "node"
+        };
+        root.join("bin").join(name)
     }
 
     /// Whether `target` holds this runtime with all its files.
@@ -112,8 +135,10 @@ impl NodeBundleSpec {
         let extra_ready = self
             .extra_lib
             .is_none_or(|lib| target.join(lib.target_rel).is_file());
+        let import_ready = self.import_lib.is_none() || target.join(IMPORT_LIB).is_file();
         extra_ready
-            && target.join("bin/node").is_file()
+            && import_ready
+            && self.program(target).is_file()
             && fs::read_to_string(target.join(MARKER)).is_ok_and(|text| text == self.marker())
     }
 }
@@ -127,6 +152,7 @@ const BUNDLES: [NodeBundleSpec; 4] = [
         sha256: "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
         strip_top_dir: true,
         extra_lib: None,
+        import_lib: None,
     },
     NodeBundleSpec {
         arch: NodeArch::Arm64,
@@ -136,6 +162,7 @@ const BUNDLES: [NodeBundleSpec; 4] = [
         sha256: "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
         strip_top_dir: true,
         extra_lib: None,
+        import_lib: None,
     },
     NodeBundleSpec {
         arch: NodeArch::X64,
@@ -145,6 +172,7 @@ const BUNDLES: [NodeBundleSpec; 4] = [
         sha256: "c3fa4cccc09e63e59d5280fcc26bfccfc2eeea390e9878bcbed71a2a948a6172",
         strip_top_dir: false,
         extra_lib: None,
+        import_lib: None,
     },
     NodeBundleSpec {
         arch: NodeArch::Arm64,
@@ -154,6 +182,7 @@ const BUNDLES: [NodeBundleSpec; 4] = [
         sha256: "95cdad33dd2b3747250d46ff0e043c08be465099690a7d5ce82d077662931049",
         strip_top_dir: true,
         extra_lib: Some(ALPINE_ARM64_LIBGCC),
+        import_lib: None,
     },
 ];
 
@@ -177,7 +206,45 @@ const DARWIN_BUNDLE: NodeBundleSpec = NodeBundleSpec {
     sha256: "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
     strip_top_dir: true,
     extra_lib: None,
+    import_lib: None,
 };
+
+const WINDOWS_X64_BUNDLE: NodeBundleSpec = NodeBundleSpec {
+    arch: NodeArch::X64,
+    libc: ContainerLibc::Glibc,
+    dir_name: "node24",
+    url: "https://nodejs.org/dist/v24.24.0/win-x64/node.exe",
+    sha256: "48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e",
+    strip_top_dir: false,
+    extra_lib: None,
+    import_lib: Some(ImportLib {
+        url: "https://nodejs.org/dist/v24.24.0/win-x64/node.lib",
+        sha256: "a0a84aa03917b578d286010b7521837e9ff1136ffb2e4a406c14316c33fd06f7",
+    }),
+};
+
+const WINDOWS_ARM64_BUNDLE: NodeBundleSpec = NodeBundleSpec {
+    arch: NodeArch::Arm64,
+    libc: ContainerLibc::Glibc,
+    dir_name: "node24",
+    url: "https://nodejs.org/dist/v24.24.0/win-arm64/node.exe",
+    sha256: "d195496fd982b3eb399836039a4e94a110c887aa500d33ac3e4c0a4f347de096",
+    strip_top_dir: false,
+    extra_lib: None,
+    import_lib: Some(ImportLib {
+        url: "https://nodejs.org/dist/v24.24.0/win-arm64/node.lib",
+        sha256: "2c0c3215d59c09d7c136da4949696dae121a299e9bdfc64cd9130a58610af63d",
+    }),
+};
+
+/// Returns the pinned program and import library for Windows.
+#[must_use]
+pub const fn windows_bundle_spec(arch: NodeArch) -> &'static NodeBundleSpec {
+    match arch {
+        NodeArch::X64 => &WINDOWS_X64_BUNDLE,
+        NodeArch::Arm64 => &WINDOWS_ARM64_BUNDLE,
+    }
+}
 
 /// Returns the pinned macOS Apple Silicon archive specification.
 ///
@@ -191,7 +258,8 @@ pub const fn darwin_bundle_spec(arch: NodeArch) -> Result<&'static NodeBundleSpe
     }
 }
 
-/// Returns the Node.js archive specification for either a Linux container libc or macOS host.
+/// Returns the Node.js runtime for a Linux libc, or without one for this
+/// macOS or Windows machine.
 ///
 /// # Errors
 ///
@@ -202,6 +270,7 @@ pub const fn host_bundle_spec(
 ) -> Result<&'static NodeBundleSpec, NodeError> {
     match libc {
         Some(libc) => Ok(bundle_spec(arch, libc)),
+        None if cfg!(windows) => Ok(windows_bundle_spec(arch)),
         None => darwin_bundle_spec(arch),
     }
 }
@@ -255,11 +324,11 @@ pub enum NodeError {
 }
 
 /// Ensures `{externals_dir}/{spec.dir_name}` holds the runtime of `spec` and
-/// returns the host path of its `bin/node`. Another version there is replaced.
+/// returns the host path of its program. Another version there is replaced.
 ///
 /// # Errors
 ///
-/// Fails on HTTP download errors, SHA-256 mismatch, archive extraction errors, or missing `bin/node`.
+/// Fails on HTTP download errors, SHA-256 mismatch, archive extraction errors, or a missing program.
 pub async fn ensure_node(
     externals_dir: &Path,
     spec: &NodeBundleSpec,
@@ -270,7 +339,7 @@ pub async fn ensure_node(
     let guard = locks.lock_for(spec.dir_name).await;
     let _locked = guard.lock().await;
     let target = externals_dir.join(spec.dir_name);
-    let bin = target.join("bin").join("node");
+    let bin = spec.program(&target);
     if spec.is_installed(&target) {
         return Ok(bin);
     }
@@ -306,25 +375,19 @@ async fn install_from_archive(
     staging: &Path,
     target: &Path,
 ) -> Result<(), NodeError> {
-    download_tarball(
-        client,
-        spec.url,
-        DownloadAuth {
-            token: None,
-            use_bearer_for_codeload: false,
-        },
-        archive_path,
-        MAX_NODE_ARCHIVE_BYTES,
-        pause,
-    )
-    .await
-    .map_err(|source| NodeError::Download {
-        url: spec.url.to_owned(),
-        source,
-    })?;
-
-    verify_checksum(spec, archive_path).await?;
-    unpack(spec, archive_path, staging).await?;
+    let main = Pinned {
+        dir_name: spec.dir_name,
+        url: spec.url,
+        sha256: spec.sha256,
+        max_bytes: MAX_NODE_ARCHIVE_BYTES,
+    };
+    if let Some(lib) = spec.import_lib {
+        let program = spec.program(staging);
+        install_program(main, lib, client, pause, &program, staging).await?;
+    } else {
+        main.download(client, pause, archive_path).await?;
+        unpack(spec, archive_path, staging).await?;
+    }
     if let Some(extra) = spec.extra_lib {
         install_extra_shared_lib(spec.dir_name, &extra, client, pause, apk_path, staging).await?;
     }
@@ -333,18 +396,62 @@ async fn install_from_archive(
     Ok(())
 }
 
-/// Refuses an archive whose SHA-256 is not the one of `spec`.
-async fn verify_checksum(spec: &NodeBundleSpec, archive_path: &Path) -> Result<(), NodeError> {
-    let archive = archive_path.to_path_buf();
-    let actual = off_thread(move || sha256_file(&archive)).await?;
-    if actual.eq_ignore_ascii_case(spec.sha256) {
-        return Ok(());
+/// Downloads the program `main` and its import library into `staging`.
+async fn install_program(
+    main: Pinned<'_>,
+    lib: ImportLib,
+    client: &Client,
+    pause: fn(Duration) -> Duration,
+    program: &Path,
+    staging: &Path,
+) -> Result<(), NodeError> {
+    create_dir_0755(&staging.join("bin"))?;
+    main.download(client, pause, program).await?;
+    let lib = Pinned {
+        url: lib.url,
+        sha256: lib.sha256,
+        ..main
+    };
+    lib.download(client, pause, &staging.join(IMPORT_LIB)).await
+}
+
+/// One file of a runtime.
+struct Pinned<'a> {
+    dir_name: &'a str,
+    url: &'a str,
+    sha256: &'a str,
+    max_bytes: u64,
+}
+
+impl Pinned<'_> {
+    /// Downloads the file to `dest` and refuses one with another SHA-256.
+    async fn download(
+        &self,
+        client: &Client,
+        pause: fn(Duration) -> Duration,
+        dest: &Path,
+    ) -> Result<(), NodeError> {
+        let auth = DownloadAuth {
+            token: None,
+            use_bearer_for_codeload: false,
+        };
+        download_tarball(client, self.url, auth, dest, self.max_bytes, pause)
+            .await
+            .map_err(|source| NodeError::Download {
+                url: self.url.to_owned(),
+                source,
+            })?;
+        let file = dest.to_path_buf();
+        let actual = off_thread(move || sha256_file(&file)).await?;
+        if actual.eq_ignore_ascii_case(self.sha256) {
+            return Ok(());
+        }
+        Err(NodeError::ChecksumMismatch {
+            dir_name: self.dir_name.to_owned(),
+            expected: self.sha256.to_owned(),
+            actual,
+        })
     }
-    Err(NodeError::ChecksumMismatch {
-        dir_name: spec.dir_name.to_owned(),
-        expected: spec.sha256.to_owned(),
-        actual,
-    })
 }
 
 /// Unpacks the archive into `staging` and refuses one without its program.
@@ -364,7 +471,7 @@ async fn unpack(
         )
     })
     .await?;
-    if staging.join("bin").join("node").is_file() {
+    if spec.program(staging).is_file() {
         return Ok(());
     }
     Err(NodeError::MissingBinary {
@@ -380,30 +487,13 @@ async fn install_extra_shared_lib(
     apk_path: &Path,
     staging: &Path,
 ) -> Result<(), NodeError> {
-    download_tarball(
-        client,
-        extra.url,
-        DownloadAuth {
-            token: None,
-            use_bearer_for_codeload: false,
-        },
-        apk_path,
-        MAX_EXTRA_LIB_ARCHIVE_BYTES,
-        pause,
-    )
-    .await
-    .map_err(|source| NodeError::Download {
-        url: extra.url.to_owned(),
-        source,
-    })?;
-    let actual = sha256_file(apk_path)?;
-    if !actual.eq_ignore_ascii_case(extra.sha256) {
-        return Err(NodeError::ChecksumMismatch {
-            dir_name: dir_name.to_owned(),
-            expected: extra.sha256.to_owned(),
-            actual,
-        });
-    }
+    let apk = Pinned {
+        dir_name,
+        url: extra.url,
+        sha256: extra.sha256,
+        max_bytes: MAX_EXTRA_LIB_ARCHIVE_BYTES,
+    };
+    apk.download(client, pause, apk_path).await?;
     extract_apk_member(apk_path, staging, extra, dir_name)
 }
 
@@ -548,10 +638,11 @@ pub async fn detect_container_libc(
     }
 }
 
-/// The libc of this machine for [`host_bundle_spec`]; `None` on macOS.
+/// The libc of this machine for [`host_bundle_spec`]; `None` on macOS and
+/// Windows.
 #[must_use]
 pub fn host_libc() -> Option<ContainerLibc> {
-    (!cfg!(target_os = "macos")).then(|| detect_host_libc_in(Path::new("/lib")))
+    cfg!(target_os = "linux").then(|| detect_host_libc_in(Path::new("/lib")))
 }
 
 pub(crate) fn detect_host_libc_in(lib_dir: &Path) -> ContainerLibc {

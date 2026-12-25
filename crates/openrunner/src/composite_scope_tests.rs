@@ -12,7 +12,6 @@ use openrunner_expr::JobStatus;
 use openrunner_protocol::job_message::{
     ContextData, JobBody, Step, StepReference, Token, TokenValue,
 };
-use openrunner_worker::node::{NodeArch, host_bundle_spec, host_libc};
 use openrunner_worker::process::Cancel;
 use serde_json::json;
 use tempfile::TempDir;
@@ -26,7 +25,7 @@ use crate::contexts::JobContexts;
 use crate::job::{Stop, tell};
 use crate::script::Outcome;
 use crate::steps::prepare_step_context;
-use crate::test_files::PermissionsExt;
+use crate::test_files::install_node;
 
 /// A job on the host with the actions it uses on disk.
 pub(super) struct Bench {
@@ -55,7 +54,8 @@ impl Bench {
         let mut contexts = JobContexts::from_message(&body).unwrap();
         let workspace = fix.ws.display().to_string();
         contexts.set_github("workspace", Some(ContextData::String(workspace)));
-        let bench = Self {
+        install_node(&fix.dirs.externals);
+        Self {
             root,
             fix,
             store,
@@ -64,26 +64,13 @@ impl Bench {
             env: Vec::new(),
             states: HashMap::new(),
             cancelled: false,
-        };
-        bench.install_node();
-        bench
+        }
     }
 
     /// Sets a variable of the process that serves the job.
     pub(super) fn set_host_variable(&mut self, name: &str, value: &str) {
         let env = &mut self.fix.settings.env;
         env.push((name.to_owned(), value.to_owned()));
-    }
-
-    /// A `node` that runs its script with `sh`.
-    fn install_node(&self) {
-        let spec = host_bundle_spec(NodeArch::host().unwrap(), host_libc()).unwrap();
-        let dir = self.fix.dirs.externals.join(spec.dir_name);
-        fs::create_dir_all(dir.join("bin")).unwrap();
-        let node = dir.join("bin/node");
-        fs::write(&node, "#!/bin/sh\nexec /bin/sh \"$1\"\n").unwrap();
-        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(dir.join(".completed"), spec.marker()).unwrap();
     }
 
     /// A `docker` that writes the name of each container it runs to `seen`.
@@ -98,7 +85,9 @@ impl Bench {
 
     /// The directory of the action `name` at `git_ref`.
     pub(super) fn action_dir(&self, name: &str, git_ref: &str) -> PathBuf {
-        self.store.actions_dir.join(name).join(git_ref)
+        let mut dir = self.store.actions_dir.clone();
+        dir.extend(name.split('/'));
+        dir.join(git_ref)
     }
 
     pub(super) fn put_action(&self, name: &str, git_ref: &str, files: &[(&str, &str)]) {

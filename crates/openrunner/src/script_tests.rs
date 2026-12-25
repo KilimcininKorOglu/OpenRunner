@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use openrunner_protocol::job_message::{self, ContextData, JobBody};
 use openrunner_protocol::proxy::Proxies;
 use openrunner_worker::container::{Directories, JobContainer, Names, Spec};
-use openrunner_worker::node::{NodeArch, NodeLocks, host_bundle_spec, host_libc};
+use openrunner_worker::node::NodeLocks;
 use openrunner_worker::process::{Cancel, Waits};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -14,7 +14,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::contexts::{JobContexts, RunnerFacts};
 use crate::listener::tests::fixture_body;
-use crate::test_files::{PermissionsExt, symlink};
+use crate::test_files::{PermissionsExt, install_node, shell_path, symlink};
 
 // Expected values come from the script step of the recorded job message,
 // the setup and run order of a script step in the job container, its
@@ -2061,20 +2061,6 @@ fn offline_client() -> reqwest::Client {
     reqwest::Client::builder().proxy(nowhere).build().unwrap()
 }
 
-/// Puts a `node` that runs its script with `sh` into the directory of the
-/// runtime of this machine, with `marker` as the text of its marker file.
-fn install_hook_node(externals: &Path, marker: Option<&str>) -> PathBuf {
-    let spec = host_bundle_spec(NodeArch::host().unwrap(), host_libc()).unwrap();
-    let dir = externals.join(spec.dir_name);
-    let node = dir.join("bin/node");
-    fs::create_dir_all(dir.join("bin")).unwrap();
-    fs::write(&node, "#!/bin/sh\nexec /bin/sh \"$1\"\n").unwrap();
-    fs::set_permissions(&node, Permissions::from_mode(0o755)).unwrap();
-    let text = marker.map_or_else(|| spec.marker(), str::to_owned);
-    fs::write(dir.join(".completed"), text).unwrap();
-    node
-}
-
 async fn exec_hook(
     host: &HookHost<'_>,
     job_state: &mut Job<'_>,
@@ -2241,10 +2227,9 @@ async fn run_hook_js_always_runs_on_node24() {
         .work
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let (bin_path, _) = make_hook_shell_bin(&root, false);
 
     let externals = &fixture.directories.externals;
-    let node = install_hook_node(externals, None);
+    let node = install_node(externals);
     let lib = node.ancestors().nth(2).unwrap().join("lib");
     fs::create_dir_all(&lib).unwrap();
     fs::write(lib.join("libgcc_s.so.1"), "").unwrap();
@@ -2255,7 +2240,7 @@ async fn run_hook_js_always_runs_on_node24() {
     let js_str = js_hook.to_string_lossy().into_owned();
 
     let env = vec![
-        ("PATH".to_owned(), bin_path),
+        ("PATH".to_owned(), shell_path()),
         (
             "ACTIONS_RUNNER_FORCE_INTERNAL_NODE_VERSION".to_owned(),
             "node20".to_owned(),
@@ -2284,12 +2269,15 @@ async fn run_hook_js_always_runs_on_node24() {
     )
     .await;
     assert_eq!(ran.outcome, Outcome::Succeeded, "{:?}", sink.lines);
-    for line in [
-        format!("shell: {} {{0}}", node.display()),
-        format!("libraries=/usr/lib:/lib:{}", lib.display()),
-    ] {
+    let mut expected = vec![format!("shell: {} {{0}}", node.display())];
+    if cfg!(unix) {
+        expected.push(format!("libraries=/usr/lib:/lib:{}", lib.display()));
+    }
+    for line in expected {
         assert!(sink.lines.contains(&line), "{line}: {:?}", sink.lines);
     }
+    let ran = |line: &String| line.starts_with("libraries=");
+    assert!(sink.lines.iter().any(ran), "{:?}", sink.lines);
 }
 
 /// A runtime of another version is not good enough for a hook, and it stays
@@ -2301,12 +2289,14 @@ async fn run_hook_js_gets_the_runtime_like_an_action_does() {
     let mut contexts = fixture.contexts(&body);
     let mut job_state = job(&body);
     let root = fixture.directories.work.parent().unwrap().to_path_buf();
-    let node = install_hook_node(&fixture.directories.externals, Some(""));
+    let node = install_node(&fixture.directories.externals);
+    let marker = node.ancestors().nth(2).unwrap().join(".completed");
+    fs::write(marker, "").unwrap();
     let before = fs::read(&node).unwrap();
     let js_hook = root.join("hook.js");
     fs::write(&js_hook, "echo ran\n").unwrap();
     let js_str = js_hook.to_string_lossy().into_owned();
-    let env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    let env = vec![("PATH".to_owned(), shell_path())];
     let host = HookHost {
         directories: &fixture.directories,
         cwd: &root.to_string_lossy(),

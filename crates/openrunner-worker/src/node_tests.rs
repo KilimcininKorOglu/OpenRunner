@@ -106,6 +106,7 @@ async fn ensure_node_downloads_verifies_extracts_and_reuses_cache() {
         sha256: sha_static,
         strip_top_dir: true,
         extra_lib: None,
+        import_lib: None,
     };
     let locks = NodeLocks::default();
 
@@ -195,6 +196,7 @@ async fn ensure_node_extracts_musl_without_stripping_and_refuses_bad_checksum() 
         sha256: "0000000000000000000000000000000000000000000000000000000000000000",
         strip_top_dir: false,
         extra_lib: None,
+        import_lib: None,
     };
     let err = ensure_node(&externals, &bad_spec, &client, &locks, |_| Duration::ZERO).await;
     assert!(matches!(err, Err(NodeError::ChecksumMismatch { .. })));
@@ -300,6 +302,7 @@ async fn ensure_node_extracts_extra_lib_from_multi_stream_apk_and_revalidates() 
             archive_member: "usr/lib/libgcc_s.so.1",
             target_rel: "lib/libgcc_s.so.1",
         }),
+        import_lib: None,
     };
 
     let Ok(bin) = ensure_node(&externals, &spec, &client, &locks, |_| Duration::ZERO).await else {
@@ -366,6 +369,7 @@ async fn ensure_node_refuses_bad_extra_lib_checksum_or_missing_member() {
             archive_member: "usr/lib/libgcc_s.so.1",
             target_rel: "lib/libgcc_s.so.1",
         }),
+        import_lib: None,
     };
     let err_hash = ensure_node(&externals, &bad_hash, &client, &locks, |_| Duration::ZERO).await;
     assert!(matches!(err_hash, Err(NodeError::ChecksumMismatch { .. })));
@@ -390,6 +394,125 @@ async fn ensure_node_refuses_bad_extra_lib_checksum_or_missing_member() {
     assert!(!externals.join("node24_alpine").exists());
 }
 
+/// Serves a program and its import library. Gives their specification.
+async fn windows_runtime(dir: &Path, tls: &TlsMock) -> NodeBundleSpec {
+    for (at, bytes) in [("/node.exe", "program"), ("/node.lib", "library")] {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+            .mount(tls.server())
+            .await;
+    }
+    NodeBundleSpec {
+        url: Box::leak(tls.url("/node.exe").into_boxed_str()),
+        sha256: sha256_bytes(dir, "program", b"program"),
+        import_lib: Some(ImportLib {
+            url: Box::leak(tls.url("/node.lib").into_boxed_str()),
+            sha256: sha256_bytes(dir, "library", b"library"),
+        }),
+        ..*windows_bundle_spec(NodeArch::X64)
+    }
+}
+
+/// The two files of `win-x64` and `win-arm64` go to `node24/bin`.
+#[tokio::test(flavor = "current_thread")]
+async fn a_windows_runtime_is_a_program_and_its_import_library() {
+    let work = tempdir().unwrap();
+    let tls = TlsMock::start().await;
+    let spec = windows_runtime(work.path(), &tls).await;
+    let client = build_tls_client(&tls);
+    let externals = work.path().join("externals");
+    let locks = NodeLocks::default();
+    let install = || ensure_node(&externals, &spec, &client, &locks, |_| Duration::ZERO);
+
+    let bin = install().await.unwrap();
+    assert_eq!(bin, externals.join("node24/bin/node.exe"));
+    let library = externals.join("node24/bin/node.lib");
+    assert_eq!(fs::read_to_string(&bin).unwrap(), "program");
+    assert_eq!(fs::read_to_string(&library).unwrap(), "library");
+    install().await.unwrap();
+    assert_eq!(tls.server().received_requests().await.unwrap().len(), 2);
+
+    fs::remove_file(&library).unwrap();
+    install().await.unwrap();
+    assert_eq!(fs::read_to_string(&library).unwrap(), "library");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_windows_runtime_with_a_wrong_file_is_refused() {
+    let work = tempdir().unwrap();
+    let tls = TlsMock::start().await;
+    let good = windows_runtime(work.path(), &tls).await;
+    let wrong = "0000000000000000000000000000000000000000000000000000000000000000";
+    let library = good.import_lib.unwrap();
+    let wrong_program = NodeBundleSpec {
+        sha256: wrong,
+        ..good
+    };
+    let wrong_library = NodeBundleSpec {
+        import_lib: Some(ImportLib {
+            sha256: wrong,
+            ..library
+        }),
+        ..good
+    };
+    let client = build_tls_client(&tls);
+    let externals = work.path().join("externals");
+    let locks = NodeLocks::default();
+    for spec in [wrong_program, wrong_library] {
+        let result = ensure_node(&externals, &spec, &client, &locks, |_| Duration::ZERO).await;
+        assert!(
+            matches!(result, Err(NodeError::ChecksumMismatch { .. })),
+            "{result:?}"
+        );
+        assert!(!externals.join("node24").exists());
+        assert_eq!(
+            fs::read_dir(externals.join(".tmp")).unwrap().count(),
+            0,
+            "a file is left"
+        );
+    }
+}
+
+/// The values are in the published `SHASUMS256.txt` of the version.
+#[test]
+fn the_windows_runtimes_are_pinned() {
+    for (arch, name, program, library) in [
+        (
+            NodeArch::X64,
+            "win-x64",
+            "48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e",
+            "a0a84aa03917b578d286010b7521837e9ff1136ffb2e4a406c14316c33fd06f7",
+        ),
+        (
+            NodeArch::Arm64,
+            "win-arm64",
+            "d195496fd982b3eb399836039a4e94a110c887aa500d33ac3e4c0a4f347de096",
+            "2c0c3215d59c09d7c136da4949696dae121a299e9bdfc64cd9130a58610af63d",
+        ),
+    ] {
+        let spec = windows_bundle_spec(arch);
+        let import = spec.import_lib.unwrap();
+        assert_eq!((spec.arch, spec.dir_name), (arch, "node24"));
+        assert_eq!((spec.sha256, import.sha256), (program, library));
+        let base = bundle_spec(arch, ContainerLibc::Glibc).url;
+        let base = base.rsplit_once('/').unwrap().0;
+        assert_eq!(spec.url, format!("{base}/{name}/node.exe"));
+        assert_eq!(import.url, format!("{base}/{name}/node.lib"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn this_machine_uses_the_windows_runtime() {
+    assert_eq!(host_libc(), None);
+    for arch in [NodeArch::X64, NodeArch::Arm64] {
+        let spec = host_bundle_spec(arch, host_libc()).unwrap();
+        assert_eq!(spec, windows_bundle_spec(arch));
+    }
+}
+
+#[cfg(not(windows))]
 #[test]
 fn darwin_and_host_bundle_spec_cover_arm64_and_refuse_x64() {
     let darwin = host_bundle_spec(NodeArch::Arm64, None).unwrap();

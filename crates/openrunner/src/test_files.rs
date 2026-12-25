@@ -2,16 +2,22 @@
 //! system.
 
 use std::ffi::OsString;
-use std::fs::OpenOptions;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use openrunner_worker::node::{NodeArch, host_bundle_spec, host_libc};
 
 use crate::files::FileError;
 
 #[cfg(unix)]
 pub(crate) use std::os::unix::fs::{PermissionsExt, symlink};
 #[cfg(unix)]
+use unix::script_runner;
+#[cfg(unix)]
 pub(crate) use unix::{mode, set_mode, unremovable};
+#[cfg(windows)]
+use windows::script_runner;
 #[cfg(windows)]
 pub(crate) use windows::{PermissionsExt, mode, set_mode, symlink, unremovable};
 
@@ -29,6 +35,21 @@ pub(crate) fn shell_path() -> String {
     } else {
         "/usr/bin:/bin".to_owned()
     }
+}
+
+/// Puts a `node` that runs its script with `sh` where the runtime of this
+/// machine belongs below `externals`. Gives its path.
+pub(crate) fn install_node(externals: &Path) -> PathBuf {
+    let spec = host_bundle_spec(NodeArch::host().unwrap(), host_libc()).unwrap();
+    let dir = externals.join(spec.dir_name);
+    let node = spec.program(&dir);
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    script_runner(&node);
+    if spec.import_lib.is_some() {
+        fs::write(dir.join("bin/node.lib"), "").unwrap();
+    }
+    fs::write(dir.join(".completed"), spec.marker()).unwrap();
+    node
 }
 
 /// Whether `error` refuses a file because other accounts can read it.
@@ -76,6 +97,12 @@ mod unix {
     /// Gives `path` the permission bits `mode`.
     pub(crate) fn set_mode(path: &Path, mode: u32) {
         fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Makes `program` run the script that is its first argument with `sh`.
+    pub(super) fn script_runner(program: &Path) {
+        fs::write(program, "#!/bin/sh\nexec /bin/sh \"$1\"\n").unwrap();
+        set_mode(program, 0o755);
     }
 
     /// Keeps the file `name` in `dir` from being removed until the answer is
@@ -151,6 +178,18 @@ mod windows {
         let mut tool = Command::new("icacls");
         let changed = tool.arg(path).args(arguments).output().unwrap();
         assert!(changed.status.success(), "{changed:?}");
+    }
+
+    /// Makes `program` a copy of `sh`, with the library that it needs beside
+    /// it.
+    pub(super) fn script_runner(program: &Path) {
+        const LIBRARY: &str = "msys-2.0.dll";
+        let path = std::env::var_os("PATH").unwrap();
+        let shell = std::env::split_paths(&path)
+            .find(|dir| dir.join(LIBRARY).is_file())
+            .unwrap();
+        fs::copy(shell.join("sh.exe"), program).unwrap();
+        fs::copy(shell.join(LIBRARY), program.with_file_name(LIBRARY)).unwrap();
     }
 
     /// Keeps the file `name` in `dir` from being removed until the answer is
