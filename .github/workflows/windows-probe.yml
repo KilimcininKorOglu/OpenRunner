@@ -1,8 +1,7 @@
 name: Windows probe
 
-# Temporary: runs the arm64 job of ci.yml in copies. A process beside the job
-# writes every ten seconds to a commit status whether the programs that run the
-# job are alive, because a job that loses them leaves no log.
+# Temporary: shows that the test of a program outside the console fails when
+# the console is not asked, and that the whole suite passes several times.
 on:
   push:
     branches: [main]
@@ -11,20 +10,15 @@ on:
 
 permissions:
   contents: read
-  statuses: write
 
 env:
-  CARGO_TERM_COLOR: always
+  CARGO_TERM_COLOR: never
 
 jobs:
   probe:
-    name: Copy ${{ matrix.copy }}
-    strategy:
-      fail-fast: false
-      matrix:
-        copy: [1, 2, 3, 4]
+    name: Red and green
     runs-on: windows-11-arm
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       OPENRUNNER_ICU_DIR: ${{ github.workspace }}\.icu
     steps:
@@ -39,37 +33,23 @@ jobs:
           path: .icu/aarch64-pc-windows-msvc
           key: icu-${{ runner.os }}-aarch64-pc-windows-msvc-${{ hashFiles('tools/icu/build.sh', 'tools/icu/build-msvc.sh', 'tools/icu/filter.json') }}
           fail-on-cache-miss: true
-      - name: Show the processes whose parent ended or is younger
-        run: |
-          $all = @{}
-          Get-CimInstance Win32_Process | ForEach-Object { $all[$_.ProcessId] = $_ }
-          foreach ($p in $all.Values) {
-              $parent = $all[$p.ParentProcessId]
-              if (-not $parent) { "no parent: $($p.ProcessId) < $($p.ParentProcessId) $($p.Name)" }
-              elseif ($parent.CreationDate -gt $p.CreationDate) { "younger parent: $($p.ProcessId) $($p.Name) < $($parent.ProcessId) $($parent.Name)" }
-          }
-      - name: Watch the job from beside it
-        env:
-          TOKEN: ${{ github.token }}
-          COPY: ${{ matrix.copy }}
-        run: |
-          @'
-          $url = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/statuses/$env:GITHUB_SHA"
-          $headers = @{ Authorization = "Bearer $env:TOKEN" }
-          $log = "$env:RUNNER_TEMP\test.log"
-          for ($i = 0; $i -lt 80; $i++) {
-              $alive = (Get-Process Runner.*, hosted-compute-agent, provjobd* -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name):$($_.Id)" }) -join ' '
-              $last = if (Test-Path $log) { Get-Content $log -Tail 1 } else { 'before the tests' }
-              $text = "$(Get-Date -Format HH:mm:ss) [$alive] $last"
-              $body = @{ state = 'success'; context = "probe-$env:COPY"; description = $text.Substring(0, [Math]::Min(140, $text.Length)) } | ConvertTo-Json
-              try { $null = Invoke-RestMethod $url -Method Post -Headers $headers -Body $body -TimeoutSec 8 } catch { $_ | Out-File "$env:RUNNER_TEMP\watch.err" -Append }
-              Start-Sleep 10
-          }
-          '@ | Set-Content "$env:RUNNER_TEMP\beside.ps1"
-          $env:RUNNER_TRACKING_ID = ''
-          Start-Process pwsh -ArgumentList '-NoProfile', '-File', "$env:RUNNER_TEMP\beside.ps1" -WindowStyle Hidden
-      - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test
+      - name: The test fails without the question to the console
         timeout-minutes: 8
-        run: cargo test --workspace --all-targets --no-fail-fast 2>&1 | Tee-Object "$env:RUNNER_TEMP\test.log"
+        run: |
+          $file = 'crates/openrunner-worker/src/step_host.rs'
+          $text = [IO.File]::ReadAllText("$PWD/$file")
+          $broken = $text.Replace('if console::shares(pid)? {', 'if console::shares(pid).is_ok() {')
+          if ($broken -eq $text) { throw 'nothing was replaced' }
+          [IO.File]::WriteAllText("$PWD/$file", $broken)
+          $output = cargo test -p openrunner --test step_host outside_the_console 2>&1 | Out-String
+          $output
+          [IO.File]::WriteAllText("$PWD/$file", $text)
+          if ($output -notmatch 'outside_the_console_ends_without_the_waits_for_the_keys \.\.\. FAILED') { throw 'the test did not fail' }
+          exit 0
+      - name: The suite passes five times
+        timeout-minutes: 10
+        run: |
+          foreach ($round in 1..5) {
+              cargo test -p openrunner --test step_host
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
