@@ -72,10 +72,16 @@ fn a_pattern_on_windows_matches_the_recorded_files() {
     let (trees, cases) = recorded();
     let root = r"C:\work\Some Dir\run";
     let mut checked = 0;
-    // The search in a share that is not there fails only on the disk.
-    let on_disk = |case: &&Json| case["tree"] != "plain" || case.to_string().contains("no-such");
+    // A share that is not there, a link and a letter that the file system
+    // reads in its own way count only on the disk.
+    let on_disk = |case: &&Json| {
+        let text = case["patterns"].to_string();
+        let tree = &case["tree"];
+        text.contains("no-such") || text.contains("ςx") || tree != "plain" && tree != "greek"
+    };
     for case in cases.iter().filter(|case| !on_disk(case)) {
-        let files = trees["plain"].as_object().unwrap().keys();
+        let tree = &trees[case["tree"].as_str().unwrap()];
+        let files = tree.as_object().unwrap().keys();
         let names: Vec<String> = files
             .filter(|name| !name.ends_with('/'))
             .map(|name| format!(r"{root}\{}", name.replace('/', "\\")))

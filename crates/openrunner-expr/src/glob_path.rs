@@ -121,17 +121,23 @@ impl Paths {
         left == right || self.windows && left.chars().map(fold).eq(right.chars().map(fold))
     }
 
-    /// The forms of `ch` that count as the same letter.
-    pub(crate) fn letters(self, ch: char) -> [char; 3] {
-        if !self.windows {
-            return [ch; 3];
+    /// Whether two letters are the same.
+    pub(crate) fn same_letter(self, left: char, right: char) -> bool {
+        left == right || self.windows && fold(left) == fold(right)
+    }
+
+    /// Whether the letters from `low` to `high` hold `ch`, in any case.
+    pub(crate) fn in_range(self, ch: char, low: char, high: char) -> bool {
+        let mut range = low..=high;
+        if range.contains(&ch) || !self.windows {
+            return range.contains(&ch);
         }
-        let mut lower = ch.to_lowercase();
-        let small = match (lower.next(), lower.next()) {
-            (Some(one), None) if fold(one) == fold(ch) => one,
-            _ => ch,
-        };
-        [ch, fold(ch), small]
+        if ch.is_ascii() {
+            // An ASCII letter is the same only as its other ASCII case.
+            return range.contains(&ch.to_ascii_uppercase())
+                || range.contains(&ch.to_ascii_lowercase());
+        }
+        range.any(|other| fold(other) == fold(ch))
     }
 
     /// What tells whether two searches start at the same path.

@@ -708,15 +708,14 @@ fn match_atoms(atoms: &[GlobAtom], chars: &[char], paths: Paths) -> bool {
 fn atom_matches_char(atom: &GlobAtom, ch: char, paths: Paths) -> bool {
     match atom {
         GlobAtom::Question => true,
-        GlobAtom::Literal(lit) => paths.letters(ch).contains(lit),
+        GlobAtom::Literal(lit) => paths.same_letter(ch, *lit),
         GlobAtom::Class {
             negated,
             ranges,
             singles,
         } => {
-            let in_set = paths.letters(ch).iter().any(|ch| {
-                singles.contains(ch) || ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(ch))
-            });
+            let in_set = singles.iter().any(|&one| paths.same_letter(ch, one))
+                || ranges.iter().any(|&(lo, hi)| paths.in_range(ch, lo, hi));
             in_set ^ *negated
         }
         GlobAtom::Star => false,

@@ -862,11 +862,9 @@ fn format_display_simplifies_single_parenthesized_container_parameters() {
     }
 }
 
-#[cfg(unix)]
 mod hash_files_tests {
     use std::fs;
-    use std::os::unix::fs::symlink;
-    use std::path::Path;
+    use std::path::MAIN_SEPARATOR as SEP;
 
     use tempfile::TempDir;
 
@@ -961,9 +959,9 @@ mod hash_files_tests {
                 format!("Search root directory: '{ws}'"),
                 "Search pattern: 'sub/deep, !none'".to_owned(),
                 "Match Pattern: sub/deep\n!none".to_owned(),
-                format!("{ws}/sub/deep"),
-                format!("Skip directory '{ws}/sub/deep'."),
-                format!("{ws}/sub/deep/c.txt"),
+                format!("{ws}{SEP}sub{SEP}deep"),
+                format!("Skip directory '{ws}{SEP}sub{SEP}deep'."),
+                format!("{ws}{SEP}sub{SEP}deep{SEP}c.txt"),
                 "Found 1 files to hash.".to_owned(),
                 format!("Hash result: '{hash}'"),
                 "undefined".to_owned(),
@@ -1033,8 +1031,12 @@ mod hash_files_tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn follows_symlinks_detects_cycles_and_refuses_broken_links_by_default() {
+        use std::os::unix::fs::symlink;
+        use std::path::Path;
+
         let dir = make_tree();
         let root = dir.path();
         let ws = root.to_string_lossy();

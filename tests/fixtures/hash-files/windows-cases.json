@@ -16,6 +16,10 @@
       "ısı.txt": "dotless",
       "empty/": ""
     },
+    "greek": {
+      "σx.txt": "sigma",
+      "ΣY.txt": "capital"
+    },
     "links": {
       "a.txt": "hello",
       "sub/b.txt": "world",
@@ -95,6 +99,12 @@
     {"tree": "plain", "patterns": ["none*"]},
     {"tree": "plain", "patterns": ["# note", "", "a.txt"]},
     {"tree": "plain", "patterns": ["!a.txt"]},
+    {"tree": "plain", "patterns": ["\\\\no-such-server.invalid\\share\\*.txt"]},
+    {"tree": "greek", "patterns": ["ς*.txt"]},
+    {"tree": "greek", "patterns": ["ςx.txt"]},
+    {"tree": "greek", "patterns": ["[ς]*.txt"]},
+    {"tree": "greek", "patterns": ["[ς-ς]*.txt"]},
+    {"tree": "greek", "patterns": ["[!ς]*.txt"]},
     {"tree": "links", "patterns": ["**"]},
     {"tree": "links", "patterns": ["**"], "follow": true},
     {"tree": "links", "patterns": ["**/*.txt"]},
