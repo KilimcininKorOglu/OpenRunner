@@ -22,7 +22,7 @@ use crate::password::tests::Console;
 use crate::restart::{Restarter, StartCheck};
 use crate::settings::tests::store;
 use crate::setup::tests::settings;
-use crate::test_files::symlink;
+use crate::test_files::{bin_link, installed_binary, link_binary, linked_binary};
 use crate::update::tests::{mount_here, sample_signer, trust_client};
 use crate::updates::tests::{NEW, updates};
 
@@ -87,8 +87,11 @@ impl Process {
     }
 
     fn binary(&self, version: &str) -> PathBuf {
-        let versions = self.root.path().join("versions");
-        versions.join(version).join("openrunner")
+        installed_binary(self.root.path(), version)
+    }
+
+    fn link(&self) -> PathBuf {
+        bin_link(self.root.path(), "link")
     }
 
     /// Makes `version` the installed one.
@@ -96,13 +99,11 @@ impl Process {
         let binary = self.binary(version);
         fs::create_dir_all(binary.parent().unwrap()).unwrap();
         fs::write(&binary, "old").unwrap();
-        let next = self.root.path().join("next");
-        symlink(binary, &next).unwrap();
-        fs::rename(next, self.root.path().join("link")).unwrap();
+        link_binary(&binary, &self.link());
     }
 
     fn installed(&self) -> PathBuf {
-        fs::read_link(self.root.path().join("link")).unwrap()
+        linked_binary(&self.link())
     }
 
     fn logged(&self) -> Vec<String> {

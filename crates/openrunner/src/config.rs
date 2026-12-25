@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, is_separator};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -29,7 +29,10 @@ pub const DEFAULT_DATA_DIR: &str = "/var/lib/openrunner";
 pub const DEFAULT_DATA_DIR: &str = r"C:\ProgramData\openrunner";
 pub const DEFAULT_UPDATE_URL: &str =
     "https://api.github.com/repos/KilimcininKorOglu/OpenRunner/releases";
+#[cfg(unix)]
 pub const DEFAULT_BIN_LINK: &str = "/usr/local/bin/openrunner";
+#[cfg(windows)]
+pub const DEFAULT_BIN_LINK: &str = r"C:\ProgramData\openrunner\versions\current\openrunner.exe";
 /// The version sent to GitHub. GitHub refuses versions it considers too old.
 pub const DEFAULT_REPORTED_VERSION: &str = "3.0.0";
 /// The system label that marks an `OpenRunner` registration.
@@ -1263,7 +1266,7 @@ fn parse_update_url((key, raw): (&'static str, Raw)) -> Result<String, ConfigErr
 
 /// Validates a target symlink path: non-empty absolute file path, not root.
 pub(crate) fn validate_bin_link(raw: &str) -> Result<PathBuf, &'static str> {
-    if raw.is_empty() || raw.contains(['\n', '\r']) || raw == "/" || raw.ends_with('/') {
+    if raw.is_empty() || raw.contains(['\n', '\r']) || raw.ends_with(is_separator) {
         return Err("must be a non-root absolute file path");
     }
     let path = PathBuf::from(raw);

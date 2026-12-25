@@ -23,7 +23,7 @@ use crate::password::tests::Console;
 use crate::remove::tests as removing;
 use crate::remove::tests::REMOVE_TOKEN;
 use crate::restart::StartCheck;
-use crate::test_files::{set_mode, symlink};
+use crate::test_files::{bin_link, installed_binary, link_binary, linked_binary, set_mode};
 use crate::update::tests::{TestSigner, mount_here, sample_signer, trust_client};
 use crate::updates::tests::{NEW, find, updates};
 
@@ -772,10 +772,10 @@ async fn values_that_cannot_be_removed_are_reported() {
 /// was started through the link to the returned binary.
 fn updatable(tls: &TlsMock, url: &str) -> (Machine, PathBuf) {
     let machine = Machine::new(tls, &format!("update_url = \"{url}\"\n"));
-    let old = machine.data().join("versions/0.0.1/openrunner");
+    let old = installed_binary(&machine.data(), "0.0.1");
     fs::create_dir_all(old.parent().unwrap()).unwrap();
     fs::write(&old, "old").unwrap();
-    symlink(&old, machine.data().join("link")).unwrap();
+    link_binary(&old, &bin_link(&machine.data(), "link"));
     find(&machine.updates, NEW);
     (machine, old)
 }
@@ -788,11 +788,9 @@ async fn an_update_installs_the_version_that_was_found() {
     let started = machine.operations.update();
     let ended = machine.carried_out(started).await;
     assert_eq!(ended, done(1, Kind::Update, NEW));
-    let installed = machine.data().join("versions/999.0.0/openrunner");
-    assert_eq!(
-        fs::read_link(machine.data().join("link")).unwrap(),
-        installed
-    );
+    let installed = installed_binary(&machine.data(), NEW);
+    let link = bin_link(&machine.data(), "link");
+    assert_eq!(linked_binary(&link), installed);
     assert_eq!(fs::read(&installed).unwrap(), binary);
     assert_eq!(machine.updates.new_version(), None);
     assert_eq!(machine.logged(), Vec::<String>::new());
@@ -823,7 +821,7 @@ async fn a_failed_update_tells_why_and_keeps_the_version() {
         let started = machine.operations.update();
         let ended = machine.carried_out(started).await;
         assert_eq!((ended.state, ended.code), (State::Failed, Some(code)));
-        assert_eq!(fs::read_link(machine.data().join("link")).unwrap(), old);
+        assert_eq!(linked_binary(&bin_link(&machine.data(), "link")), old);
         assert_eq!(machine.updates.new_version().as_deref(), Some(NEW));
         let log = machine.logged();
         assert_eq!(log.len(), 1, "{log:?}");

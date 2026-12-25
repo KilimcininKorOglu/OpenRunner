@@ -813,7 +813,8 @@ fn update_code(error: &UpdateError) -> &'static str {
         | UpdateError::ChecksumMismatch { .. }
         | UpdateError::Signature(_)
         | UpdateError::NotElf
-        | UpdateError::NotMachO => "not_trusted",
+        | UpdateError::NotMachO
+        | UpdateError::NotPe => "not_trusted",
         UpdateError::Io { .. } | UpdateError::LinkIsDirectory(_) => "not_installed",
         UpdateError::Config(_) | UpdateError::UnsupportedArch(_) | UpdateError::Terminal(_) => {
             "internal"

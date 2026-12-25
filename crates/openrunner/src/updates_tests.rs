@@ -9,7 +9,9 @@ use tempfile::TempDir;
 use super::*;
 use crate::config::Config;
 use crate::settings::tests::store;
-use crate::test_files::{set_mode, symlink};
+#[cfg(unix)]
+use crate::test_files::symlink;
+use crate::test_files::{bin_link, set_mode};
 use crate::update::tests::{mount_here, sample_signer, trust_client};
 
 /// A version that is newer than each version of this program.
@@ -19,7 +21,7 @@ pub(crate) const NEW: &str = "999.0.0";
 /// `link` in it. `client` loads what the key of [`sample_signer`] signed.
 pub(crate) fn updates(data: &Path, settings: Rc<SettingsStore>, client: Client) -> Rc<Updates> {
     let download: Download = Box::new(move || Ok(client.clone()));
-    let link = data.join("link");
+    let link = bin_link(data, "link");
     Rc::new(Updates {
         public_key: sample_signer().pub_b64,
         ..Updates::new(Some(&link), data, settings, download)
@@ -71,20 +73,22 @@ async fn a_failed_look_keeps_what_an_earlier_one_found() {
     assert_eq!(updates.new_version().as_deref(), Some("998.0.0"));
 }
 
-/// The service can write to its own directory and not to the one of the
-/// link that a user calls.
+/// Whether a process that was started through `link` and serves `data` in
+/// `root` can install a version.
+fn can_install(root: &Path, link: Option<&Path>) -> bool {
+    let download: Download = Box::new(|| Ok(Client::new()));
+    let data = root.join("data");
+    Updates::new(link, &data, settings(root, ""), download).can_install()
+}
+
 #[test]
 fn a_version_can_be_installed_only_where_the_service_can_write() {
     let root = TempDir::new().unwrap();
     let (data, bin) = (root.path().join("data"), root.path().join("bin"));
-    let (versions, link) = (data.join("versions"), bin.join("openrunner"));
+    let (versions, link) = (data.join("versions"), bin_link(&bin, "openrunner"));
     fs::create_dir_all(&data).unwrap();
     fs::create_dir_all(&bin).unwrap();
-    let can_install = |link: Option<&Path>| {
-        let download: Download = Box::new(|| Ok(Client::new()));
-        Updates::new(link, &data, settings(root.path(), ""), download).can_install()
-    };
-    symlink(versions.join("1.0.0/openrunner"), &link).unwrap();
+    let can_install = |link: Option<&Path>| can_install(root.path(), link);
     assert!(!can_install(Some(&link)), "there is no versions directory");
     fs::create_dir(&versions).unwrap();
     assert!(can_install(Some(&link)));
@@ -93,13 +97,24 @@ fn a_version_can_be_installed_only_where_the_service_can_write() {
     let direct = can_install(Some(&link));
     set_mode(&bin, 0o700);
     assert!(!direct, "the link cannot be replaced");
+}
 
-    fs::remove_file(&link).unwrap();
+/// The service can write to its own directory and not to the one of the
+/// link that a user calls.
+#[cfg(unix)]
+#[test]
+fn a_version_can_be_installed_through_the_link_of_the_service() {
+    let root = TempDir::new().unwrap();
+    let bin = root.path().join("bin");
+    let versions = root.path().join("data/versions");
+    let link = bin.join("openrunner");
+    fs::create_dir_all(&versions).unwrap();
+    fs::create_dir_all(&bin).unwrap();
     symlink(versions.join("openrunner"), &link).unwrap();
     set_mode(&bin, 0o500);
-    let through_own = can_install(Some(&link));
+    let through_own = can_install(root.path(), Some(&link));
     set_mode(&versions, 0o500);
-    let read_only = can_install(Some(&link));
+    let read_only = can_install(root.path(), Some(&link));
     set_mode(&versions, 0o700);
     set_mode(&bin, 0o700);
     assert!(through_own, "the link of the service can be replaced");

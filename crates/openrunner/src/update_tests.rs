@@ -12,7 +12,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
+#[cfg(unix)]
 use crate::test_files::symlink;
+use crate::test_files::{bin_link, installed_binary, link_binary, linked_binary};
 
 #[derive(Clone, Default)]
 struct TestTerminal {
@@ -218,6 +220,12 @@ fn fake_macho(tag: &[u8]) -> Vec<u8> {
     out
 }
 
+fn fake_pe(tag: &[u8]) -> Vec<u8> {
+    let mut out = b"MZ\x90\x00".to_vec();
+    out.extend_from_slice(tag);
+    out
+}
+
 fn release_json(tag: &str, assets: &[(&str, String)]) -> String {
     let list: Vec<serde_json::Value> = assets
         .iter()
@@ -254,22 +262,17 @@ fn setup_installed_v010() -> TempLayout {
         panic!("tempdir");
     };
     let data_dir = dir.path().join("data");
-    let old_dir = data_dir.join("versions/0.1.0");
+    let old_bin = installed_binary(&data_dir, "0.1.0");
     let bin_dir = dir.path().join("bin");
-    let Ok(()) = fs::create_dir_all(&old_dir) else {
-        panic!("create old_dir");
-    };
+    fs::create_dir_all(old_bin.parent().unwrap()).unwrap();
     let Ok(()) = fs::create_dir_all(&bin_dir) else {
         panic!("create bin_dir");
     };
-    let old_bin = old_dir.join("openrunner");
     let Ok(()) = fs::write(&old_bin, b"\x7fELF-old") else {
         panic!("write old_bin");
     };
-    let bin_link = bin_dir.join("openrunner");
-    let Ok(()) = symlink(&old_bin, &bin_link) else {
-        panic!("symlink");
-    };
+    let bin_link = bin_link(&bin_dir, "openrunner");
+    link_binary(&old_bin, &bin_link);
     TempLayout {
         _dir: dir,
         data_dir,
@@ -417,7 +420,7 @@ async fn valid_release_installs_new_version_and_updates_symlink() {
         panic!("expected update to succeed");
     };
 
-    let installed = layout.data_dir.join("versions/0.1.1/openrunner");
+    let installed = installed_binary(&layout.data_dir, "0.1.1");
     assert_eq!(
         fs::read(&installed).ok().as_deref(),
         Some(payload.as_slice())
@@ -425,7 +428,7 @@ async fn valid_release_installs_new_version_and_updates_symlink() {
     // Elsewhere a program has the access list of its directory.
     #[cfg(unix)]
     assert_eq!(crate::test_files::mode(&installed), 0o755);
-    assert_eq!(fs::read_link(&layout.bin_link).ok(), Some(installed));
+    assert_eq!(linked_binary(&layout.bin_link), installed);
     assert!(term.output().contains("Updated openrunner to 0.1.1"));
 }
 
@@ -445,7 +448,7 @@ async fn check_only_reports_availability_without_changing_files() {
 
     assert_eq!(term.output(), "Update available: 0.1.0 -> 0.1.1\n");
     assert!(!layout.data_dir.join("versions/0.1.1").exists());
-    assert_eq!(fs::read_link(&layout.bin_link).ok(), Some(layout.old_bin));
+    assert_eq!(linked_binary(&layout.bin_link), layout.old_bin);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -475,8 +478,8 @@ async fn same_version_skips_unless_forced_and_downgrade_requires_force() {
         panic!("forced downgrade");
     };
     assert_eq!(
-        fs::read_link(&layout.bin_link).ok(),
-        Some(layout.data_dir.join("versions/0.0.9/openrunner"))
+        linked_binary(&layout.bin_link),
+        installed_binary(&layout.data_dir, "0.0.9")
     );
 }
 
@@ -502,11 +505,8 @@ async fn corrupt_signatures_and_bad_checksum_fail_without_changing_symlink() {
     let opts = default_opts(&layout, tls.url("/releases"));
     let res = run_with_key(&trust_client(&tls), &opts, &signer.pub_b64, &mut term).await;
     assert!(matches!(res, Err(UpdateError::Signature(_))), "{res:?}");
-    assert!(!layout.data_dir.join("versions/0.1.1/openrunner").exists());
-    assert_eq!(
-        fs::read_link(&layout.bin_link).ok(),
-        Some(layout.old_bin.clone())
-    );
+    assert!(!installed_binary(&layout.data_dir, "0.1.1").exists());
+    assert_eq!(linked_binary(&layout.bin_link), layout.old_bin);
 
     let tls2 = TlsMock::start().await;
     mount_custom_assets(
@@ -720,6 +720,7 @@ pub(crate) async fn mount_here(tls: &TlsMock, tag: &str, signer: &TestSigner) ->
     let asset = asset_name_for(os, std::env::consts::ARCH).unwrap();
     let binary = match os {
         "macos" => fake_macho(tag.as_bytes()),
+        "windows" => fake_pe(tag.as_bytes()),
         _ => fake_elf(tag.as_bytes()),
     };
     mount_named_release(tls, signer, tag, asset, &binary).await;
@@ -728,6 +729,7 @@ pub(crate) async fn mount_here(tls: &TlsMock, tag: &str, signer: &TestSigner) ->
 
 /// Updates an install whose link points to `through`, another link beside
 /// the data directory or in it. Returns the install and that link.
+#[cfg(unix)]
 async fn updated_through(through: &str) -> (TempLayout, PathBuf) {
     let signer = sample_signer();
     let tls = TlsMock::start().await;
@@ -751,6 +753,7 @@ async fn updated_through(through: &str) -> (TempLayout, PathBuf) {
 }
 
 /// The service can write there, and the link that users call stays.
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn the_link_in_the_versions_directory_is_replaced_when_the_given_one_points_to_it() {
     let (layout, own) = updated_through("data/versions/openrunner").await;
@@ -760,6 +763,7 @@ async fn the_link_in_the_versions_directory_is_replaced_when_the_given_one_point
 }
 
 /// What another link shows may belong to another program.
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn no_other_link_is_replaced_instead_of_the_given_one() {
     for name in ["data/current", "data/versions/other", "bin/other"] {
@@ -768,6 +772,80 @@ async fn no_other_link_is_replaced_instead_of_the_given_one() {
         assert_eq!(fs::read_link(&layout.bin_link).unwrap(), installed);
         assert_eq!(fs::read_link(&other).unwrap(), layout.old_bin, "{name}");
     }
+}
+
+/// Installs the version 0.1.1 with the content `binary` for Windows.
+async fn updated_on_windows(layout: &TempLayout, binary: &[u8]) -> Result<(), UpdateError> {
+    let asset = "openrunner-windows-arm64.exe";
+    let signer = sample_signer();
+    let tls = TlsMock::start().await;
+    mount_named_release(&tls, &signer, "v0.1.1", asset, binary).await;
+    let mut options = default_opts(layout, tls.url("/releases"));
+    options.os = "windows".to_owned();
+    let mut terminal = TestTerminal::default();
+    run_with_key(
+        &trust_client(&tls),
+        &options,
+        &signer.pub_b64,
+        &mut terminal,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_windows_update_takes_only_a_windows_executable() {
+    for (arch, asset) in [
+        ("x86_64", Some("openrunner-windows-x64.exe")),
+        ("aarch64", Some("openrunner-windows-arm64.exe")),
+        ("x86", None),
+    ] {
+        assert_eq!(asset_name_for("windows", arch).ok(), asset, "{arch}");
+    }
+    let layout = setup_installed_v010();
+    let installed = installed_binary(&layout.data_dir, "0.1.1");
+    for other in [fake_elf(b"elf"), fake_macho(b"mach-o"), b"M".to_vec()] {
+        let refused = updated_on_windows(&layout, &other).await;
+        assert!(matches!(refused, Err(UpdateError::NotPe)), "{refused:?}");
+        assert!(!installed.exists());
+        assert_eq!(linked_binary(&layout.bin_link), layout.old_bin);
+    }
+    let binary = fake_pe(b"v0.1.1");
+    updated_on_windows(&layout, &binary).await.unwrap();
+    assert_eq!(fs::read(&installed).unwrap(), binary);
+    assert_eq!(linked_binary(&layout.bin_link), installed);
+}
+
+/// The file of a program that runs cannot be replaced: the same version can
+/// still be installed again, and another content under its name cannot.
+#[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_version_that_still_runs_can_be_installed_again() {
+    use std::process::{Command, Stdio};
+    let system = std::env::var("SystemRoot").unwrap();
+    let binary = fs::read(format!(r"{system}\System32\cmd.exe")).unwrap();
+    let layout = setup_installed_v010();
+    updated_on_windows(&layout, &binary).await.unwrap();
+    // It waits for the input that this test holds.
+    let mut program = Command::new(&layout.bin_link)
+        .args(["/D", "/C", "set /p line="])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    link_binary(&layout.old_bin, &layout.bin_link);
+    let other = updated_on_windows(&layout, &fake_pe(b"other")).await;
+    let after_other = linked_binary(&layout.bin_link);
+    let again = updated_on_windows(&layout, &binary).await;
+    drop(program.stdin.take());
+    program.wait().unwrap();
+    assert!(matches!(other, Err(UpdateError::Io { .. })), "{other:?}");
+    assert_eq!(after_other, layout.old_bin);
+    again.unwrap();
+    let installed = installed_binary(&layout.data_dir, "0.1.1");
+    assert_eq!(linked_binary(&layout.bin_link), installed);
+    assert_eq!(fs::read(&installed).unwrap(), binary);
+    let files = fs::read_dir(installed.parent().unwrap()).unwrap();
+    assert_eq!(files.count(), 1, "no temporary file stays");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -793,9 +871,9 @@ async fn macos_arm64_update_verifies_macho_and_refuses_elf_and_macos_x64() {
     let Ok(()) = run_with_key(&trust_client(&tls), &opts, &signer.pub_b64, &mut term).await else {
         panic!("expected macOS arm64 update with Mach-O payload to succeed");
     };
-    let installed = layout.data_dir.join("versions/0.1.1/openrunner");
+    let installed = installed_binary(&layout.data_dir, "0.1.1");
     assert_eq!(fs::read(&installed).ok().as_deref(), Some(macho.as_slice()));
-    assert_eq!(fs::read_link(&layout.bin_link).ok(), Some(installed));
+    assert_eq!(linked_binary(&layout.bin_link), installed);
 
     let tls_elf = TlsMock::start().await;
     let elf = fake_elf(b"not-macho");

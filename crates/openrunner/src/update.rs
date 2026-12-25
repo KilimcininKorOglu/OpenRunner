@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use aws_lc_rs::digest::{Context, SHA256};
+use aws_lc_rs::digest::{Context, SHA256, digest};
 use minisign_verify::{PublicKey, Signature};
 use openrunner_protocol::http::{self, HttpError};
 use reqwest::Client;
@@ -29,15 +29,20 @@ pub const MAX_SIGNATURE_BYTES: usize = 8 * 1024;
 /// Maximum binary download size (64 MiB).
 pub const MAX_BINARY_BYTES: usize = 64 * 1024 * 1024;
 
-const ELF_MAGIC: [u8; 4] = *b"\x7fELF";
-const MACHO64_MAGIC: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
+const ELF_MAGIC: &[u8] = b"\x7fELF";
+const MACHO64_MAGIC: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe];
+const PE_MAGIC: &[u8] = b"MZ";
 const CHECKSUMS_ASSET: &str = "SHA256SUMS";
 const CHECKSUMS_SIG_ASSET: &str = "SHA256SUMS.minisig";
 /// `<data_dir>/versions`: a directory for each installed version.
 pub const VERSIONS: &str = "versions";
 /// The file name of the binary in the directory of its version, and of the
 /// link beside these directories that the service can replace.
-const BINARY: &str = "openrunner";
+#[cfg(unix)]
+pub(crate) const BINARY: &str = "openrunner";
+/// The file name of the binary in the directory of its version.
+#[cfg(windows)]
+pub(crate) const BINARY: &str = "openrunner.exe";
 #[cfg(unix)]
 const VERSION_DIR_MODE: u32 = 0o755;
 #[cfg(unix)]
@@ -91,6 +96,8 @@ pub enum UpdateError {
     NotElf,
     #[error("downloaded binary is not a 64-bit Mach-O executable")]
     NotMachO,
+    #[error("downloaded binary is not a Windows executable")]
+    NotPe,
     #[error("symlink target is an existing directory: {0}")]
     LinkIsDirectory(PathBuf),
     #[error(transparent)]
@@ -150,6 +157,7 @@ fn parse_part(part: &str, whole: &str) -> Result<u64, UpdateError> {
 enum BinaryFormat {
     Elf,
     MachO64,
+    Pe,
 }
 
 impl BinaryFormat {
@@ -157,14 +165,16 @@ impl BinaryFormat {
         match os {
             "linux" => Ok(Self::Elf),
             "macos" => Ok(Self::MachO64),
+            "windows" => Ok(Self::Pe),
             other => Err(UpdateError::UnsupportedArch(other.to_owned())),
         }
     }
 
-    const fn magic(self) -> [u8; 4] {
+    const fn magic(self) -> &'static [u8] {
         match self {
             Self::Elf => ELF_MAGIC,
             Self::MachO64 => MACHO64_MAGIC,
+            Self::Pe => PE_MAGIC,
         }
     }
 
@@ -172,6 +182,7 @@ impl BinaryFormat {
         match self {
             Self::Elf => UpdateError::NotElf,
             Self::MachO64 => UpdateError::NotMachO,
+            Self::Pe => UpdateError::NotPe,
         }
     }
 }
@@ -349,6 +360,7 @@ pub async fn newer_version(
 /// The link that an update of `bin_link` replaces. When `bin_link` points to
 /// the link in the versions directory of `data_dir`, that one is replaced,
 /// because the service can write there. No other link is followed.
+#[cfg(unix)]
 #[must_use]
 pub fn replaced_link(bin_link: &Path, data_dir: &Path) -> PathBuf {
     let own = data_dir.join(VERSIONS).join(BINARY);
@@ -360,10 +372,28 @@ pub fn replaced_link(bin_link: &Path, data_dir: &Path) -> PathBuf {
 
 /// Whether the link that an update of `bin_link` replaces points to the
 /// binary of `version` in `data_dir`.
+#[cfg(unix)]
 #[must_use]
 pub fn leads_to(bin_link: &Path, data_dir: &Path, version: &str) -> bool {
     let binary = data_dir.join(VERSIONS).join(version).join(BINARY);
     fs::read_link(replaced_link(bin_link, data_dir)).is_ok_and(|target| target == binary)
+}
+
+/// The link that an update of `bin_link` replaces: the directory of the
+/// binary, which leads to the directory of a version.
+#[cfg(windows)]
+#[must_use]
+pub fn replaced_link(bin_link: &Path, _data_dir: &Path) -> PathBuf {
+    bin_link.parent().unwrap_or(bin_link).to_path_buf()
+}
+
+/// Whether `bin_link` is the binary of `version` in `data_dir`.
+#[cfg(windows)]
+#[must_use]
+pub fn leads_to(bin_link: &Path, data_dir: &Path, version: &str) -> bool {
+    let binary = data_dir.join(VERSIONS).join(version).join(BINARY);
+    let ids = [bin_link, &binary].map(crate::files::file_id);
+    matches!(ids, [Ok(linked), Ok(installed)] if linked == installed)
 }
 
 async fn fetch_and_resolve(
@@ -478,11 +508,21 @@ async fn install_verified(
 
     ensure_link_not_dir(&link)?;
     let dest_bin = version_dir.join(BINARY);
-    fs::rename(&temp_bin, &dest_bin).map_err(|source| io_err(&dest_bin, source))?;
-    bin_guard.disarm();
+    match fs::rename(&temp_bin, &dest_bin) {
+        Ok(()) => bin_guard.disarm(),
+        // A file that a program runs cannot be replaced on every system. The
+        // one that is there may be the same.
+        Err(source) if !holds(&dest_bin, &expected_sha) => return Err(io_err(&dest_bin, source)),
+        Err(_) => {}
+    }
     dir_guard.remove_if_created = false;
     sync_dir(&version_dir)?;
     replace_symlink_atomic(&dest_bin, &link)
+}
+
+/// Whether the file `path` has the SHA-256 digest `sha`.
+fn holds(path: &Path, sha: &str) -> bool {
+    fs::read(path).is_ok_and(|bytes| hex_lower(digest(&SHA256, &bytes).as_ref()) == sha)
 }
 
 /// Maps `arch` to the Linux release binary asset name.
@@ -504,6 +544,8 @@ pub fn asset_name_for(os: &str, arch: &str) -> Result<&'static str, UpdateError>
         ("linux", "x86_64") => Ok("openrunner-linux-x64"),
         ("linux", "aarch64") => Ok("openrunner-linux-arm64"),
         ("macos", "aarch64") => Ok("openrunner-darwin-arm64"),
+        ("windows", "x86_64") => Ok("openrunner-windows-x64.exe"),
+        ("windows", "aarch64") => Ok("openrunner-windows-arm64.exe"),
         (os, arch) => Err(UpdateError::UnsupportedArch(format!("{os}/{arch}"))),
     }
 }
@@ -802,18 +844,6 @@ fn open_to_all(version_dir: &Path) -> io::Result<()> {
     fs::set_permissions(version_dir, fs::Permissions::from_mode(VERSION_DIR_MODE))
 }
 
-/// Makes `link` a link to the binary `target`.
-#[cfg(unix)]
-fn link_to(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-/// Makes no link: a version is not installed on Windows.
-#[cfg(windows)]
-fn link_to(_target: &Path, _link: &Path) -> io::Result<()> {
-    Err(io::Error::from(io::ErrorKind::Unsupported))
-}
-
 fn ensure_version_dir(version_dir: &Path) -> Result<DirGuard, UpdateError> {
     let existed = version_dir.exists();
     fs::create_dir_all(version_dir).map_err(|e| io_err(version_dir, e))?;
@@ -845,12 +875,26 @@ fn replace_symlink_atomic(target: &Path, bin_link: &Path) -> Result<(), UpdateEr
         )
     })?;
     fs::create_dir_all(link_dir).map_err(|e| io_err(link_dir, e))?;
-    let temp_link = unique_temp_path(link_dir, ".openrunner.link.tmp");
-    let mut guard = TempPathGuard::new(temp_link.clone());
-    link_to(target, &temp_link).map_err(|e| io_err(&temp_link, e))?;
-    fs::rename(&temp_link, bin_link).map_err(|e| io_err(bin_link, e))?;
-    guard.disarm();
+    link_to(target, bin_link, link_dir)?;
     sync_dir(link_dir)
+}
+
+/// Makes `link` in `dir` a link to the binary `target` in one step.
+#[cfg(unix)]
+fn link_to(target: &Path, link: &Path, dir: &Path) -> Result<(), UpdateError> {
+    let temp_link = unique_temp_path(dir, ".openrunner.link.tmp");
+    let mut guard = TempPathGuard::new(temp_link.clone());
+    std::os::unix::fs::symlink(target, &temp_link).map_err(|e| io_err(&temp_link, e))?;
+    fs::rename(&temp_link, link).map_err(|e| io_err(link, e))?;
+    guard.disarm();
+    Ok(())
+}
+
+/// Leads the directory `link` to the one of the binary `target` in one step.
+#[cfg(windows)]
+fn link_to(target: &Path, link: &Path, _dir: &Path) -> Result<(), UpdateError> {
+    let version_dir = target.parent().unwrap_or(target);
+    openrunner_windows::junction::point(link, version_dir).map_err(|e| io_err(link, e))
 }
 
 fn sync_dir(dir: &Path) -> Result<(), UpdateError> {
