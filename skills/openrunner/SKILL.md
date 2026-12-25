@@ -20,7 +20,7 @@ description: >
 license: MIT
 metadata:
   author: KilimcininKorOglu
-  version: "1.2.0"
+  version: "1.3.0"
   category: devops
 argument-hint: ""
 ---
@@ -132,7 +132,7 @@ Work out the effective mode that this repository's registrations would get today
 
 Show the report before any question, so the user sees the problems before choosing. Keep it to what the scan found; leave out a section that has no finding.
 
-1. **Jobs**: how many jobs can move, and which cannot (Windows jobs; macOS jobs unless the server is Apple Silicon), with the reason.
+1. **Jobs**: how many jobs can move, and which cannot (Windows jobs unless a Windows server with version 1.5.0 or later has the repository, facts 6; macOS jobs unless the server is Apple Silicon), with the reason.
 2. **Container mode**: the commands missing from the image and the install steps they need; workspace bind mounts that break (facts 19); tests that skip or fail as root (facts 22); the Docker socket in every job (facts 18); root-owned files in shared directories (facts 21).
 3. **Host mode**: every `sudo` and package install that fails (facts 23); every `container:`, `services:` and Docker action, because each of them fails (facts 14); the commands missing on the host; the host OS and its package manager; state that stays on the server between jobs; programs that a step leaves in the background (facts 25); root-owned shared directories that a host job cannot write (facts 21).
 4. **Server**: the effective mode today and the config change each choice needs; for a public repository, the fork protection entry (facts 12). When the effective mode is `auto` and the server will not change (no SSH, or the user declines), container mode is still possible from the project side: a job with a `container:` key runs in Docker under `auto` and `container`, and fails under `host` (facts 14).
@@ -151,7 +151,7 @@ Make the changes for the chosen mode. Keep each change as small as the problem.
 
 Both modes:
 
-- Replace each Linux GitHub-hosted label (`ubuntu-latest`, `ubuntu-24.04` and the like) with `[self-hosted, LABEL]`, where `LABEL` is the server's `label` value (default `openrunner`). For a matrix `runs-on: ${{ matrix.os }}`, change only the Linux values. Leave Windows and macOS jobs as the user decided.
+- Replace each Linux GitHub-hosted label (`ubuntu-latest`, `ubuntu-24.04` and the like) with `[self-hosted, LABEL]`, where `LABEL` is the server's `label` value (default `openrunner`). For a matrix `runs-on: ${{ matrix.os }}`, change only the Linux values. Leave Windows and macOS jobs as the user decided. When the repository has runners of more than one system, add the label of the system (`Linux`, `macOS` or `Windows`), because `[self-hosted, LABEL]` alone matches all of them.
 - Keep every pinned action reference as it is.
 
 Container mode:

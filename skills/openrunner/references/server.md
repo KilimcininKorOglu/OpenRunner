@@ -2,6 +2,8 @@
 
 `HOST` is the SSH host alias the user gave. `OWNER/REPO` is the repository. `NAME` is a registration name. Run every command from the local machine. The server may have no `rg`, Python or Ruby, so the remote parts use POSIX shell tools only (`sed`, `awk`, `tr`, `find`, `stat`) plus `systemctl`, `docker` and `curl`.
 
+These procedures are for a Linux server. On a Windows server run none of them: give the user the `openrunner configure` command for PowerShell as an administrator, and check the result with the runner list of the repository.
+
 Wrap every SSH call as `ssh -o BatchMode=yes -o ConnectTimeout=15 HOST '...'`. `BatchMode` makes a missing key fail at once instead of waiting for a password prompt. Pipe every output you show the user through `sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<IP>/g'`.
 
 ## 1. Connection test
