@@ -17,7 +17,8 @@ mod trace;
 mod value;
 
 pub use casing::{
-    compare_ignore_case, ends_with_ignore_case, eq_ignore_case, upper as ordinal_upper,
+    compare_ignore_case, ends_with_ignore_case, eq_ignore_case, starts_with_ignore_case,
+    upper as ordinal_upper,
 };
 pub use error::{EvalError, ParseError, ParseErrorKind};
 pub use eval::{JobStatus, StepStatus};

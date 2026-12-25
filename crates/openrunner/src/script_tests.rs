@@ -1489,6 +1489,38 @@ fn a_job_variable_replaces_the_search_path_only_when_a_directory_is_added() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn directories_that_already_come_first_are_not_added_again() {
+    let fixture = fixture();
+    let own = shell_directory(&fixture, "own", "tool", "tool");
+    let inputs = [("script", "echo \"$PATH\""), ("shell", "sh")];
+    let held = format!("{}:/usr/bin:/bin", own.display());
+    let (_, lines) = run_on_machine(&fixture, &inputs, Some(&held), &[&own]).await;
+    assert_eq!(*lines.last().unwrap(), held);
+    let other = format!("{}-more:/usr/bin:/bin", own.display());
+    let (_, lines) = run_on_machine(&fixture, &inputs, Some(&other), &[&own]).await;
+    assert_eq!(*lines.last().unwrap(), format!("{}:{other}", own.display()));
+}
+
+#[test]
+fn only_linux_tells_the_case_of_the_added_directories_apart() {
+    let name = EnvNames::HOST.path();
+    let separator = EnvNames::HOST.path_separator();
+    let body = body(|_| {});
+    let mut job = job(&body);
+    job.prepend_path = vec!["added".to_owned()];
+    let held = format!("ADDED{separator}rest");
+    let mut env = vec![(name.to_owned(), held.clone())];
+    prepend_to_path(&mut env, &job);
+    let expected = if cfg!(target_os = "linux") {
+        format!("added{separator}{held}")
+    } else {
+        held
+    };
+    assert_eq!(env[0].1, expected);
+}
+
 #[tokio::test]
 async fn workflow_commands_mask_stop_tokens_issues_echo_and_escape_action_markers() {
     let fixture = fixture();

@@ -205,14 +205,35 @@ fn prepended(paths: &[String], current: Option<&str>) -> Option<String> {
 
 /// Puts the directories that the job added in front of the search path of
 /// `env`. A job variable with the name of the search path replaces the one
-/// of `env` then.
+/// of `env` then. A search path that starts with these directories stays as
+/// it is.
 fn prepend_to_path(env: &mut Vec<(String, String)>, job: &Job<'_>) {
+    let Some(added) = prepended(&job.prepend_path, None) else {
+        return;
+    };
     let name = EnvNames::HOST.path();
+    let separator = EnvNames::HOST.path_separator();
     let current = contexts::variable(job.body, name)
         .map(str::to_owned)
-        .or_else(|| lookup_env(env, name));
-    if let Some(updated) = prepended(&job.prepend_path, current.as_deref()) {
-        set(env, name.to_owned(), updated);
+        .or_else(|| lookup_env(env, name))
+        .unwrap_or_default();
+    let updated = if current.is_empty() {
+        added
+    } else if path_starts_with(&current, &format!("{added}{separator}")) {
+        current
+    } else {
+        format!("{added}{separator}{current}")
+    };
+    set(env, name.to_owned(), updated);
+}
+
+/// Whether `path` starts with `lead`. Only Linux tells the case of file names
+/// apart.
+fn path_starts_with(path: &str, lead: &str) -> bool {
+    if cfg!(target_os = "linux") {
+        path.starts_with(lead)
+    } else {
+        openrunner_expr::starts_with_ignore_case(path, lead)
     }
 }
 
