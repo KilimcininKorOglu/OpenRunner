@@ -104,9 +104,61 @@ jobs:
           name: openrunner-darwin-arm64
           path: dist/openrunner-darwin-arm64
 
+  build-windows:
+    name: Build (${{ matrix.asset }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            asset: openrunner-windows-x64.exe
+            machine: x86-64
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            asset: openrunner-windows-arm64.exe
+            machine: Aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      OPENRUNNER_ICU_DIR: ${{ github.workspace }}\.icu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Restore the ICU libraries
+        id: icu
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .icu/${{ matrix.target }}
+          key: icu-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('tools/icu/build.sh', 'tools/icu/build-msvc.sh', 'tools/icu/filter.json') }}
+      - name: Build ICU
+        if: steps.icu.outputs.cache-hit != 'true'
+        shell: cmd
+        run: tools\icu\build-msvc.cmd ${{ matrix.arch }} ${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Check the architecture and stage artifact
+        shell: bash
+        run: |
+          bin="target/${{ matrix.target }}/release/openrunner.exe"
+          file "$bin"
+          file "$bin" | grep -q '${{ matrix.machine }}'
+          "$bin" --version
+          mkdir -p dist
+          cp "$bin" "dist/${{ matrix.asset }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
   release:
     name: Sign and publish release
-    needs: [build, build-macos]
+    needs: [build, build-macos, build-windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,6 +180,8 @@ jobs:
           deploy/package/test.sh "$version" dist
       - name: Build the Homebrew archive
         run: deploy/homebrew/build.sh dist/openrunner-darwin-arm64 dist
+      - name: Add the Windows install script
+        run: cp deploy/install.ps1 dist/
       - name: Install minisign
         run: |
           sudo apt-get update -qq
@@ -141,7 +195,7 @@ jobs:
           test -n "${MINISIGN_SECRET_KEY:-}"
           test -n "${MINISIGN_PASSWORD:-}"
           chmod 0755 dist/openrunner-linux-x64 dist/openrunner-linux-arm64 dist/openrunner-darwin-arm64
-          (cd dist && sha256sum openrunner* > SHA256SUMS)
+          (cd dist && sha256sum openrunner* install.ps1 > SHA256SUMS)
 
           key_file=$(mktemp)
           trap 'rm -f "$key_file"' EXIT
