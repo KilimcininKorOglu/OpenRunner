@@ -19,8 +19,14 @@ use crate::password::PasswordHash;
 use crate::registrations;
 use crate::token::TokenHash;
 
+#[cfg(unix)]
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/openrunner/config.toml";
+#[cfg(windows)]
+pub const DEFAULT_CONFIG_PATH: &str = r"C:\ProgramData\openrunner\config.toml";
+#[cfg(unix)]
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/openrunner";
+#[cfg(windows)]
+pub const DEFAULT_DATA_DIR: &str = r"C:\ProgramData\openrunner";
 pub const DEFAULT_UPDATE_URL: &str =
     "https://api.github.com/repos/KilimcininKorOglu/OpenRunner/releases";
 pub const DEFAULT_BIN_LINK: &str = "/usr/local/bin/openrunner";
@@ -1278,6 +1284,7 @@ fn parse_bin_link((key, raw): (&'static str, Raw)) -> Result<PathBuf, ConfigErro
 mod tests {
     use super::*;
     use crate::settings::SETTINGS;
+    use crate::test_files::absolute;
     use std::collections::HashMap;
     use std::fs;
 
@@ -1316,6 +1323,14 @@ mod tests {
         assert_eq!(table, keys);
     }
 
+    fn default_data_dir() -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            r"C:\ProgramData\openrunner"
+        } else {
+            "/var/lib/openrunner"
+        })
+    }
+
     #[test]
     fn a_missing_optional_file_gives_the_defaults() {
         let dir = tempfile::tempdir().unwrap();
@@ -1323,7 +1338,7 @@ mod tests {
         assert_eq!(
             config,
             Config {
-                data_dir: PathBuf::from("/var/lib/openrunner"),
+                data_dir: default_data_dir(),
                 reported_version: "3.0.0".to_owned(),
                 log_level: LogLevel::Info,
                 log_format: LogFormat::Text,
@@ -1475,11 +1490,12 @@ mod tests {
 
     #[test]
     fn file_values_are_read() {
-        let (_dir, path) = config_file(
-            "data_dir = \"/srv/openrunner\"\nreported_version = \"3.1.0\"\nlog_level = \"debug\"\n",
-        );
+        let data_dir = absolute("/srv/openrunner");
+        let (_dir, path) = config_file(&format!(
+            "data_dir = \"{data_dir}\"\nreported_version = \"3.1.0\"\nlog_level = \"debug\"\n"
+        ));
         let config = Config::load(&path, true, &no_env).unwrap();
-        assert_eq!(config.data_dir, PathBuf::from("/srv/openrunner"));
+        assert_eq!(config.data_dir, PathBuf::from(data_dir));
         assert_eq!(config.reported_version, "3.1.0");
         assert_eq!(config.log_level, LogLevel::Debug);
     }
@@ -1487,12 +1503,13 @@ mod tests {
     #[test]
     fn environment_variables_win_over_the_file() {
         let (_dir, path) = config_file("data_dir = \"/srv/openrunner\"\nlog_level = \"debug\"\n");
+        let data_dir = absolute("/data/openrunner");
         let env = env_of(&[
-            ("OPENRUNNER_DATA_DIR", "/data/openrunner"),
+            ("OPENRUNNER_DATA_DIR", &data_dir),
             ("OPENRUNNER_REPORTED_VERSION", "3.2.0"),
         ]);
         let config = Config::load(&path, true, &env).unwrap();
-        assert_eq!(config.data_dir, PathBuf::from("/data/openrunner"));
+        assert_eq!(config.data_dir, PathBuf::from(data_dir));
         assert_eq!(config.reported_version, "3.2.0");
         assert_eq!(config.log_level, LogLevel::Debug);
     }
@@ -1501,7 +1518,7 @@ mod tests {
     fn an_unknown_key_is_ignored() {
         let (_dir, path) = config_file("data_dri = \"/srv/openrunner\"\nlog_level = \"debug\"\n");
         let config = Config::load(&path, true, &no_env).unwrap();
-        assert_eq!(config.data_dir, PathBuf::from("/var/lib/openrunner"));
+        assert_eq!(config.data_dir, default_data_dir());
         assert_eq!(config.log_level, LogLevel::Debug);
     }
 
@@ -1997,24 +2014,25 @@ mod tests {
 
     #[test]
     fn update_url_and_bin_link_read_toml_env_and_refuse_invalid_values() {
-        let (_dir, path) = config_file(
-            "update_url = \"https://example.test/releases/\"\nbin_link = \"/opt/bin/openrunner\"\n",
-        );
+        let (in_file, in_env) = (absolute("/opt/bin/openrunner"), absolute("/srv/bin/or"));
+        let (_dir, path) = config_file(&format!(
+            "update_url = \"https://example.test/releases/\"\nbin_link = \"{in_file}\"\n"
+        ));
         let Ok(cfg) = Config::load(&path, true, &no_env) else {
             panic!("valid update settings");
         };
         assert_eq!(cfg.update_url, "https://example.test/releases");
-        assert_eq!(cfg.bin_link, PathBuf::from("/opt/bin/openrunner"));
+        assert_eq!(cfg.bin_link, PathBuf::from(in_file));
 
         let env = env_of(&[
             ("OPENRUNNER_UPDATE_URL", "https://mirror.example/rel"),
-            ("OPENRUNNER_BIN_LINK", "/srv/bin/or"),
+            ("OPENRUNNER_BIN_LINK", &in_env),
         ]);
         let Ok(cfg_env) = Config::load(&path, true, &env) else {
             panic!("valid env update settings");
         };
         assert_eq!(cfg_env.update_url, "https://mirror.example/rel");
-        assert_eq!(cfg_env.bin_link, PathBuf::from("/srv/bin/or"));
+        assert_eq!(cfg_env.bin_link, PathBuf::from(in_env));
 
         for bad_url in [
             "",
