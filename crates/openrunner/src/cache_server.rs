@@ -841,9 +841,10 @@ fn byte_range(range: &str) -> Option<(u64, u64)> {
     (first < end).then_some((first, end))
 }
 
-/// Opens `archive` and notes that it is used.
+/// Opens `archive` and notes that it is used. The note needs the right to
+/// write.
 fn open_used(archive: &Path) -> io::Result<File> {
-    let file = File::open(archive)?;
+    let file = OpenOptions::new().read(true).write(true).open(archive)?;
     file.set_modified(SystemTime::now())?;
     Ok(file)
 }
