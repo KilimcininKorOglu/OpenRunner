@@ -14,6 +14,7 @@
 - In host mode, the directories of `GITHUB_PATH` stay in front of the search path when a step sets its own `PATH` in `env`. Earlier versions lost them in such a step. When the search path already starts with them, they are not added a second time.
 - The files that a step writes to (`GITHUB_ENV`, `GITHUB_OUTPUT`, `GITHUB_STATE`, `GITHUB_PATH` and `GITHUB_STEP_SUMMARY`) can start with a byte order mark and can be UTF-16, as the official runner allows. A byte that is not valid UTF-8 no longer fails the step.
 - In host mode, a job with `container:` or `services:` fails in the step "Initialize containers", as with the official runner. Earlier versions failed it in "Set up job", so steps with `if: always()` or `if: failure()` did not run. In a job with only `services:`, these steps run on the host.
+- The annotation of a file whose name has a backslash shows the right file on Linux and macOS. On macOS, the path of an annotation can differ from the workspace in upper and lower case.
 
 ## [1.4.0] - 2026-12-24
 

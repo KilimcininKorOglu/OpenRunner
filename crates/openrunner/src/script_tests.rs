@@ -1710,6 +1710,46 @@ fn a_search_path_that_is_too_long_is_set_with_a_warning_on_windows_only() {
     assert_eq!(log.lines.len(), usize::from(cfg!(windows)));
 }
 
+#[test]
+fn the_path_of_an_issue_is_relative_to_the_workspace_on_windows() {
+    for (file, workspace, expected) in [
+        (r"d:\src\project\foo.cpp", r"d:\src", "project/foo.cpp"),
+        (r"D:\SRC\project\foo.cpp", r"d:\src", "project/foo.cpp"),
+        (r"d:/src/project/foo.cpp", r"d:\src", "project/foo.cpp"),
+        (r"d:\project\foo.cpp", r"d:\", "project/foo.cpp"),
+        // Outside the workspace: only a path that has a slash is rewritten.
+        (r"d:\", r"d:\specs", r"d:\"),
+        (
+            r"d:/src/project/foo.cpp",
+            r"d:\src\proj",
+            "d:/src/project/foo.cpp",
+        ),
+        (r"project\foo.cpp", r"d:\src", r"project\foo.cpp"),
+        (r"d:/src\project", r"D:\src\project", r"d:/src\project"),
+        (r"d:/src\project\", r"d:\src\project", r"d:/src\project\"),
+    ] {
+        assert_eq!(issue_path(file, workspace, true, true), expected, "{file}");
+    }
+}
+
+#[test]
+fn the_path_of_an_issue_keeps_a_backslash_where_it_is_part_of_a_name() {
+    let path = |file: &str, dir: &str| issue_path(file, dir, false, false);
+    assert_eq!(path("/user/src/a/foo.cpp", "/user/src"), "a/foo.cpp");
+    assert_eq!(path("/user/src/a/foo.cpp", "/user/src/"), "a/foo.cpp");
+    assert_eq!(path(r"/user/src/a\b.cpp", "/user/src"), r"a\b.cpp");
+    for (file, dir) in [
+        ("/user", "/user/specs"),
+        ("/user/src/project/foo.cpp", "/user/src/proj"),
+        ("/user/src/project", "/user/src/project"),
+        ("/User/src/foo.cpp", "/user/src"),
+    ] {
+        assert_eq!(path(file, dir), file);
+    }
+    let ignoring_case = issue_path("/User/src/foo.cpp", "/user/src", false, true);
+    assert_eq!(ignoring_case, "foo.cpp");
+}
+
 #[tokio::test]
 async fn workflow_commands_mask_stop_tokens_issues_echo_and_escape_action_markers() {
     let fixture = fixture();

@@ -14,6 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use openrunner_expr::ordinal_upper;
 use openrunner_protocol::guid::new_guid;
 use openrunner_protocol::job_message::{ContextData, Endpoint, JobBody, Step};
 use openrunner_protocol::run_service::{AnnotationLevel, Telemetry};
@@ -1238,15 +1239,50 @@ fn translate_issue_file(
     workspace: Option<&str>,
 ) -> String {
     let translated = container.map_or_else(|| raw.to_owned(), |c| c.translate_to_host(raw));
-    let base = workspace.map(|w| w.trim_end_matches('/'));
-    if let Some(base) = base.filter(|b| !b.is_empty())
-        && let Some(rest) = translated.strip_prefix(base)
-        && let Some(rel) = rest.strip_prefix('/')
-        && !rel.is_empty()
-    {
-        return rel.replace('\\', "/");
+    match workspace.filter(|dir| !dir.is_empty()) {
+        Some(dir) => issue_path(&translated, dir, cfg!(windows), !cfg!(target_os = "linux")),
+        None => translated,
     }
-    translated
+}
+
+/// `file` relative to `workspace` when it is inside, else `file`. With
+/// `backslashes`, both kinds of slash separate the parts of a path, and the
+/// answer has `/` between them.
+fn issue_path(file: &str, workspace: &str, backslashes: bool, ignore_case: bool) -> String {
+    let slashes = |path: &str| {
+        if backslashes {
+            path.replace('\\', "/")
+        } else {
+            path.to_owned()
+        }
+    };
+    let (path, dir) = (slashes(file), slashes(workspace));
+    let rest = strip_start(&path, &dir, ignore_case);
+    let relative = match rest {
+        Some(rest) if !rest.is_empty() && !dir.ends_with('/') => rest.strip_prefix('/'),
+        rest => rest,
+    };
+    match relative {
+        // The workspace itself.
+        Some("") => file.to_owned(),
+        Some(relative) => relative.to_owned(),
+        None if file.contains('/') => path,
+        None => file.to_owned(),
+    }
+}
+
+/// What follows `start` in `text`, `None` when `text` does not start with it.
+fn strip_start<'a>(text: &'a str, start: &str, ignore_case: bool) -> Option<&'a str> {
+    let mut rest = text.chars();
+    for expected in start.chars() {
+        let found = rest.next()?;
+        let same =
+            found == expected || ignore_case && ordinal_upper(found) == ordinal_upper(expected);
+        if !same {
+            return None;
+        }
+    }
+    Some(rest.as_str())
 }
 
 pub(crate) struct FileRunner<'a, 'j> {
