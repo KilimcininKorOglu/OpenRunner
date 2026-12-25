@@ -6,7 +6,7 @@ fn js_action_tarball(dir: &Path, tag: &str) -> Vec<u8> {
     let sub = dir.join(format!("src-{tag}"));
     assert!(fs::create_dir_all(&sub).is_ok());
     let manifest = "name: Sample JS\ninputs:\n  greeting:\n    required: true\n  def:\n    default: default-val\nruns:\n  using: node20\n  pre: pre.js\n  main: main.js\n  post: post.js\n";
-    crate::actions::tests::build_action_tarball(
+    crate::actions::tests::build_action_archive(
         &sub,
         &[
             ("action.yml", manifest),
@@ -56,7 +56,7 @@ async fn mount_js_action_mocks(tls: &TlsMock, root: &Path, plan_id: &str, job_id
                     "resolved_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "version": "v1",
                     "tar_url": tls.url("/tar/a.tgz"),
-                    "zip_url": null
+                    "zip_url": tls.url("/tar/a.tgz")
                 },
                 "org/b@v1": {
                     "name": "org/b",
@@ -64,7 +64,7 @@ async fn mount_js_action_mocks(tls: &TlsMock, root: &Path, plan_id: &str, job_id
                     "resolved_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                     "version": "v1",
                     "tar_url": tls.url("/tar/b.tgz"),
-                    "zip_url": null
+                    "zip_url": tls.url("/tar/b.tgz")
                 }
             }
         })))

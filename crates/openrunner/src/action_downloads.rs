@@ -9,12 +9,17 @@ use futures_util::stream::{self, LocalBoxStream, StreamExt as _};
 use openrunner_protocol::github::Secret;
 use openrunner_protocol::guid::new_guid;
 use openrunner_protocol::launch::{ActionDownloadInfo, DownloadAuth, download_tarball};
-use openrunner_worker::archive::{DEFAULT_MAX_EXTRACT_BYTES, extract_tar_gz};
+use openrunner_worker::archive::{ArchiveError, DEFAULT_MAX_EXTRACT_BYTES, extract_tar_gz};
 use openrunner_worker::blocking::off_thread;
 use openrunner_worker::cache::ActionCacheKey;
+use openrunner_worker::unzip::{extract_zip, single_directory};
 use reqwest::Client;
 
 use crate::setup::JobSettings;
+
+/// The archives of actions are `.zip` files on Windows and `.tar.gz` files on
+/// every other system.
+const IS_ZIP: bool = cfg!(windows);
 
 const MAX_ACTION_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -103,7 +108,7 @@ impl ActionSource<'_> {
         };
         download_tarball(
             self.client,
-            &info.tar_url,
+            archive_url(info, IS_ZIP)?,
             auth,
             &staging.archive,
             MAX_ACTION_ARCHIVE_BYTES,
@@ -113,15 +118,39 @@ impl ActionSource<'_> {
         .map_err(|error| error.to_string())?;
         // The files go with the work, so they are removed after it also when
         // nobody waits for it any more.
-        let staging = off_thread(move || {
-            let (archive, unpacked) = (&staging.archive, &staging.unpacked);
-            extract_tar_gz(archive, unpacked, true, DEFAULT_MAX_EXTRACT_BYTES).map(|()| staging)
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-        let stored = self.settings.cache.store_extracted(key, &staging.unpacked);
+        let archive = staging.archive.clone();
+        let (_staging, action) =
+            off_thread(move || staging.unpack(IS_ZIP).map(|action| (staging, action)))
+                .await
+                .map_err(|error| unpack_error(&error, &archive, info))?;
+        let stored = self.settings.cache.store_extracted(key, &action);
         stored.map_err(|error| error.to_string())
     }
+}
+
+/// The address of the archive of an action.
+fn archive_url(info: &ActionDownloadInfo, is_zip: bool) -> Result<&str, String> {
+    if !is_zip {
+        return Ok(&info.tar_url);
+    }
+    let url = info.zip_url.as_deref().filter(|url| !url.is_empty());
+    url.ok_or_else(|| {
+        let (name, version) = (&info.name_with_owner, &info.version);
+        format!("The action '{name}@{version}' has no zip_url")
+    })
+}
+
+/// Why the archive of an action could not be unpacked.
+fn unpack_error(error: &ArchiveError, archive: &Path, info: &ActionDownloadInfo) -> String {
+    let ArchiveError::Damaged(reason) = error else {
+        return error.to_string();
+    };
+    format!(
+        "Can't un-zip archive file: {}. action being checked out: {}@{}. error: {reason}.",
+        archive.display(),
+        info.name_with_owner,
+        info.version
+    )
 }
 
 /// The files of one download, removed when it ends.
@@ -135,9 +164,20 @@ impl Staging {
         fs::create_dir_all(root).map_err(|error| error.to_string())?;
         let id = new_guid().map_err(|error| error.to_string())?;
         Ok(Self {
-            archive: root.join(format!("{id}.tar.gz")),
+            archive: root.join(format!("{id}.{}", if IS_ZIP { "zip" } else { "tar.gz" })),
             unpacked: root.join(format!("{id}-unpack")),
         })
+    }
+
+    /// Unpacks the archive and gives the directory of the action.
+    fn unpack(&self, is_zip: bool) -> Result<PathBuf, ArchiveError> {
+        let (archive, unpacked) = (&self.archive, &self.unpacked);
+        if is_zip {
+            extract_zip(archive, unpacked, DEFAULT_MAX_EXTRACT_BYTES)?;
+            return single_directory(archive, unpacked);
+        }
+        extract_tar_gz(archive, unpacked, true, DEFAULT_MAX_EXTRACT_BYTES)?;
+        Ok(unpacked.clone())
     }
 }
 
@@ -147,3 +187,7 @@ impl Drop for Staging {
         let _ = fs::remove_dir_all(&self.unpacked);
     }
 }
+
+#[cfg(test)]
+#[path = "action_downloads_tests.rs"]
+mod tests;

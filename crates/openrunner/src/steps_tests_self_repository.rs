@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use wiremock::ResponseTemplate;
 
 use super::{SUCCESS, job_log};
-use crate::actions::tests::build_action_tarball;
+use crate::actions::tests::build_action_archive;
 use crate::config::ExecutionPolicy;
 use crate::listener::tests::{hosting, json_answer, mount, requests};
 use crate::setup::tests::{blobs, job_body, records, run_job, serving, settings};
@@ -92,7 +92,7 @@ async fn serve(tls: &TlsMock, root: &Path, body: &Value, flow: &[(&str, &str)]) 
             Some("pack-token"),
         ),
     ] {
-        let tarball = build_action_tarball(root, files);
+        let tarball = build_action_archive(root, files);
         let at = format!("/tar/{name}.tgz");
         actions[format!("{name}@{git_ref}")] = json!({
             "name": name,
@@ -100,7 +100,7 @@ async fn serve(tls: &TlsMock, root: &Path, body: &Value, flow: &[(&str, &str)]) 
             "resolved_sha": sha,
             "version": git_ref,
             "tar_url": tls.url(&at),
-            "zip_url": null,
+            "zip_url": tls.url(&at),
             "authentication": token.map(|token| json!({ "token": token })),
         });
         let answer = ResponseTemplate::new(200).set_body_bytes(tarball);

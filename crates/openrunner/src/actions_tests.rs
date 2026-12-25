@@ -14,6 +14,7 @@ use openrunner_worker::container::Directories;
 use openrunner_worker::mask::SecretMasker;
 use openrunner_worker::queue::{QueueError, Queues, Sender, TaskResult, Upload};
 use openrunner_worker::timeline::{SET_UP_JOB, Timeline};
+use openrunner_worker::zip::{ZipEntry, build_stored_zip};
 use serde_json::json;
 use tar::{Builder, Header};
 use tempfile::TempDir;
@@ -23,7 +24,29 @@ use wiremock::{Mock, ResponseTemplate};
 use super::*;
 use crate::setup::tests::with_docker;
 
-pub(crate) fn build_action_tarball(dir: &Path, files: &[(&str, &str)]) -> Vec<u8> {
+/// A `.zip` file with `files` in one directory at its top.
+pub(crate) fn zip_of_action(files: &[(&str, &str)]) -> Vec<u8> {
+    let names: Vec<String> = files
+        .iter()
+        .map(|(rel, _)| format!("repo-top/{rel}"))
+        .collect();
+    let entries: Vec<ZipEntry<'_>> = names
+        .iter()
+        .zip(files)
+        .map(|(name, (_, body))| ZipEntry {
+            name,
+            data: body.as_bytes(),
+            modified: std::time::UNIX_EPOCH,
+        })
+        .collect();
+    build_stored_zip(&entries).unwrap()
+}
+
+/// The archive that this system downloads for an action with `files`.
+pub(crate) fn build_action_archive(dir: &Path, files: &[(&str, &str)]) -> Vec<u8> {
+    if cfg!(windows) {
+        return zip_of_action(files);
+    }
     let tar_path = dir.join("action.tar.gz");
     let Ok(file) = File::create(&tar_path) else {
         panic!("create action tar.gz");
@@ -198,7 +221,7 @@ fn work_dirs(h: &TestHarness, root: &Path, name: &str) -> Directories {
 }
 
 async fn mount_hello_mocks(tls: &TlsMock, root: &Path) {
-    let tarball = build_action_tarball(
+    let tarball = build_action_archive(
         root,
         &[
             (
@@ -222,7 +245,7 @@ async fn mount_hello_mocks(tls: &TlsMock, root: &Path) {
                     "resolved_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "version": "v1",
                     "tar_url": tls.url("/tar/hello.tgz"),
-                    "zip_url": null
+                    "zip_url": tls.url("/tar/hello.tgz")
                 }
             }
         })))
@@ -317,7 +340,7 @@ async fn mount_composite_mocks(tls: &TlsMock, root: &Path) {
         ("comp", composite, "c".repeat(40)),
         ("hello", hello, "d".repeat(40)),
     ] {
-        let tarball = build_action_tarball(root, &[("action.yml", manifest)]);
+        let tarball = build_action_archive(root, &[("action.yml", manifest)]);
         let tar_path = format!("/tar/{name}.tgz");
         let info = json!({
             "name": format!("org/{name}"),
@@ -325,7 +348,7 @@ async fn mount_composite_mocks(tls: &TlsMock, root: &Path) {
             "resolved_sha": sha,
             "version": "v1",
             "tar_url": tls.url(&tar_path),
-            "zip_url": null
+            "zip_url": tls.url(&tar_path)
         });
         actions.insert(format!("org/{name}@v1"), info);
         Mock::given(method("GET"))
@@ -381,7 +404,7 @@ async fn a_composite_has_a_pre_step_when_a_child_has_a_pre_stage() {
 }
 
 async fn mount_moving_tarballs(tls: &TlsMock, root: &Path) {
-    let tar_v1 = build_action_tarball(
+    let tar_v1 = build_action_archive(
         root,
         &[
             (
@@ -391,7 +414,7 @@ async fn mount_moving_tarballs(tls: &TlsMock, root: &Path) {
             ("v1.js", "// v1\n"),
         ],
     );
-    let tar_v2 = build_action_tarball(
+    let tar_v2 = build_action_archive(
         root,
         &[
             (
@@ -430,7 +453,7 @@ async fn mount_moving_launch_response(
                     "resolved_sha": sha,
                     "version": "v1",
                     "tar_url": tls.url(tar_path),
-                    "zip_url": null
+                    "zip_url": tls.url(tar_path)
                 }
             }
         })))
@@ -577,7 +600,7 @@ async fn mount_slow_mocks(
 ) -> Arrivals {
     let arrivals = Arrivals::default();
     let manifest = "name: Slow\nruns:\n  using: node24\n  main: main.js\n";
-    let tarball = build_action_tarball(root, &[("action.yml", manifest)]);
+    let tarball = build_action_archive(root, &[("action.yml", manifest)]);
     let mut actions = serde_json::Map::new();
     for (index, name) in names.iter().enumerate() {
         let tar_path = format!("/tar/{name}.tgz");
@@ -587,7 +610,7 @@ async fn mount_slow_mocks(
             "resolved_sha": format!("{index:040}"),
             "version": "v1",
             "tar_url": tls.url(&tar_path),
-            "zip_url": null
+            "zip_url": tls.url(&tar_path)
         });
         actions.insert(format!("org/{name}@v1"), info);
         let answer = if *name == missing {

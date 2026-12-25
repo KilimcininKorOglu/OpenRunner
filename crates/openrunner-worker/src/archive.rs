@@ -31,6 +31,10 @@ pub enum ArchiveError {
     MultipleTopDirs,
     #[error("extracted archive size exceeds limit of {limit} bytes")]
     TooLarge { limit: u64 },
+    #[error("{0}")]
+    Damaged(String),
+    #[error("'{}' contains '{count}' directories", archive.display())]
+    Directories { archive: PathBuf, count: usize },
 }
 
 struct ExtractState<'a> {
@@ -211,7 +215,7 @@ fn prepare_parent(dest_root: &Path, parents: &[OsString]) -> Result<PathBuf, Arc
     Ok(canon)
 }
 
-fn target_location(dest_root: &Path, rel: &[OsString]) -> Result<PathBuf, ArchiveError> {
+pub(crate) fn target_location(dest_root: &Path, rel: &[OsString]) -> Result<PathBuf, ArchiveError> {
     let Some((leaf, parents)) = rel.split_last() else {
         return Err(ArchiveError::UnsafePath(String::new()));
     };
@@ -232,7 +236,11 @@ fn set_mode(path: &Path, mode: u32, extra: u32) -> io::Result<()> {
     crate::modes::set(path, (mode & 0o777) | extra)
 }
 
-fn extract_dir(dest_root: &Path, rel: &[OsString], mode: u32) -> Result<(), ArchiveError> {
+pub(crate) fn extract_dir(
+    dest_root: &Path,
+    rel: &[OsString],
+    mode: u32,
+) -> Result<(), ArchiveError> {
     let target = target_location(dest_root, rel)?;
     if let Ok(meta) = fs::symlink_metadata(&target) {
         if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -259,19 +267,22 @@ fn extract_file<R: Read>(
     }
     let target = target_location(state.dest_root, rel)?;
     remove_existing_non_dir(&target)?;
-    let written = copy_bounded(&mut entry, &target, state.remaining, state.max_bytes)?;
+    let file = File::create(&target)?;
+    let written = copy_bounded(&mut entry, file, &target, state.remaining, state.max_bytes)?;
     state.remaining = state.remaining.saturating_sub(written);
     set_mode(&target, mode, 0o200)?;
     Ok(())
 }
 
-fn copy_bounded<R: Read>(
+/// Copies `reader` into `file` at the path `target`, which goes again when
+/// more than `remaining` bytes come. Gives the size of the file.
+pub(crate) fn copy_bounded<R: Read>(
     reader: &mut R,
+    file: File,
     target: &Path,
     remaining: u64,
     max_bytes: u64,
 ) -> Result<u64, ArchiveError> {
-    let file = File::create(target)?;
     let mut writer = BufWriter::with_capacity(BUF_SIZE, file);
     let mut buf = [0_u8; BUF_SIZE];
     let mut written: u64 = 0;

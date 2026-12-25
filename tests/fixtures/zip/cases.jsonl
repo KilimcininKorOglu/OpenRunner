@@ -1,0 +1,62 @@
+{"case": "a repository archive", "entries": [{"name": "repo-sha/"}, {"name": "repo-sha/action.yml", "data": "name: a\n"}, {"name": "repo-sha/dist/index.js", "data": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, {"name": "repo-sha/empty", "data": ""}]}
+{"case": "a stored entry", "entries": [{"name": "r/a", "data": "stored-text", "stored": true}]}
+{"case": "a name outside ASCII", "entries": [{"name": "r/ç😀", "data": "x"}]}
+{"case": "a directory without its own entry", "entries": [{"name": "r/x/y/z", "data": "x"}]}
+{"case": "a directory entry with data", "entries": [{"name": "r/x/", "data": "x"}]}
+{"case": "no entries", "entries": []}
+{"case": "parent with a slash", "entries": [{"name": "r/a", "data": "x"}, {"name": "../escape-1", "data": "x"}]}
+{"case": "parent with a backslash", "entries": [{"name": "r/a", "data": "x"}, {"name": "..\\escape-2", "data": "x"}]}
+{"case": "parent with a backslash inside a name", "entries": [{"name": "r/x\\..\\..\\..\\escape-3", "data": "x"}]}
+{"case": "parent that stays inside", "entries": [{"name": "r/x/../y", "data": "x"}]}
+{"case": "parent that stays inside with a backslash", "entries": [{"name": "r\\x\\..\\y", "data": "x"}]}
+{"case": "sibling with the same start", "entries": [{"name": "../b-more/x", "data": "x"}]}
+{"case": "absolute with a slash", "entries": [{"name": "/openrunner-escape-4", "data": "x"}]}
+{"case": "absolute with a backslash", "entries": [{"name": "\\openrunner-escape-5", "data": "x"}]}
+{"case": "a drive", "entries": [{"name": "C:\\openrunner-escape-6", "data": "x"}]}
+{"case": "a drive with a slash", "entries": [{"name": "C:/openrunner-escape-7", "data": "x"}]}
+{"case": "a drive without a separator", "entries": [{"name": "C:openrunner-escape-8", "data": "x"}]}
+{"case": "a share", "entries": [{"name": "\\\\server\\share\\x", "data": "x"}]}
+{"case": "an extended path", "entries": [{"name": "\\\\?\\C:\\openrunner-escape-9", "data": "x"}]}
+{"case": "a backslash is a separator", "entries": [{"name": "r\\x\\y", "data": "x"}]}
+{"case": "a directory with a backslash at its end", "entries": [{"name": "r\\x\\", "data": ""}]}
+{"case": "a stream name", "entries": [{"name": "r/a:b", "data": "x"}]}
+{"case": "characters that no name may have", "entries": [{"name": "r/a<b>c\"d|e?f*g", "data": "x"}]}
+{"case": "a control character", "entries": [{"name": "r/a\u0001b\tc", "data": "x"}]}
+{"case": "a null character", "entries": [{"name": "r/a\u0000b", "data": "x"}]}
+{"case": "a dot at the end", "entries": [{"name": "r/a.", "data": "x"}]}
+{"case": "a space at the end", "entries": [{"name": "r/a ", "data": "x"}]}
+{"case": "a directory with a dot at the end", "entries": [{"name": "r/x./y", "data": "x"}]}
+{"case": "a directory with two dots at the end", "entries": [{"name": "r/x../y", "data": "x"}]}
+{"case": "a directory with a space at the end", "entries": [{"name": "r/x /y", "data": "x"}]}
+{"case": "a directory entry with a space at the end", "entries": [{"name": "r/x /", "data": ""}]}
+{"case": "dots and spaces at the end", "entries": [{"name": "r/a. .", "data": "x"}]}
+{"case": "parent at the end", "entries": [{"name": "r/x/..", "data": "x"}]}
+{"case": "the staging directory itself", "entries": [{"name": "r/../", "data": ""}]}
+{"case": "out and in again", "entries": [{"name": "../b/x", "data": "x"}]}
+{"case": "three dots","entries": [{"name": "r/.../y", "data": "x"}]}
+{"case": "a device name", "entries": [{"name": "r/CON", "data": "x"}]}
+{"case": "a device name with an extension", "entries": [{"name": "r/nul.txt", "data": "x"}]}
+{"case": "empty parts", "entries": [{"name": "r//x///y", "data": "x"}]}
+{"case": "a current directory part", "entries": [{"name": "./r/./x", "data": "x"}]}
+{"case": "only a dot", "entries": [{"name": ".", "data": "x"}]}
+{"case": "two names that differ in case", "entries": [{"name": "r/a", "data": "1"}, {"name": "r/A", "data": "2"}]}
+{"case": "the same name twice", "entries": [{"name": "r/a", "data": "1"}, {"name": "r/a", "data": "2"}]}
+{"case": "the same directory twice", "entries": [{"name": "r/x/"}, {"name": "r/X/"}, {"name": "r/x/a", "data": "1"}]}
+{"case": "a file where a directory is", "entries": [{"name": "r/x/a", "data": "1"}, {"name": "r/x", "data": "2"}]}
+{"case": "a directory where a file is", "entries": [{"name": "r/x", "data": "1"}, {"name": "r/x/a", "data": "2"}]}
+{"case": "a symbolic link", "entries": [{"name": "r/target", "data": "x", "mode": "100644"}, {"name": "r/link", "data": "target", "mode": "120000"}]}
+{"case": "a symbolic link that leaves", "entries": [{"name": "r/link", "data": "../../../..", "mode": "120000"}]}
+{"case": "a symbolic link of a unix archive", "entries": [{"name": "r/link", "data": "target", "mode": "120000"}], "edits": [{"at": "504b0102", "offset": 5, "hex": "03"}]}
+{"case": "a name of a unix archive", "entries": [{"name": "r/a:b\\c", "data": "x", "mode": "100644"}], "edits": [{"at": "504b0102", "offset": 5, "hex": "03"}]}
+{"case": "a parent of a unix archive", "entries": [{"name": "r/x\\..\\..\\..\\escape-10", "data": "x", "mode": "100644"}], "edits": [{"at": "504b0102", "offset": 5, "hex": "03"}]}
+{"case": "an executable of a unix archive", "entries": [{"name": "r/run.sh", "data": "x", "mode": "100755"}], "edits": [{"at": "504b0102", "offset": 5, "hex": "03"}]}
+{"case": "not an archive", "raw": "3c68746d6c3e"}
+{"case": "an empty file", "raw": ""}
+{"case": "a cut archive", "entries": [{"name": "r/a", "data": "stored-text", "stored": true}], "cut": 10}
+{"case": "a wrong checksum", "entries": [{"name": "r/a", "data": "stored-text", "stored": true}], "edits": [{"at": "73746f7265642d74657874", "offset": 0, "hex": "53"}]}
+{"case": "an unknown method", "entries": [{"name": "r/a", "data": "x"}], "edits": [{"at": "504b0102", "offset": 10, "hex": "6300"}, {"at": "504b0304", "offset": 8, "hex": "6300"}]}
+{"case": "an encrypted entry", "entries": [{"name": "r/a", "data": "x"}], "edits": [{"at": "504b0102", "offset": 8, "hex": "0100"}, {"at": "504b0304", "offset": 6, "hex": "0100"}]}
+{"case": "a size that is too small", "entries": [{"name": "r/a", "data": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}], "edits": [{"at": "504b0102", "offset": 24, "hex": "01000000"}]}
+{"case": "a size that is too large", "entries": [{"name": "r/a", "data": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}], "edits": [{"at": "504b0102", "offset": 24, "hex": "ff000000"}]}
+{"case": "a broken deflate stream", "entries": [{"name": "r/a", "data": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}], "edits": [{"at": "504b0304", "offset": 33, "hex": "ffff"}]}
+{"case": "another name in the local header", "entries": [{"name": "r/a", "data": "x"}], "edits": [{"at": "504b0304", "offset": 30, "hex": "722f62"}]}

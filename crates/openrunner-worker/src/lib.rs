@@ -26,6 +26,7 @@ pub mod script;
 #[cfg(windows)]
 pub mod step_host;
 pub mod timeline;
+pub mod unzip;
 pub mod upload;
 pub mod which;
 pub mod workflow_commands;

@@ -390,7 +390,7 @@ printf '%s|%s|%s\\n' \"$n\" \"${GITHUB_ACTION_PATH:-}\" \"${GREET:-}\" >> \"$dir
 }
 
 async fn mount_inner_js_mock(tls: &TlsMock, root: &Path) {
-    let tar_js = crate::actions::tests::build_action_tarball(
+    let tar_js = crate::actions::tests::build_action_archive(
         root,
         &[
             (
@@ -412,7 +412,7 @@ async fn mount_inner_js_mock(tls: &TlsMock, root: &Path) {
                     "resolved_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "version": "v1",
                     "tar_url": tls.url("/tar/inner.tgz"),
-                    "zip_url": null
+                    "zip_url": tls.url("/tar/inner.tgz")
                 }
             }
         })))

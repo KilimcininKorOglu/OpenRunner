@@ -90,6 +90,15 @@ dotnet C:\which-out\WindowsProbe.dll tests\fixtures\which\windows-cases.jsonl te
 
 The user needs the right to create symbolic links.
 
+`zip/` holds a second project for Windows. It unpacks archives with `ZipFile.ExtractToDirectory`, as `ActionManager` does with the archive of an action on Windows, and needs no runner source:
+
+```bat
+dotnet build -c Release -o C:\zip-out tools\expr-probe\zip\ZipProbe.csproj
+dotnet C:\zip-out\ZipProbe.dll tests\fixtures\zip\cases.jsonl tests\fixtures\zip\results.jsonl
+```
+
+In `tests/fixtures/zip/`, `cases.jsonl` holds one case per line: a name and the `entries` of the archive (`name`, `data`, an octal Unix `mode`, `stored` for no compression). `edits` change bytes of the finished archive: each one writes `hex` at `offset` after every place that holds the bytes `at`. `cut` removes bytes from the end, and `raw` gives the whole file as hex. `results.jsonl` holds, for each case, the archive as hex, the exception type and message, and every file and directory below the case's directory. The archive is unpacked to `a/b` of that directory, so an entry that leaves it is in the list too.
+
 ## Run
 
 Docker must run Linux containers, and both paths must be visible to Docker. On the project's OrbStack machine:
