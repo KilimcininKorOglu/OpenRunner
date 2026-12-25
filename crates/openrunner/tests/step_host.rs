@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use openrunner_windows::process::{end, list};
@@ -37,8 +38,19 @@ fn system(program: &str) -> String {
     format!("{root}\\System32\\{program}")
 }
 
+/// The path of PowerShell. Its first start on a machine can take half a
+/// minute, so it happens here, before a test measures a time.
 fn powershell() -> String {
-    system("WindowsPowerShell\\v1.0\\powershell.exe")
+    static STARTED: OnceLock<()> = OnceLock::new();
+    let path = system("WindowsPowerShell\\v1.0\\powershell.exe");
+    STARTED.get_or_init(|| {
+        let status = std::process::Command::new(&path)
+            .args(["-NoProfile", "-Command", "exit 0"])
+            .status()
+            .expect("start PowerShell");
+        assert!(status.success(), "{status}");
+    });
+    path
 }
 
 fn pair(name: &str, value: &str) -> (String, String) {
@@ -325,13 +337,7 @@ async fn a_cancel_that_fired_before_the_start_ends_the_program() {
 }
 
 #[tokio::test]
-async fn a_program_without_a_console_ends_after_the_waits_of_both_keys() {
-    let short = Duration::from_millis(1500);
-    let waits = Waits {
-        interrupt: short,
-        terminate: short,
-        streams: LONG,
-    };
+async fn a_cancel_ends_a_program_without_a_console_at_once() {
     let dir = temporary();
     let ready = dir.path().join("ready");
     let text = "CreateObject(\"Scripting.FileSystemObject\").CreateTextFile \"ready\"\r\nWScript.Sleep 50000\r\n";
@@ -342,12 +348,11 @@ async fn a_program_without_a_console_ends_after_the_waits_of_both_keys() {
         dir.path(),
         &system("wscript.exe"),
         "//B wait.vbs",
-        waits,
+        WAITS,
         Some(&mut cancel),
     )
     .await;
     assert_eq!(ran.ended.expect("a run"), Ended::Canceled);
-    assert!(ran.elapsed >= short * 2, "{:?}", ran.elapsed);
     assert!(ran.elapsed < LONG, "{:?}", ran.elapsed);
 }
 

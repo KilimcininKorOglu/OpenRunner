@@ -24,7 +24,7 @@ use std::os::windows::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use openrunner_windows::console::{self, Key};
 use openrunner_windows::{pipe, process as system};
@@ -41,9 +41,6 @@ const INTERRUPT: u8 = b'c';
 const BREAK: u8 = b'b';
 const END: u8 = b'k';
 const QUIT: u8 = b'q';
-
-/// How long a started program may take to come into the console.
-const JOINS_WITHIN: Duration = Duration::from_secs(1);
 
 /// The size of a report: its kind and a number.
 const REPORT: usize = 5;
@@ -174,14 +171,14 @@ fn obey(orders: &mut impl Read, pid: u32) {
     let _ = end_tree(pid);
 }
 
-/// Sends `key` once the program `pid` is in the console, or after
-/// [`JOINS_WITHIN`], because a program without a console never comes into it.
+/// Sends `key` to the program `pid`. No key reaches a program that is not in
+/// the console, so it is ended with every process below it.
 fn press(key: Key, pid: u32) -> io::Result<()> {
-    let limit = Instant::now() + JOINS_WITHIN;
-    while !console::shares(pid)? && Instant::now() < limit {
-        std::thread::sleep(Duration::from_millis(5));
+    if console::shares(pid)? {
+        console::send(key)
+    } else {
+        end_tree(pid)
     }
-    console::send(key)
 }
 
 /// A started program.
