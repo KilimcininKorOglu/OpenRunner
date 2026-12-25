@@ -1,6 +1,6 @@
 //! The named pipe that a serving process answers commands on.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::future::{Ready, ready};
 use std::io;
@@ -38,6 +38,24 @@ fn name(data_dir: &Path) -> io::Result<OsString> {
     fs::canonicalize(data_dir).map(|dir| name_of(&dir).into())
 }
 
+/// Fails when another process serves `data_dir`. A directory that does not
+/// exist yet is served by none.
+pub(crate) fn check_free(data_dir: &Path) -> io::Result<()> {
+    let name = match name(data_dir) {
+        Ok(name) => name,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if openrunner_windows::pipe::exists(&name)? {
+        return Err(taken(&name));
+    }
+    Ok(())
+}
+
+fn taken(name: &OsStr) -> io::Error {
+    in_use(Path::new(name), "belongs to another running process")
+}
+
 /// The pipe a serving process answers on; it goes with the process.
 pub(super) struct ControlSocket {
     name: OsString,
@@ -55,10 +73,7 @@ impl ControlSocket {
         let name = name(data_dir)?;
         match openrunner_windows::pipe::open(&name, true) {
             Ok(next) => Ok(Self { name, next }),
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Err(in_use(
-                Path::new(&name),
-                "belongs to another running process",
-            )),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Err(taken(&name)),
             Err(error) => Err(error),
         }
     }

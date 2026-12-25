@@ -12,7 +12,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use super::{ACCESS, Unreached, open, open_with, reach};
+use super::{ACCESS, Unreached, exists, open, open_with, reach};
 use crate::readers::other_reader;
 use crate::security::{current_user, grants};
 
@@ -108,6 +108,18 @@ async fn a_client_refuses_a_pipe_that_an_untrusted_account_owns() {
     let mut sent = Vec::new();
     server.read_to_end(&mut sent).await.unwrap();
     assert_eq!(sent, b"");
+}
+
+#[tokio::test]
+async fn a_pipe_is_seen_without_a_client_and_also_while_it_serves_one() {
+    let name = name("seen");
+    assert!(!exists(OsStr::new(&name)).unwrap());
+    let mut server = open(OsStr::new(&name), true).unwrap();
+    assert!(exists(OsStr::new(&name)).unwrap());
+    let _client = ClientOptions::new().open(&name).unwrap();
+    server.connect().await.unwrap();
+    assert!(exists(OsStr::new(&name)).unwrap());
+    server.write_all(b"x").await.unwrap();
 }
 
 #[tokio::test]

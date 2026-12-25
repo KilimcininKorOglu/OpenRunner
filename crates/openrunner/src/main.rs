@@ -2,10 +2,10 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use openrunner::app::{self, TERMINATED_ERROR};
+use openrunner::app::{self, AppError, TERMINATED_ERROR};
 use openrunner::config::DEFAULT_CONFIG_PATH;
 use openrunner::console;
 
@@ -33,19 +33,54 @@ fn helper() -> Option<ExitCode> {
     })
 }
 
+/// Does the work of the service process or of the process that it starts;
+/// `None` when this one is neither.
+#[cfg(windows)]
+fn service(config_path: &Path) -> Option<Result<u8, AppError>> {
+    use openrunner::{cli, hosted, service_host};
+
+    let mut arguments = std::env::args_os().skip(1);
+    let (first, None) = (arguments.next()?, arguments.next()) else {
+        return None;
+    };
+    if first == service_host::COMMAND {
+        return Some(match service_host::run(config_path) {
+            Ok(()) => Ok(0),
+            Err(error) => Err(error.into()),
+        });
+    }
+    (first == hosted::SERVE).then(|| {
+        hosted::begin()?;
+        app::run(
+            [OsString::from(cli::RUN)],
+            std::env::vars_os(),
+            config_path,
+            hosted::console(),
+        )
+    })
+}
+
+/// Runs the command of the command line.
+fn run(config_path: &Path) -> Result<u8, AppError> {
+    #[cfg(windows)]
+    if let Some(result) = service(config_path) {
+        return result;
+    }
+    app::run(
+        std::env::args_os().skip(1),
+        std::env::vars_os(),
+        config_path,
+        console::standard(),
+    )
+}
+
 fn main() -> ExitCode {
     #[cfg(windows)]
     if let Some(code) = helper() {
         return code;
     }
     let config_path = config_path_from(std::env::var_os("OPENRUNNER_CONFIG"));
-    let result = app::run(
-        std::env::args_os().skip(1),
-        std::env::vars_os(),
-        &config_path,
-        console::standard(),
-    );
-    match result {
+    match run(&config_path) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             // Standard error is the only channel left; the exit code reports
@@ -60,8 +95,6 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     #[test]

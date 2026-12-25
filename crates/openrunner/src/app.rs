@@ -496,6 +496,8 @@ fn run_registrations<T: Terminal + 'static>(
     // Before the read, so that a change during the start is seen later.
     let config_file = FileState::of(config_path);
     let config = load_config(config_path, env)?;
+    #[cfg(windows)]
+    crate::hosted::check_free(&config.data_dir)?;
     let log_level = Rc::new(Cell::new(config.log_level));
     let log_format = Rc::new(Cell::new(config.log_format));
     let terminal = Rc::new(RefCell::new(ServiceLog::new(
@@ -860,16 +862,26 @@ fn watched_binary(jit_config: Option<&str>, config: &Config) -> Option<Installed
     }
 }
 
+/// The last line before the installed binary runs.
+const RESTARTING: &str = "No job runs any more. Restarting.\n";
+
 /// Replaces this process with the installed binary; returns only when that
 /// fails.
+#[cfg(unix)]
 fn restart<T: Terminal>(installed: &Installed, terminal: &Rc<RefCell<T>>) -> Result<u8, AppError> {
-    terminal
-        .borrow_mut()
-        .write("No job runs any more. Restarting.\n")?;
+    terminal.borrow_mut().write(RESTARTING)?;
     Err(AppError::Restart {
         link: installed.link().to_path_buf(),
         source: installed.restart(),
     })
+}
+
+/// Gives the exit code that asks the service process for the installed
+/// binary.
+#[cfg(windows)]
+fn restart<T: Terminal>(_: &Installed, terminal: &Rc<RefCell<T>>) -> Result<u8, AppError> {
+    terminal.borrow_mut().write(RESTARTING)?;
+    Ok(crate::hosted::RESTART)
 }
 
 /// What every listener reports about this host, and what its jobs share:
@@ -1207,7 +1219,8 @@ fn load_registrations(store: &Registrations) -> Result<Vec<Served>, StoreError> 
         .collect())
 }
 
-/// Waits for Ctrl-C or Ctrl-Break and writes a line.
+/// Waits for Ctrl-C, Ctrl-Break or the stop of the service, and writes a
+/// line.
 #[cfg(windows)]
 async fn stop_signal<T: Terminal>(terminal: &Rc<RefCell<T>>) -> io::Result<()> {
     let mut interrupt = ctrl_c()?;
@@ -1215,6 +1228,7 @@ async fn stop_signal<T: Terminal>(terminal: &Rc<RefCell<T>>) -> io::Result<()> {
     tokio::select! {
         _ = interrupt.recv() => {}
         _ = stop.recv() => {}
+        () = crate::hosted::stopped() => {}
     }
     terminal.borrow_mut().write("Exiting...\n")
 }

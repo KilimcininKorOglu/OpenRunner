@@ -31,10 +31,12 @@ pub struct Installed {
 impl Installed {
     /// The binary behind `link` when this process runs it. A process started
     /// from another file is not replaced by what is installed at `link`.
-    /// Neither is a Windows process, which cannot replace itself.
+    /// Neither is a Windows process that no service process starts again,
+    /// because it cannot replace itself.
     #[must_use]
     pub fn running(link: &Path) -> Option<Self> {
-        if cfg!(windows) {
+        #[cfg(windows)]
+        if !crate::hosted::is_hosted() {
             return None;
         }
         let running = std::env::current_exe().and_then(|path| file_id(&path));
@@ -69,13 +71,6 @@ impl Installed {
     pub fn restart(&self) -> io::Error {
         use std::os::unix::process::CommandExt;
         Command::new(&self.link).arg(cli::RUN).exec()
-    }
-
-    /// Replaces nothing: a Windows process cannot replace itself.
-    #[cfg(windows)]
-    #[must_use]
-    pub fn restart(&self) -> io::Error {
-        io::Error::from(io::ErrorKind::Unsupported)
     }
 
     /// The link this process was started through.

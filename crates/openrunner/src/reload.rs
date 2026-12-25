@@ -472,6 +472,9 @@ async fn next_client(socket: Option<&mut ControlSocket>) -> io::Result<Client> {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use control::check_free;
+
 fn in_use(path: &Path, reason: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::AddrInUse,

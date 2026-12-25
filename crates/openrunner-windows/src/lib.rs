@@ -25,4 +25,6 @@ pub mod protect;
 pub mod readers;
 #[cfg(windows)]
 pub mod security;
+#[cfg(windows)]
+pub mod service;
 pub mod tree;

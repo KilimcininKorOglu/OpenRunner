@@ -39,6 +39,16 @@ pub fn prepare() -> io::Result<()> {
     checked(unsafe { SetConsoleCtrlHandler(None, 0) })?;
     // SAFETY: `keep_running` lives as long as the process.
     checked(unsafe { SetConsoleCtrlHandler(Some(keep_running), 1) })?;
+    keep_handles()
+}
+
+/// Keeps the standard handles of this process from the programs it starts,
+/// except where one is given on purpose.
+///
+/// # Errors
+///
+/// A handle is not open or could not be set.
+pub fn keep_handles() -> io::Result<()> {
     for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
         // SAFETY: the call takes no pointer.
         let handle = unsafe { GetStdHandle(id) };

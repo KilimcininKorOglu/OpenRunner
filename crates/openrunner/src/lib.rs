@@ -37,12 +37,15 @@ pub mod github_app;
 pub mod history;
 pub mod history_reader;
 pub mod host;
+#[cfg(windows)]
+pub mod hosted;
 pub mod jit;
 pub mod job;
 pub mod job_images;
 pub mod list;
 pub mod listener;
 pub mod live;
+pub mod log_file;
 pub mod manage;
 mod mcp;
 mod mcp_tools;
@@ -61,6 +64,8 @@ pub mod roster;
 pub mod script;
 mod self_repository;
 pub mod serve;
+#[cfg(windows)]
+pub mod service_host;
 pub mod service_log;
 pub mod set_up;
 pub mod settings;

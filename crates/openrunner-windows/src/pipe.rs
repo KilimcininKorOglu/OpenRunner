@@ -13,6 +13,7 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 
 use crate::readers::is_trusted;
 use crate::security::{Local, current_user, grants};
@@ -29,6 +30,27 @@ const ACCESS: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)";
 /// The pipe could not be made, or `first` is set and the name is taken.
 pub fn open(name: &OsStr, first: bool) -> io::Result<NamedPipeServer> {
     open_with(name, first, ACCESS)
+}
+
+/// Whether any process has a pipe with the name `name`. The pipe sees no
+/// client.
+///
+/// # Errors
+///
+/// The system did not tell.
+pub fn exists(name: &OsStr) -> io::Result<bool> {
+    let name: Vec<u16> = name.encode_wide().chain(once(0)).collect();
+    // SAFETY: the name ends with a zero and lives until the call returns.
+    if unsafe { WaitNamedPipeW(name.as_ptr(), 1) } != 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.kind() {
+        io::ErrorKind::NotFound => Ok(false),
+        // Every end of the pipe serves another client.
+        io::ErrorKind::TimedOut => Ok(true),
+        _ => Err(error),
+    }
 }
 
 /// Why a client has no pipe to talk to.
