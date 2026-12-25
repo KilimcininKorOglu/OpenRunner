@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use openrunner_windows::process::{end, list};
@@ -38,19 +37,8 @@ fn system(program: &str) -> String {
     format!("{root}\\System32\\{program}")
 }
 
-/// The path of PowerShell. Its first start on a machine can take half a
-/// minute, so it happens here, before a test measures a time.
 fn powershell() -> String {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    let path = system("WindowsPowerShell\\v1.0\\powershell.exe");
-    STARTED.get_or_init(|| {
-        let status = std::process::Command::new(&path)
-            .args(["-NoProfile", "-Command", "exit 0"])
-            .status()
-            .expect("start PowerShell");
-        assert!(status.success(), "{status}");
-    });
-    path
+    system("WindowsPowerShell\\v1.0\\powershell.exe")
 }
 
 fn pair(name: &str, value: &str) -> (String, String) {
@@ -113,9 +101,14 @@ fn temporary() -> TempDir {
     tempfile::tempdir().expect("a temporary directory")
 }
 
-/// The arguments that make PowerShell run `script`.
+/// The arguments that make PowerShell run `script`. Its modules are loaded
+/// by their paths, because the search for a command reads every module of the
+/// machine and can take half a minute.
 fn script(script: &str) -> String {
-    format!("-NoProfile -Command \"{script}\"")
+    let modules = ["Management", "Utility"]
+        .map(|name| format!("Import-Module $PSHOME\\Modules\\Microsoft.PowerShell.{name}; "))
+        .concat();
+    format!("-NoProfile -Command \"{modules}{script}\"")
 }
 
 /// A batch file `name` in a directory whose name has a space.
@@ -409,8 +402,8 @@ async fn a_program_left_behind_that_holds_the_output_ends_after_the_wait() {
 #[tokio::test]
 async fn a_program_that_ends_its_helper_fails_the_run_and_ends_itself() {
     let dir = temporary();
-    let text = "Set-Content own $PID; \
-        $me = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $PID); \
+    let text = "Import-Module $PSHOME\\Modules\\CimCmdlets; Set-Content own $PID; \
+        $me =Get-CimInstance Win32_Process -Filter ('ProcessId=' + $PID); \
         Stop-Process -Force $me.ParentProcessId; Start-Sleep 50";
     let ran = run_in(dir.path(), &powershell(), &script(text), WAITS, None).await;
     assert!(
