@@ -402,6 +402,42 @@ fn prepare_for_macos_uses_host_mode_without_docker() {
 }
 
 #[test]
+fn a_path_of_a_drive_loses_the_prefix_that_programs_refuse() {
+    let cases = [
+        (r"\\?\C:\work\_temp", Some(r"C:\work\_temp")),
+        (r"\\?\c:\", Some(r"c:\")),
+        (r"\\?\UNC\server\share", None),
+        (r"\\?\Volume{1}\work", None),
+        (r"\\?\C:", None),
+        (r"\\?\é:\work", None),
+        (r"\\?\", None),
+        (r"C:\work", None),
+    ];
+    for (path, expected) in cases {
+        assert_eq!(drive_path(path), expected, "{path}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_directories_of_a_job_start_with_a_drive() {
+    let root = TempDir::new().unwrap();
+    let body = with_github(&json!([{ "k": "repository", "v": "octo-org/hello" }]));
+    let label = Ok("abc123".to_owned());
+    let mut settings = settings(root.path());
+    settings.execution_mode = crate::config::ExecutionPolicy::Host;
+    let registered = registered("runner", &label);
+    let prepared = prepare_for_os(&settings, &registered, &body, "Windows").unwrap();
+    for path in [
+        &prepared.directories.work,
+        &prepared.pipeline_dir,
+        &prepared.workspace,
+    ] {
+        assert_eq!(path.to_str().unwrap().get(1..3), Some(r":\"), "{path:?}");
+    }
+}
+
+#[test]
 fn prepare_for_macos_canonicalizes_symlinked_work_paths() {
     let Ok(dir) = TempDir::new() else {
         panic!("create temp dir");
@@ -410,7 +446,7 @@ fn prepare_for_macos_canonicalizes_symlinked_work_paths() {
     let link = dir.path().join("link");
     assert!(fs::create_dir_all(&real).is_ok());
     assert!(symlink(&real, &link).is_ok());
-    let Ok(canon_real) = fs::canonicalize(&real) else {
+    let Some(canon_real) = real_path(&real) else {
         panic!("canonicalize real root");
     };
 

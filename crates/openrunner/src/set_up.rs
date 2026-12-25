@@ -5,7 +5,7 @@
 //! Each failure is the text "Set up job" writes as its error. A text never
 //! quotes a value from the job message or the registration.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use openrunner_protocol::job_message::{ContextData, JobBody};
 use openrunner_worker::container::{ContainerOptions, Directories, JobContainer, Names, Spec};
@@ -262,9 +262,28 @@ fn build_job_container(
 }
 
 fn canonicalize_dir(path: &mut PathBuf) {
-    if let Ok(canonical) = std::fs::canonicalize(&*path) {
+    if let Some(canonical) = real_path(path) {
         *path = canonical;
     }
+}
+
+/// `path` with every link resolved, in a form that every program can open.
+pub(crate) fn real_path(path: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if cfg!(windows) {
+        drive_path(canonical.to_str()?).map(PathBuf::from)
+    } else {
+        Some(canonical)
+    }
+}
+
+/// The part of `path` after `\\?\` when it starts with a drive. `cmd` and
+/// many other programs refuse a path with that prefix.
+fn drive_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    let drive = rest.as_bytes().first()?;
+    let rooted = rest.get(1..)?.starts_with(r":\");
+    (drive.is_ascii_alphabetic() && rooted).then_some(rest)
 }
 
 fn canonicalize_host_paths(
