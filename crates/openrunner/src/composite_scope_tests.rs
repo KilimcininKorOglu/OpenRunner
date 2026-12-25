@@ -46,7 +46,7 @@ impl Bench {
         let root = TempDir::new().unwrap();
         let (mut fix, store) = setup_comp_fixture(root.path(), "");
         fix.settings.cwd = root.path().display().to_string();
-        fix.settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+        fix.settings.env = vec![("PATH".to_owned(), crate::test_files::shell_path())];
         let mut vars = json!({});
         for (name, value) in variables {
             vars[*name] = json!({ "value": value });
@@ -133,6 +133,7 @@ impl Bench {
             if self.cancelled {
                 tell(&self.fix.stop, Stop::Cancel);
             }
+            std::future::pending().await
         };
         let running = run_action(
             &host,
@@ -151,7 +152,10 @@ impl Bench {
             &mut cancel,
             &mut sink,
         );
-        let (ran, ()) = tokio::join!(running, cancelling);
+        let ran = tokio::select! {
+            ran = running => ran,
+            ran = cancelling => ran,
+        };
         self.env = job.env;
         self.states = job.step_states;
         (ran, sink)

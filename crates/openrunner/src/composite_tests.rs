@@ -593,7 +593,7 @@ async fn host_mode_runs_composite_script_and_refuses_docker_action() {
     let body = composite_body(None);
     let (mut fix, mut store) = setup_comp_fixture(root.path(), "");
     fix.settings.cwd = root.path().display().to_string();
-    fix.settings.env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    fix.settings.env = vec![("PATH".to_owned(), crate::test_files::shell_path())];
     assert!(fs::create_dir_all(fix.ws.join("host-comp")).is_ok());
     let comp_yaml = "name: HostComp\nruns:\n  using: composite\n  steps:\n    - run: echo host-comp-ok\n      shell: sh\n";
     let Ok(comp_manifest) = parse_action_manifest(comp_yaml, None) else {

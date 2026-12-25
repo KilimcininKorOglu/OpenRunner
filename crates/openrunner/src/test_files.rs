@@ -22,6 +22,15 @@ pub(crate) fn absolute(path: &str) -> String {
     format!("{drive}{path}")
 }
 
+/// A `PATH` whose directories hold `sh`.
+pub(crate) fn shell_path() -> String {
+    if cfg!(windows) {
+        std::env::var("PATH").unwrap()
+    } else {
+        "/usr/bin:/bin".to_owned()
+    }
+}
+
 /// Whether `error` refuses a file because other accounts can read it.
 pub(crate) fn is_shared(error: &FileError) -> bool {
     matches!(error, FileError::Shared { .. } | FileError::Readable { .. })
