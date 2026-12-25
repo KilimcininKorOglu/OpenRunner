@@ -510,19 +510,20 @@ async fn install_verified(
     let dest_bin = version_dir.join(BINARY);
     match fs::rename(&temp_bin, &dest_bin) {
         Ok(()) => bin_guard.disarm(),
-        // A file that a program runs cannot be replaced on every system. The
-        // one that is there may be the same.
-        Err(source) if !holds(&dest_bin, &expected_sha) => return Err(io_err(&dest_bin, source)),
-        Err(_) => {}
+        Err(_) if stays(&dest_bin, &expected_sha) => {}
+        Err(source) => return Err(io_err(&dest_bin, source)),
     }
     dir_guard.remove_if_created = false;
     sync_dir(&version_dir)?;
     replace_symlink_atomic(&dest_bin, &link)
 }
 
-/// Whether the file `path` has the SHA-256 digest `sha`.
-fn holds(path: &Path, sha: &str) -> bool {
-    fs::read(path).is_ok_and(|bytes| hex_lower(digest(&SHA256, &bytes).as_ref()) == sha)
+/// Whether the file `path`, which could not be replaced, is the one to install
+/// already: it has the SHA-256 digest `sha`. Only Windows refuses to replace
+/// the file of a program that runs.
+fn stays(path: &Path, sha: &str) -> bool {
+    cfg!(windows)
+        && fs::read(path).is_ok_and(|bytes| hex_lower(digest(&SHA256, &bytes).as_ref()) == sha)
 }
 
 /// Maps `arch` to the Linux release binary asset name.
