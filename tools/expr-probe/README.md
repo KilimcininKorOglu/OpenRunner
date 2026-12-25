@@ -9,7 +9,7 @@ The probe runs cases through the `Sdk` library of actions/runner and writes the 
 - the live console feed message (`TimelineRecordFeedLinesWrapper`, `src/Sdk/DTWebApi/WebApi`) to `tests/fixtures/feed/`;
 - the `string.ToLowerInvariant` of each Unicode scalar value, which the runner applies to the `.runner` text before it hashes the container label (`IOUtil.GetSha256Hash`), to `tests/fixtures/unicode/`;
 - the lines the runner reads from a step process's output (`ProcessInvoker.StartReadStream` over a real child process) to `tests/fixtures/output/`;
-- the docker path the runner finds in PATH (`WhichUtil.Which` of `src/Runner.Sdk/Util`, the Linux branch) to `tests/fixtures/docker/`;
+- the docker path the runner finds in PATH (`WhichUtil.Which` of `src/Runner.Sdk/Util`, the Linux branch) to `tests/fixtures/docker/`, and the path of any program on Windows to `tests/fixtures/which/`;
 - the event payload file the runner writes before each step (`ExecutionContext.WriteWebhookPayload` with `GetGitHubContext`, over the context data of `src/Sdk/DTPipelines`) to `tests/fixtures/event/`;
 - composite string formatting (`string.Format(CultureInfo.InvariantCulture, ...)` for script formats and dynamic display names) to `tests/fixtures/format/`.
 
@@ -76,6 +76,19 @@ In `tests/fixtures/docker/` (`WhichProbe.cs`), `which-cases.jsonl` holds one cas
 In `tests/fixtures/event/` (`EventProbe.cs`), `cases.tsv` holds one case per line: a name, a tab and the github context in job message form. The text after the tab goes to the reader unchanged, so its number tokens reach the runner's reader as written. `results-<machine>.jsonl` holds, for each case, the file bytes as lowercase hex (`null` when no file is written), or the stage that failed (`read` for the job message reader, `write` for the file) with the exception type and message. `<machine>` is the `uname -m` of the probe container, because the runner's conversion of the number 2^63 to a 64-bit integer differs between processors.
 
 In `tests/fixtures/format/` (`FormatProbe.cs`), `cases.jsonl` holds one case per line (`name`, `format`, `args`) and `results.jsonl` holds each `output` string or `error` type and message.
+
+In `tests/fixtures/which/` (`windows/Program.cs`), `windows-cases.jsonl` holds one case per line: a name, the command, the entries (`dir`, `file` or `link` with its `target`), the path variable, `PATHEXT` (`null` for unset), and optionally the current directory and variables to set (`env`). `<root>` stands for the case's directory. `windows-results.jsonl` holds, for each case, the path found or the exception type and message.
+
+## Windows
+
+`windows/` holds a project of its own, because the search for a program has a separate branch for Windows. `WindowsProbe.csproj` compiles `WhichUtil.cs` and the files it needs unchanged with `OS_WINDOWS`, and `Program.cs` calls `WhichUtil.Which(command, require: true)` for each case. Run it on Windows with the .NET SDK, from the root of the repository. `RunnerSource` is the `src` directory of the actions/runner checkout:
+
+```bat
+dotnet build -c Release -p:WarningsNotAsErrors=NU1903 -p:RunnerSource=C:\actions-runner\src -o C:\which-out tools\expr-probe\windows\WindowsProbe.csproj
+dotnet C:\which-out\WindowsProbe.dll tests\fixtures\which\windows-cases.jsonl tests\fixtures\which\windows-results.jsonl
+```
+
+The user needs the right to create symbolic links.
 
 ## Run
 

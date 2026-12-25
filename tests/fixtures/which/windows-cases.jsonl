@@ -1,0 +1,67 @@
+{"case":"first segment wins","command":"tool","entries":[{"file":"a/tool.exe"},{"file":"b/tool.exe"}],"path":"<root>\\a;<root>\\b","pathext":".COM;.EXE"}
+{"case":"the extension is spelled as in PATHEXT","command":"tool","entries":[{"file":"a/TOOL.exe"}],"path":"<root>\\a","pathext":".COM;.EXE"}
+{"case":"the listing comes before the order of PATHEXT","command":"tool","entries":[{"file":"a/tool.exe"},{"file":"a/tool.cmd"}],"path":"<root>\\a","pathext":".EXE;.CMD"}
+{"case":"an extension that PATHEXT does not name","command":"tool","entries":[{"file":"a/tool.txt"},{"file":"b/tool.exe"}],"path":"<root>\\a;<root>\\b","pathext":".EXE"}
+{"case":"a file without an extension","command":"tool","entries":[{"file":"a/tool"},{"file":"b/tool.exe"}],"path":"<root>\\a;<root>\\b","pathext":".EXE"}
+{"case":"PATHEXT unset","command":"tool","entries":[{"file":"a/tool.exe"}],"path":"<root>\\a","pathext":null}
+{"case":"PATHEXT unset and an extension outside the default","command":"tool","entries":[{"file":"a/tool.msc"}],"path":"<root>\\a","pathext":null}
+{"case":"PATHEXT with empty parts","command":"tool","entries":[{"file":"a/tool"},{"file":"b/tool.exe"}],"path":"<root>\\a;<root>\\b","pathext":";;.EXE;"}
+{"case":"PATHEXT with only separators","command":"tool","entries":[{"file":"a/tool.exe"}],"path":"<root>\\a","pathext":";"}
+{"case":"PATHEXT with a space","command":"tool","entries":[{"file":"a/tool.exe"}],"path":"<root>\\a","pathext":".COM; .EXE"}
+{"case":"PATHEXT without a dot","command":"tool","entries":[{"file":"a/tool.exe"},{"file":"a/toolexe"}],"path":"<root>\\a","pathext":"EXE"}
+{"case":"a command that ends like PATHEXT without a dot","command":"myexe","entries":[{"file":"a/myexe"}],"path":"<root>\\a","pathext":"EXE"}
+{"case":"a command with an extension is spelled as on disk","command":"tool.exe","entries":[{"file":"a/TOOL.Exe"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"a command with an extension in another case","command":"TOOL.EXE","entries":[{"file":"a/tool.exe"}],"path":"<root>\\a","pathext":".exe"}
+{"case":"a command with an extension that PATHEXT does not name","command":"tool.sh","entries":[{"file":"a/tool.sh"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"a second extension is added","command":"tool.sh","entries":[{"file":"a/tool.sh.exe"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"no second extension after one of PATHEXT","command":"tool.cmd","entries":[{"file":"a/tool.cmd.exe"}],"path":"<root>\\a","pathext":".EXE;.CMD"}
+{"case":"a directory with the name","command":"tool","entries":[{"dir":"a/tool.exe"},{"file":"b/tool.exe"}],"path":"<root>\\a;<root>\\b","pathext":".EXE"}
+{"case":"a directory with the full name","command":"tool.exe","entries":[{"dir":"a/tool.exe"},{"file":"b/tool.exe"}],"path":"<root>\\a;<root>\\b","pathext":".EXE"}
+{"case":"a full path","command":"<root>\\a\\tool.exe","entries":[{"file":"a/tool.exe"}],"path":"","pathext":".EXE"}
+{"case":"a full path to a file without an extension","command":"<root>\\a\\tool","entries":[{"file":"a/tool"}],"path":"","pathext":".EXE"}
+{"case":"a full path in another case","command":"<root>\\A\\TOOL.EXE","entries":[{"file":"a/tool.exe"}],"path":"","pathext":".EXE"}
+{"case":"a full path with slashes","command":"<root>/a/tool.exe","entries":[{"file":"a/tool.exe"}],"path":"","pathext":".EXE"}
+{"case":"a full path without the extension","command":"<root>\\a\\tool","entries":[{"file":"a/tool.exe"}],"path":"","pathext":".EXE"}
+{"case":"a full path without the extension and a segment","command":"<root>\\a\\tool","entries":[{"file":"a/tool.exe"},{"dir":"b"}],"path":"<root>\\b","pathext":".EXE"}
+{"case":"a full path that is missing and a segment","command":"<root>\\a\\tool.exe","entries":[{"dir":"b"}],"path":"<root>\\b","pathext":".EXE"}
+{"case":"a full path to a directory","command":"<root>\\a","entries":[{"dir":"a"}],"path":"","pathext":".EXE"}
+{"case":"a path below a segment","command":"sub\\tool","entries":[{"file":"a/sub/tool.exe"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"a path below a segment with a slash","command":"sub/tool","entries":[{"file":"a/sub/tool.exe"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"a path below a segment with an extension","command":"sub\\tool.exe","entries":[{"file":"a/sub/TOOL.exe"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"a missing directory below a segment","command":"sub\\tool","entries":[{"dir":"a"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"a path above a segment","command":"..\\b\\tool","entries":[{"dir":"a"},{"file":"b/tool.exe"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"a path from the current directory","command":".\\tool.exe","entries":[{"file":"c/tool.exe"},{"dir":"a"}],"path":"<root>\\a","pathext":".EXE","cwd":"c"}
+{"case":"only in the current directory","command":"tool","entries":[{"file":"c/tool.exe"},{"dir":"a"}],"path":"<root>\\a","pathext":".EXE","cwd":"c"}
+{"case":"empty segments are skipped","command":"tool","entries":[{"file":"c/tool.exe"},{"file":"b/tool.exe"}],"path":";;<root>\\b;","pathext":".EXE","cwd":"c"}
+{"case":"missing segment","command":"tool","entries":[{"file":"b/tool.exe"}],"path":"<root>\\missing;<root>\\b","pathext":".EXE"}
+{"case":"segment that is a file","command":"tool","entries":[{"file":"f"},{"file":"b/tool.exe"}],"path":"<root>\\f;<root>\\b","pathext":".EXE"}
+{"case":"segment in quotes","command":"tool","entries":[{"file":"a/tool.exe"}],"path":"\"<root>\\a\"","pathext":".EXE"}
+{"case":"segment with a trailing backslash","command":"tool","entries":[{"file":"a/tool.exe"}],"path":"<root>\\a\\","pathext":".EXE"}
+{"case":"segment with a trailing slash","command":"tool","entries":[{"file":"a/tool.exe"}],"path":"<root>/a/","pathext":".EXE"}
+{"case":"segment with two backslashes","command":"tool","entries":[{"file":"a/tool.exe"}],"path":"<root>\\\\a","pathext":".EXE"}
+{"case":"segment with two backslashes and a full name","command":"tool.exe","entries":[{"file":"a/tool.exe"}],"path":"<root>\\\\a","pathext":".EXE"}
+{"case":"segment with a dot dot","command":"tool","entries":[{"dir":"c"},{"file":"a/tool.exe"}],"path":"<root>\\c\\..\\a","pathext":".EXE"}
+{"case":"segment with spaces around it","command":"tool","entries":[{"file":"a/tool.exe"}],"path":" <root>\\a ","pathext":".EXE"}
+{"case":"relative segment","command":"tool","entries":[{"file":"c/rel/tool.exe"}],"path":"rel","pathext":".EXE","cwd":"c"}
+{"case":"dot segment","command":"tool","entries":[{"file":"c/tool.exe"}],"path":".","pathext":".EXE","cwd":"c"}
+{"case":"segment in another case","command":"tool","entries":[{"file":"a/tool.exe"}],"path":"<root>\\A","pathext":".EXE"}
+{"case":"variable that is set","command":"tool","entries":[{"file":"b/tool.exe"}],"path":"%OPENRUNNER_PROBE_W%\\b","pathext":".EXE","env":{"OPENRUNNER_PROBE_W":"<root>"}}
+{"case":"variable in another case","command":"tool","entries":[{"file":"b/tool.exe"}],"path":"%openrunner_probe_w%\\b","pathext":".EXE","env":{"OPENRUNNER_PROBE_W":"<root>"}}
+{"case":"variable that is not set","command":"tool","entries":[{"file":"%OPENRUNNER_PROBE_UNSET%/b/tool.exe"}],"path":"%OPENRUNNER_PROBE_UNSET%\\b","pathext":".EXE"}
+{"case":"lone percent sign","command":"tool","entries":[{"file":"p%q/tool.exe"}],"path":"<root>\\p%q","pathext":".EXE"}
+{"case":"unset name before a set one","command":"tool","entries":[{"file":"%OPENRUNNER_PROBE_Ax/b/tool.exe"}],"path":"%OPENRUNNER_PROBE_A%OPENRUNNER_PROBE_W%\\b","pathext":".EXE","env":{"OPENRUNNER_PROBE_W":"x"}}
+{"case":"empty variable name","command":"tool","entries":[{"file":"%%b/tool.exe"}],"path":"%%b","pathext":".EXE"}
+{"case":"value that names another variable","command":"tool","entries":[{"file":"%OPENRUNNER_PROBE_T%/b/tool.exe"},{"file":"x/b/tool.exe"}],"path":"%OPENRUNNER_PROBE_R%\\b","pathext":".EXE","env":{"OPENRUNNER_PROBE_R":"%OPENRUNNER_PROBE_T%","OPENRUNNER_PROBE_T":"<root>\\x"}}
+{"case":"link with relative target","command":"tool","entries":[{"file":"a/real.exe"},{"link":"a/tool.exe","target":"real.exe"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"link with absolute target","command":"tool","entries":[{"file":"r/real.exe"},{"link":"a/tool.exe","target":"<root>\\r\\real.exe"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"broken link then a later file","command":"tool","entries":[{"link":"a/tool.exe","target":"nothing.exe"},{"file":"b/tool.exe"}],"path":"<root>\\a;<root>\\b","pathext":".EXE"}
+{"case":"broken link with an extension then a later file","command":"tool.exe","entries":[{"link":"a/tool.exe","target":"nothing.exe"},{"file":"b/tool.exe"}],"path":"<root>\\a;<root>\\b","pathext":".EXE"}
+{"case":"broken link then a later extension","command":"tool","entries":[{"link":"a/tool.cmd","target":"nothing.cmd"},{"file":"a/tool.exe"}],"path":"<root>\\a","pathext":".EXE;.CMD"}
+{"case":"link target found from the current directory","command":"tool","entries":[{"file":"c/t/real.exe"},{"link":"a/tool.exe","target":"t\\real.exe"}],"path":"<root>\\a","pathext":".EXE","cwd":"c"}
+{"case":"segment that is a link to a directory","command":"tool","entries":[{"file":"real/tool.exe"},{"link":"s","target":"real"}],"path":"<root>\\s","pathext":".EXE"}
+{"case":"link to a directory","command":"tool","entries":[{"dir":"d"},{"link":"a/tool.exe","target":"..\\d"},{"file":"b/tool.exe"}],"path":"<root>\\a;<root>\\b","pathext":".EXE"}
+{"case":"two files that differ only in the extension case","command":"tool","entries":[{"file":"a/tool.Exe"}],"path":"<root>\\a","pathext":".exe;.EXE"}
+{"case":"path unset","command":"tool","entries":[{"file":"tool.exe"}],"path":null,"pathext":".EXE"}
+{"case":"path empty","command":"tool","entries":[{"file":"tool.exe"}],"path":"","pathext":".EXE"}
+{"case":"a command that ends with a dot","command":"tool.","entries":[{"file":"a/tool.exe"}],"path":"<root>\\a","pathext":".EXE"}
+{"case":"letters beyond ASCII","command":"ARAÇ","entries":[{"file":"a/araç.exe"}],"path":"<root>\\a","pathext":".EXE"}

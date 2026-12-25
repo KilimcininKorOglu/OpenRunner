@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <DefineConstants>$(DefineConstants);OS_WINDOWS</DefineConstants>
+    <NoWarn>NU1701;NU1603;SYSLIB0050;SYSLIB0051</NoWarn>
+    <!-- src of an actions/runner checkout. -->
+    <RunnerSource Condition="'$(RunnerSource)' == ''">C:\or\runner</RunnerSource>
+    <RunnerSdk>$(RunnerSource)\Runner.Sdk</RunnerSdk>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RunnerSource)\Sdk\Sdk.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- WhichUtil and the helpers it calls, compiled in as they are. -->
+    <Compile Include="$(RunnerSdk)\Util\WhichUtil.cs" />
+    <Compile Include="$(RunnerSdk)\Util\ArgUtil.cs" />
+    <Compile Include="$(RunnerSdk)\Util\PathUtil.cs" />
+    <Compile Include="$(RunnerSdk)\Util\IOUtil.cs" />
+    <Compile Include="$(RunnerSdk)\Util\StringUtil.cs" />
+    <Compile Include="$(RunnerSdk)\ITraceWriter.cs" />
+  </ItemGroup>
+</Project>

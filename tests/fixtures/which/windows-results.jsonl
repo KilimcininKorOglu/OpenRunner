@@ -1,0 +1,67 @@
+{"case":"first segment wins","found":"<root>\\a\\tool.EXE"}
+{"case":"the extension is spelled as in PATHEXT","found":"<root>\\a\\tool.EXE"}
+{"case":"the listing comes before the order of PATHEXT","found":"<root>\\a\\tool.CMD"}
+{"case":"an extension that PATHEXT does not name","found":"<root>\\b\\tool.EXE"}
+{"case":"a file without an extension","found":"<root>\\b\\tool.EXE"}
+{"case":"PATHEXT unset","found":"<root>\\a\\tool.exe"}
+{"case":"PATHEXT unset and an extension outside the default","error":{"type":"System.IO.FileNotFoundException","message":"tool: command not found"}}
+{"case":"PATHEXT with empty parts","found":"<root>\\b\\tool.EXE"}
+{"case":"PATHEXT with only separators","error":{"type":"System.IO.FileNotFoundException","message":"tool: command not found"}}
+{"case":"PATHEXT with a space","error":{"type":"System.IO.FileNotFoundException","message":"tool: command not found"}}
+{"case":"PATHEXT without a dot","error":{"type":"System.IO.FileNotFoundException","message":"tool: command not found"}}
+{"case":"a command that ends like PATHEXT without a dot","found":"<root>\\a\\myexe"}
+{"case":"a command with an extension is spelled as on disk","found":"<root>\\a\\TOOL.Exe"}
+{"case":"a command with an extension in another case","found":"<root>\\a\\tool.exe"}
+{"case":"a command with an extension that PATHEXT does not name","error":{"type":"System.IO.FileNotFoundException","message":"tool.sh: command not found"}}
+{"case":"a second extension is added","found":"<root>\\a\\tool.sh.EXE"}
+{"case":"no second extension after one of PATHEXT","error":{"type":"System.IO.FileNotFoundException","message":"tool.cmd: command not found"}}
+{"case":"a directory with the name","found":"<root>\\b\\tool.EXE"}
+{"case":"a directory with the full name","found":"<root>\\b\\tool.exe"}
+{"case":"a full path","found":"<root>\\a\\tool.exe"}
+{"case":"a full path to a file without an extension","found":"<root>\\a\\tool"}
+{"case":"a full path in another case","found":"<root>\\A\\TOOL.EXE"}
+{"case":"a full path with slashes","found":"<root>/a/tool.exe"}
+{"case":"a full path without the extension","error":{"type":"System.IO.FileNotFoundException","message":"<root>\\a\\tool: command not found"}}
+{"case":"a full path without the extension and a segment","error":{"type":"System.ArgumentException","message":"Second path fragment must not be a drive or UNC name. (Parameter 'expression')"}}
+{"case":"a full path that is missing and a segment","error":{"type":"System.ArgumentException","message":"Second path fragment must not be a drive or UNC name. (Parameter 'expression')"}}
+{"case":"a full path to a directory","error":{"type":"System.IO.FileNotFoundException","message":"<root>\\a: command not found"}}
+{"case":"a path below a segment","found":"<root>\\a\\sub\\tool.EXE"}
+{"case":"a path below a segment with a slash","error":{"type":"System.IO.FileNotFoundException","message":"sub/tool: command not found"}}
+{"case":"a path below a segment with an extension","found":"<root>\\a\\sub\\TOOL.exe"}
+{"case":"a missing directory below a segment","error":{"type":"System.IO.DirectoryNotFoundException","message":"Could not find a part of the path '<root>\\a\\sub'."}}
+{"case":"a path above a segment","found":"<root>\\a\\..\\b\\tool.EXE"}
+{"case":"a path from the current directory","error":{"type":"System.IO.FileNotFoundException","message":".\\tool.exe: command not found"}}
+{"case":"only in the current directory","error":{"type":"System.IO.FileNotFoundException","message":"tool: command not found"}}
+{"case":"empty segments are skipped","found":"<root>\\b\\tool.EXE"}
+{"case":"missing segment","found":"<root>\\b\\tool.EXE"}
+{"case":"segment that is a file","found":"<root>\\b\\tool.EXE"}
+{"case":"segment in quotes","error":{"type":"System.IO.FileNotFoundException","message":"tool: command not found"}}
+{"case":"segment with a trailing backslash","found":"<root>\\a\\tool.EXE"}
+{"case":"segment with a trailing slash","found":"<root>/a/tool.EXE"}
+{"case":"segment with two backslashes","found":"<root>\\\\a\\tool.EXE"}
+{"case":"segment with two backslashes and a full name","found":"<root>\\\\a\\tool.exe"}
+{"case":"segment with a dot dot","found":"<root>\\c\\..\\a\\tool.EXE"}
+{"case":"segment with spaces around it","error":{"type":"System.IO.FileNotFoundException","message":"tool: command not found"}}
+{"case":"relative segment","found":"rel\\tool.EXE"}
+{"case":"dot segment","found":".\\tool.EXE"}
+{"case":"segment in another case","found":"<root>\\A\\tool.EXE"}
+{"case":"variable that is set","found":"<root>\\b\\tool.EXE"}
+{"case":"variable in another case","found":"<root>\\b\\tool.EXE"}
+{"case":"variable that is not set","found":"%OPENRUNNER_PROBE_UNSET%\\b\\tool.EXE"}
+{"case":"lone percent sign","found":"<root>\\p%q\\tool.EXE"}
+{"case":"unset name before a set one","found":"%OPENRUNNER_PROBE_Ax\\b\\tool.EXE"}
+{"case":"empty variable name","found":"%%b\\tool.EXE"}
+{"case":"value that names another variable","found":"%OPENRUNNER_PROBE_T%\\b\\tool.EXE"}
+{"case":"link with relative target","found":"<root>\\a\\tool.EXE"}
+{"case":"link with absolute target","found":"<root>\\a\\tool.EXE"}
+{"case":"broken link then a later file","found":"<root>\\b\\tool.EXE"}
+{"case":"broken link with an extension then a later file","found":"<root>\\b\\tool.exe"}
+{"case":"broken link then a later extension","found":"<root>\\a\\tool.EXE"}
+{"case":"link target found from the current directory","found":"<root>\\a\\tool.EXE"}
+{"case":"segment that is a link to a directory","found":"<root>\\s\\tool.EXE"}
+{"case":"link to a directory","found":"<root>\\b\\tool.EXE"}
+{"case":"two files that differ only in the extension case","found":"<root>\\a\\tool.exe"}
+{"case":"path unset","error":{"type":"System.IO.FileNotFoundException","message":"tool: command not found"}}
+{"case":"path empty","error":{"type":"System.IO.FileNotFoundException","message":"tool: command not found"}}
+{"case":"a command that ends with a dot","error":{"type":"System.IO.FileNotFoundException","message":"tool.: command not found"}}
+{"case":"letters beyond ASCII","found":"<root>\\a\\ARAÇ.EXE"}

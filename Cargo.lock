@@ -1094,6 +1094,7 @@ dependencies = [
  "base64 0.23.1",
  "fancy-regex",
  "flate2",
+ "openrunner-expr",
  "openrunner-icu",
  "openrunner-protocol",
  "openrunner-testkit",
