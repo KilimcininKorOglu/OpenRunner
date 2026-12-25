@@ -397,6 +397,8 @@ impl Finished {
         archive.set_len(self.record.size)?;
         archive.set_modified(self.record.created)?;
         archive.sync_all()?;
+        // A directory with an open file cannot be moved on every system.
+        drop(archive);
         self.write_record()?;
         if let Some(repository) = self.to.parent() {
             private_dirs(repository)?;
