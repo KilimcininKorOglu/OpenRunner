@@ -66,6 +66,97 @@ fn the_case_of_a_variable_does_not_count_when_a_program_is_looked_up() {
     assert_eq!(Path::new(&shell.program), tool);
 }
 
+#[cfg(windows)]
+#[test]
+fn the_default_shell_is_pwsh_and_powershell_without_it() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_str().unwrap().to_owned();
+    let directories = Directories::new(dir.path().into(), dir.path().into(), &|_| None);
+    let env = [("Path".to_owned(), root.clone())];
+    let host = Host {
+        docker: "",
+        directories: &directories,
+        container: None,
+        id: None,
+        runtime_path: None,
+        cwd: &root,
+        env: &env,
+        waits: WAITS,
+    };
+    let missing = host_shell(&host, &[], None).unwrap_err();
+    let message = "powershell: command not found".to_owned();
+    assert_eq!(missing, Outcome::Error(message));
+    for command in ["powershell", "pwsh"] {
+        let program = dir.path().join(format!("{command}.exe"));
+        fs::write(&program, "").unwrap();
+        let shell = host_shell(&host, &[], None).unwrap();
+        assert_eq!(shell.command, command);
+        assert!(
+            shell
+                .program
+                .eq_ignore_ascii_case(program.to_str().unwrap()),
+            "{}",
+            shell.program
+        );
+        assert_eq!(shell.format, "-command \". '{0}'\"");
+    }
+}
+
+/// Runs `script` with the shell option `shell` on the machine itself. Gives
+/// the result, the log and the script file.
+#[cfg(windows)]
+async fn run_on_windows(shell: &str, script: &str) -> (Ran, Vec<String>, String) {
+    let fixture = fixture();
+    let body = with_inputs(&[("script", script), ("shell", shell)]);
+    let mut contexts = fixture.contexts(&body);
+    let mut env: Vec<(String, String)> = std::env::vars().collect();
+    let policy = "PSExecutionPolicyPreference".to_owned();
+    set(&mut env, policy, "Bypass".to_owned());
+    let host = Host {
+        docker: "",
+        container: None,
+        id: None,
+        runtime_path: None,
+        env: &env,
+        ..fixture.host()
+    };
+    let mut job = job(&body);
+    let (ran, sink) = run_step_with_host(&host, &mut job, &body.steps[0], &mut contexts).await;
+    let file = fs::read_dir(fixture.directories.temp())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_file())
+        .unwrap();
+    (ran, sink.lines, fs::read_to_string(file).unwrap())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_powershell_step_stops_at_an_error_and_fails_with_its_last_program() {
+    let script = "cmd /C exit 7\necho ran";
+    let (ran, lines, file) = run_on_windows("powershell", script).await;
+    assert_eq!(ran.outcome, Outcome::Failed(1), "{lines:?}");
+    assert_eq!(ran.shell.as_deref(), Some("powershell"));
+    assert!(lines.contains(&"ran".to_owned()), "{lines:?}");
+    assert!(file.starts_with("$ErrorActionPreference = 'stop'\r\ncmd /C exit 7\r\necho ran\r\n"));
+    let (ran, lines, _) = run_on_windows("powershell", "Get-Item Z:\\none\necho after").await;
+    assert_eq!(ran.outcome, Outcome::Failed(1), "{lines:?}");
+    assert!(!lines.contains(&"after".to_owned()), "{lines:?}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_cmd_step_runs_every_line_of_its_script() {
+    let (ran, lines, file) = run_on_windows("cmd", "echo one\necho two\nexit /b 5").await;
+    assert_eq!(ran.outcome, Outcome::Failed(5), "{lines:?}");
+    assert_eq!(file, "@echo off\r\necho one\r\necho two\r\nexit /b 5");
+    let output: Vec<&String> = lines
+        .iter()
+        .filter(|line| *line == "one" || *line == "two")
+        .collect();
+    assert_eq!(output, ["one", "two"]);
+}
+
 /// The fake docker: it counts its calls and writes each call's arguments
 /// and environment, NUL separated, and its working directory. A call whose
 /// second argument is `-i` runs a script; any other call looks up bash.
@@ -260,7 +351,7 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = crate::set_up::real_path(dir.path()).unwrap();
     let work = root.join("work");
     let workspace = work.join("repo/repo");
     fs::create_dir_all(&workspace).unwrap();

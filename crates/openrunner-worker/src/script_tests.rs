@@ -50,15 +50,39 @@ fn a_shell_option_splits_at_its_first_space() {
 
 #[test]
 fn the_default_shell_is_sh_with_the_program_it_runs() {
-    let found = Shell::default_with("/opt/tools/bash");
+    let found = Shell::default_with("sh", "/opt/tools/bash");
     assert_eq!(found.command, "sh");
     assert_eq!(found.line(), "shell: /opt/tools/bash -e {0}");
     assert_eq!(found.extension(), ".sh");
-    let plain = Shell::default_with("sh");
+    let plain = Shell::default_with("sh", "sh");
     assert_eq!(
         (plain.program.as_str(), plain.format.as_str()),
         ("sh", "-e {0}")
     );
+    let power = Shell::default_with("powershell", "C:\\ps\\powershell.exe");
+    assert_eq!(
+        power.line(),
+        "shell: C:\\ps\\powershell.exe -command \". '{0}'\""
+    );
+    assert_eq!(power.extension(), ".ps1");
+}
+
+#[test]
+fn with_crlf_every_line_of_the_script_file_ends_that_way() {
+    let cases = [
+        ("cmd", "@echo off\r\na\r\nb\r\n\r\nc\rd"),
+        (
+            "pwsh",
+            "$ErrorActionPreference = 'stop'\r\na\r\nb\r\n\r\nc\rd\r\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $LASTEXITCODE }",
+        ),
+        ("bash", "a\r\nb\r\n\r\nc\rd"),
+    ];
+    for (option, expected) in cases {
+        let shell = Shell::from_option(option);
+        assert_eq!(shell.fix_up("a\nb\r\n\nc\rd", "\r\n"), expected, "{option}");
+    }
+    let own = "a\nb\r\nc";
+    assert_eq!(Shell::from_option("bash").fix_up(own, "\n"), own);
 }
 
 #[test]
@@ -137,14 +161,15 @@ fn a_format_with_missing_index_or_invalid_braces_gives_the_format_error() {
 fn the_fix_up_wraps_cmd_and_powershell_scripts_by_exact_name() {
     let pwsh = "$ErrorActionPreference = 'stop'\necho a\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $LASTEXITCODE }";
     assert_eq!(
-        Shell::from_option("cmd").fix_up("echo a"),
+        Shell::from_option("cmd").fix_up("echo a", "\n"),
         "@echo off\necho a"
     );
-    assert_eq!(Shell::from_option("pwsh").fix_up("echo a"), pwsh);
-    assert_eq!(Shell::from_option("powershell").fix_up("echo a"), pwsh);
+    for option in ["pwsh", "powershell"] {
+        assert_eq!(Shell::from_option(option).fix_up("echo a", "\n"), pwsh);
+    }
     for other in ["PWSH", "Cmd", "bash", "sh"] {
         assert_eq!(
-            Shell::from_option(other).fix_up("echo a"),
+            Shell::from_option(other).fix_up("echo a", "\n"),
             "echo a",
             "{other}"
         );

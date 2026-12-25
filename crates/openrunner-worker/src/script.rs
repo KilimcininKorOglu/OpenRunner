@@ -28,8 +28,19 @@ const EXTENSIONS: [(&str, &str); 6] = [
     ("python", ".py"),
 ];
 
-/// The command of the default shell.
+/// The command of the default shell in a job container.
 pub const DEFAULT_COMMAND: &str = "sh";
+
+/// The default shells of a step that runs on the machine itself, the first
+/// one that is found counts: the command and the program to look for.
+pub const HOST_DEFAULTS: [(&str, &str); 2] = if cfg!(windows) {
+    [("pwsh", "pwsh"), ("powershell", "powershell")]
+} else {
+    [(DEFAULT_COMMAND, "bash"), (DEFAULT_COMMAND, "sh")]
+};
+
+/// The end of a line in a script file on this system.
+pub const LINE_END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 /// The argument text that prints the path of `bash` in the job container,
 /// after `exec` and the container id.
@@ -51,25 +62,24 @@ pub enum ScriptError {
 /// The shell of a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shell {
-    /// The shell's name: [`DEFAULT_COMMAND`], or the first word of the
-    /// shell option. It picks the file extension and the fix-up of the
-    /// script.
+    /// The shell's name: the command of a default shell, or the first word
+    /// of the shell option. It picks the file extension and the fix-up of
+    /// the script.
     pub command: String,
-    /// What runs in the job container: the command, or for the default
-    /// shell the path of `bash` that was found.
+    /// What runs: the command, or the path of the program that was found.
     pub program: String,
     /// The argument format; `{0}` stands for the script path.
     pub format: String,
 }
 
 impl Shell {
-    /// The default shell: `program` with the arguments of `sh`.
+    /// A default shell: `program` with the arguments of `command`.
     #[must_use]
-    pub fn default_with(program: &str) -> Self {
+    pub fn default_with(command: &str, program: &str) -> Self {
         Self {
-            command: DEFAULT_COMMAND.to_owned(),
+            command: command.to_owned(),
             program: program.to_owned(),
-            format: arguments_format(DEFAULT_COMMAND).to_owned(),
+            format: arguments_format(command).to_owned(),
         }
     }
 
@@ -116,15 +126,22 @@ impl Shell {
         known(&EXTENSIONS, &self.command)
     }
 
-    /// The script as it is written to its file.
+    /// The script as it is written to its file, whose lines end with
+    /// `line_end`. With `"\r\n"` every line of the script ends that way; with
+    /// `"\n"` its own line ends stay.
     #[must_use]
-    pub fn fix_up(&self, contents: &str) -> String {
-        match self.command.as_str() {
-            "cmd" => format!("@echo off\n{contents}"),
+    pub fn fix_up(&self, contents: &str, line_end: &str) -> String {
+        let script = match self.command.as_str() {
+            "cmd" => format!("@echo off{line_end}{contents}"),
             "powershell" | "pwsh" => format!(
-                "$ErrorActionPreference = 'stop'\n{contents}\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) {{ exit $LASTEXITCODE }}"
+                "$ErrorActionPreference = 'stop'{line_end}{contents}{line_end}if ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) {{ exit $LASTEXITCODE }}"
             ),
             _ => contents.to_owned(),
+        };
+        if line_end == "\r\n" {
+            script.replace("\r\n", "\n").replace('\n', line_end)
+        } else {
+            script
         }
     }
 }

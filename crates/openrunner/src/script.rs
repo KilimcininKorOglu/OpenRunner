@@ -646,7 +646,10 @@ impl Run<'_, '_, '_, '_> {
         };
         match option {
             Some(option) => Ok(Shell::from_option(option)),
-            None => Ok(Shell::default_with(&self.default_shell(id).await?)),
+            None => Ok(Shell::default_with(
+                text::DEFAULT_COMMAND,
+                &self.default_shell(id).await?,
+            )),
         }
     }
 
@@ -699,7 +702,8 @@ impl Run<'_, '_, '_, '_> {
         let arguments = shell
             .arguments(&text::quoted_path(&resolved))
             .map_err(|failure| error(&failure))?;
-        write_new(&path, &shell.fix_up(script)).map_err(|failure| error(&failure))?;
+        write_new(&path, &shell.fix_up(script, text::LINE_END))
+            .map_err(|failure| error(&failure))?;
         Ok(arguments)
     }
 
@@ -765,8 +769,11 @@ fn host_shell(host: &Host<'_>, added: &[String], option: Option<&str>) -> Result
             .map_err(|failure| error(&failure))
     };
     let Some(option) = option else {
-        let program = find("bash").or_else(|_| find(text::DEFAULT_COMMAND))?;
-        return Ok(Shell::default_with(&program));
+        let [(first, preferred), (second, fallback)] = text::HOST_DEFAULTS;
+        return match find(preferred) {
+            Ok(program) => Ok(Shell::default_with(first, &program)),
+            Err(_) => Ok(Shell::default_with(second, &find(fallback)?)),
+        };
     };
     let mut shell = Shell::from_option(option);
     if shell.command.is_empty() {
