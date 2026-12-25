@@ -21,6 +21,7 @@ Fork pull request jobs are disabled for this registration.
 - All registration state files (`.runner`, `.credentials`, `.credentials_rsaparams`, `.service`, session keys) and installer-created `config.toml` files are written atomically via temporary files with mode `0600`.
 - RSA registration keys are stored only per registration under `<data_dir>/registrations/<name>` with mode `0600`.
 - Directory creation uses mode `0750` under `deploy/install.sh` (`openrunner:openrunner`).
+- On Windows, the files inherit the access list of their directory: the service account, `SYSTEM`, and the administrators. OpenRunner refuses a credential file that another account can read. The RSA key of a registration is also encrypted for the machine, so a copy of the file is of no use on another one.
 
 ## Secret Masking
 
@@ -62,6 +63,10 @@ Host jobs run as the same user inside the same sandbox. A job of a host-mode reg
 
 On SELinux-enforcing distributions, `deploy/install.sh` labels `<data_dir>/versions` as `bin_t` so `systemd` can execute the binary without relaxing SELinux policy.
 
+### Windows
+
+The service and the jobs run as `NT AUTHORITY\NetworkService`, an account with few rights, unless you choose [another account](installation.md#account-of-the-service). Windows has no sandbox like the one of `systemd`. A job can therefore change `config.toml`, the registrations, and the installed binaries, and a job with an administrator account can change the whole machine. Register OpenRunner only for repositories whose workflows you trust.
+
 ### Prometheus Endpoint Binding
 
 Bind `metrics_listen` to a loopback address (`127.0.0.1:9090` or `[::1]:9090`) so `/metrics` is not exposed directly on external network interfaces.
@@ -97,7 +102,7 @@ The web interface and MCP can change `extra_env`. Everyone with the password or 
 Hook paths must point to an existing file with one of the supported extensions:
 
 - `.sh`: Executed via `sh` / `bash` on the host.
-- `.ps1`: Executed via PowerShell (`pwsh`) when available.
+- `.ps1`: Executed via PowerShell (`pwsh`) when available, otherwise via Windows PowerShell (`powershell`).
 - `.js`: Executed via OpenRunner's Node.js 24 runtime (`<data_dir>/externals`). OpenRunner downloads the runtime when a hook needs it for the first time.
 
 Hook scripts can write workflow commands (`GITHUB_ENV`, `GITHUB_PATH`, `::add-mask::`, `::warning::`, `::error::`) just like job steps. If a pre-job hook exits non-zero, the job fails cleanly without running workflow steps.

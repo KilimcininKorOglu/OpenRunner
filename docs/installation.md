@@ -1,6 +1,6 @@
 # Installation
 
-OpenRunner ships prebuilt release binaries for Linux and Apple Silicon macOS, deployment scripts for `systemd` and `LaunchAgent`, and reproducible build targets for compiling from source.
+OpenRunner ships prebuilt release binaries for Linux, Apple Silicon macOS, and Windows, deployment scripts for `systemd`, `LaunchAgent`, and the Windows service, and reproducible build targets for compiling from source.
 
 ## Release Artifacts
 
@@ -14,6 +14,9 @@ Each GitHub Release publishes:
 | `openrunner_<version>_amd64.deb`, `openrunner_<version>_arm64.deb`        | Debian, Ubuntu          | Package with the binary, the install script, and the `systemd` unit |
 | `openrunner-<version>-1.x86_64.rpm`, `openrunner-<version>-1.aarch64.rpm` | RHEL, AlmaLinux, Fedora | The same content as an RPM package                                  |
 | `openrunner-darwin-arm64.tar.gz`                                          | macOS `arm64`           | The files that the [Homebrew](#homebrew) cask installs              |
+| `openrunner-windows-x64.exe`                                              | Windows `x64`           | Static 64-bit PE binary                                             |
+| `openrunner-windows-arm64.exe`                                            | Windows `arm64`         | Static 64-bit PE binary                                             |
+| `install.ps1`                                                             | Windows                 | The [install script](#windows)                                      |
 | `<file>.minisig`                                                          | Signature               | Minisign signature for each binary and package                      |
 | `SHA256SUMS`                                                              | Checksums               | SHA-256 digests for all published binaries and packages             |
 | `SHA256SUMS.minisig`                                                      | Signature               | Minisign signature for `SHA256SUMS`                                 |
@@ -29,6 +32,15 @@ minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDa
 ```
 
 On macOS, replace `sha256sum` with `shasum -a 256` and replace `openrunner-linux-x64` with `openrunner-darwin-arm64`. To verify a package, use its file name in place of the binary.
+
+On Windows, `minisign` works the same way. Compare the output of `Get-FileHash` with the line of the file in `SHA256SUMS`:
+
+```powershell
+minisign -Vm SHA256SUMS -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+minisign -Vm openrunner-windows-x64.exe -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+minisign -Vm install.ps1 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+Get-FileHash openrunner-windows-x64.exe, install.ps1
+```
 
 ## Linux Packages (`.deb` and `.rpm`)
 
@@ -227,6 +239,87 @@ Useful `LaunchAgent` commands:
 - Restart the agent: `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"`
 - Unload agent: `launchctl bootout "gui/$(id -u)/com.openrunner.agent"`
 - View logs: `tail -f "$HOME/Library/Logs/openrunner/openrunner.out.log" "$HOME/Library/Logs/openrunner/openrunner.err.log"`
+
+## Windows
+
+OpenRunner runs on Windows `x64` and `arm64` as a Windows service. Download the binary for your architecture and `install.ps1` from the release, and [verify both](#verifying-downloads). Then open PowerShell as an administrator:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Binary .\openrunner-windows-x64.exe -Version <version>
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Binary .\openrunner-windows-x64.exe -Version <version> -Apply
+```
+
+The first command only prints what it would do. The second one installs OpenRunner and starts the service. The service waits until you add the first registration. Open a new PowerShell window as an administrator, so that it knows the `openrunner` command:
+
+```powershell
+openrunner configure --unattended --url https://github.com/<org>/<repo> --token <token> --registration <name>
+```
+
+Run every `openrunner` command as an administrator, because other users cannot read the files of the service.
+
+### `install.ps1` Options
+
+| Option               | Default                       | Purpose                                                                         |
+|----------------------|-------------------------------|---------------------------------------------------------------------------------|
+| `-Apply`             | Off (dry-run)                 | Apply the changes to the system                                                 |
+| `-Binary PATH`       | Required                      | Path to the `openrunner` binary                                                 |
+| `-Version VERSION`   | Script default                | Subdirectory name under `<data_dir>\versions\`                                  |
+| `-ConfigDir DIR`     | `C:\ProgramData\openrunner`   | Directory of `config.toml` and of the service log                               |
+| `-DataDir DIR`       | `C:\ProgramData\openrunner`   | Data directory                                                                  |
+| `-BinDir DIR`        | `C:\Program Files\OpenRunner` | Directory of the `openrunner` command. The script adds it to `PATH`             |
+| `-Account NAME`      | `NT AUTHORITY\NetworkService` | Account that runs the service and the jobs. A later run keeps the installed one |
+| `-Password PASSWORD` | Asked when needed             | Password of the account, as a PowerShell `SecureString`                         |
+| `-NoService`         | Off                           | Leave out the service, its event log source, and `PATH`                         |
+
+### What `install.ps1` Does
+
+1. Refuses a data or config directory that contains files of another account.
+2. Gives access to the data and config directories only to the service account, `SYSTEM`, and the administrators. All files below them inherit this access.
+3. Installs the binary at `<data_dir>\versions\<version>\openrunner.exe` and points the directory junction `<data_dir>\versions\current` to it.
+4. Links `C:\Program Files\OpenRunner\openrunner.exe` to that binary and adds the directory to `PATH`. Only administrators can write there.
+5. Writes a starter `config.toml` if there is none.
+6. Installs the service `openrunner` with a delayed automatic start. Windows starts the service again after a failure.
+7. Sets `PSExecutionPolicyPreference=RemoteSigned` for the service. Windows 10 and 11 run no PowerShell script by default, so every `run` step without a `shell` would fail otherwise. The setting does not change PowerShell outside the jobs.
+
+### Account of the Service
+
+Jobs run with the rights of the service account. `NT AUTHORITY\NetworkService` has few rights and no password. It cannot write to `C:\Program Files` and does not see tools that are installed only for your user, for example a Rust toolchain below your profile. To use another account, wait until no job runs, because the script takes the rights of the old account away at once. Then run the script again and restart the service:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Binary .\openrunner-windows-x64.exe -Version <version> -Account .\<user> -Apply
+Restart-Service openrunner
+```
+
+### Tools for Jobs on Windows
+
+- **Git**: Install Git for Windows. `actions/checkout` uses it, and `shell: bash` needs it on `PATH`.
+- **`actions/cache`**: Add `C:\Program Files\Git\usr\bin` to `PATH` and restart the service. The action needs the `gzip` program in this directory to save a cache.
+- **`actions/setup-dotnet`**: The action installs .NET below `C:\Program Files` by default, and the default service account cannot write there. Set `DOTNET_INSTALL_DIR` for the step, for example to `${{ runner.temp }}\dotnet`.
+- **Letters outside ASCII in a script**: Windows PowerShell 5.1 reads a script without a byte order mark in the code page of the system. Pass such text through `env`, or install PowerShell 7. Steps without a `shell` then use PowerShell 7.
+- **Containers**: `container:`, `services:`, and Docker actions do not run on Windows. See [Execution Modes](execution-modes.md).
+
+### Managing the Service
+
+```powershell
+Restart-Service openrunner
+Stop-Service openrunner
+Get-Content C:\ProgramData\openrunner\logs\openrunner.log -Encoding UTF8 -Tail 50 -Wait
+```
+
+`Restart-Service` and `Stop-Service` stop the running jobs. When the service cannot start, the reason is also in the **Application** event log under the source `OpenRunner`.
+
+### Removing OpenRunner from Windows
+
+Remove the registrations from GitHub first, with `openrunner remove` or on the **Runners** page. Then run in PowerShell as an administrator:
+
+```powershell
+Stop-Service openrunner
+sc.exe delete openrunner
+Remove-Item HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\OpenRunner
+cmd /c rmdir /s /q "C:\Program Files\OpenRunner"
+```
+
+Registrations, keys, settings, caches, and the job history stay in `C:\ProgramData\openrunner`, and a later installation uses them again. To delete them too, run `cmd /c rmdir /s /q C:\ProgramData\openrunner`. Then remove `C:\Program Files\OpenRunner` from `PATH` in the environment variables of the system.
 
 ## Building from Source
 

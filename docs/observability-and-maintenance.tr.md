@@ -114,6 +114,14 @@ Yeni bir sürüm inince Docker eskisini tag'siz olarak saklar ve bu sürüm disk
     tail -f "$HOME/Library/Logs/openrunner/openrunner.out.log" "$HOME/Library/Logs/openrunner/openrunner.err.log"
     ```
 
+=== "Windows"
+
+    ```powershell
+    Get-Content C:\ProgramData\openrunner\logs\openrunner.log -Encoding UTF8 -Tail 200 -Wait
+    ```
+
+    Bütün satırlar bu dosyaya yazılır. Dosya 10 MiB olunca adı `openrunner.old.log` olur ve öncekinin yerini alır. Ardından yeni bir dosya başlar.
+
 ### JSON Biçimi
 
 `log_format = "json"`, servis log'unun her satırını bir JSON nesnesi olarak yazar. Bu biçim Loki, Vector ve Elasticsearch gibi log toplayıcılar içindir. Varsayılan biçim `text`'tir. Değişiklik, yeniden başlatmadan sonraki satırda geçerli olur.

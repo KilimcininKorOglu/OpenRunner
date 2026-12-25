@@ -4,7 +4,7 @@ OpenRunner controls whether jobs execute directly on the host or inside Docker c
 
 ## Mode Overview
 
-- **`auto` (default)**: Starts in host execution mode so plain jobs run natively on Linux (`x64`/`arm64`) or Apple Silicon macOS (`arm64`) without needing Docker. If a job defines a `container:`, defines `services:`, or reaches a Docker registry / Dockerfile action step, OpenRunner promotes or runs that container workload through Docker.
+- **`auto` (default)**: Starts in host execution mode so plain jobs run natively on Linux (`x64`/`arm64`), Apple Silicon macOS (`arm64`), or Windows (`x64`/`arm64`) without needing Docker. If a job defines a `container:`, defines `services:`, or reaches a Docker registry / Dockerfile action step, OpenRunner promotes or runs that container workload through Docker.
 - **`host`**: Forces all jobs to execute directly on the host and forbids Docker container execution. Jobs defining `container:` or `services:` fail in the step `Initialize containers`, and Docker/Dockerfile actions fail with an explicit error.
 - **`container`**: Always runs jobs inside a Docker container on Linux (`x64`/`arm64`) or macOS (`arm64`). If a job omits `container:`, OpenRunner launches `default_image` (by default the `full` [job image](job-images.md)) and mounts work, workspace, temp, actions, tool cache, and externals directories into the container.
 
@@ -21,6 +21,9 @@ When `services:` or `container:` runs on Linux, created containers and per-job D
 
 !!! note "macOS container behavior"
     Under `auto`, macOS runs plain jobs natively with the `darwin-arm64` Node.js bundle, and runs `container:`, `services:`, and Docker actions through the `docker` CLI, so these jobs need a working Docker on the Mac. Under `host`, `Initialize containers` fails with `Container operations are only supported on Linux runners`, and a Docker action fails with `Container action is only supported on Linux`.
+
+!!! note "Windows container behavior"
+    Windows runs plain jobs on the machine. It refuses `container:`, `services:`, and Docker actions in every mode with the same two errors, also when Docker is installed. With `execution_mode = "container"` every job fails, so keep `auto` or `host`. A `run` step can still call `docker` itself.
 
 ## Running Without Docker
 
@@ -64,6 +67,7 @@ OpenRunner downloads and verifies pinned Node.js runtimes automatically into `<d
 | Linux `glibc` host or container         | `node24`              | Linux `x64` / `arm64` official glibc build                                    |
 | Linux `musl` (Alpine) host or container | `node24_alpine`       | Linux `x64` / `arm64` musl build (includes pinned `libgcc_s.so.1` on `arm64`) |
 | Apple Silicon macOS host                | `node24_darwin`       | macOS `darwin-arm64` official build                                           |
+| Windows host                            | `node24`              | Windows `x64` / `arm64` official build                                        |
 
 OpenRunner looks for `/lib/ld-musl-*.so.1` on the host or inside the running container to tell `musl` from `glibc`, verifies SHA-256 checksums of the downloaded archives, and caches them under `<data_dir>/externals/<dir_name>`.
 

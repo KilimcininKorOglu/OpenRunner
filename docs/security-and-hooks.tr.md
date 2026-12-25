@@ -21,6 +21,7 @@ Fork pull request jobs are disabled for this registration.
 - Tüm kayıt dosyaları (`.runner`, `.credentials`, `.credentials_rsaparams`, `.service`, session key'leri) ve installer tarafından oluşturulan `config.toml` dosyaları geçici dosya üzerinden atomik olarak `0600` izniyle yazılır.
 - RSA kayıt anahtarları yalnızca ilgili `<data_dir>/registrations/<ad>` dizini içinde `0600` izniyle tutulur.
 - `deploy/install.sh` veri ve config dizinlerini `0750` izniyle (`openrunner:openrunner`) oluşturur.
+- Windows'ta dosyalar dizinlerinin erişim listesini devralır: servis hesabı, `SYSTEM` ve yöneticiler. OpenRunner, başka bir hesabın okuyabildiği kimlik bilgisi dosyasını reddeder. Kaydın RSA anahtarı ayrıca bu makineye özel şifrelenir, bu yüzden dosyanın kopyası başka bir makinede işe yaramaz.
 
 ## Secret Maskeleme
 
@@ -62,6 +63,10 @@ Host job'ları aynı kullanıcıyla ve aynı sandbox içinde çalışır. Bu yü
 
 SELinux enforcing sistemlerde `deploy/install.sh`, SELinux politikasını gevşetmeye gerek kalmadan `systemd`'nin binary çalıştırabilmesi için `<data_dir>/versions` dizinini `bin_t` olarak etiketler.
 
+### Windows
+
+[Başka bir hesap](installation.tr.md#servisin-hesab) seçmezseniz servis ve job'lar, yetkisi az olan `NT AUTHORITY\NetworkService` hesabıyla çalışır. Windows'ta `systemd` sandbox'ının karşılığı yoktur. Bu yüzden bir job `config.toml` dosyasını, kayıtları ve kurulu binary'leri değiştirebilir. Yönetici hesabıyla çalışan bir job bütün makineyi değiştirebilir. OpenRunner'ı yalnızca workflow'larına güvendiğiniz repository'ler için kaydedin.
+
 ### Prometheus Endpoint Bağlaması
 
 `/metrics` endpoint'ini dış ağ arayüzlerine açmamak için `metrics_listen` ayarını loopback adresine (`127.0.0.1:9090` veya `[::1]:9090`) bağlayın.
@@ -97,7 +102,7 @@ Bu environment variable'lar bütün kayıtların job'larında geçerlidir. Bir k
 Hook yolları mevcut bir dosyayı göstermeli ve desteklenen uzantılardan birine sahip olmalıdır:
 
 - `.sh`: Host üzerinde `sh` / `bash` ile çalıştırılır.
-- `.ps1`: Kuruluysa PowerShell (`pwsh`) ile çalıştırılır.
+- `.ps1`: Kuruluysa PowerShell (`pwsh`), değilse Windows PowerShell (`powershell`) ile çalıştırılır.
 - `.js`: OpenRunner'ın `<data_dir>/externals` altındaki Node.js 24 runtime'ı ile çalıştırılır. OpenRunner bu runtime'ı bir hook ona ilk kez ihtiyaç duyduğunda indirir.
 
 Hook script'leri de normal adımlar gibi workflow komutlarını (`GITHUB_ENV`, `GITHUB_PATH`, `::add-mask::`, `::warning::`, `::error::`) kullanabilir. Ön hook sıfır dışında çıkış kodu döndürürse workflow adımları çalıştırılmadan job hata ile sonlanır.

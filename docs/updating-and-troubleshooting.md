@@ -23,6 +23,8 @@ On macOS `LaunchAgent` installs, ensure `OPENRUNNER_CONFIG="$HOME/.config/openru
 
 An installation from a `.deb` or `.rpm` package or with Homebrew uses the same commands. They replace the binary and leave the package as it is, so the package manager keeps showing the version of the installed package. With Homebrew, `brew upgrade openrunner` also installs a new version.
 
+On Windows, run the commands in PowerShell as an administrator. An update installs `<data_dir>\versions\<version>\openrunner.exe` and points the directory junction `<data_dir>\versions\current` to it. The new process has another process ID, because the Windows service starts it. The small process of the service itself changes to the new version at the next restart of the service. `--force` cannot replace the file of a version that runs.
+
 ### Signature and Binary Verification Chain
 
 Before touching `bin_link`, `openrunner update` performs every check below:
@@ -31,7 +33,7 @@ Before touching `bin_link`, `openrunner update` performs every check below:
 2. Enforces download caps (`1 MiB` metadata JSON, `64 KiB` `SHA256SUMS`, `8 KiB` `.minisig`, `64 MiB` binary).
 3. Verifies `SHA256SUMS.minisig` against the embedded public key (`RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy`).
 4. Verifies the target asset digest in `SHA256SUMS` and verifies `<asset>.minisig`.
-5. Checks the executable header (ELF magic on Linux; 64-bit Mach-O magic on Apple Silicon macOS).
+5. Checks the executable header (ELF magic on Linux; 64-bit Mach-O magic on Apple Silicon macOS; `MZ` magic on Windows).
 6. Refuses downgrades to an equal or older version unless `--force` is passed.
 7. Installs the executable atomically into `<data_dir>/versions/<version>/openrunner` (`0755`) and atomically swaps the `bin_link` symlink. When `bin_link` points to `<data_dir>/versions/openrunner`, as the Linux install script sets it up, it swaps that symlink and leaves `bin_link` as it is.
 
@@ -81,6 +83,12 @@ The automatic restart works only when the service was started through `bin_link`
     launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
     ```
 
+=== "Windows"
+
+    ```powershell
+    Restart-Service openrunner
+    ```
+
 ## Troubleshooting
 
 Start with [`openrunner doctor`](cli.md#openrunner-doctor). It checks the settings, Docker, SELinux, the connection to GitHub, and each registration, and it names the reason of every problem it finds:
@@ -91,7 +99,7 @@ sudo -u openrunner openrunner doctor
 
 ### `Container operations are disabled in host execution mode` or `Container operations are only supported on Linux runners`
 
-- **Cause**: A job declared `container:` or `services:`, or used a Docker action while `execution_mode = "host"` is active, or on a `macOS` registration where Linux container isolation is unavailable.
+- **Cause**: A job declared `container:` or `services:`, or used a Docker action while `execution_mode = "host"` is active, or the registration runs on Windows, which refuses containers in every mode.
 - **Fix**: Set `execution_mode = "auto"` or `"container"` on Linux (globally or under `[registrations.<name>]`) if Docker is installed, or target a Linux runner label (`[self-hosted, Linux, openrunner]`) for container workloads.
 
 ### Docker permission errors (`permission denied` on Docker socket)
@@ -111,6 +119,11 @@ sudo -u openrunner openrunner doctor
   sudo semanage fcontext -a -t bin_t '/var/lib/openrunner/versions(/.*)?'
   sudo restorecon -RF /var/lib/openrunner/versions
   ```
+
+### `running scripts is disabled on this system` on Windows
+
+- **Cause**: Windows 10 and 11 run no PowerShell script by default. `install.ps1` allows them for the service, but a policy of your organization comes first. A service without this setting was not installed with `install.ps1`.
+- **Fix**: Run `install.ps1` with `-Apply` again and restart the service when no job runs. If a policy forbids scripts, ask its administrator, or use `shell: cmd` or `shell: bash` in the steps.
 
 ### Registration fails with existing name
 

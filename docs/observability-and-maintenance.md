@@ -114,6 +114,14 @@ While `web_listen` is set, the service keeps the step logs, the step summaries, 
     tail -f "$HOME/Library/Logs/openrunner/openrunner.out.log" "$HOME/Library/Logs/openrunner/openrunner.err.log"
     ```
 
+=== "Windows"
+
+    ```powershell
+    Get-Content C:\ProgramData\openrunner\logs\openrunner.log -Encoding UTF8 -Tail 200 -Wait
+    ```
+
+    All lines go to this file. At 10 MiB it becomes `openrunner.old.log`, which replaces the one before it, and a new file starts.
+
 ### JSON Format
 
 `log_format = "json"` writes each line of the service log as one JSON object, for log collectors such as Loki, Vector, and Elasticsearch. The default is `text`. A change holds for the next line, without a restart.

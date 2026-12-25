@@ -31,6 +31,12 @@ The web interface is for a browser. The MCP server is for an AI client, for exam
         OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" web-password
         ```
 
+    === "Windows"
+
+        ```powershell
+        openrunner web-password
+        ```
+
 2. Add these lines to `config.toml`, with the line from step 1 as the last one. Put them above the first `[registrations.<name>]` section, because TOML counts every line below a section header as part of that section.
 
     ```toml
@@ -51,6 +57,12 @@ The web interface is for a browser. The MCP server is for an AI client, for exam
 
         ```sh
         launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
+        ```
+
+    === "Windows"
+
+        ```powershell
+        Restart-Service openrunner
         ```
 
 The service log then shows the address of the web interface. When `web_listen` is set and there is neither a login nor an MCP token, the service does not start.
@@ -135,6 +147,12 @@ The service needs write access to the directory of `config.toml`. On Linux, an i
 
         ```sh
         OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" mcp-token
+        ```
+
+    === "Windows"
+
+        ```powershell
+        openrunner mcp-token
         ```
 
 2. Add the line to `config.toml`, above the first `[registrations.<name>]` section:

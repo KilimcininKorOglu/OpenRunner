@@ -4,6 +4,7 @@
 
 ### Added
 - A server can add its registrations itself through a GitHub App of its own. You connect the server once from the web interface, with `openrunner app connect`, or with the MCP tool `connect_github_app`, and then choose the repositories on GitHub. The server adds a registration for each chosen repository within 5 minutes, and removes the one that it added when you take the repository out of the choice. It never changes a registration that you added with a token. `github_app_sync = false` turns the automatic registrations off.
+- Windows `x64` and `arm64`. `install.ps1` installs OpenRunner as a Windows service that runs the jobs of all registrations on the machine, by default under the account `NT AUTHORITY\NetworkService`. `openrunner update`, the web interface and `auto_update` install later versions, and the running jobs end first. `container:`, `services:` and Docker actions do not run on Windows, as with the official runner.
 
 ### Changed
 - A job downloads up to four of its actions at the same time. "Set up job" takes less time for a job with several actions, and its log keeps the same lines in the same order.
@@ -15,6 +16,7 @@
 - The files that a step writes to (`GITHUB_ENV`, `GITHUB_OUTPUT`, `GITHUB_STATE`, `GITHUB_PATH` and `GITHUB_STEP_SUMMARY`) can start with a byte order mark and can be UTF-16, as the official runner allows. A byte that is not valid UTF-8 no longer fails the step.
 - In host mode, a job with `container:` or `services:` fails in the step "Initialize containers", as with the official runner. Earlier versions failed it in "Set up job", so steps with `if: always()` or `if: failure()` did not run. In a job with only `services:`, these steps run on the host.
 - The annotation of a file whose name has a backslash shows the right file on Linux and macOS. On macOS, the path of an annotation can differ from the workspace in upper and lower case.
+- `~` in a pattern of `hashFiles` works without the variable `HOME`: it is then the home directory that the system has for the user.
 
 ## [1.4.0] - 2026-12-24
 

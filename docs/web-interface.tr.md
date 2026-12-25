@@ -31,6 +31,12 @@ Web arayüzü tarayıcıda açılır. MCP server'ı Claude Code gibi bir yapay z
         OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" web-password
         ```
 
+    === "Windows"
+
+        ```powershell
+        openrunner web-password
+        ```
+
 2. `config.toml` dosyasına şu satırları ekleyin. Son satır, 1. adımdaki komutun yazdığı satırdır. Satırları ilk `[registrations.<ad>]` bölümünün üstüne koyun, çünkü TOML bir bölüm başlığının altındaki her satırı o bölüme ait sayar.
 
     ```toml
@@ -51,6 +57,12 @@ Web arayüzü tarayıcıda açılır. MCP server'ı Claude Code gibi bir yapay z
 
         ```sh
         launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
+        ```
+
+    === "Windows"
+
+        ```powershell
+        Restart-Service openrunner
         ```
 
 Ardından web arayüzünün adresi servis log'unda görünür. `web_listen` tanımlıysa, ancak ne giriş bilgisi ne de MCP token'ı varsa servis başlamaz.
@@ -135,6 +147,12 @@ Servisin `config.toml` dosyasının dizinine yazabilmesi gerekir. Linux'ta web a
 
         ```sh
         OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" mcp-token
+        ```
+
+    === "Windows"
+
+        ```powershell
+        openrunner mcp-token
         ```
 
 2. Satırı `config.toml` dosyasına, ilk `[registrations.<ad>]` bölümünün üstüne ekleyin:

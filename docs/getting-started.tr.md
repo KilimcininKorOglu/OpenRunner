@@ -1,6 +1,6 @@
 # Hızlı Başlangıç
 
-Bu kılavuz Linux (`x64` veya `arm64`) veya Apple Silicon macOS (`arm64`) üzerinde OpenRunner'ı birkaç dakikada kurup kayıt eklemenizi ve ilk job'ı çalıştırmanızı sağlar.
+Bu kılavuz Linux (`x64` veya `arm64`), Apple Silicon macOS (`arm64`) veya Windows (`x64` veya `arm64`) üzerinde OpenRunner'ı birkaç dakikada kurup kayıt eklemenizi ve ilk job'ı çalıştırmanızı sağlar.
 
 ## Ön Koşullar
 
@@ -13,6 +13,9 @@ Bu kılavuz Linux (`x64` veya `arm64`) veya Apple Silicon macOS (`arm64`) üzeri
 
 !!! tip "Homebrew ile macOS"
     `brew install --cask KilimcininKorOglu/tap/openrunner` komutu OpenRunner'ı kurar ve servisi başlatır, siz [3. adımdan](#3-kayt-ekleyin) devam edersiniz. Bkz. [Homebrew](installation.tr.md#homebrew).
+
+!!! tip "Windows"
+    Release'teki `install.ps1` OpenRunner'ı kurar ve servisi başlatır, siz [3. adımdan](#3-kayt-ekleyin) devam edersiniz. Bkz. [Windows](installation.tr.md#windows).
 
 ## 1. Release Binary'sini İndirin ve Doğrulayın
 
@@ -87,6 +90,14 @@ GitHub arayüzünden (**Settings -> Actions -> Runners -> New self-hosted runner
       --registration <ad>
     ```
 
+=== "Windows"
+
+    Yönetici olarak açtığınız PowerShell'de:
+
+    ```powershell
+    openrunner configure --unattended --url https://github.com/<org>/<repo> --token <token> --registration <ad>
+    ```
+
 Farklı bir `--registration <ad>` değeriyle `configure` komutunu tekrar çalıştırarak ek kayıtlar ekleyebilirsiniz. Aynı `data_dir` altındaki tüm kayıtlar tek bir OpenRunner süreci tarafından yönetilir. Çalışan servis yeni kaydı birkaç saniye içinde alır, yeniden başlatma gerekmez.
 
 ## 4. Servisi Başlatın
@@ -105,6 +116,14 @@ Farklı bir `--registration <ad>` değeriyle `configure` komutunu tekrar çalı�
     launchctl print "gui/$(id -u)/com.openrunner.agent"
     ```
 
+=== "Windows"
+
+    `install.ps1` servisi zaten başlattı:
+
+    ```powershell
+    openrunner status
+    ```
+
 GitHub'da (**Settings -> Actions -> Runners**) runner'ın **Idle** durumunda göründüğünü ve `openrunner` label'ını taşıdığını doğrulayın.
 
 ## 5. Test Workflow'u Çalıştırın
@@ -120,7 +139,7 @@ jobs:
     runs-on: [self-hosted, openrunner]
     steps:
       - uses: actions/checkout@v4
-      - run: echo "Running on $(uname -s) $(uname -m)"
+      - run: echo "Running on ${{ runner.os }} ${{ runner.arch }}"
 ```
 
 ## Sonraki Adımlar

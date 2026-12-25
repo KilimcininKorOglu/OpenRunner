@@ -1,6 +1,6 @@
 # Quick Start
 
-This guide gets an OpenRunner instance installed, registered, and executing jobs in minutes on Linux (`x64` or `arm64`) or Apple Silicon macOS (`arm64`).
+This guide gets an OpenRunner instance installed, registered, and executing jobs in minutes on Linux (`x64` or `arm64`), Apple Silicon macOS (`arm64`), or Windows (`x64` or `arm64`).
 
 ## Prerequisites
 
@@ -13,6 +13,9 @@ This guide gets an OpenRunner instance installed, registered, and executing jobs
 
 !!! tip "macOS with Homebrew"
     `brew install --cask KilimcininKorOglu/tap/openrunner` installs OpenRunner and starts the service, and you continue with [step 3](#3-add-a-registration). See [Homebrew](installation.md#homebrew).
+
+!!! tip "Windows"
+    `install.ps1` from the release installs OpenRunner and starts the service, and you continue with [step 3](#3-add-a-registration). See [Windows](installation.md#windows).
 
 ## 1. Download and Verify the Release Binary
 
@@ -87,6 +90,14 @@ Obtain a registration token from GitHub (**Settings -> Actions -> Runners -> New
       --registration <name>
     ```
 
+=== "Windows"
+
+    In PowerShell as an administrator:
+
+    ```powershell
+    openrunner configure --unattended --url https://github.com/<org>/<repo> --token <token> --registration <name>
+    ```
+
 Add more registrations by re-running `configure` with a different `--registration <name>`. All registrations under the same `data_dir` are served by a single OpenRunner process. A running service takes a new registration within a few seconds, without a restart.
 
 ## 4. Start the Service
@@ -105,6 +116,14 @@ Add more registrations by re-running `configure` with a different `--registratio
     launchctl print "gui/$(id -u)/com.openrunner.agent"
     ```
 
+=== "Windows"
+
+    `install.ps1` already started the service:
+
+    ```powershell
+    openrunner status
+    ```
+
 In GitHub (**Settings -> Actions -> Runners**), confirm that your runner appears with status **Idle** and includes the `openrunner` label.
 
 ## 5. Run a Test Workflow
@@ -120,7 +139,7 @@ jobs:
     runs-on: [self-hosted, openrunner]
     steps:
       - uses: actions/checkout@v4
-      - run: echo "Running on $(uname -s) $(uname -m)"
+      - run: echo "Running on ${{ runner.os }} ${{ runner.arch }}"
 ```
 
 ## Next Steps

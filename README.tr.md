@@ -14,7 +14,8 @@ Filmi yüksek kalitede ve sesli açmak için görüntüye tıklayın. Web arayü
 
 - Tek süreç, birçok repository, organization ve enterprise kaydına hizmet verir.
 - Runner job beklerken az bellek kullanır.
-- Linux (`x64` ve `arm64`) ile Apple Silicon macOS (`arm64`) üzerinde `execution_mode` varsayılan olarak `auto` (hibrit) çalışır: düz job'lar Docker gerekmeden doğrudan host üzerinde yürütülür; `container:`, `services:` veya Docker/Dockerfile action kullanan job'lar Docker mevcutsa container ile çalışır ve açılan container'lar job bitince silinir. `execution_mode` ayarı global veya kayıt bazında `host` ya da `container` olarak sabitlenebilir.
+- Linux (`x64` ve `arm64`), Apple Silicon macOS (`arm64`) ve Windows (`x64` ve `arm64`) desteklenir. Windows düz job'ları makinenin üzerinde çalıştırır; `container:`, `services:` ve Docker action'larını reddeder.
+- Linux ve macOS üzerinde `execution_mode` varsayılan olarak `auto` (hibrit) çalışır: düz job'lar Docker gerekmeden doğrudan host üzerinde yürütülür; `container:`, `services:` veya Docker/Dockerfile action kullanan job'lar Docker mevcutsa container ile çalışır ve açılan container'lar job bitince silinir. `execution_mode` ayarı global veya kayıt bazında `host` ya da `container` olarak sabitlenebilir.
 - `github.com`.
 
 ## Dokümantasyon
@@ -25,7 +26,7 @@ Tam dokümantasyon sitesini **https://openrunner.keremgok.tr/tr/** adresinden ok
 |-------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | [Genel Bakış](docs/index.tr.md)                                         | Özellikler, desteklenen platformlar ve dokümantasyon haritası                                                                                                                                |
 | [Hızlı Başlangıç](docs/getting-started.tr.md)                           | İndirme, imza doğrulama, servis kurulumu, kayıt ekleme ve test workflow                                                                                                                      |
-| [Kurulum](docs/installation.tr.md)                                      | Release dosyaları, `.deb` ve `.rpm` paketleri, Homebrew, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh` ve kaynaktan build                                                  |
+| [Kurulum](docs/installation.tr.md)                                      | Release dosyaları, `.deb` ve `.rpm` paketleri, Homebrew, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, Windows için `deploy/install.ps1` ve kaynaktan build               |
 | [CLI Referansı](docs/cli.tr.md)                                         | `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, `mcp-token`, `app connect`, uyumluluk flag'leri ve `ACTIONS_RUNNER_INPUT_*` |
 | [Yapılandırma](docs/configuration.tr.md)                                | `config.toml`, `OPENRUNNER_*` değişkenleri, kayıt bazlı sınırlar ve ortam değişkenleri, proxy ve HTTP ayarları                                                                               |
 | [GitHub App ile Kayıt](docs/github-app.tr.md)                           | Sunucuyu bir kez bağlama ve repolarını GitHub'da seçme; sunucuda token yazılmaz                                                                                                              |
@@ -51,7 +52,7 @@ Workflow uyumluluğu `actions/runner` commit `d1eb12d4b115c301201de27d667284e1a8
 
 ## Hızlı Başlangıç
 
-Statik Linux binary'leri (`openrunner-linux-x64` ve `openrunner-linux-arm64`), Apple Silicon macOS binary'si (`openrunner-darwin-arm64`), Linux için `.deb` ve `.rpm` paketleri, `SHA256SUMS` ve `.minisig` imzaları GitHub Releases sayfasında yayınlanır.
+Statik Linux binary'leri (`openrunner-linux-x64` ve `openrunner-linux-arm64`), Apple Silicon macOS binary'si (`openrunner-darwin-arm64`), Windows binary'leri (`openrunner-windows-x64.exe` ve `openrunner-windows-arm64.exe`) ile `install.ps1`, Linux için `.deb` ve `.rpm` paketleri, `SHA256SUMS` ve `.minisig` imzaları GitHub Releases sayfasında yayınlanır.
 
 İndirilen dosyaları gömülü public key üzerinden `minisign` ile doğrulayıp kurun ve kayıt ekleyin:
 
@@ -93,6 +94,15 @@ Kurulum script'i ile:
 ```sh
 deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <sürüm> --apply
 OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" configure --unattended --url <url> --token <token> --registration <ad>
+```
+
+### Windows (servis)
+
+Komutları yönetici olarak açtığınız PowerShell'de çalıştırın. `openrunner` komutunun bulunması için ikinci komutu yeni bir pencerede verin:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Binary .\openrunner-windows-x64.exe -Version <sürüm> -Apply
+openrunner configure --unattended --url <url> --token <token> --registration <ad>
 ```
 
 Tüm seçenekler ve ayrıntılar için [Hızlı Başlangıç](docs/getting-started.tr.md), [Kurulum](docs/installation.tr.md), [Yapılandırma](docs/configuration.tr.md) ve [Güncelleme ve Sorun Giderme](docs/updating-and-troubleshooting.tr.md) kılavuzlarına bakın.

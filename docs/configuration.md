@@ -6,6 +6,7 @@ OpenRunner loads settings from a TOML configuration file and environment variabl
 
 - **Linux (`systemd`) default**: `/etc/openrunner/config.toml`
 - **macOS (`LaunchAgent`) default**: `$HOME/.config/openrunner/config.toml` (passed via `OPENRUNNER_CONFIG`)
+- **Windows default**: `C:\ProgramData\openrunner\config.toml`. The default `data_dir` is `C:\ProgramData\openrunner`, and the default `bin_link` is `C:\ProgramData\openrunner\versions\current\openrunner.exe`. Write paths in single quotes, because TOML reads `\` in double quotes as an escape character. Environment variables of the service are in the value `Environment` of the registry key `HKLM\SYSTEM\CurrentControlSet\Services\openrunner`.
 - **Custom path**: Set `OPENRUNNER_CONFIG=/path/to/config.toml`
 
 If the config file does not exist (and `OPENRUNNER_CONFIG` was not explicitly pointed at a missing file), OpenRunner uses built-in defaults. Unknown TOML keys are ignored so configuration files written for newer releases continue to load.

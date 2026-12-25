@@ -6,6 +6,7 @@ OpenRunner ayarları bir TOML yapılandırma dosyasından ve environment variabl
 
 - **Linux (`systemd`) varsayılanı**: `/etc/openrunner/config.toml`
 - **macOS (`LaunchAgent`) varsayılanı**: `$HOME/.config/openrunner/config.toml` (`OPENRUNNER_CONFIG` ile verilir)
+- **Windows varsayılanı**: `C:\ProgramData\openrunner\config.toml`. `data_dir` varsayılanı `C:\ProgramData\openrunner`, `bin_link` varsayılanı `C:\ProgramData\openrunner\versions\current\openrunner.exe` olur. Yolları tek tırnak içinde yazın, çünkü TOML çift tırnak içindeki `\` karakterini kaçış karakteri sayar. Servisin ortam değişkenleri `HKLM\SYSTEM\CurrentControlSet\Services\openrunner` registry anahtarının `Environment` değerindedir.
 - **Özel yol**: `OPENRUNNER_CONFIG=/yol/config.toml` ayarlayın
 
 Config dosyası yoksa (ve `OPENRUNNER_CONFIG` özellikle bulunmayan bir dosyaya işaret edilmediyse) OpenRunner yerleşik varsayılanlarla çalışır. Bilinmeyen TOML key'leri yok sayılır; böylece daha yeni bir sürüme ait config dosyaları sorunsuz yüklenir.

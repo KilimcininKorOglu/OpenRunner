@@ -82,6 +82,9 @@ openrunner run
 !!! note "`--once` flag'i bilinçli olarak reddedilir"
     OpenRunner `--once` seçeneğini desteklemez. Tek job çalıştırıp çıkan runner'lar için `configure --ephemeral` veya `run --jitconfig` kullanın.
 
+!!! note "Windows'ta `openrunner service`"
+    `install.ps1` ile kurulan Windows servisi OpenRunner'ı bu komutla başlatır. Komut yalnızca Windows onu servis olarak başlattığında çalışır. Terminalde `openrunner run` kullanın.
+
 ## `openrunner update`
 
 İmzalı bir OpenRunner sürümünü denetler veya `<data_dir>/versions/<sürüm>/openrunner` konumuna kurup `bin_link` symlink'ini atomik değiştirir. `bin_link`, `<data_dir>/versions/openrunner` symlink'ini gösteriyorsa bu symlink değiştirilir. Çalışan servis bundan sonra yeni job almaz, çalışan job'ların bitmesini bekler ve kendini yeni sürümde yeniden başlatır. Ayrıntılar: [Güncellemeden Sonra Servisi Yeniden Başlatma](updating-and-troubleshooting.tr.md#guncellemeden-sonra-servisi-yeniden-baslatma).
@@ -150,7 +153,7 @@ Her denetim bir satır yazar. Satır `ok`, `warning`, `error` veya `skipped` ile
 | `config file`    | Ayarlar geçerlidir ve servis bu ayarlarla başlayabilir. Ayarlar okunamazsa diğer denetimler atlanır.                                                                                                                   |
 | `data directory` | Kullanıcı `data_dir` dizinini listeleyebilir ve içinde dosya oluşturabilir.                                                                                                                                            |
 | `service`        | Çalışan bir servis yanıt verir. Servis kapalıysa sonuç `warning` olur.                                                                                                                                                 |
-| `docker`         | Docker engine yanıt verir ve sürümü yeterlidir. Sorun varsa sonuç, `container` modunu kullanan bir kayıt olduğunda `error`, `auto` modunda `warning` olur. `host` modunda ve macOS'ta bu denetim atlanır.              |
+| `docker`         | Docker engine yanıt verir ve sürümü yeterlidir. Sorun varsa sonuç, `container` modunu kullanan bir kayıt olduğunda `error`, `auto` modunda `warning` olur. `host` modunda, macOS'ta ve Windows'ta bu denetim atlanır.  |
 | `selinux`        | `bin_link` ile gösterilen binary'nin tipi `bin_t` olur. SELinux enforcing değilse bu denetim atlanır.                                                                                                                  |
 | `connection`     | GitHub, job'ların kullandığı her adreste yanıt verir. Yanıt GitHub'dan değil, örneğin bir proxy'den gelirse sonuç `error` olur.                                                                                        |
 | `registration`   | GitHub her kaydın kimlik bilgilerini kabul eder. Komut bir access token ister, bu token'ı göstermez ve saklamaz. GitHub'da silinmiş kayıt `error`, yarıda kalan bir `configure` komutundan kalan dizin `warning` olur. |
@@ -253,4 +256,4 @@ sudo -u openrunner openrunner configure --unattended --url https://github.com/<o
 sudo -u openrunner openrunner configure --unattended --url https://github.com/<org> --token <token-b> --registration org-b
 ```
 
-Çalışan servis yeni kayıtları birkaç saniye içinde alır, yeniden başlatma gerekmez. macOS `LaunchAgent` kurulumlarında komutların başına `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` ekleyin. Her kayıt kendi kimlik bilgilerini `<data_dir>/registrations/<ad>` dizininde saklar ve iş alanlarını `<data_dir>/work/<ad>` altında izole eder.
+Çalışan servis yeni kayıtları birkaç saniye içinde alır, yeniden başlatma gerekmez. macOS `LaunchAgent` kurulumlarında komutların başına `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"` ekleyin. Windows'ta bu kılavuzdaki bütün komutları yönetici olarak çalıştırın ve `sudo -u openrunner` bölümünü yazmayın. Her kayıt kendi kimlik bilgilerini `<data_dir>/registrations/<ad>` dizininde saklar ve iş alanlarını `<data_dir>/work/<ad>` altında izole eder.

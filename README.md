@@ -14,7 +14,8 @@ Select the picture to open the film in full quality and with sound. The [Web Int
 
 - One process serves many repository, organization, and enterprise registrations.
 - Low memory use while the runner waits for jobs.
-- On Linux (`x64` and `arm64`) and Apple Silicon macOS (`arm64`), `execution_mode` defaults to `auto` (hybrid): plain jobs execute directly on the host without requiring Docker, while jobs defining `container:`, `services:`, or Docker/Dockerfile actions run via Docker when available; `execution_mode` can also pin `host` or `container` globally or per registration, and created containers are removed when the job ends.
+- Linux (`x64` and `arm64`), Apple Silicon macOS (`arm64`), and Windows (`x64` and `arm64`). Windows runs plain jobs on the machine and refuses `container:`, `services:`, and Docker actions.
+- On Linux and macOS, `execution_mode` defaults to `auto` (hybrid): plain jobs execute directly on the host without requiring Docker, while jobs defining `container:`, `services:`, or Docker/Dockerfile actions run via Docker when available; `execution_mode` can also pin `host` or `container` globally or per registration, and created containers are removed when the job ends.
 - `github.com`.
 
 ## Documentation
@@ -25,7 +26,7 @@ Browse the full documentation site at **https://openrunner.keremgok.tr/** or rea
 |------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | [Overview](docs/index.md)                                              | Capabilities, supported platforms, and documentation map                                                                                                                                       |
 | [Quick Start](docs/getting-started.md)                                 | Download, signature verification, service setup, registration, and smoke workflow                                                                                                              |
-| [Installation](docs/installation.md)                                   | Release artifacts, `.deb` and `.rpm` packages, Homebrew, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, and source builds                                                    |
+| [Installation](docs/installation.md)                                   | Release artifacts, `.deb` and `.rpm` packages, Homebrew, `deploy/install.sh`, SELinux `bin_t`, `deploy/install-macos.sh`, `deploy/install.ps1` for Windows, and source builds                  |
 | [CLI Reference](docs/cli.md)                                           | `configure`, `remove`, `run`, `update`, `reload`, `list`, `status`, `doctor`, `settings`, `set`, `web-password`, `mcp-token`, `app connect`, compatibility flags, and `ACTIONS_RUNNER_INPUT_*` |
 | [Configuration](docs/configuration.md)                                 | `config.toml`, `OPENRUNNER_*` overrides, per-registration limits and environment variables, proxies, and HTTP tuning                                                                           |
 | [Registrations Through a GitHub App](docs/github-app.md)               | Connecting a server once and choosing its repositories on GitHub, without a token on the server                                                                                                |
@@ -51,7 +52,7 @@ Workflow compatibility was compared with `actions/runner` at commit `d1eb12d4b11
 
 ## Quick Start
 
-Static Linux binaries (`openrunner-linux-x64` and `openrunner-linux-arm64`), the Apple Silicon macOS binary (`openrunner-darwin-arm64`), `.deb` and `.rpm` packages for Linux, `SHA256SUMS`, and `.minisig` signatures are published on GitHub Releases.
+Static Linux binaries (`openrunner-linux-x64` and `openrunner-linux-arm64`), the Apple Silicon macOS binary (`openrunner-darwin-arm64`), the Windows binaries (`openrunner-windows-x64.exe` and `openrunner-windows-arm64.exe`) with `install.ps1`, `.deb` and `.rpm` packages for Linux, `SHA256SUMS`, and `.minisig` signatures are published on GitHub Releases.
 
 Verify downloads with `minisign` using the embedded public key, then install and register:
 
@@ -93,6 +94,15 @@ With the install script:
 ```sh
 deploy/install-macos.sh --binary ./openrunner-darwin-arm64 --version <version> --apply
 OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml" "$HOME/.local/bin/openrunner" configure --unattended --url <url> --token <token> --registration <name>
+```
+
+### Windows (service)
+
+In PowerShell as an administrator. The second command needs a new window, so that it knows the `openrunner` command:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Binary .\openrunner-windows-x64.exe -Version <version> -Apply
+openrunner configure --unattended --url <url> --token <token> --registration <name>
 ```
 
 See the [Quick Start](docs/getting-started.md), [Installation](docs/installation.md), [Configuration](docs/configuration.md), and [Updating and Troubleshooting](docs/updating-and-troubleshooting.md) guides for all options and details.

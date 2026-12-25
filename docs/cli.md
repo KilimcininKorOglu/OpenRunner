@@ -82,6 +82,9 @@ openrunner run
 !!! note "`--once` is intentionally rejected"
     OpenRunner does not support `--once`. Use `configure --ephemeral` or `run --jitconfig` for single-job ephemeral runners.
 
+!!! note "`openrunner service` on Windows"
+    The Windows service that `install.ps1` installs starts OpenRunner with this command. It works only when Windows starts it as a service. Use `openrunner run` in a terminal.
+
 ## `openrunner update`
 
 Checks for or installs a signed OpenRunner release into `<data_dir>/versions/<version>/openrunner` and atomically replaces `bin_link`, or the link `<data_dir>/versions/openrunner` when `bin_link` points to it. A running service then takes no new job, waits for its running jobs and restarts itself on the new version. See [Restarting the Service After Update](updating-and-troubleshooting.md#restarting-the-service-after-update).
@@ -150,7 +153,7 @@ Each check writes one line that starts with `ok`, `warning`, `error`, or `skippe
 | `config file`    | The settings are valid and a service could start with them. When they cannot be read, the other checks are skipped.                                                                                                                        |
 | `data directory` | The user can list and create files in `data_dir`.                                                                                                                                                                                          |
 | `service`        | A running service answers. A stopped service is a `warning`.                                                                                                                                                                               |
-| `docker`         | The Docker engine answers and is new enough. A failure is an `error` when a registration uses the `container` mode and a `warning` in the `auto` mode. The check is skipped in the `host` mode and on macOS.                               |
+| `docker`         | The Docker engine answers and is new enough. A failure is an `error` when a registration uses the `container` mode and a `warning` in the `auto` mode. The check is skipped in the `host` mode, on macOS, and on Windows.                  |
 | `selinux`        | The binary behind `bin_link` has the type `bin_t`. The check is skipped where SELinux does not enforce.                                                                                                                                    |
 | `connection`     | GitHub answers at each address that jobs need. An answer that does not come from GitHub, for example from a proxy, is an `error`.                                                                                                          |
 | `registration`   | GitHub accepts the credentials of each registration. The command asks for an access token, does not show it, and drops it. A registration that was deleted on GitHub is an `error`; the rest of an interrupted `configure` is a `warning`. |
@@ -253,4 +256,4 @@ sudo -u openrunner openrunner configure --unattended --url https://github.com/<o
 sudo -u openrunner openrunner configure --unattended --url https://github.com/<org> --token <token-b> --registration org-b
 ```
 
-A running service takes the new registrations within a few seconds, without a restart. On macOS `LaunchAgent` installs, prefix the commands with `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"`. Each registration stores its own credentials in `<data_dir>/registrations/<name>` and isolates its job workspaces in `<data_dir>/work/<name>`.
+A running service takes the new registrations within a few seconds, without a restart. On macOS `LaunchAgent` installs, prefix the commands with `OPENRUNNER_CONFIG="$HOME/.config/openrunner/config.toml"`. On Windows, run every command in this guide as an administrator and leave out `sudo -u openrunner`. Each registration stores its own credentials in `<data_dir>/registrations/<name>` and isolates its job workspaces in `<data_dir>/work/<name>`.

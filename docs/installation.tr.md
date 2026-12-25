@@ -1,6 +1,6 @@
 # Kurulum
 
-OpenRunner; Linux ve Apple Silicon macOS için önceden derlenmiş release binary'leri, `systemd` ve `LaunchAgent` kurulum script'leri ile kaynaktan derleme hedefleri sunar.
+OpenRunner; Linux, Apple Silicon macOS ve Windows için önceden derlenmiş release binary'leri, `systemd`, `LaunchAgent` ve Windows servisi için kurulum script'leri ile kaynaktan derleme hedefleri sunar.
 
 ## Release Artifact'ları
 
@@ -14,6 +14,9 @@ Her GitHub Release aşağıdaki dosyaları yayınlar:
 | `openrunner_<sürüm>_amd64.deb`, `openrunner_<sürüm>_arm64.deb`        | Debian, Ubuntu          | Binary'yi, kurulum script'ini ve `systemd` unit'ini içeren paket |
 | `openrunner-<sürüm>-1.x86_64.rpm`, `openrunner-<sürüm>-1.aarch64.rpm` | RHEL, AlmaLinux, Fedora | Aynı içeriğin RPM paketi                                         |
 | `openrunner-darwin-arm64.tar.gz`                                      | macOS `arm64`           | [Homebrew](#homebrew) cask'ının kurduğu dosyalar                 |
+| `openrunner-windows-x64.exe`                                          | Windows `x64`           | Statik 64-bit PE binary                                          |
+| `openrunner-windows-arm64.exe`                                        | Windows `arm64`         | Statik 64-bit PE binary                                          |
+| `install.ps1`                                                         | Windows                 | [Kurulum script'i](#windows)                                     |
 | `<dosya>.minisig`                                                     | İmza                    | Her binary ve paket için `minisign` imzası                       |
 | `SHA256SUMS`                                                          | Checksum                | Yayınlanan tüm binary'lerin ve paketlerin SHA-256 özetleri       |
 | `SHA256SUMS.minisig`                                                  | İmza                    | `SHA256SUMS` dosyasının `minisign` imzası                        |
@@ -29,6 +32,15 @@ minisign -Vm openrunner-linux-x64 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDa
 ```
 
 macOS üzerinde `sha256sum` yerine `shasum -a 256` kullanın ve `openrunner-linux-x64` yerine `openrunner-darwin-arm64` verin. Bir paketi doğrulamak için binary adının yerine paketin dosya adını yazın.
+
+Windows'ta `minisign` aynı şekilde çalışır. `Get-FileHash` çıktısını dosyanın `SHA256SUMS` içindeki satırıyla karşılaştırın:
+
+```powershell
+minisign -Vm SHA256SUMS -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+minisign -Vm openrunner-windows-x64.exe -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+minisign -Vm install.ps1 -P RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy
+Get-FileHash openrunner-windows-x64.exe, install.ps1
+```
 
 ## Linux Paketleri (`.deb` ve `.rpm`)
 
@@ -227,6 +239,87 @@ Yararlı `LaunchAgent` komutları:
 - Servisi yeniden başlatma: `launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"`
 - Servisi durdurup kaldırma: `launchctl bootout "gui/$(id -u)/com.openrunner.agent"`
 - Logları izleme: `tail -f "$HOME/Library/Logs/openrunner/openrunner.out.log" "$HOME/Library/Logs/openrunner/openrunner.err.log"`
+
+## Windows
+
+OpenRunner, Windows `x64` ve `arm64` üzerinde Windows servisi olarak çalışır. Release sayfasından mimarinize uygun binary'yi ve `install.ps1` dosyasını indirin, [ikisini de doğrulayın](#indirilen-dosyalar-dogrulama). Ardından PowerShell'i yönetici olarak açın:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Binary .\openrunner-windows-x64.exe -Version <sürüm>
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Binary .\openrunner-windows-x64.exe -Version <sürüm> -Apply
+```
+
+İlk komut yalnızca yapılacak işlemleri yazar. İkinci komut OpenRunner'ı kurar ve servisi başlatır. Servis, siz ilk kaydı ekleyene kadar bekler. `openrunner` komutunun bulunması için yönetici olarak yeni bir PowerShell penceresi açın:
+
+```powershell
+openrunner configure --unattended --url https://github.com/<org>/<repo> --token <token> --registration <ad>
+```
+
+Bütün `openrunner` komutlarını yönetici olarak çalıştırın, çünkü diğer kullanıcılar servisin dosyalarını okuyamaz.
+
+### `install.ps1` Seçenekleri
+
+| Seçenek              | Varsayılan                    | Amaç                                                                         |
+|----------------------|-------------------------------|------------------------------------------------------------------------------|
+| `-Apply`             | Kapalı (dry-run)              | Değişiklikleri sisteme uygular                                               |
+| `-Binary PATH`       | Zorunlu                       | `openrunner` binary yolu                                                     |
+| `-Version VERSION`   | Script varsayılanı            | `<data_dir>\versions\` altındaki alt dizin adı                               |
+| `-ConfigDir DIR`     | `C:\ProgramData\openrunner`   | `config.toml` dosyasının ve servis log'unun dizini                           |
+| `-DataDir DIR`       | `C:\ProgramData\openrunner`   | Veri dizini                                                                  |
+| `-BinDir DIR`        | `C:\Program Files\OpenRunner` | `openrunner` komutunun dizini. Script bu dizini `PATH`'e ekler               |
+| `-Account NAME`      | `NT AUTHORITY\NetworkService` | Servisi ve job'ları çalıştıran hesap. Sonraki çalıştırma kurulu hesabı korur |
+| `-Password PASSWORD` | Gerektiğinde sorulur          | Hesabın parolası, PowerShell `SecureString` olarak                           |
+| `-NoService`         | Kapalı                        | Servisi, Olay Günlüğü kaynağını ve `PATH` adımını atlar                      |
+
+### `install.ps1` Ne Yapar
+
+1. Başka bir hesabın dosyalarını içeren veri veya config dizinini reddeder.
+2. Veri ve config dizinlerine yalnızca servis hesabının, `SYSTEM`'in ve yöneticilerin erişmesine izin verir. Altlarındaki bütün dosyalar bu izni devralır.
+3. Binary'yi `<data_dir>\versions\<sürüm>\openrunner.exe` yoluna kurar ve `<data_dir>\versions\current` dizin junction'ını ona yönlendirir.
+4. `C:\Program Files\OpenRunner\openrunner.exe` symlink'ini bu binary'ye bağlar ve dizini `PATH`'e ekler. Bu dizine yalnızca yöneticiler yazabilir.
+5. `config.toml` yoksa bir başlangıç dosyası yazar.
+6. `openrunner` servisini gecikmeli otomatik başlatma ile kurar. Bir hatadan sonra Windows servisi yeniden başlatır.
+7. Servis için `PSExecutionPolicyPreference=RemoteSigned` ayarlar. Windows 10 ve 11 varsayılan olarak PowerShell script'i çalıştırmaz. Bu ayar olmasa `shell` belirtmeyen her `run` adımı hata verir. Ayar, job'ların dışındaki PowerShell'i değiştirmez.
+
+### Servisin Hesabı
+
+Job'lar servis hesabının yetkileriyle çalışır. `NT AUTHORITY\NetworkService` hesabının yetkisi azdır ve parolası yoktur. Bu hesap `C:\Program Files` dizinine yazamaz. Yalnızca sizin kullanıcınız için kurulu araçları da görmez, örneğin profilinizdeki Rust toolchain'i. Başka bir hesap kullanmak için önce çalışan job'ların bitmesini bekleyin, çünkü script eski hesabın yetkisini hemen kaldırır. Ardından script'i yeniden çalıştırın ve servisi yeniden başlatın:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Binary .\openrunner-windows-x64.exe -Version <sürüm> -Account .\<kullanıcı> -Apply
+Restart-Service openrunner
+```
+
+### Windows'ta Job'lar İçin Araçlar
+
+- **Git**: Git for Windows'u kurun. `actions/checkout` onu kullanır, `shell: bash` için de `PATH`'te olması gerekir.
+- **`actions/cache`**: `C:\Program Files\Git\usr\bin` dizinini `PATH`'e ekleyin ve servisi yeniden başlatın. Action, cache kaydetmek için bu dizindeki `gzip` programını kullanır.
+- **`actions/setup-dotnet`**: Action, .NET'i varsayılan olarak `C:\Program Files` altına kurar. Varsayılan servis hesabı oraya yazamaz. Adıma `DOTNET_INSTALL_DIR` değişkenini verin, örneğin `${{ runner.temp }}\dotnet`.
+- **Script içinde ASCII dışı harfler**: Windows PowerShell 5.1, byte order mark içermeyen bir script'i sistemin kod sayfasıyla okur. Böyle metinleri `env` ile verin veya PowerShell 7'yi kurun. `shell` belirtmeyen adımlar o zaman PowerShell 7 kullanır.
+- **Container'lar**: `container:`, `services:` ve Docker action'ları Windows'ta çalışmaz. Bkz. [Çalışma Modları](execution-modes.tr.md).
+
+### Servisi Yönetme
+
+```powershell
+Restart-Service openrunner
+Stop-Service openrunner
+Get-Content C:\ProgramData\openrunner\logs\openrunner.log -Encoding UTF8 -Tail 50 -Wait
+```
+
+`Restart-Service` ve `Stop-Service` çalışan job'ları durdurur. Servis başlayamazsa nedeni **Uygulama** olay günlüğünde, `OpenRunner` kaynağı altında da yazar.
+
+### OpenRunner'ı Windows'tan Kaldırma
+
+Kayıtları önce GitHub'dan kaldırın. Bunu `openrunner remove` ile veya **Runners** sayfasında yaparsınız. Ardından yönetici olarak açtığınız PowerShell'de şu komutları çalıştırın:
+
+```powershell
+Stop-Service openrunner
+sc.exe delete openrunner
+Remove-Item HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\OpenRunner
+cmd /c rmdir /s /q "C:\Program Files\OpenRunner"
+```
+
+Kayıtlar, anahtarlar, ayarlar, cache'ler ve job geçmişi `C:\ProgramData\openrunner` dizininde kalır. Sonraki kurulum bunları yeniden kullanır. Bunları da silmek için `cmd /c rmdir /s /q C:\ProgramData\openrunner` komutunu çalıştırın. Son olarak sistemin ortam değişkenlerinde `PATH`'ten `C:\Program Files\OpenRunner` dizinini çıkarın.
 
 ## Kaynaktan Derleme
 

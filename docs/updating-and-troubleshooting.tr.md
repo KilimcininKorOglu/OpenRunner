@@ -23,6 +23,8 @@ macOS `LaunchAgent` kurulumlarında `update` komutunun kullanıcı `data_dir` ve
 
 `.deb` veya `.rpm` paketiyle ya da Homebrew ile yapılan kurulumda da aynı komutlar kullanılır. Komutlar binary'yi değiştirir, pakete dokunmaz. Bu yüzden paket yöneticisi kurulu paketin sürümünü göstermeye devam eder. Homebrew kurulumunda `brew upgrade openrunner` da yeni sürümü kurar.
 
+Windows'ta komutları yönetici olarak açtığınız PowerShell'de çalıştırın. Güncelleme `<data_dir>\versions\<sürüm>\openrunner.exe` dosyasını kurar ve `<data_dir>\versions\current` dizin junction'ını ona yönlendirir. Yeni process'in ID'si farklıdır, çünkü onu Windows servisi başlatır. Servisin kendi küçük process'i yeni sürüme, servis bir sonraki kez yeniden başlatıldığında geçer. `--force`, çalışan bir sürümün dosyasını değiştiremez.
+
 ### İmza ve Binary Doğrulama Zinciri
 
 `bin_link` değişmeden önce `openrunner update` şu adımların tamamını doğrular:
@@ -31,7 +33,7 @@ macOS `LaunchAgent` kurulumlarında `update` komutunun kullanıcı `data_dir` ve
 2. İndirme boyut sınırlarını uygular (`1 MiB` metadata JSON, `64 KiB` `SHA256SUMS`, `8 KiB` `.minisig`, `64 MiB` binary).
 3. `SHA256SUMS.minisig` imzasını gömülü public key (`RWT+F3tg1ymau20Fp1+X/qYlFg3t2Cxma9m5NAbiRDahte+riGekwKIy`) ile doğrular.
 4. Hedef dosyanın `SHA256SUMS` özetini ve `<asset>.minisig` imzasını doğrular.
-5. Çalıştırılabilir dosya başlığını denetler (Linux'ta ELF, Apple Silicon macOS'ta 64-bit Mach-O).
+5. Çalıştırılabilir dosya başlığını denetler (Linux'ta ELF, Apple Silicon macOS'ta 64-bit Mach-O, Windows'ta `MZ`).
 6. `--force` verilmedikçe aynı veya daha eski sürüme düşürmeyi reddeder.
 7. Binary'yi atomik olarak `<data_dir>/versions/<sürüm>/openrunner` (`0755`) yoluna yazar ve `bin_link` symlink'ini atomik değiştirir. Linux kurulum betiğinin kurduğu gibi `bin_link`, `<data_dir>/versions/openrunner` yolunu gösteriyorsa bu symlink değiştirilir ve `bin_link` olduğu gibi kalır.
 
@@ -81,6 +83,12 @@ Otomatik yeniden başlatma yalnızca servis `bin_link` üzerinden başlatıldıy
     launchctl kickstart -k "gui/$(id -u)/com.openrunner.agent"
     ```
 
+=== "Windows"
+
+    ```powershell
+    Restart-Service openrunner
+    ```
+
 ## Sorun Giderme
 
 Önce [`openrunner doctor`](cli.tr.md#openrunner-doctor) komutunu çalıştırın. Komut ayarları, Docker'ı, SELinux'u, GitHub bağlantısını ve her kaydı denetler, bulduğu her sorunun nedenini yazar:
@@ -91,7 +99,7 @@ sudo -u openrunner openrunner doctor
 
 ### `Container operations are disabled in host execution mode` veya `Container operations are only supported on Linux runners`
 
-- **Neden**: `execution_mode = "host"` aktifken veya `macOS` kaydında job bir `container:`, `services:` ya da Docker action adımı kullanmıştır.
+- **Neden**: `execution_mode = "host"` aktifken veya Windows'taki bir kayıtta job bir `container:`, `services:` ya da Docker action adımı kullanmıştır. Windows container'ları her modda reddeder.
 - **Çözüm**: Docker kurulu Linux sistemlerde (global veya `[registrations.<ad>]` altında) `execution_mode = "auto"` ya da `"container"` ayarlayın; container işleri için workflow'da Linux runner label'ı (`[self-hosted, Linux, openrunner]`) hedefleyin.
 
 ### Docker soket izin hatası (`permission denied`)
@@ -111,6 +119,11 @@ sudo -u openrunner openrunner doctor
   sudo semanage fcontext -a -t bin_t '/var/lib/openrunner/versions(/.*)?'
   sudo restorecon -RF /var/lib/openrunner/versions
   ```
+
+### Windows'ta `running scripts is disabled on this system` hatası
+
+- **Neden**: Windows 10 ve 11 varsayılan olarak PowerShell script'i çalıştırmaz. `install.ps1` servis için bu izni verir, ancak kurumunuzun politikası önce gelir. Bu izni olmayan bir servis `install.ps1` ile kurulmamıştır.
+- **Çözüm**: `install.ps1` script'ini `-Apply` ile yeniden çalıştırın ve çalışan job yokken servisi yeniden başlatın. Script'leri bir politika yasaklıyorsa politikanın yöneticisine başvurun veya adımlarda `shell: cmd` ya da `shell: bash` kullanın.
 
 ### Kayıt sırasında aynı runner adı zaten var hatası
 

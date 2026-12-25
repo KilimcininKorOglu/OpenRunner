@@ -4,7 +4,7 @@ OpenRunner, job'ların doğrudan host üzerinde mi yoksa Docker container'ları 
 
 ## Mod Özeti
 
-- **`auto` (varsayılan)**: Host çalışma modunda başlar; böylece düz job'lar Linux (`x64`/`arm64`) veya Apple Silicon macOS (`arm64`) üzerinde Docker gerekmeden doğal olarak çalışır. Job bir `container:`, `services:`, Docker registry action veya Dockerfile action adımı kullanıyorsa OpenRunner işi Docker üzerinden yürütür.
+- **`auto` (varsayılan)**: Host çalışma modunda başlar; böylece düz job'lar Linux (`x64`/`arm64`), Apple Silicon macOS (`arm64`) veya Windows (`x64`/`arm64`) üzerinde Docker gerekmeden doğal olarak çalışır. Job bir `container:`, `services:`, Docker registry action veya Dockerfile action adımı kullanıyorsa OpenRunner işi Docker üzerinden yürütür.
 - **`host`**: Tüm job'ları host üzerinde zorlar ve Docker kullanımını yasaklar. `container:` veya `services:` tanımlayan job'lar `Initialize containers` adımında hata verir; Docker/Dockerfile action adımları açık bir hata döndürür.
 - **`container`**: Job'ları her zaman bir Docker container içinde çalıştırır. Job `container:` tanımlamıyorsa `default_image` (varsayılan olarak `full` [job image'ı](job-images.tr.md)) başlatılır ve work, workspace, temp, actions, tool cache ve externals dizinleri container içine mount edilir.
 
@@ -21,6 +21,9 @@ Container veya service kullanan job'larda açılan tüm container'lar ve job'a �
 
 !!! note "macOS container davranışı"
     `auto` modunda macOS düz job'ları `darwin-arm64` Node.js paketiyle doğrudan çalıştırır. `container:`, `services:` ve Docker action'larını `docker` CLI ile çalıştırır, bu yüzden bu job'lar için Mac'te çalışan bir Docker gerekir. `host` modunda `Initialize containers` adımı `Container operations are only supported on Linux runners` hatası, Docker action adımı ise `Container action is only supported on Linux` hatası verir.
+
+!!! note "Windows container davranışı"
+    Windows düz job'ları makinenin üzerinde çalıştırır. `container:`, `services:` ve Docker action'larını her modda aynı iki hatayla reddeder. Docker kurulu olsa da sonuç değişmez. `execution_mode = "container"` ayarıyla her job hata verir, bu yüzden `auto` veya `host` kullanın. Bir `run` adımı `docker` komutunu kendisi çağırabilir.
 
 ## Docker Olmayan Makinelerde Çalıştırma
 
@@ -64,6 +67,7 @@ OpenRunner, JavaScript action veya `.js` hook çalıştırırken sabitlenmiş No
 | Linux `glibc` host veya container         | `node24`           | Resmi Linux `x64` / `arm64` glibc paketi                                            |
 | Linux `musl` (Alpine) host veya container | `node24_alpine`    | Linux `x64` / `arm64` musl paketi (`arm64` için sabitlenmiş `libgcc_s.so.1` içerir) |
 | Apple Silicon macOS host                  | `node24_darwin`    | Resmi macOS `darwin-arm64` paketi                                                   |
+| Windows host                              | `node24`           | Resmi Windows `x64` / `arm64` paketi                                                |
 
 OpenRunner `musl` ile `glibc` ayrımı için host'ta veya çalışan container'da `/lib/ld-musl-*.so.1` dosyasını arar. İndirilen paketlerin SHA-256 özetini doğrular ve paketleri `<data_dir>/externals/<dizin>` altında saklar.
 
