@@ -15,8 +15,8 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 
-use crate::readers::is_trusted;
-use crate::security::{Local, current_user, grants};
+use crate::security::{Local, grants, is_own};
+use crate::service::SERVICE;
 
 /// The access list of the pipe: the system, the administrators and the
 /// account that owns the pipe get every right, and nobody else gets one.
@@ -71,13 +71,15 @@ pub enum Unreached {
 /// The pipe could not be opened, or its owner is not trusted or not known.
 pub fn reach(name: &OsStr) -> Result<NamedPipeClient, Unreached> {
     let client = ClientOptions::new().open(name).map_err(Unreached::Closed)?;
-    check_owner(&client).map_err(Unreached::Untrusted)?;
+    check_owner(SERVICE, &client).map_err(Unreached::Untrusted)?;
     Ok(client)
 }
 
-fn check_owner(client: &NamedPipeClient) -> io::Result<()> {
+/// Fails when the pipe of `client` belongs to an account that is not trusted
+/// beside the one of the service `service`.
+fn check_owner(service: &str, client: &NamedPipeClient) -> io::Result<()> {
     let (owner, _) = grants(client)?;
-    if is_trusted(&[&current_user()?], &owner) {
+    if is_own(service, &owner)? {
         return Ok(());
     }
     Err(io::Error::new(

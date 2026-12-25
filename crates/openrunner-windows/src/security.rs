@@ -2,6 +2,7 @@
 
 use std::ffi::c_void;
 use std::io;
+use std::iter::once;
 use std::mem::offset_of;
 use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::ptr;
@@ -12,11 +13,12 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetTokenInformation,
-    OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    LookupAccountNameW, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use crate::readers::Grant;
+use crate::readers::{Grant, is_trusted, other_reader};
+use crate::service::{SERVICE, account_of};
 
 /// The entry types that allow and that deny rights to one account.
 const ALLOWS: u8 = 0;
@@ -162,6 +164,76 @@ pub fn current_user() -> io::Result<String> {
     text(user.User.Sid)
 }
 
+/// The first account that `grants` lets read a file of `owner` and that is
+/// neither the owner, nor the account of this process, nor the one of the
+/// service, nor one that manages the machine.
+///
+/// # Errors
+///
+/// The system does not tell one of these accounts.
+pub fn outsider(owner: &str, grants: Option<&[Grant]>) -> io::Result<Option<String>> {
+    outsider_of(SERVICE, owner, grants)
+}
+
+/// `outsider` with the service `service`.
+fn outsider_of(service: &str, owner: &str, grants: Option<&[Grant]>) -> io::Result<Option<String>> {
+    let user = current_user()?;
+    let found = other_reader(&[owner, &user], grants);
+    if found.is_none() {
+        return Ok(None);
+    }
+    Ok(match account_of(service)? {
+        Some(account) => other_reader(&[owner, &user, &account], grants),
+        None => found,
+    })
+}
+
+/// Whether `account` is the one of this process, the one of the service
+/// `service` or one that manages the machine.
+///
+/// # Errors
+///
+/// The system does not tell one of these accounts.
+pub(crate) fn is_own(service: &str, account: &str) -> io::Result<bool> {
+    if is_trusted(&[&current_user()?], account) {
+        return Ok(true);
+    }
+    Ok(account_of(service)?.as_deref() == Some(account))
+}
+
+/// The security identifier of the account with the name `name`, in text form.
+///
+/// # Errors
+///
+/// The machine knows no such account.
+pub(crate) fn identifier(name: &str) -> io::Result<String> {
+    let name: Vec<u16> = name.encode_utf16().chain(once(0)).collect();
+    // An identifier is at most 68 bytes long, the name of a domain at most
+    // 255 characters.
+    let mut account = [0_u32; 17];
+    let mut domain = [0_u16; 256];
+    let mut account_size = u32::try_from(size_of_val(&account)).map_err(io::Error::other)?;
+    let mut domain_size = u32::try_from(domain.len()).map_err(io::Error::other)?;
+    let mut kind = 0;
+    // SAFETY: the name ends with a zero, both buffers are writable and have
+    // the sizes that are given, and the last pointer is writable.
+    let found = unsafe {
+        LookupAccountNameW(
+            ptr::null(),
+            name.as_ptr(),
+            account.as_mut_ptr().cast(),
+            &raw mut account_size,
+            domain.as_mut_ptr(),
+            &raw mut domain_size,
+            &raw mut kind,
+        )
+    };
+    if found == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    text(account.as_mut_ptr().cast())
+}
+
 /// The security identifier `account` in text form.
 fn text(account: PSID) -> io::Result<String> {
     let mut wide: *mut u16 = ptr::null_mut();
@@ -170,6 +242,16 @@ fn text(account: PSID) -> io::Result<String> {
         return Err(io::Error::last_os_error());
     }
     let _wide = Local(wide.cast());
+    // SAFETY: the system wrote a text that ends with a zero.
+    Ok(unsafe { read_text(wide) })
+}
+
+/// The text at `wide`.
+///
+/// # Safety
+///
+/// `wide` leads to a text that ends with a zero.
+pub(crate) unsafe fn read_text(wide: *const u16) -> String {
     let mut length = 0;
     // SAFETY: the text ends with a zero, and the loop stops there.
     while unsafe { wide.wrapping_add(length).read() } != 0 {
@@ -177,7 +259,7 @@ fn text(account: PSID) -> io::Result<String> {
     }
     // SAFETY: the text has `length` units before its zero.
     let units = unsafe { std::slice::from_raw_parts(wide, length) };
-    Ok(String::from_utf16_lossy(units))
+    String::from_utf16_lossy(units)
 }
 
 #[cfg(test)]

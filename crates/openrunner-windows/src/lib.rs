@@ -27,4 +27,7 @@ pub mod readers;
 pub mod security;
 #[cfg(windows)]
 pub mod service;
+#[cfg(test)]
+#[cfg(windows)]
+mod test_service;
 pub mod tree;

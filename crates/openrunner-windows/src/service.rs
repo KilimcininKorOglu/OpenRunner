@@ -10,18 +10,27 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use windows_sys::Win32::Foundation::{
     ERROR_CALL_NOT_IMPLEMENTED, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
-    ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
+    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
 };
 use windows_sys::Win32::System::EventLog::{
     DeregisterEventSource, EVENTLOG_ERROR_TYPE, RegisterEventSourceW, ReportEventW,
 };
 use windows_sys::Win32::System::Services::{
-    RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_PRESHUTDOWN, SERVICE_ACCEPT_STOP,
-    SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_PRESHUTDOWN, SERVICE_CONTROL_STOP,
-    SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW,
-    SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
+    CloseServiceHandle, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW,
+    RegisterServiceCtrlHandlerExW, SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_ACCEPT_PRESHUTDOWN,
+    SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_PRESHUTDOWN,
+    SERVICE_CONTROL_STOP, SERVICE_QUERY_CONFIG, SERVICE_RUNNING, SERVICE_STATUS,
+    SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+    SetServiceStatus, StartServiceCtrlDispatcherW,
 };
 use windows_sys::core::PWSTR;
+
+use crate::host::computer_name;
+use crate::readers::full_name;
+use crate::security::{identifier, read_text};
+
+/// The name of the service on every machine.
+pub const SERVICE: &str = "openrunner";
 
 /// The source of the entries in the event log.
 const SOURCE: &str = "OpenRunner";
@@ -182,6 +191,86 @@ pub fn log_error(text: &str) -> io::Result<()> {
     // SAFETY: the log is open and is not used after this.
     unsafe { DeregisterEventSource(log) };
     failed.map_or(Ok(()), Err)
+}
+
+/// An open handle of the service manager, closed when it is dropped.
+struct Handle(SC_HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: the handle is open and nothing else closes it.
+        unsafe { CloseServiceHandle(self.0) };
+    }
+}
+
+impl Handle {
+    fn new(handle: SC_HANDLE) -> io::Result<Self> {
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(handle))
+    }
+}
+
+/// The account that runs the service `name`, as its security identifier in
+/// text form. `None` when the machine has no such service or the system
+/// itself runs it. Only an administrator can make a service or change its
+/// account.
+///
+/// # Errors
+///
+/// The service manager does not tell the account, or the machine does not
+/// know it.
+pub fn account_of(name: &str) -> io::Result<Option<String>> {
+    let Some(service) = open(name)? else {
+        return Ok(None);
+    };
+    let account = start_name(&service)?;
+    full_name(&account, &computer_name()?)
+        .map(|account| identifier(&account))
+        .transpose()
+}
+
+/// Opens the service `name` to read its settings; `None` when there is none.
+fn open(name: &str) -> io::Result<Option<Handle>> {
+    let name: Vec<u16> = name.encode_utf16().chain(once(0)).collect();
+    // SAFETY: the call takes no text, which stands for this machine.
+    let manager = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT) };
+    let manager = Handle::new(manager)?;
+    // SAFETY: the manager is open and the name ends with a zero.
+    let service = unsafe { OpenServiceW(manager.0, name.as_ptr(), SERVICE_QUERY_CONFIG) };
+    match Handle::new(service) {
+        Ok(service) => Ok(Some(service)),
+        Err(error) if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.cast_signed()) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The name of the account in the settings of `service`.
+fn start_name(service: &Handle) -> io::Result<String> {
+    // The settings of a service take at most 8 KiB. The buffer has the
+    // alignment of the record.
+    let mut answer = [0_u64; 1024];
+    let size = u32::try_from(size_of_val(&answer)).map_err(io::Error::other)?;
+    let mut needed = 0;
+    // SAFETY: the service is open, the buffer is writable and has the size
+    // that is given, and `needed` is writable.
+    let read = unsafe {
+        QueryServiceConfigW(service.0, answer.as_mut_ptr().cast(), size, &raw mut needed)
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call filled the buffer with a record of this type.
+    let settings = unsafe { answer.as_ptr().cast::<QUERY_SERVICE_CONFIGW>().read() };
+    if settings.lpServiceStartName.is_null() {
+        return Err(io::Error::other("the service has no account"));
+    }
+    // SAFETY: the text ends with a zero and lies in `answer`, which is still
+    // alive.
+    Ok(unsafe { read_text(settings.lpServiceStartName) })
 }
 
 #[cfg(test)]

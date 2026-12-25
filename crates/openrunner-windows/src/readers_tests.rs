@@ -82,6 +82,24 @@ fn only_the_own_and_the_managing_accounts_are_trusted() {
     }
 }
 
+/// The names are the ones that `sc.exe qc` prints for a service.
+#[test]
+fn the_account_of_a_service_gets_the_name_that_the_machine_knows() {
+    for (account, expected) in [
+        ("LocalSystem", None),
+        ("localsystem", None),
+        (r".\builder", Some(r"MACHINE\builder")),
+        (r"OFFICE\builder", Some(r"OFFICE\builder")),
+        ("builder@example.com", Some("builder@example.com")),
+        (
+            r"NT AUTHORITY\NetworkService",
+            Some(r"NT AUTHORITY\NetworkService"),
+        ),
+    ] {
+        assert_eq!(full_name(account, "MACHINE").as_deref(), expected);
+    }
+}
+
 #[test]
 fn each_right_that_reads_the_data_counts() {
     for rights in [0x1, GENERIC_READ, GENERIC_ALL, FULL] {

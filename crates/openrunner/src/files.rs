@@ -256,14 +256,13 @@ fn private(path: &Path, _file: &File, meta: &fs::Metadata) -> Result<(), FileErr
 }
 
 /// Fails when the access list of the file lets an account read it that is
-/// neither its owner, nor the account of this process, nor one that manages
-/// the machine.
+/// neither its owner, nor the account of this process or of the service, nor
+/// one that manages the machine.
 #[cfg(windows)]
 fn private(path: &Path, file: &File, _meta: &fs::Metadata) -> Result<(), FileError> {
-    use openrunner_windows::{readers, security};
+    use openrunner_windows::security;
     let (owner, grants) = security::grants(file).map_err(|e| io_error(path, e))?;
-    let user = security::current_user().map_err(|e| io_error(path, e))?;
-    match readers::other_reader(&[&owner, &user], grants.as_deref()) {
+    match security::outsider(&owner, grants.as_deref()).map_err(|e| io_error(path, e))? {
         None => Ok(()),
         Some(account) => Err(FileError::Readable {
             path: path.to_path_buf(),

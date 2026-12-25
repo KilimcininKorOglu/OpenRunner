@@ -12,9 +12,10 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use super::{ACCESS, Unreached, exists, open, open_with, reach};
+use super::{ACCESS, Unreached, check_owner, exists, open, open_with, reach};
 use crate::readers::other_reader;
 use crate::security::{current_user, grants};
+use crate::test_service::TestService;
 
 /// A name that no other test and no other run of the tests uses.
 fn name(test: &str) -> String {
@@ -108,6 +109,19 @@ async fn a_client_refuses_a_pipe_that_an_untrusted_account_owns() {
     let mut sent = Vec::new();
     server.read_to_end(&mut sent).await.unwrap();
     assert_eq!(sent, b"");
+}
+
+#[tokio::test]
+async fn a_client_takes_a_pipe_of_the_account_that_runs_the_service() {
+    allow_any_owner();
+    let service = TestService::new("pipe", r"NT AUTHORITY\LocalService");
+    let name = name("service");
+    let _server = open_with(OsStr::new(&name), true, &format!("O:LS{ACCESS}")).unwrap();
+    let client = ClientOptions::new().open(&name).unwrap();
+    check_owner(&service.name, &client).unwrap();
+    let refused = check_owner("openrunner-test-missing", &client).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+    assert!(refused.to_string().ends_with("S-1-5-19"), "{refused}");
 }
 
 #[tokio::test]

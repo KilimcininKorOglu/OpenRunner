@@ -5,8 +5,9 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{current_user, grants};
+use super::{current_user, grants, outsider_of};
 use crate::readers::other_reader;
+use crate::test_service::TestService;
 
 const USERS: &str = "S-1-5-32-545";
 
@@ -122,6 +123,25 @@ fn a_file_that_the_users_group_may_read_names_the_group() {
     change(&path, &["/grant", "*S-1-5-32-545:R"]);
     assert_eq!(reader(&path).as_deref(), Some(USERS));
     assert_eq!(fs::read(&path).unwrap(), b"x");
+}
+
+#[test]
+fn the_account_that_runs_the_service_may_read_and_no_other_one_beside_it() {
+    let service = TestService::new("reader", r"NT AUTHORITY\LocalService");
+    let dir = tempfile::tempdir().unwrap();
+    let path = secret(dir.path());
+    change(&path, &["/grant", "*S-1-5-19:R"]);
+    let outsider = |service: &str| {
+        let (owner, list) = grants(&File::open(&path).unwrap()).unwrap();
+        outsider_of(service, &owner, list.as_deref()).unwrap()
+    };
+    assert_eq!(outsider(&service.name), None);
+    assert_eq!(
+        outsider("openrunner-test-missing").as_deref(),
+        Some("S-1-5-19")
+    );
+    change(&path, &["/grant", "*S-1-5-32-545:R"]);
+    assert_eq!(outsider(&service.name).as_deref(), Some(USERS));
 }
 
 #[test]

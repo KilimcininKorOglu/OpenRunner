@@ -50,6 +50,20 @@ pub fn is_trusted(own: &[&str], account: &str) -> bool {
     own.contains(&account) || TRUSTED.contains(&account)
 }
 
+/// The name under which the machine `computer` knows the account that a
+/// service has as `account`. `None` for the system itself, which a service
+/// names with a word that is no account.
+#[must_use]
+pub fn full_name(account: &str, computer: &str) -> Option<String> {
+    if account.eq_ignore_ascii_case("LocalSystem") {
+        return None;
+    }
+    Some(match account.strip_prefix(r".\") {
+        Some(user) => format!(r"{computer}\{user}"),
+        None => account.to_owned(),
+    })
+}
+
 #[cfg(test)]
 #[path = "readers_tests.rs"]
 mod tests;
