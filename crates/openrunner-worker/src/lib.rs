@@ -22,6 +22,8 @@ pub mod prepare;
 pub mod process;
 pub mod queue;
 pub mod script;
+#[cfg(windows)]
+pub mod step_host;
 pub mod timeline;
 pub mod upload;
 pub mod which;

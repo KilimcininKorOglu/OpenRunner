@@ -4,6 +4,8 @@
 //! compiles and tests. The calls themselves exist on Windows only.
 
 #[cfg(windows)]
+pub mod console;
+#[cfg(windows)]
 pub mod dirs;
 #[cfg(windows)]
 pub mod disk;

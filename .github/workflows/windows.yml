@@ -1,7 +1,7 @@
 name: Windows
 
 # The Windows port grows here until the tests of the whole workspace pass; then
-# its jobs move to ci.yml. The openrunner crate is only linted so far.
+# its jobs move to ci.yml. The unit tests of the openrunner crate do not run yet.
 on:
   push:
     branches: [main]
@@ -91,3 +91,6 @@ jobs:
       - name: Test the worker crate
         if: ${{ !cancelled() }}
         run: cargo test --no-fail-fast -p openrunner-worker
+      - name: Test the helper process of the steps
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast -p openrunner --test step_host

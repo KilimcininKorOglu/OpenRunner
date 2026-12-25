@@ -16,7 +16,28 @@ fn config_path_from(value: Option<OsString>) -> PathBuf {
     }
 }
 
+/// Does the work of a helper process when this one was started as one, and
+/// makes this program the helper of the programs it starts when it was not.
+#[cfg(windows)]
+fn helper() -> Option<ExitCode> {
+    use openrunner_worker::step_host;
+
+    let done = match step_host::serve(std::env::args_os().skip(1)) {
+        Some(served) => served.map(|()| Some(ExitCode::SUCCESS)),
+        None => step_host::start_through_this_program().map(|()| None),
+    };
+    done.unwrap_or_else(|error| {
+        // The standard error of a helper is closed once its program runs.
+        let _ = writeln!(io::stderr(), "{error}");
+        Some(ExitCode::from(TERMINATED_ERROR))
+    })
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if let Some(code) = helper() {
+        return code;
+    }
     let config_path = config_path_from(std::env::var_os("OPENRUNNER_CONFIG"));
     let result = app::run(
         std::env::args_os().skip(1),

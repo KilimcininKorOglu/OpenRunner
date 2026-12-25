@@ -3,7 +3,8 @@
 
 use std::ffi::c_void;
 use std::io;
-use std::mem::size_of;
+use std::mem::{ManuallyDrop, size_of};
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::ptr;
 
 use windows_sys::Wdk::System::Threading::{
@@ -101,6 +102,18 @@ pub fn end(pid: u32) -> io::Result<()> {
         return Ok(());
     }
     Err(error)
+}
+
+/// Holds the process `pid`: while the handle is open, no other process gets
+/// its id, also after it ended.
+///
+/// # Errors
+///
+/// The process could not be opened.
+pub fn hold(pid: u32) -> io::Result<OwnedHandle> {
+    let process = ManuallyDrop::new(open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?);
+    // SAFETY: the handle is open, and only the returned value closes it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(process.0) })
 }
 
 /// The value of the variable `name` of the process `pid`.

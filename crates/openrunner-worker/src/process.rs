@@ -10,12 +10,18 @@
 //! A process gets the environment it is given, `GITHUB_ACTIONS=true`, and
 //! `CI=true` unless the environment has `CI`. Its standard input is closed.
 //! On Linux its OOM score is `PIPELINE_JOB_OOMSCOREADJ` when that
-//! holds an integer from -1000 to 1000, else 500. On Windows it gets a
-//! console of its own that shows no window. Each line of its output
+//! holds an integer from -1000 to 1000, else 500. Each line of its output
 //! goes to the caller as the line ends; when both streams have lines, the
 //! standard error lines go first. Once the process exited, its streams get
 //! a wait to close, and output after that wait is not read.
+//!
+//! On Windows the process gets the argument text as it is and splits it
+//! itself, and a console of its own that shows no window. A name or a value
+//! of its environment ends at the first zero character, a blank name is left
+//! out, and `CI` counts in any case. When a stream is still open after its
+//! wait, the processes below the exited one end.
 
+use std::ffi::OsStr;
 use std::future::Future;
 use std::io;
 use std::path::Path;
@@ -27,9 +33,13 @@ use std::time::Duration;
 #[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStderr, ChildStdout};
+#[cfg(unix)]
+use tokio::process::Child;
+use tokio::process::{ChildStderr, ChildStdout};
 
 use crate::output::LineReader;
+#[cfg(windows)]
+use crate::step_host::{Running, start};
 
 /// The bytes one read of an output stream takes at most.
 const READ_SIZE: usize = 4096;
@@ -59,9 +69,9 @@ pub struct Command<'a> {
 /// The waits of a run.
 #[derive(Clone, Copy, Debug)]
 pub struct Waits {
-    /// From SIGINT to SIGTERM.
+    /// From SIGINT to SIGTERM; on Windows from Ctrl+C to Ctrl+Break.
     pub interrupt: Duration,
-    /// From SIGTERM to SIGKILL.
+    /// From SIGTERM or Ctrl+Break to the forced end.
     pub terminate: Duration,
     /// From the exit of the process to the end of its output.
     pub streams: Duration,
@@ -151,14 +161,19 @@ pub async fn run_with_stdin(
     mut cancel: Option<&mut Cancel<'_>>,
     line: &mut dyn FnMut(Stream, String),
 ) -> Result<Ended, ProcessError> {
-    let mut child = spawn(command)?;
+    #[cfg(unix)]
+    let mut running = spawn(command)?;
+    #[cfg(windows)]
+    let mut running = start(command, stdin_input.is_some()).await?;
+    let child = &mut running.child;
     if let Some(bytes) = stdin_input {
         write_stdin(child.stdin.take(), bytes).await?;
     }
     let output = read_output(child.stdout.take(), child.stderr.take(), line);
-    let status = wait_both(&mut child, waits, cancel.as_deref_mut(), output)
+    let (status, closed) = wait_both(&mut running, waits, cancel.as_deref_mut(), output)
         .await
         .map_err(ProcessError::Wait)?;
+    running.finish(closed).await;
     if cancel.is_some_and(Cancel::fired) {
         return Ok(Ended::Canceled);
     }
@@ -205,7 +220,8 @@ async fn write_stdin(
 /// With a `cancel` that fires, the process gets SIGINT, SIGTERM after
 /// `waits.interrupt` and SIGKILL after `waits.terminate`, each only while
 /// it runs, and the run ends as [`Ended::Canceled`] once it exited. On
-/// Windows the process and every process below it end at once.
+/// Windows it gets Ctrl+C and Ctrl+Break instead, and at last the process
+/// and every process below it are ended.
 ///
 /// # Errors
 ///
@@ -220,35 +236,74 @@ pub async fn run(
     run_with_stdin(command, waits, None, cancel, line).await
 }
 
-fn spawn(command: &Command<'_>) -> Result<Child, ProcessError> {
-    let mut process = tokio::process::Command::new(command.program);
-    process
+/// A started program.
+#[cfg(unix)]
+struct Running {
+    child: Child,
+}
+
+#[cfg(unix)]
+fn spawn(command: &Command<'_>) -> Result<Running, ProcessError> {
+    let mut process = prepared(OsStr::new(command.program), command);
+    // The wait for the exit closes the standard input.
+    let child = process
         .args(split_arguments(command.arguments))
+        // A run that is given up leaves no process behind.
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| start_error(command, &error))?;
+    lower_priority(&child, command.env);
+    Ok(Running { child })
+}
+
+/// `program` with the directory and the environment of `command`, and
+/// without arguments.
+pub(crate) fn prepared(program: &OsStr, command: &Command<'_>) -> tokio::process::Command {
+    let mut process = tokio::process::Command::new(program);
+    process
         .current_dir(command.directory)
         .env_clear()
-        .envs(command.env.iter().map(|(name, value)| (name, value)))
+        .envs(variables(command.env))
         .env("GITHUB_ACTIONS", "true")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // A run that is given up leaves no process behind.
-        .kill_on_drop(true);
-    if !command.env.iter().any(|(name, _)| name == "CI") {
+        .stderr(Stdio::piped());
+    if !variables(command.env).any(|(name, _)| is_ci(name)) {
         process.env("CI", "true");
     }
     #[cfg(windows)]
     process.creation_flags(NO_WINDOW);
-    // The wait for the exit closes the standard input.
-    let child = process
-        .spawn()
-        .map_err(|error| start_error(command, &error))?;
-    lower_priority(&child, command.env);
-    Ok(child)
+    process
+}
+
+#[cfg(unix)]
+fn variables(env: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
+    env.iter().map(|(name, value)| (&**name, &**value))
+}
+
+#[cfg(unix)]
+fn is_ci(name: &str) -> bool {
+    name == "CI"
+}
+
+/// The variables of `env`, each name and value up to its first zero
+/// character, without the ones that have a blank name.
+#[cfg(windows)]
+fn variables(env: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
+    let cut = |text| str::split(text, '\0').next().unwrap_or_default();
+    env.iter()
+        .map(move |(name, value)| (cut(name), cut(value)))
+        .filter(|(name, _)| !name.trim().is_empty())
+}
+
+#[cfg(windows)]
+fn is_ci(name: &str) -> bool {
+    name.eq_ignore_ascii_case("CI")
 }
 
 /// The error of a process that could not start; the reason is the text of
 /// the system error.
-fn start_error(command: &Command<'_>, error: &io::Error) -> ProcessError {
+pub(crate) fn start_error(command: &Command<'_>, error: &io::Error) -> ProcessError {
     let text = error.to_string();
     let reason = error
         .raw_os_error()
@@ -275,7 +330,7 @@ fn lower_priority(child: &Child, env: &[(String, String)]) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn lower_priority(_: &Child, _: &[(String, String)]) {}
 
 /// The OOM score of the processes.
@@ -294,65 +349,77 @@ fn oom_score(env: &[(String, String)]) -> i32 {
         .unwrap_or(500)
 }
 
-/// The exit of `child` and the end of `output`, whose wait starts once the
-/// child exited.
+/// The exit of `running` and whether `output` ended, whose wait starts once
+/// the process exited.
 async fn wait_both(
-    child: &mut Child,
+    running: &mut Running,
     waits: Waits,
     cancel: Option<&mut Cancel<'_>>,
     output: impl Future<Output = ()>,
-) -> io::Result<ExitStatus> {
+) -> io::Result<(ExitStatus, bool)> {
     let mut output = pin!(output);
-    let mut exited = pin!(exit(child, waits, cancel));
+    let mut exited = pin!(exit(running, waits, cancel));
     let first = tokio::select! {
         biased;
         () = &mut output => None,
         status = &mut exited => Some(status),
     };
     let Some(status) = first else {
-        return exited.await;
+        return Ok((exited.await?, true));
     };
     // Output that is still open after the wait is not read.
-    let _ = tokio::time::timeout(waits.streams, output).await;
-    status
+    let ended = tokio::time::timeout(waits.streams, output).await;
+    Ok((status?, ended.is_ok()))
 }
 
-/// The exit of `child`, which a fired `cancel` stops.
+/// The exit of `running`, which a fired `cancel` stops.
 async fn exit(
-    child: &mut Child,
+    running: &mut Running,
     waits: Waits,
     cancel: Option<&mut Cancel<'_>>,
 ) -> io::Result<ExitStatus> {
     let Some(cancel) = cancel else {
-        return child.wait().await;
+        return running.wait().await;
     };
     tokio::select! {
         biased;
         () = cancel.wait() => {}
-        status = child.wait() => return status,
+        status = running.wait() => return status,
     }
-    stop(child, waits).await
+    running.stop(waits).await
 }
 
-/// SIGINT, then SIGTERM, then SIGKILL, each after the wait of the one
-/// before ran out.
 #[cfg(unix)]
-async fn stop(child: &mut Child, waits: Waits) -> io::Result<ExitStatus> {
-    for (signal, wait) in [
-        (Signal::INT, waits.interrupt),
-        (Signal::TERM, waits.terminate),
-    ] {
-        if signalled(child, signal)
-            && let Ok(status) = tokio::time::timeout(wait, child.wait()).await
-        {
-            return status;
+impl Running {
+    async fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.child.wait().await
+    }
+
+    /// SIGINT, then SIGTERM, then SIGKILL, each after the wait of the one
+    /// before ran out.
+    async fn stop(&mut self, waits: Waits) -> io::Result<ExitStatus> {
+        let child = &mut self.child;
+        for (signal, wait) in [
+            (Signal::INT, waits.interrupt),
+            (Signal::TERM, waits.terminate),
+        ] {
+            if signalled(child, signal)
+                && let Ok(status) = tokio::time::timeout(wait, child.wait()).await
+            {
+                return status;
+            }
         }
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        child.start_kill()?;
+        child.wait().await
     }
-    if let Some(status) = child.try_wait()? {
-        return Ok(status);
-    }
-    child.start_kill()?;
-    child.wait().await
+
+    /// Nothing is left to do: the processes below an exited one are not
+    /// below it any more.
+    #[expect(clippy::unused_async, reason = "the caller awaits it on every system")]
+    async fn finish(self, _closed: bool) {}
 }
 
 /// Whether `signal` was sent to `child`.
@@ -365,23 +432,6 @@ fn signalled(child: &Child, signal: Signal) -> bool {
         .is_some_and(|pid| kill_process(pid, signal).is_ok())
 }
 
-/// Ends `child` and every process below it.
-#[cfg(windows)]
-async fn stop(child: &mut Child, _waits: Waits) -> io::Result<ExitStatus> {
-    let Some(root) = child.id() else {
-        return child.wait().await;
-    };
-    // The list of the processes is read off the runtime thread.
-    let ended = tokio::task::spawn_blocking(move || end_tree(root))
-        .await
-        .map_err(io::Error::from)
-        .flatten();
-    if ended.is_err() {
-        child.start_kill()?;
-    }
-    child.wait().await
-}
-
 /// Ends every process below `root`, each after the ones it started, and
 /// then `root`.
 ///
@@ -390,7 +440,7 @@ async fn stop(child: &mut Child, _waits: Waits) -> io::Result<ExitStatus> {
 /// The processes could not be listed, or `root` could not be ended. A
 /// process below it that cannot be ended stays.
 #[cfg(windows)]
-fn end_tree(root: u32) -> io::Result<()> {
+pub(crate) fn end_tree(root: u32) -> io::Result<()> {
     use openrunner_windows::{process, tree};
 
     let listed = process::list()?;

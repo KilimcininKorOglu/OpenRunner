@@ -29,6 +29,7 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
 
 [target.'cfg(windows)'.dependencies]
 openrunner-windows = { path = "../openrunner-windows" }
+tokio = { version = "1.54", features = ["net"] }
 
 [dev-dependencies]
 openrunner-testkit = { path = "../openrunner-testkit" }
