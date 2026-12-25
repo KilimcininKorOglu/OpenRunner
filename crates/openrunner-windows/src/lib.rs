@@ -18,6 +18,8 @@ pub mod identity;
 pub mod pipe;
 #[cfg(windows)]
 pub mod process;
+#[cfg(windows)]
+pub mod protect;
 pub mod readers;
 #[cfg(windows)]
 pub mod security;

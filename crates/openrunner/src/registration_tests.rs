@@ -76,7 +76,7 @@ fn put(dir: &Path, name: &str, contents: &str) -> PathBuf {
 fn write_all(dir: &Path, runner: &str, credentials: &str, rsa: &str) {
     put(dir, RUNNER_FILE, runner);
     put(dir, CREDENTIALS_FILE, credentials);
-    put(dir, RSA_PARAMS_FILE, rsa);
+    files::write_sealed(&dir.join(RSA_PARAMS_FILE), rsa.as_bytes()).unwrap();
 }
 
 fn reason(err: RegistrationError) -> String {
@@ -676,8 +676,37 @@ fn a_saved_registration_loads_back_with_private_files_in_the_config_sh_shape() {
     let creds = read_value(&target.path().join(CREDENTIALS_FILE));
     assert_eq!(creds["scheme"], "OAuth");
     assert_eq!(creds["data"]["requireFipsCryptography"], "True");
-    let rsa = read_value(&target.path().join(RSA_PARAMS_FILE));
+    let rsa = files::read_sealed(&target.path().join(RSA_PARAMS_FILE)).unwrap();
+    let rsa: serde_json::Value = serde_json::from_str(&rsa).unwrap();
     assert_eq!(rsa["inverseQ"], "Dg8=");
+}
+
+/// The key file of a registration is encrypted on the disk, and one that is
+/// not is refused and stays as it is.
+#[cfg(windows)]
+#[test]
+fn the_private_key_is_encrypted_on_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    write_all(dir.path(), JIT_RUNNER, &recorded_credentials(), RSA);
+    let registration = RegistrationDir::new(dir.path());
+    let loaded = registration.load().unwrap();
+    registration.save(&loaded).unwrap();
+    let key = dir.path().join(RSA_PARAMS_FILE);
+    let saved = fs::read(&key).unwrap();
+    for word in ["modulus", "Dg8="] {
+        let found = saved
+            .windows(word.len())
+            .any(|part| part == word.as_bytes());
+        assert!(!found, "{word}");
+    }
+
+    put(dir.path(), RSA_PARAMS_FILE, RSA);
+    let err = registration.load().unwrap_err();
+    assert!(
+        matches!(&err, RegistrationError::File(files::FileError::Io { path, .. }) if *path == key),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(&key).unwrap(), RSA);
 }
 
 /// `CONFIG_SH_RUNNER` with the `isHostedServer` key registration sets for
@@ -739,9 +768,10 @@ fn a_registration_with_a_shared_key_file_is_refused_and_left_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     write_all(dir.path(), JIT_RUNNER, &recorded_credentials(), RSA);
     let key = dir.path().join(RSA_PARAMS_FILE);
+    let before = fs::read(&key).unwrap();
     set_mode(&key, 0o644);
     let err = RegistrationDir::new(dir.path()).load().unwrap_err();
     assert!(matches!(&err, RegistrationError::File(file) if is_shared(file)));
-    assert_eq!(fs::read_to_string(&key).unwrap(), RSA);
+    assert_eq!(fs::read(&key).unwrap(), before);
     assert_eq!(mode(&key), 0o644);
 }

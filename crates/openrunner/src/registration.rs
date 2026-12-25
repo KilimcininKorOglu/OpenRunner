@@ -366,7 +366,11 @@ impl RegistrationDir {
     pub fn load(&self) -> Result<Registration, RegistrationError> {
         Registration::read_with(|name| {
             let path = self.dir.join(name);
-            let text = files::read_text(&path, Access::Private)?;
+            let text = if name == RSA_PARAMS_FILE {
+                files::read_sealed(&path)?
+            } else {
+                files::read_text(&path, Access::Private)?
+            };
             Ok((path, text))
         })
     }
@@ -383,7 +387,8 @@ impl RegistrationDir {
     }
 
     /// Writes all three files, each atomically
-    /// with mode 0600. `.runner` goes last, so a save that stops half way
+    /// with mode 0600. On Windows the private key is encrypted with a key of
+    /// the machine. `.runner` goes last, so a save that stops half way
     /// leaves no new settings file next to keys it did not write.
     ///
     /// # Errors
@@ -392,16 +397,20 @@ impl RegistrationDir {
     pub fn save(&self, registration: &Registration) -> Result<(), RegistrationError> {
         let rsa = rsa_json(&registration.rsa);
         let credentials = credentials_json(&registration.credentials);
-        self.write_json(RSA_PARAMS_FILE, &rsa)?;
+        let path = self.dir.join(RSA_PARAMS_FILE);
+        files::write_sealed(&path, &json_bytes(&path, &rsa)?)?;
         self.write_json(CREDENTIALS_FILE, &credentials)?;
         self.write_json(RUNNER_FILE, &registration.settings)
     }
 
     fn write_json(&self, name: &str, value: &impl Serialize) -> Result<(), RegistrationError> {
         let path = self.dir.join(name);
-        let json = serde_json::to_vec_pretty(value).map_err(|source| json_error(&path, source))?;
-        Ok(files::write_private(&path, &json)?)
+        Ok(files::write_private(&path, &json_bytes(&path, value)?)?)
     }
+}
+
+fn json_bytes(path: &Path, value: &impl Serialize) -> Result<Vec<u8>, RegistrationError> {
+    serde_json::to_vec_pretty(value).map_err(|source| json_error(path, source))
 }
 
 /// The members of a JSON object in file order, repeated keys kept, so that a

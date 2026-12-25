@@ -372,12 +372,13 @@ mod tests {
         for (file, body) in [
             (".runner", runner_json.as_str()),
             (".credentials", cred_json),
-            (".credentials_rsaparams", rsa_json),
         ] {
             let path = dir.join(file);
             assert!(fs::write(&path, body).is_ok());
             assert!(fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).is_ok());
         }
+        let key = dir.join(".credentials_rsaparams");
+        crate::files::write_sealed(&key, rsa_json.as_bytes()).unwrap();
         let registration = RegistrationDir::new(&dir).load();
         assert!(registration.is_ok(), "{registration:?}");
         Served {

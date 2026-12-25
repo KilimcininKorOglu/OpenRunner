@@ -144,13 +144,44 @@ pub(crate) fn read_text_within(
     access: Access,
     limit: u64,
 ) -> Result<String, FileError> {
+    text(path, read_bytes_within(path, access, limit)?)
+}
+
+/// The bytes of a file of at most `limit` bytes.
+fn read_bytes_within(path: &Path, access: Access, limit: u64) -> Result<Vec<u8>, FileError> {
     let file = open_checked(path, access)?;
     let mut bytes = Vec::new();
     // One byte past the limit tells a file that grew after the metadata check.
     file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| io_error(path, e))?;
-    text_within(path, bytes, limit)
+    within(path, &bytes, limit)?;
+    Ok(bytes)
+}
+
+/// The text of a file that [`write_sealed`] wrote on this machine.
+///
+/// # Errors
+///
+/// Fails as [`read_text`] does for a private file, and on Windows when the
+/// file is not encrypted with a key of this machine.
+pub(crate) fn read_sealed(path: &Path) -> Result<String, FileError> {
+    let bytes = read_bytes_within(path, Access::Private, MAX_FILE_BYTES)?;
+    #[cfg(windows)]
+    let bytes = openrunner_windows::protect::unprotect(&bytes).map_err(|e| io_error(path, e))?;
+    text(path, bytes)
+}
+
+/// [`write_private`], on Windows encrypted with a key of this machine.
+///
+/// # Errors
+///
+/// Fails as [`write_private`] does, and when the system cannot encrypt.
+pub(crate) fn write_sealed(path: &Path, contents: &[u8]) -> Result<(), FileError> {
+    #[cfg(windows)]
+    let contents =
+        &openrunner_windows::protect::protect(contents).map_err(|e| io_error(path, e))?;
+    write_private(path, contents)
 }
 
 /// [`read_text`], with `None` when `path` does not exist.
@@ -173,16 +204,22 @@ pub fn read_text_if_present(path: &Path, access: Access) -> Result<Option<String
 ///
 /// Fails when `bytes` is larger than [`MAX_FILE_BYTES`] or is not UTF-8.
 pub(crate) fn text_from_bytes(path: &Path, bytes: Vec<u8>) -> Result<String, FileError> {
-    text_within(path, bytes, MAX_FILE_BYTES)
+    within(path, &bytes, MAX_FILE_BYTES)?;
+    text(path, bytes)
 }
 
-fn text_within(path: &Path, bytes: Vec<u8>, limit: u64) -> Result<String, FileError> {
+fn within(path: &Path, bytes: &[u8], limit: u64) -> Result<(), FileError> {
     if bytes.len() as u64 > limit {
         return Err(FileError::TooLarge {
             path: path.to_path_buf(),
             limit,
         });
     }
+    Ok(())
+}
+
+/// `bytes` as text, without a leading byte order mark.
+fn text(path: &Path, bytes: Vec<u8>) -> Result<String, FileError> {
     let text = String::from_utf8(bytes).map_err(|_| FileError::NotUtf8 {
         path: path.to_path_buf(),
     })?;

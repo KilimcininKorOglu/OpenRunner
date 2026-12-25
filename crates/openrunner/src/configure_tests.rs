@@ -322,7 +322,8 @@ async fn the_pipelines_path_registers_and_writes_the_files_config_sh_writes() {
     );
     // The saved key is the one whose public half was sent.
     let sent: Value = serde_json::from_slice(&requests(&tls).await[4].body).unwrap();
-    let rsa = read_json(&dir.join(RSA_PARAMS_FILE));
+    let rsa = crate::files::read_sealed(&dir.join(RSA_PARAMS_FILE)).unwrap();
+    let rsa: Value = serde_json::from_str(&rsa).unwrap();
     assert_eq!(
         sent["authorization"]["publicKey"]["modulus"],
         rsa["modulus"]
