@@ -333,15 +333,34 @@ async fn ctrl_break_and_the_end_of_the_tree_follow_a_ctrl_c_without_effect() {
 }
 
 #[tokio::test]
+async fn a_program_outside_the_console_ends_without_the_waits_for_the_keys() {
+    let text = "Add-Type -Name Keys -Namespace Test -MemberDefinition \
+        '[DllImport(\\\"kernel32\\\")] public static extern bool FreeConsole();'; \
+        if (-not [Test.Keys]::FreeConsole()) { exit 1 }; \
+        Set-Content ready 1; Start-Sleep 50";
+    let (ran, _dir) = canceled(text, WAITS).await;
+    assert_eq!(ran.ended.expect("a run"), Ended::Canceled);
+    assert!(ran.elapsed < LONG, "{:?}", ran.elapsed);
+}
+
+/// The program may be in the console already when the cancel comes, and
+/// `ping` runs on after Ctrl+Break, so the end can need both waits.
+#[tokio::test]
 async fn a_cancel_that_fired_before_the_start_ends_the_program() {
     let dir = temporary();
     let mut signal = pin!(std::future::ready(()));
     let mut cancel = Cancel::new(signal.as_mut());
+    let short = Duration::from_millis(1500);
+    let waits = Waits {
+        interrupt: short,
+        terminate: short,
+        streams: LONG,
+    };
     let ran = run_in(
         dir.path(),
         &system("ping.exe"),
         "-n 50 127.0.0.1",
-        WAITS,
+        waits,
         Some(&mut cancel),
     )
     .await;
