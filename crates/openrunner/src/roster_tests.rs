@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 use openrunner_testkit::TlsMock;
 use wiremock::ResponseTemplate;
@@ -15,6 +14,7 @@ use crate::serve::tests::{
     prefixed, run_service_with, session_of, statuses, until_polled, until_received,
 };
 use crate::setup::JobSettings;
+use crate::test_files::PermissionsExt;
 
 /// The directory of the work of every registration.
 const WORK: &str = "work";

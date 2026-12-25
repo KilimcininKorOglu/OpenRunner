@@ -2,7 +2,6 @@
 //! `.credentials_migrated`.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use openrunner_protocol::config_refresh::ConfigType;
@@ -17,6 +16,7 @@ use super::tests::{
 use super::*;
 use crate::registration::FORCE_GHES;
 use crate::setup::JobSettings;
+use crate::test_files::PermissionsExt;
 
 const SESSION_INVALID: &str = include_str!(
     "../../../tests/fixtures/protocol/github-act-runner/get-message-400-RunnerSessionInvalid.json"

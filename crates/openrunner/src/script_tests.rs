@@ -1,5 +1,4 @@
 use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::time::{Duration, Instant};
@@ -15,6 +14,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::contexts::{JobContexts, RunnerFacts};
 use crate::listener::tests::fixture_body;
+use crate::test_files::{PermissionsExt, symlink};
 
 // Expected values come from the script step of the recorded job message,
 // the setup and run order of a script step in the job container, its
@@ -1648,7 +1648,7 @@ fn make_hook_shell_bin(root: &Path, with_bash: bool) -> (String, PathBuf) {
     let bin = root.join("hook_bin");
     assert!(fs::create_dir_all(&bin).is_ok());
     let sh_link = bin.join("sh");
-    assert!(std::os::unix::fs::symlink("/bin/sh", &sh_link).is_ok());
+    assert!(symlink("/bin/sh", &sh_link).is_ok());
     if with_bash {
         let fake_bash = bin.join("bash");
         assert!(fs::write(&fake_bash, "#!/bin/sh\nexec /bin/sh \"$@\"\n").is_ok());

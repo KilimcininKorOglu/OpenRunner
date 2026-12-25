@@ -5,7 +5,6 @@
 use std::cell::Cell;
 use std::fs;
 use std::future::Future;
-use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -23,6 +22,7 @@ use crate::password::tests::Console;
 use crate::restart::{Restarter, StartCheck};
 use crate::settings::tests::store;
 use crate::setup::tests::settings;
+use crate::test_files::symlink;
 use crate::update::tests::{mount_here, sample_signer, trust_client};
 use crate::updates::tests::{NEW, updates};
 

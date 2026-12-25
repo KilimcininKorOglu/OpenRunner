@@ -1,7 +1,7 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::test_files::{PermissionsExt, is_shared, mode, set_mode};
 
 const CLIENT_ID: &str = "00000000-0000-4000-8000-000000000001";
 const AUTH_URL: &str = "https://tokenghub.actions.githubusercontent.com/_apis/oauth2/token/00000000-0000-4000-8000-000000000002";
@@ -660,11 +660,7 @@ fn a_saved_registration_loads_back_with_private_files_in_the_config_sh_shape() {
     assert_eq!(dir.load().unwrap(), registration);
 
     for name in [RUNNER_FILE, CREDENTIALS_FILE, RSA_PARAMS_FILE] {
-        let mode = fs::metadata(target.path().join(name))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600, "{name}");
+        assert_eq!(mode(&target.path().join(name)), 0o600, "{name}");
     }
     let runner = read_value(&target.path().join(RUNNER_FILE));
     assert_eq!(runner["agentId"], 7);
@@ -743,15 +739,9 @@ fn a_registration_with_a_shared_key_file_is_refused_and_left_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     write_all(dir.path(), JIT_RUNNER, &recorded_credentials(), RSA);
     let key = dir.path().join(RSA_PARAMS_FILE);
-    fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+    set_mode(&key, 0o644);
     let err = RegistrationDir::new(dir.path()).load().unwrap_err();
-    assert!(matches!(
-        err,
-        RegistrationError::File(FileError::Shared { .. })
-    ));
+    assert!(matches!(&err, RegistrationError::File(file) if is_shared(file)));
     assert_eq!(fs::read_to_string(&key).unwrap(), RSA);
-    assert_eq!(
-        fs::metadata(&key).unwrap().permissions().mode() & 0o777,
-        0o644
-    );
+    assert_eq!(mode(&key), 0o644);
 }

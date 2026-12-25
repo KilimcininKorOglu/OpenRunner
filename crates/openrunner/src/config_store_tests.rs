@@ -1,8 +1,8 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 use crate::files::MAX_FILE_BYTES;
+use crate::test_files::{PermissionsExt, mode, set_mode};
 
 const BOM: &str = "\u{feff}";
 
@@ -106,8 +106,7 @@ fn a_saved_runner_file_is_read_back_and_kept_private() {
         .unwrap();
     let path = dir.path().join(".runner_migrated");
     assert_eq!(fs::read_to_string(&path).unwrap(), REFRESHED_RUNNER);
-    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    assert_eq!(mode(&path), 0o600);
     let expected = Some("https://broker.actions.githubusercontent.com/v2/".to_owned());
     assert_eq!(broker_url(&store), expected);
     // The original stays as it was.
@@ -206,7 +205,7 @@ fn a_migrated_settings_file_that_cannot_be_read_is_an_error() {
         assert!(store.migrated_settings().is_err(), "{text}");
     }
     put(dir.path(), ".runner_migrated", REFRESHED_RUNNER);
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    set_mode(&path, 0o644);
     assert!(store.migrated_settings().is_err());
 }
 

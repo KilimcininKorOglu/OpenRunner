@@ -1,6 +1,7 @@
 //! Runs the `openrunner` binary through a link, installs another program
 //! behind that link, changes the config file or the registrations, uses the
 //! web interface, and checks what the running process does.
+#![cfg(unix)]
 
 use std::error::Error;
 use std::fs;

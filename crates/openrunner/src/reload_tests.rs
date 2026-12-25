@@ -565,10 +565,13 @@ async fn an_environment_variable_still_overrides_the_reloaded_file() {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_setting_only_the_start_reads_is_named_at_each_reload() {
     let service = Service::new(Some(""), &[]);
-    let later = "metrics_listen = \"127.0.0.1:9\"\nreported_version = \"3.1.0\"\nbin_link = \"/opt/example/openrunner\"";
+    let program = crate::test_files::absolute("/opt/example/openrunner");
+    let later = format!(
+        "metrics_listen = \"127.0.0.1:9\"\nreported_version = \"3.1.0\"\nbin_link = \"{program}\""
+    );
     service
         .while_running(async {
-            service.write(later);
+            service.write(&later);
             sleep(NOTICED).await;
             service.write(&format!("{later}\ndefault_image = \"example/next:1\""));
             sleep(NOTICED).await;

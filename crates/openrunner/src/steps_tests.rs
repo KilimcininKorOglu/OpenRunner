@@ -2052,7 +2052,7 @@ async fn stop_containers_cleans_workspace_via_exec_then_fallback_and_fails_when_
 
 fn enable_host_sh(root: &Path) {
     let sh_path = root.join("bin/sh");
-    assert!(std::os::unix::fs::symlink("/bin/sh", &sh_path).is_ok());
+    assert!(crate::test_files::symlink("/bin/sh", &sh_path).is_ok());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -2315,6 +2315,7 @@ mod container_tests;
 mod expression_tests;
 #[path = "steps_tests_markers.rs"]
 mod marker_tests;
+#[cfg(unix)]
 #[path = "steps_tests_orphans.rs"]
 mod orphan_tests;
 #[path = "steps_tests_resilience.rs"]

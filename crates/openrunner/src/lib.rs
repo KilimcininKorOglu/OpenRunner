@@ -68,6 +68,8 @@ pub mod settings_command;
 pub mod setup;
 mod step_cancel;
 pub mod steps;
+#[cfg(test)]
+mod test_files;
 pub mod token;
 pub mod update;
 pub mod updates;

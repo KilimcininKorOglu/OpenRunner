@@ -5,7 +5,6 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -15,6 +14,7 @@ use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
+use crate::test_files::{PermissionsExt, set_mode};
 
 const TENANT: &str = include_str!(
     "../../../tests/fixtures/protocol/official/post-actions-runner-registration-200.json"
@@ -609,7 +609,7 @@ async fn a_settings_file_others_can_read_is_refused() {
     let tls = TlsMock::start().await;
     let data = tempfile::tempdir().unwrap();
     let dir = registration(data.path(), "repo-a", &settings(false));
-    fs::set_permissions(dir.join(".runner"), fs::Permissions::from_mode(0o644)).unwrap();
+    set_mode(&dir.join(".runner"), 0o644);
     let (remove, _) = remover(&tls, data.path(), &TOKEN_ARGS, &[], &[]);
     let error = run(remove).await.unwrap_err();
     assert!(matches!(error, RemoveError::Registration(_)), "{error}");

@@ -5,7 +5,6 @@
 
 use std::cell::Cell;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use openrunner_testkit::TlsMock;
@@ -24,6 +23,7 @@ use crate::password::tests::Console;
 use crate::remove::tests as removing;
 use crate::remove::tests::REMOVE_TOKEN;
 use crate::restart::StartCheck;
+use crate::test_files::{set_mode, symlink};
 use crate::update::tests::{TestSigner, mount_here, sample_signer, trust_client};
 use crate::updates::tests::{NEW, find, updates};
 
@@ -753,10 +753,10 @@ async fn a_failed_removal_keeps_the_registration_and_its_values() {
 async fn values_that_cannot_be_removed_are_reported() {
     let (_tls, machine) = removable(WITH_VALUES).await;
     let etc = machine.root.path().join("etc");
-    fs::set_permissions(&etc, fs::Permissions::from_mode(0o500)).unwrap();
+    set_mode(&etc, 0o500);
     let started = machine.operations.remove(with_token());
     let ended = machine.carried_out(started).await;
-    fs::set_permissions(&etc, fs::Permissions::from_mode(0o700)).unwrap();
+    set_mode(&etc, 0o700);
     assert_eq!(
         (ended.state, ended.code),
         (State::Done, Some("settings_kept"))

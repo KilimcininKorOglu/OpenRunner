@@ -8,6 +8,7 @@ use openrunner_protocol::key::RsaParameters;
 use tempfile::{TempDir, tempdir};
 
 use super::*;
+use crate::test_files::{is_shared, mode, set_mode};
 
 /// One DER element (X.690 section 8.1).
 fn der(tag: u8, contents: &[u8]) -> Vec<u8> {
@@ -163,27 +164,22 @@ fn a_saved_app_is_read_back_with_its_key() {
     assert_eq!(key.public_key().modulus, sample.key.public_key().modulus);
 }
 
-#[cfg(unix)]
 #[test]
 fn the_file_of_a_saved_app_is_for_its_owner_alone() {
-    use std::os::unix::fs::PermissionsExt;
     let sample = Sample::new();
     sample.store.save(&sample.registration()).unwrap();
-    let mode = fs::metadata(sample.path()).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(mode(&sample.path()), 0o600);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_file_that_others_can_read_is_refused() {
-    use std::os::unix::fs::PermissionsExt;
     let sample = Sample::new();
     sample.store.save(&sample.registration()).unwrap();
-    fs::set_permissions(sample.path(), fs::Permissions::from_mode(0o644)).unwrap();
+    set_mode(&sample.path(), 0o644);
 
     assert!(matches!(
         sample.store.key(),
-        Err(AppStoreError::File(FileError::Shared { .. }))
+        Err(AppStoreError::File(file)) if is_shared(&file)
     ));
 }
 

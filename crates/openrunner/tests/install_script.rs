@@ -1,6 +1,7 @@
 //! Runs `deploy/install.sh` in temporary directories, with fake `systemctl`
 //! and `visudo` programs first on `PATH`, and `deploy/install-macos.sh` with
 //! a fake `launchctl`.
+#![cfg(unix)]
 
 use std::ffi::OsStr;
 use std::fs;

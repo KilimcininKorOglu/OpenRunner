@@ -1,19 +1,20 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tempfile::TempDir;
+use tokio::time::timeout;
 
 use super::*;
 use crate::app::{AppError, TERMINATED_ERROR, run};
+use crate::reload::tests::answering;
 use crate::remove::tests::{registration, settings};
+use crate::test_files::mode;
 
 /// Records what is written; the input is closed.
 #[derive(Clone, Default)]
@@ -86,37 +87,27 @@ impl Machine {
     }
 
     /// A service that gives `answer` to one request; returns the request.
-    fn service(&self, answer: &'static str) -> JoinHandle<Vec<u8>> {
-        let listener = UnixListener::bind(self.data().join("control.sock")).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        thread::spawn(move || {
-            let mut stream = client_of(&listener);
-            stream.set_nonblocking(false).unwrap();
-            stream.set_read_timeout(Some(CLIENT_LIMIT)).unwrap();
-            let mut request = vec![0; 7];
-            stream.read_exact(&mut request).unwrap();
-            stream.write_all(answer.as_bytes()).unwrap();
-            request
-        })
+    fn service(&self, answer: &'static str) -> JoinHandle<[u8; 7]> {
+        let data = self.data();
+        let (ready, is_ready) = mpsc::channel();
+        let service = thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let asked = answering(&data, answer).await;
+                ready.send(()).unwrap();
+                timeout(CLIENT_LIMIT, asked).await.unwrap()
+            })
+        });
+        is_ready.recv().unwrap();
+        service
     }
 }
 
 /// How long the service waits for a command that may never ask.
 const CLIENT_LIMIT: Duration = Duration::from_secs(5);
-
-fn client_of(listener: &UnixListener) -> UnixStream {
-    let start = Instant::now();
-    while start.elapsed() < CLIENT_LIMIT {
-        match listener.accept() {
-            Ok((stream, _)) => return stream,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(error) => panic!("{error}"),
-        }
-    }
-    panic!("no command asked the service");
-}
 
 /// The line of `text` that starts with `key`, its words one space apart.
 fn row(text: &str, key: &str) -> String {
@@ -132,8 +123,7 @@ fn set_writes_one_setting_and_keeps_the_rest_of_the_file() {
     let (code, written) = machine.run(&["set", "log_level", "debug"]);
     assert_eq!(code.unwrap(), 0, "{written}");
     assert_eq!(machine.text(), before.replace("\"info\"", "\"debug\""));
-    let mode = fs::metadata(machine.path()).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(mode(&machine.path()), 0o600);
     // Nobody waits for a service that does not run.
     assert!(written.contains("No running service"), "{written}");
 }
@@ -300,7 +290,6 @@ fn a_service_that_does_not_take_the_change_fails_the_command() {
     assert_eq!(code.unwrap(), TERMINATED_ERROR);
     assert!(written.contains("error: The file is broken."), "{written}");
 
-    fs::remove_file(machine.data().join("control.sock")).unwrap();
     let service = machine.service("");
     let (code, written) = machine.run(&["set", "log_level", "warn"]);
     service.join().unwrap();

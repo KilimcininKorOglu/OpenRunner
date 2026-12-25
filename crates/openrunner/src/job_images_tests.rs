@@ -5,12 +5,12 @@
 // remove an image that a running or a stopped container uses.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::pin::pin;
 
 use tempfile::TempDir;
 
 use super::*;
+use crate::test_files::PermissionsExt;
 
 const NAME: &str = "registry.example/job:full";
 

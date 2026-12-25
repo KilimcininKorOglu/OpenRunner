@@ -1,6 +1,4 @@
-use std::fs::File;
 use std::future::ready;
-use std::os::unix::fs::symlink;
 
 use openrunner_testkit::TlsMock;
 use openrunner_worker::log::Block;
@@ -13,12 +11,13 @@ use crate::job::{NO_RESULTS, SHUTDOWN_SIGNAL, Stop, UNREADABLE};
 use crate::listener::tests::{hosting, json_answer, mount, requests};
 use crate::setup::JobSettings;
 use crate::setup::tests::{
-    SETUP_LINES, STEP_BLOB, STEPS_UPDATE, blobs, block_lines, entries, job_body, mode,
+    SETUP_LINES, STEP_BLOB, STEPS_UPDATE, blobs, block_lines, entries, job_body,
     run_cancelled_after, run_job, run_without_error_lines, serving, settings, uploaded,
 };
 use crate::steps::tests::{
     Answer, NETWORK_MADE, START, calls, on_fake, recorded, run_stopped, serve,
 };
+use crate::test_files::{mode, set_modified, symlink, unremovable};
 
 const DAY: Duration = Duration::from_hours(24);
 const FIRST: &str = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f";
@@ -486,7 +485,7 @@ fn ended_job(history: &Path, name: &str, bytes: usize, (now, age): (SystemTime, 
 }
 
 fn changed(path: &Path, at: SystemTime) {
-    File::open(path).unwrap().set_modified(at).unwrap();
+    set_modified(path, at);
 }
 
 fn limits(days: u32, max_bytes: u64) -> Limits {
@@ -582,15 +581,10 @@ async fn a_job_that_cannot_be_removed_is_reported_and_stays() {
     let root = TempDir::new().unwrap();
     let now = SystemTime::now();
     ended_job(root.path(), "job", 10, (now, DAY * 91));
-    let set_mode = |mode| {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::Permissions::from_mode(mode);
-        fs::set_permissions(root.path().join("job"), mode).unwrap();
-    };
-    set_mode(0o500);
+    let release = unremovable(&root.path().join("job"), RECORD);
     let history = History::new(root.path().to_owned(), Limits::default(), true);
     let failures = history.prune(now).await;
-    set_mode(0o700);
+    release();
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(root.path().join("job").join(RECORD).exists());
 }

@@ -1,4 +1,3 @@
-use std::os::unix::fs::symlink;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,6 +7,7 @@ use super::*;
 use crate::history::tests::empty_record;
 use crate::history::{Progress, RunningJob, StepRecord, Verdict};
 use crate::job::Canceller;
+use crate::test_files::{set_modified, symlink};
 
 const JOB: &str = "7c8d9e0f-1a2b-4c3d-9e4f-5a6b7c8d9e0f";
 const STEP: &str = "8d9e0f1a-2b3c-4d4e-8f5a-6b7c8d9e0f1a";
@@ -52,7 +52,7 @@ impl Disk {
     fn record(&self, id: &str, record: &JobRecord, age: Duration) {
         let path = self.write(id, RECORD, serde_json::to_vec(record).unwrap());
         let changed = SystemTime::now() - age;
-        File::open(path).unwrap().set_modified(changed).unwrap();
+        set_modified(&path, changed);
     }
 
     fn runs(&self, id: &str) {

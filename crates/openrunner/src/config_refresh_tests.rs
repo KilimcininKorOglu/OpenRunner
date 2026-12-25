@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 use openrunner_testkit::TlsMock;
 use serde_json::{Value, json};
@@ -13,6 +12,7 @@ use crate::listener::tests::{
     Run, json_answer, mount, query, registration, requests, token_answer, with_listener_for,
 };
 use crate::registration::Registration;
+use crate::test_files::{PermissionsExt, mode, set_mode};
 
 const REFRESH_RUNNER: &str = "/pipelines/_apis/distributedtask/agents/7/runnerconfigrefresh/runner";
 const REFRESH_CREDENTIALS: &str =
@@ -174,10 +174,7 @@ async fn a_refreshed_runner_file_is_kept_and_reported() {
     );
     let kept = dir.path().join(".runner_migrated");
     assert_eq!(fs::read_to_string(&kept).unwrap(), refreshed.to_string());
-    assert_eq!(
-        fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(mode(&kept), 0o600);
     assert_eq!(
         traces(&tls).await,
         ["Runner settings updated successfully."]
@@ -398,7 +395,7 @@ async fn migration_after(
     let store = ConfigStore::Dir(dir.path().to_path_buf());
     let text = message(&tls, "credentials", "pipelines").to_string();
     if !saved {
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        set_mode(dir.path(), 0o500);
     }
     let (states, _) = with_listener_for(&tls, &registration, store, async |listener| {
         refresh(listener, &text, REFRESH_LIMIT).await.unwrap();
@@ -414,7 +411,7 @@ async fn migration_after(
         (states, traces)
     })
     .await;
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    set_mode(dir.path(), 0o700);
     states
 }
 
@@ -549,17 +546,17 @@ async fn a_file_that_cannot_be_saved_is_reported_without_its_path() {
     )
     .await;
     mount(&tls, "PUT", UPDATES, json_answer(200, &json!({})), 1).await;
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    set_mode(dir.path(), 0o500);
     let run = refresh_dir(&tls, dir.path(), &message(&tls, "runner", "pipelines")).await;
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    set_mode(dir.path(), 0o700);
     assert_eq!(
         traces(&tls).await,
         ["Failed to update runner 'runner' config: the refreshed runner file cannot be saved."]
     );
     // The error line names the local path for the user.
     let prefix = format!(
-        "error: Cannot keep the refreshed file: {}/",
-        dir.path().display()
+        "error: Cannot keep the refreshed file: {}",
+        dir.path().join("").display()
     );
     assert!(run.lines.has(&prefix));
     assert_eq!(names(dir.path()), [".credentials", ".runner"]);

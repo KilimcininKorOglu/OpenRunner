@@ -7,7 +7,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::time::UNIX_EPOCH;
 
 use openrunner_testkit::TlsMock;
@@ -19,6 +18,7 @@ use wiremock::{Mock, ResponseTemplate, Times};
 use super::*;
 use crate::github_app::tests::connect_example;
 use crate::password::tests::Console;
+use crate::test_files::{PermissionsExt, mode, set_mode};
 
 const MACHINE: &str = "example-host";
 const REPO_A: &str = "https://github.com/example-owner/repo-a";
@@ -208,8 +208,7 @@ fn the_marks_come_back_as_they_were_written() {
     let written = [mark("example-host-repo-a", REPO_A, 7)];
     marks.write(&written).unwrap();
     assert_eq!(marks.read().unwrap(), written);
-    let mode = fs::metadata(&marks.path).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(mode(&marks.path), 0o600);
 }
 
 /// A file with more marks than are read would stop every later look.
@@ -266,7 +265,7 @@ fn a_file_of_marks_over_the_size_that_is_read_is_refused() {
 fn a_file_of_marks_that_another_account_can_read_is_refused() {
     let dir = TempDir::new().unwrap();
     let marks = marks_in(&dir, "[]");
-    fs::set_permissions(&marks.path, fs::Permissions::from_mode(0o644)).unwrap();
+    set_mode(&marks.path, 0o644);
     marks.read().unwrap_err();
 }
 
@@ -841,7 +840,7 @@ async fn a_file_of_the_app_that_cannot_be_used_is_a_failure_before_any_request()
 
     let file = data.path().join("github-app.json");
     connect_example(data.path());
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    set_mode(&file, 0o644);
     let before = fs::read(&file).unwrap();
     assert!(source(&tls, data.path()).read().await.is_err());
     assert_eq!(fs::read(&file).unwrap(), before);

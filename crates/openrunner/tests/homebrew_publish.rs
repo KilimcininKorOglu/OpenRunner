@@ -1,4 +1,5 @@
 //! Runs `deploy/homebrew/publish.sh` against a local copy of a tap.
+#![cfg(unix)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

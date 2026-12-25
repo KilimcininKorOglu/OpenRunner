@@ -101,10 +101,16 @@ fn the_credential_files_are_not_needed() {
 /// carries out the escape sequences written to it.
 #[test]
 fn control_characters_do_not_reach_the_terminal() {
+    // No file has a name with a control character on Windows.
+    let name = if cfg!(windows) {
+        "name"
+    } else {
+        "name\u{1b}]0;title\u{7}"
+    };
     let data = TempDir::new().unwrap();
     let mut settings = settings(false);
     settings["gitHubUrl"] = json!("https://github.com/a\u{1b}[2J/b\nforged https://x auto");
-    registration(data.path(), "name\u{1b}]0;title\u{7}", &settings);
+    registration(data.path(), name, &settings);
     let mut output = Output::default();
     list(&config(data.path(), ""), &mut output).unwrap();
     let line = output.0.strip_suffix('\n').unwrap();

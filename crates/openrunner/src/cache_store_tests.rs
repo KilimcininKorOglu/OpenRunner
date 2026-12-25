@@ -1,9 +1,9 @@
-use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::time::Duration;
 
 use tempfile::TempDir;
 
 use super::*;
+use crate::test_files::{mode, symlink};
 
 const MAIN: &str = "refs/heads/example";
 const PULL: &str = "refs/pull/example/merge";
@@ -84,10 +84,6 @@ fn remove_dirs(dirs: &[PathBuf]) {
     for dir in dirs {
         remove(dir).unwrap();
     }
-}
-
-fn mode(path: &Path) -> u32 {
-    fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
 /// The documentation of GitHub gives the order: the exact key, then the

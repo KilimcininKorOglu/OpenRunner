@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 
@@ -28,6 +27,7 @@ use crate::job::Stop;
 use crate::script::{Job as ScriptJob, Outcome, Sink as ScriptSink};
 use crate::setup::JobSettings;
 use crate::setup::tests::with_docker;
+use crate::test_files::PermissionsExt;
 
 #[derive(Default)]
 pub(super) struct CaptureSink {

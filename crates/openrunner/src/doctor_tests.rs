@@ -3,19 +3,18 @@
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 use openrunner_testkit::TlsMock;
 use serde_json::json;
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixListener;
 use wiremock::ResponseTemplate;
 
 use super::*;
 use crate::listener::tests::{json_answer, mount, registration, token_answer};
+use crate::reload::tests::answering;
+use crate::test_files::PermissionsExt;
 
 const TOKEN: &str = "token-value-for-tests";
 const RUNNING: &str = "OpenRunner 1.0.0 serves since 2026-01-02T03:04:05.000Z.";
@@ -159,13 +158,9 @@ impl Machine {
 
     /// The report while a service answers.
     async fn report_with_service(&self) -> Report {
-        let listener = UnixListener::bind(self.path("data").join(reload::SOCKET)).unwrap();
-        let service = async {
-            let (mut client, _) = listener.accept().await.unwrap();
-            client.read_exact(&mut [0; 7]).await.unwrap();
-            let answer = format!("ok\n{RUNNING}\napi  connected  idle\n");
-            client.write_all(answer.as_bytes()).await.unwrap();
-        };
+        let answer = format!("ok\n{RUNNING}\napi  connected  idle\n");
+        let data = self.path("data");
+        let service = answering(&data, &answer).await;
         tokio::join!(service, self.report()).1
     }
 

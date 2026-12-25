@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::time::Duration;
@@ -27,6 +26,7 @@ use crate::contexts::JobContexts;
 use crate::job::{Stop, tell};
 use crate::script::Outcome;
 use crate::steps::prepare_step_context;
+use crate::test_files::PermissionsExt;
 
 /// A job on the host with the actions it uses on disk.
 pub(super) struct Bench {

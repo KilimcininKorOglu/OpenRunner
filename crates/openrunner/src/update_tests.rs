@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -13,6 +12,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::*;
+use crate::test_files::symlink;
 
 #[derive(Clone, Default)]
 struct TestTerminal {
@@ -422,10 +422,9 @@ async fn valid_release_installs_new_version_and_updates_symlink() {
         fs::read(&installed).ok().as_deref(),
         Some(payload.as_slice())
     );
-    let Ok(meta) = fs::metadata(&installed) else {
-        panic!("installed binary metadata");
-    };
-    assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+    // Elsewhere a program has the access list of its directory.
+    #[cfg(unix)]
+    assert_eq!(crate::test_files::mode(&installed), 0o755);
     assert_eq!(fs::read_link(&layout.bin_link).ok(), Some(installed));
     assert!(term.output().contains("Updated openrunner to 0.1.1"));
 }

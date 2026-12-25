@@ -70,11 +70,10 @@ fn a_slash_question_mark_asks_for_help() {
 
 #[test]
 fn a_word_that_is_not_text_is_refused() {
-    use std::os::unix::ffi::OsStringExt;
     let words = vec![
         OsString::from("configure"),
         OsString::from("--name"),
-        OsString::from_vec(vec![0x66, 0xff]),
+        crate::test_files::not_text(),
     ];
     let error = parse(words).unwrap_err();
     assert_eq!(error.position, 3);

@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -28,6 +27,7 @@ use crate::listener::tests::{
 };
 use crate::listener::{Ended, Host, Listener};
 use crate::retries::AcquireThrottle;
+use crate::test_files::{PermissionsExt, mode};
 
 const JOB_TOKEN: &str = "setup-job-token";
 const SIGNATURE: &str = "secret-signature";
@@ -231,10 +231,6 @@ pub(crate) async fn uploaded(tls: &TlsMock, at: &str) -> Vec<String> {
 pub(crate) fn entries(dir: &Path) -> Option<Vec<std::path::PathBuf>> {
     let read = fs::read_dir(dir).ok()?;
     Some(read.map(|entry| entry.unwrap().path()).collect())
-}
-
-pub(crate) fn mode(path: &Path) -> u32 {
-    fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
 #[tokio::test(flavor = "current_thread")]

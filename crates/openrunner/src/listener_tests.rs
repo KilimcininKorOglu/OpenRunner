@@ -862,20 +862,13 @@ async fn job_inputs_of(store: ConfigStore) -> (String, Result<String, String>) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_job_takes_the_label_of_the_runner_file_and_the_work_name_of_its_store() {
-    use std::os::unix::fs::OpenOptionsExt;
     // The first six hex digits of the SHA-256 of the lower-case .runner
     // text. SHA-256("abc") starts ba7816 (FIPS
     // 180-2, appendix B.1).
     let root = tempfile::TempDir::new().unwrap();
     let dir = root.path().join("build-01");
     std::fs::create_dir(&dir).unwrap();
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(dir.join(".runner"))
-        .unwrap();
-    std::io::Write::write_all(&mut file, b"ABC").unwrap();
+    crate::files::write_private(&dir.join(".runner"), b"ABC").unwrap();
     let (work_name, label) = job_inputs_of(ConfigStore::Dir(dir)).await;
     assert_eq!(work_name, "build-01");
     assert_eq!(label, Ok("ba7816".to_owned()));

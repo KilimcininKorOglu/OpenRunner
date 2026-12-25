@@ -1,5 +1,6 @@
 //! Runs the scripts of the Linux packages in `deploy/package/` below a
 //! temporary root, with a fake `systemctl` first on `PATH`.
+#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};

@@ -12,6 +12,7 @@ use openrunner_worker::container::{Directories, instance_label};
 use openrunner_worker::containers::{
     StaleCleanup, ToolsOwner, ToolsRepair, cleanup_stale, repair_tools_owner, tools_owner,
 };
+use openrunner_worker::modes::remove_entry;
 use openrunner_worker::prepare;
 use openrunner_worker::which;
 
@@ -316,22 +317,11 @@ fn remove_old_runtimes(externals: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Removes a file, a link or a directory with its content; the target of a
-/// link stays.
-pub(crate) fn remove_entry(path: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return fs::remove_file(path);
-    }
-    fs::remove_dir_all(path)
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::io;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::rc::Rc;
 
@@ -340,6 +330,7 @@ mod tests {
     use crate::config_store::ConfigStore;
     use crate::registration::{RegistrationDir, RegistrationError};
     use crate::setup::tests::with_docker;
+    use crate::test_files::{PermissionsExt, symlink};
 
     #[derive(Clone, Default)]
     struct Recorder(Rc<RefCell<Vec<String>>>);
@@ -472,7 +463,7 @@ mod tests {
         let target = root.path().join("elsewhere");
         fs::create_dir(&target).unwrap();
         fs::write(target.join("file"), "text").unwrap();
-        std::os::unix::fs::symlink(&target, settings.externals.join("node20_darwin")).unwrap();
+        symlink(&target, settings.externals.join("node20_darwin")).unwrap();
 
         let terminal = Rc::new(RefCell::new(Recorder::default()));
         let report = run(&[], &settings, &terminal).await.unwrap();
@@ -517,6 +508,7 @@ mod tests {
 
     /// With two registrations the tool cache repair runs once, after the
     /// stale containers of both are removed.
+    #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn startup_cleanup_repairs_the_tool_cache_once_after_the_registrations() {
         use std::os::unix::fs::MetadataExt;

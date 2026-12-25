@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -14,6 +13,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::listener::UNREADABLE_RUNNER;
 use crate::listener::tests::fixture_body;
+use crate::test_files::{PermissionsExt, symlink};
 
 const ACQUIRE: &str =
     include_str!("../../../tests/fixtures/protocol/official/post-acquirejob-200-basic.json");
@@ -409,7 +409,7 @@ fn prepare_for_macos_canonicalizes_symlinked_work_paths() {
     let real = dir.path().join("real");
     let link = dir.path().join("link");
     assert!(fs::create_dir_all(&real).is_ok());
-    assert!(std::os::unix::fs::symlink(&real, &link).is_ok());
+    assert!(symlink(&real, &link).is_ok());
     let Ok(canon_real) = fs::canonicalize(&real) else {
         panic!("canonicalize real root");
     };

@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -17,6 +16,7 @@ use crate::history::Limits;
 use crate::operation::tests::{Machine, addition};
 use crate::registrations::StoreError;
 use crate::remove::tests::{registration, settings};
+use crate::test_files::not_text;
 
 /// Records what is written; the input is closed.
 #[derive(Clone, Default)]
@@ -222,14 +222,14 @@ fn app_connect_refuses_a_server_with_an_app_and_needs_both_words() {
 #[test]
 fn an_argument_that_is_not_text_is_refused() {
     let (_dir, path) = config();
-    let items = vec![OsString::from("configure"), OsString::from_vec(vec![0xff])];
+    let items = vec![OsString::from("configure"), not_text()];
     let error = run(items, Vec::new(), &path, Recorder::default()).unwrap_err();
     assert!(matches!(error, AppError::Arguments(_)), "{error}");
 }
 
 #[test]
 fn an_environment_value_that_is_read_must_be_text() {
-    let bad = |name: &str| vec![(OsString::from(name), OsString::from_vec(vec![0xff]))];
+    let bad = |name: &str| vec![(OsString::from(name), not_text())];
     let (result, _) = run_with(&["--help"], bad("actions_runner_input_URL"));
     assert_eq!(
         result.unwrap_err().to_string(),

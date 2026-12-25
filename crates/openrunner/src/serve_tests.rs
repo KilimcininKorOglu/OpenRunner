@@ -412,7 +412,7 @@ async fn unreadable_migrated_credentials_fail_the_runner_with_a_line() {
     let (_data, dir) = registration_dir(&tls);
     let file = dir.join(".credentials_migrated");
     std::fs::write(&file, "{").unwrap();
-    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    let private = crate::test_files::PermissionsExt::from_mode(0o600);
     std::fs::set_permissions(&file, private).unwrap();
     let (code, lines) = serve_from(&tls, false, Some(&dir), async |sender| {
         never_stop(sender).await;

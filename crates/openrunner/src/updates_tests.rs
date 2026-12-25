@@ -2,7 +2,6 @@
 //! one itself.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
 
 use openrunner_testkit::TlsMock;
 use tempfile::TempDir;
@@ -10,6 +9,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::config::Config;
 use crate::settings::tests::store;
+use crate::test_files::{set_mode, symlink};
 use crate::update::tests::{mount_here, sample_signer, trust_client};
 
 /// A version that is newer than each version of this program.
@@ -80,9 +80,6 @@ fn a_version_can_be_installed_only_where_the_service_can_write() {
     let (versions, link) = (data.join("versions"), bin.join("openrunner"));
     fs::create_dir_all(&data).unwrap();
     fs::create_dir_all(&bin).unwrap();
-    let allow = |path: &Path, mode| {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    };
     let can_install = |link: Option<&Path>| {
         let download: Download = Box::new(|| Ok(Client::new()));
         Updates::new(link, &data, settings(root.path(), ""), download).can_install()
@@ -92,19 +89,19 @@ fn a_version_can_be_installed_only_where_the_service_can_write() {
     fs::create_dir(&versions).unwrap();
     assert!(can_install(Some(&link)));
     assert!(!can_install(None), "the process does not follow a link");
-    allow(&bin, 0o500);
+    set_mode(&bin, 0o500);
     let direct = can_install(Some(&link));
-    allow(&bin, 0o700);
+    set_mode(&bin, 0o700);
     assert!(!direct, "the link cannot be replaced");
 
     fs::remove_file(&link).unwrap();
     symlink(versions.join("openrunner"), &link).unwrap();
-    allow(&bin, 0o500);
+    set_mode(&bin, 0o500);
     let through_own = can_install(Some(&link));
-    allow(&versions, 0o500);
+    set_mode(&versions, 0o500);
     let read_only = can_install(Some(&link));
-    allow(&versions, 0o700);
-    allow(&bin, 0o700);
+    set_mode(&versions, 0o700);
+    set_mode(&bin, 0o700);
     assert!(through_own, "the link of the service can be replaced");
     assert!(!read_only, "no version can be written");
 }

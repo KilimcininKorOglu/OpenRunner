@@ -1,8 +1,7 @@
-use std::os::unix::fs::{PermissionsExt, symlink};
-
 use tempfile::TempDir;
 
 use super::*;
+use crate::test_files::{mode, set_mode, symlink};
 
 /// The store of a process that started with `config`, without a file at
 /// `path`, and that takes no request for a reload.
@@ -102,8 +101,7 @@ async fn a_change_keeps_everything_else_of_the_file() {
     .unwrap();
     let expected = "# The host of the team.\n\ndefault_image = \"example/new:2\" # pinned\n# Room for the tools.\ncache_max_size = 1024\nunknown_key = 1\nlabel = \"team\"\n\n# The build machine.\n[registrations.\"build.1\"]\ncpus = \"4\" # half\nmemory = \"2g\"\n\n[registrations.\"other.2\"]\nexecution_mode = \"host\"\n";
     assert_eq!(file.text(), expected);
-    let mode = fs::metadata(file.path()).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(mode(&file.path()), 0o600);
     // The process is asked to take it at once.
     assert!(file.requests.try_recv().is_ok());
 }
@@ -370,8 +368,7 @@ async fn a_forgotten_registration_leaves_the_rest_of_the_file() {
     assert!(file.store.forget("build.1").unwrap());
     let expected = "# Forks.\nfork_pull_requests_disabled = [\"a\", \"b\"] # two\n\n# The machines.\n\n[registrations.\"build.10\"]\ncpus = 1\n";
     assert_eq!(file.text(), expected);
-    let mode = fs::metadata(file.path()).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(mode(&file.path()), 0o600);
     // The caller reloads when it is ready.
     assert!(file.requests.try_recv().is_err());
     // Another one is still there, and the last table goes the same way.
@@ -429,12 +426,9 @@ async fn forgetting_a_registration_without_values_writes_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_registration_is_not_forgotten_in_a_file_that_cannot_be_used() {
     let file = File::new(Some(COMMENTED), &[]);
-    let set_mode = |mode| {
-        fs::set_permissions(file.dir.path(), fs::Permissions::from_mode(mode)).unwrap();
-    };
-    set_mode(0o500);
+    set_mode(file.dir.path(), 0o500);
     let refused = file.store.forget("build.1");
-    set_mode(0o700);
+    set_mode(file.dir.path(), 0o700);
     assert!(matches!(refused, Err(SettingsError::ReadOnly)));
     assert_eq!(file.text(), COMMENTED);
 
@@ -451,9 +445,11 @@ async fn a_change_the_service_could_not_start_with_is_refused() {
     let mut file = File::new(Some(""), &[]);
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = taken.local_addr().map(|address| (taken, address)).unwrap();
+    // No directory can be made below a file.
+    let below = file.path().join("data").display().to_string();
     for (key, value, wrong) in [
         ("metrics_listen", taken.1.to_string(), "metrics_listen"),
-        ("data_dir", "/nonexistent/data".to_owned(), "data_dir"),
+        ("data_dir", below, "data_dir"),
         (
             "web_listen",
             "127.0.0.1:0".to_owned(),
@@ -528,14 +524,10 @@ async fn a_file_over_the_limit_is_refused() {
 async fn a_directory_without_write_access_is_shown_and_refuses_a_change() {
     let mut file = File::new(Some(COMMENTED), &[]);
     assert!(file.view().writable);
-    let set_mode = |mode| {
-        fs::set_permissions(file.dir.path(), fs::Permissions::from_mode(mode)).unwrap();
-    };
-    set_mode(0o500);
+    set_mode(file.dir.path(), 0o500);
     assert!(!file.view().writable);
     let error = file.refused(json!({ "settings": { "label": "x" } })).await;
-    let restored = fs::set_permissions(file.dir.path(), fs::Permissions::from_mode(0o700));
-    restored.unwrap();
+    set_mode(file.dir.path(), 0o700);
     assert!(matches!(error, SettingsError::ReadOnly), "{error}");
 }
 

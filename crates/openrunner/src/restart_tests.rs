@@ -1,6 +1,5 @@
-use std::os::unix::fs::symlink;
-
 use super::*;
+use crate::test_files::symlink;
 
 /// Longer than several looks at the link.
 const WATCHED: Duration = Duration::from_secs(60);
@@ -141,4 +140,11 @@ fn a_process_started_from_another_file_watches_nothing() {
     assert!(Installed::matching(&link, other).is_none());
     assert!(Installed::running(&link).is_none());
     assert!(Installed::running(&root.path().join("missing")).is_none());
+}
+
+/// A process that watches its own file replaces itself when that changes.
+#[test]
+fn a_process_watches_its_own_file_only_where_it_can_replace_itself() {
+    let own = std::env::current_exe().unwrap();
+    assert_eq!(Installed::running(&own).is_some(), cfg!(unix));
 }

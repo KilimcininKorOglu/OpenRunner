@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt as _;
 
 use tempfile::TempDir;
 use tokio::time::timeout;
 
 use super::*;
 use crate::serve::tests::Screen;
+use crate::test_files::PermissionsExt as _;
 
 const GB: u64 = 1024 * 1024 * 1024;
 

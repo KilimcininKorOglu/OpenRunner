@@ -641,7 +641,7 @@ async fn credentials_that_cannot_be_read_at_the_acquire_stop_the_loop() {
             listener.open().await.unwrap();
             let file = dir.path().join(".credentials_migrated");
             std::fs::write(&file, "{").unwrap();
-            let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+            let private = crate::test_files::PermissionsExt::from_mode(0o600);
             std::fs::set_permissions(&file, private).unwrap();
             handle_and_run(listener, &message, &mut AcquireThrottle::default()).await
         })

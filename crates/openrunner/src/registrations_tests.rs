@@ -1,9 +1,8 @@
-use std::os::unix::fs::PermissionsExt;
-
 use super::*;
 use crate::registration::{
     CREDENTIALS_FILE, OAuthCredentials, RSA_PARAMS_FILE, RUNNER_FILE, RsaParameters, RunnerSettings,
 };
+use crate::test_files::mode;
 
 fn registration(agent_id: u64) -> Registration {
     Registration {
@@ -33,10 +32,6 @@ fn registration(agent_id: u64) -> Registration {
             inverse_q: vec![14, 15],
         },
     }
-}
-
-fn mode(path: &Path) -> u32 {
-    fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
 fn names(dir: &Path) -> Vec<String> {
