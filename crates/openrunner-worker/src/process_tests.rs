@@ -2,10 +2,12 @@
 //! documentation and in the documentation of [`run`]. The programs are
 //! `sh` scripts in a temporary directory.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use rustix::process::test_kill_process;
 use tempfile::TempDir;
 
 use super::*;
@@ -206,18 +208,43 @@ async fn a_process_that_cannot_start_names_the_program_the_directory_and_the_rea
     );
 }
 
-/// A script that writes `ready`, then loops until a signal ends it.
+/// A script that writes `ready`, makes the file `ready`, then loops until a
+/// signal ends it.
 fn looping(traps: &str) -> String {
-    format!("{traps}\necho ready\nwhile :; do sleep 0.05; done\n")
+    format!("{traps}\necho ready\n: > ready\nwhile :; do sleep 0.05; done\n")
 }
 
-/// Runs `body` with a cancel that fires after `after`.
-async fn canceled_after(body: &str, after: impl Future<Output = ()>) -> (Ran, Duration) {
-    let mut signal = pin!(after);
+/// Runs `body` with a cancel that fires once `due` holds for the directory
+/// of the script, so a slow start of the script changes nothing. The time
+/// is the one from the cancel to the end of the run.
+async fn canceled_once(body: &str, due: impl Fn(&Path) -> bool) -> (Ran, Duration) {
+    let (dir, path) = script(body);
+    let fired = Cell::new(None);
+    let mut signal = pin!(async {
+        while !due(dir.path()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        fired.set(Some(Instant::now()));
+    });
     let mut cancel = Cancel::new(signal.as_mut());
-    let started = Instant::now();
-    let ran = run_script(body, Some(&mut cancel)).await;
-    (ran, started.elapsed())
+    let env = [pair("PATH", "/usr/bin:/bin")];
+    let arguments = path.to_str().expect("a UTF-8 path");
+    let ran = run_in(dir.path(), arguments, &env, Some(&mut cancel)).await;
+    let fired: Instant = fired.get().expect("the cancel fired");
+    (ran, fired.elapsed())
+}
+
+fn is_ready(dir: &Path) -> bool {
+    dir.join("ready").exists()
+}
+
+/// Whether the process that wrote its id to the file `pid` is gone.
+fn has_exited(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("pid"))
+        .ok()
+        .and_then(|text| text.strip_suffix('\n')?.parse().ok())
+        .and_then(Pid::from_raw)
+        .is_some_and(|pid| test_kill_process(pid).is_err())
 }
 
 fn soon() -> impl Future<Output = ()> {
@@ -227,7 +254,7 @@ fn soon() -> impl Future<Output = ()> {
 #[tokio::test]
 async fn a_cancel_sends_sigint_and_the_run_ends_canceled() {
     let body = looping("trap 'echo int; exit 0' INT\ntrap 'echo term; exit 0' TERM");
-    let (ran, _) = canceled_after(&body, soon()).await;
+    let (ran, _) = canceled_once(&body, is_ready).await;
     assert_eq!(ran.ended.expect("a run"), Ended::Canceled);
     assert_eq!(ran.stdout, ["ready", "int"]);
 }
@@ -235,20 +262,20 @@ async fn a_cancel_sends_sigint_and_the_run_ends_canceled() {
 #[tokio::test]
 async fn sigterm_follows_a_sigint_that_does_not_end_the_process() {
     let body = looping("trap 'echo int' INT\ntrap 'echo term; exit 0' TERM");
-    let (ran, elapsed) = canceled_after(&body, soon()).await;
+    let (ran, elapsed) = canceled_once(&body, is_ready).await;
     assert_eq!(ran.ended.expect("a run"), Ended::Canceled);
     assert_eq!(ran.stdout, ["ready", "int", "term"]);
-    assert!(elapsed >= Duration::from_millis(200 + 300), "{elapsed:?}");
+    assert!(elapsed >= short().interrupt, "{elapsed:?}");
 }
 
 #[tokio::test]
 async fn sigkill_follows_sigint_and_sigterm_that_do_not_end_the_process() {
     let body = looping("trap 'echo int' INT\ntrap 'echo term' TERM");
-    let (ran, elapsed) = canceled_after(&body, soon()).await;
+    let (ran, elapsed) = canceled_once(&body, is_ready).await;
     assert_eq!(ran.ended.expect("a run"), Ended::Canceled);
     assert_eq!(ran.stdout, ["ready", "int", "term"]);
     assert!(
-        elapsed >= Duration::from_millis(200 + 300 + 300),
+        elapsed >= short().interrupt + short().terminate,
         "{elapsed:?}"
     );
 }
@@ -270,8 +297,8 @@ async fn a_cancel_that_fired_in_an_earlier_run_stops_the_next_process_as_it_star
 #[tokio::test]
 async fn a_cancel_that_fires_after_the_exit_still_ends_the_run_canceled() {
     // The background process holds both streams open past the exit.
-    let body = "sleep 3 &\necho $! >&2\nexit 0\n";
-    let (ran, _) = canceled_after(body, tokio::time::sleep(Duration::from_millis(100))).await;
+    let body = "sleep 3 &\necho $! >&2\necho $$ > pid\nexit 0\n";
+    let (ran, _) = canceled_once(body, has_exited).await;
     end_left(&ran.stderr[0]);
     assert_eq!(ran.ended.expect("a run"), Ended::Canceled);
 }
