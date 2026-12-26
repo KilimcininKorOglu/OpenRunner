@@ -1,3 +1,4 @@
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -7,17 +8,36 @@ use crate::tree::Listed;
 
 const NAME: &str = "OPENRUNNER_TEST_VARIABLE";
 
-/// A command shell with the variable `NAME` that waits for a program it
-/// started.
-fn waiting(shell: &str, value: &str) -> Child {
-    Command::new(shell)
+/// A command shell that waits for a program it started.
+fn waiting() -> Child {
+    Command::new("cmd.exe")
         .args(["/D", "/C", "ping -n 60 127.0.0.1 >NUL"])
-        .env(NAME, value)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap()
+}
+
+/// A command shell with the variable `NAME` that waits for a line of input.
+/// A shell moves its variables in memory while it starts and around each
+/// program it runs, and a read during a move fails. This one runs no program
+/// and has written a line, so its variables stay in place.
+fn settled(shell: &str, value: &str) -> Child {
+    let mut shell = Command::new(shell)
+        .args(["/D", "/C", "echo ready&set /p line="])
+        .env(NAME, value)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(shell.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim_end(), "ready");
+    shell
 }
 
 /// The shell that runs as a 32-bit process.
@@ -77,7 +97,7 @@ fn list_has_this_process_with_its_short_name() {
 
 #[test]
 fn variable_of_a_started_process_is_read() {
-    let shell = waiting("cmd.exe", "a value = with signs");
+    let shell = settled("cmd.exe", "a value = with signs");
     let read = variable(shell.id(), NAME);
     let lower = variable(shell.id(), &NAME.to_lowercase());
     let missing = variable(shell.id(), "OPENRUNNER_TEST_MISSING");
@@ -89,7 +109,7 @@ fn variable_of_a_started_process_is_read() {
 
 #[test]
 fn variable_of_a_32_bit_process_is_read() {
-    let shell = waiting(narrow_shell().to_str().unwrap(), "narrow");
+    let shell = settled(narrow_shell().to_str().unwrap(), "narrow");
     let read = variable(shell.id(), NAME);
     stop(shell);
     assert_eq!(read.unwrap().as_deref(), Some("narrow"));
@@ -104,8 +124,8 @@ fn variable_of_a_process_of_the_system_is_refused() {
 
 #[test]
 fn end_stops_the_process_and_no_other() {
-    let mut first = waiting("cmd.exe", "first");
-    let mut second = waiting("cmd.exe", "second");
+    let mut first = waiting();
+    let mut second = waiting();
     let left = started_by(&first);
     end(first.id()).unwrap();
     let code = first.wait().unwrap().code();
@@ -126,7 +146,7 @@ fn end_stops_the_process_and_no_other() {
 
 #[test]
 fn tree_has_the_program_a_shell_started() {
-    let shell = waiting("cmd.exe", "tree");
+    let shell = waiting();
     let program = started_by(&shell);
     let order = tree(shell.id()).unwrap();
     let root = shell.id();
