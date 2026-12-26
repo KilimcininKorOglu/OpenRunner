@@ -1,0 +1,14 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "openrunner",
+  "displayName": "OpenRunner",
+  "description": "Moves the GitHub Actions jobs of a repository onto a self-hosted OpenRunner server",
+  "author": {
+    "name": "KilimcininKorOglu",
+    "url": "https://github.com/KilimcininKorOglu"
+  },
+  "homepage": "https://openrunner.keremgok.tr/",
+  "repository": "https://github.com/Open-Runner/OpenRunner",
+  "license": "MIT",
+  "keywords": ["github-actions", "self-hosted-runner", "ci", "skills"]
+}

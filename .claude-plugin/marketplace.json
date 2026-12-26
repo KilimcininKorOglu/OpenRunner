@@ -1,0 +1,15 @@
+{
+  "name": "openrunner",
+  "description": "The OpenRunner plugin for coding agents",
+  "owner": {
+    "name": "KilimcininKorOglu",
+    "url": "https://github.com/KilimcininKorOglu"
+  },
+  "plugins": [
+    {
+      "name": "openrunner",
+      "source": "./plugins/openrunner",
+      "description": "Moves the GitHub Actions jobs of a repository onto a self-hosted OpenRunner server"
+    }
+  ]
+}

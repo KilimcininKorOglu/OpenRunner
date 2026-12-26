@@ -10,8 +10,8 @@ description: >
   registers the repository, sets the execution mode, adds parallel registrations
   and applies the change to the running service. On a server that is connected
   with its GitHub App, the user chooses the repository on GitHub and no command
-  runs on the server. Without SSH it lists the server commands in the report. Use it whenever the user runs
-  /openrunner, mentions OpenRunner, wants CI on their own or a self-hosted
+  runs on the server. Without SSH it lists the server commands in the report. Use it whenever the user calls
+  the openrunner skill, mentions OpenRunner, wants CI on their own or a self-hosted
   runner, says GitHub Actions minutes, billing or a spending limit block the
   builds ("dakika bitti", "faturalama engeli", "kendi runner'ımda çalışsın",
   "self-hosted runner'a geçir"), or asks how many OpenRunner jobs run at once.
@@ -37,6 +37,7 @@ Two reference files hold the details:
 ## Ground rules
 
 - Write to the user in the user's language. The skill text is English; the report is not.
+- AskUserQuestion and Read are the names of tools in Claude Code. In another agent, use its own tool for the same purpose. Without a tool for questions, write the question with its options as your message, end the turn and wait for the answer.
 - Reading the server needs no approval. Every server change (config edit, new registration, update, restart) needs the user's approval in this run, asked with AskUserQuestion that lists each change. The user wants to see what changes on a shared machine before it changes.
 - Never print a registration token, `.credentials` or `.credentials_rsaparams`. The token travels on stdin only (`references/server.md`, section 6).
 - From version 1.1.0 on, a new registration or a config edit needs no restart (facts 2). Never ask for one there, except for a key that facts 2 names.

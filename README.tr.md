@@ -107,11 +107,26 @@ openrunner configure --unattended --url <url> --token <token> --registration <ad
 
 Tüm seçenekler ve ayrıntılar için [Hızlı Başlangıç](docs/getting-started.tr.md), [Kurulum](docs/installation.tr.md), [Yapılandırma](docs/configuration.tr.md) ve [Güncelleme ve Sorun Giderme](docs/updating-and-troubleshooting.tr.md) kılavuzlarına bakın.
 
+## Kodlama Agent'ları için Plugin
+
+Plugin, bir repository'nin GitHub Actions job'larını OpenRunner sunucunuza taşıyan bir skill getirir. Plugin'i agent'ınıza bir kez kurun. Ardından repository'yi agent'ta açın ve job'ları OpenRunner'a taşımasını isteyin.
+
+| Agent              | Kurulum                                                                                                          | Güncelleme                                                                               |
+|--------------------|------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------|
+| Claude Code        | Oturum içinde: `/plugin install openrunner --marketplace Open-Runner/OpenRunner`                                 | Auto-update'i bir kez açtıktan sonra otomatik: `/plugin`, **Marketplaces**, `openrunner` |
+| Codex              | `codex plugin marketplace add Open-Runner/OpenRunner`, ardından `codex plugin add openrunner@openrunner`         | Codex her açıldığında otomatik                                                           |
+| OpenCode           | `opencode plugin add 'github:Open-Runner/OpenRunner#main::path:plugins/openrunner'`                              | Açılışta ve 24 saatte bir otomatik                                                       |
+| Devin CLI          | `devin plugins install 'Open-Runner/OpenRunner#plugins/openrunner'`                                              | `devin plugins update openrunner`                                                        |
+| GitHub Copilot CLI | `copilot plugin marketplace add Open-Runner/OpenRunner`, ardından `copilot plugin install openrunner@openrunner` | `copilot plugin update openrunner` veya ayarlarda `autoUpdate: true` ile otomatik        |
+| Antigravity        | `agy plugin install https://github.com/Open-Runner/OpenRunner/tree/main/plugins/openrunner`                      | Kurulum komutunu yeniden çalıştırın                                                      |
+
+Skill'i daha önce `~/.claude/skills/openrunner/` altına kopyaladıysanız o kopyayı silin, çünkü kopya güncelleme almaz.
+
 ## Repository Yapısı
 
 - `crates/openrunner-protocol/`: runner protokolünün istemcisi.
 - `crates/openrunner/`: `openrunner` binary'si.
-- `skills/openrunner/`: bir repository'nin GitHub Actions job'larını bir OpenRunner sunucusuna taşıyan Claude Code skill'i. Kullanmak için dizini `~/.claude/skills/` altına kopyalayın.
+- `plugins/openrunner/`: [kodlama agent'ları için plugin](#kodlama-agentları-için-plugin). Bir repository'yi OpenRunner sunucusuna taşıyan skill bunun içindedir.
 - `docs/`: iki dilli son kullanıcı kılavuzları (`*.md` / `*.tr.md`) ve `protocol.tr.md` (GitHub Pages için `mkdocs.yml`).
 - `tests/fixtures/protocol/`: GitHub ile iki runner istemcisi arasında kaydedilmiş protokol trafiği (secret'lar, hesap adları ve ID'ler sahte değerlerle değiştirilmiştir).
 - `tools/capture/`: kaydedilmiş trafiği temizleyen ve sızıntı kontrolü yapan araçlar. Ayrıntılar için [tools/capture/README.md](tools/capture/README.md) dosyasına bakın.

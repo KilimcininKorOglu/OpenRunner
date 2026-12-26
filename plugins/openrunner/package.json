@@ -1,0 +1,12 @@
+{
+  "name": "openrunner-plugin",
+  "version": "1.0.0",
+  "description": "Moves the GitHub Actions jobs of a repository onto a self-hosted OpenRunner server",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:Open-Runner/OpenRunner",
+  "exports": {
+    ".": "./opencode.js"
+  }
+}

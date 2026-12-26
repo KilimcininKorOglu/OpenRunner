@@ -26,9 +26,10 @@ build: icu
 test: icu
 	$(CARGO) test --workspace --all-targets
 
-# The scripts of the web interface; needs Node.js 22.7 or later and no package.
+# The scripts of the web interface and of the agent plugin; needs Node.js 22.7 or
+# later and no package.
 web-test:
-	node --test crates/openrunner/web/tests/page.test.js
+	node --test crates/openrunner/web/tests/page.test.js tools/plugin/opencode.test.js
 
 fmt-check:
 	cargo fmt --all --check
@@ -39,7 +40,7 @@ clippy: icu
 lint: fmt-check clippy
 
 complexity:
-	lizard -C 10 -w -l rust -l python -l javascript $(LIZARD_EXCLUDE) crates tools/capture
+	lizard -C 10 -w -l rust -l python -l javascript $(LIZARD_EXCLUDE) crates plugins tools/capture tools/plugin
 
 capture-check:
 	cd tools/capture && uv run ruff format --check . && uv run ruff check . && uv run python -m unittest discover -s tests -t .

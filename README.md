@@ -107,11 +107,26 @@ openrunner configure --unattended --url <url> --token <token> --registration <na
 
 See the [Quick Start](docs/getting-started.md), [Installation](docs/installation.md), [Configuration](docs/configuration.md), and [Updating and Troubleshooting](docs/updating-and-troubleshooting.md) guides for all options and details.
 
+## Plugin for Coding Agents
+
+The plugin brings a skill that moves the GitHub Actions jobs of a repository onto your OpenRunner server. Install it once in your agent, open the repository there, and ask the agent to move its jobs to OpenRunner.
+
+| Agent              | Install                                                                                                      | Updates                                                                                  |
+|--------------------|--------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------|
+| Claude Code        | In a session: `/plugin install openrunner --marketplace Open-Runner/OpenRunner`                              | Automatic after you turn on auto-update once: `/plugin`, **Marketplaces**, `openrunner`  |
+| Codex              | `codex plugin marketplace add Open-Runner/OpenRunner`, then `codex plugin add openrunner@openrunner`         | Automatic at the start of Codex                                                          |
+| OpenCode           | `opencode plugin add 'github:Open-Runner/OpenRunner#main::path:plugins/openrunner'`                          | Automatic at the start and every 24 hours                                                |
+| Devin CLI          | `devin plugins install 'Open-Runner/OpenRunner#plugins/openrunner'`                                          | `devin plugins update openrunner`                                                        |
+| GitHub Copilot CLI | `copilot plugin marketplace add Open-Runner/OpenRunner`, then `copilot plugin install openrunner@openrunner` | `copilot plugin update openrunner`, or automatic with `autoUpdate: true` in the settings |
+| Antigravity        | `agy plugin install https://github.com/Open-Runner/OpenRunner/tree/main/plugins/openrunner`                  | Run the install command again                                                            |
+
+If you copied the skill to `~/.claude/skills/openrunner/` before, delete that copy, because it gets no updates.
+
 ## Repository Layout
 
 - `crates/openrunner-protocol/`: the client for the runner protocol.
 - `crates/openrunner/`: the `openrunner` binary.
-- `skills/openrunner/`: a Claude Code skill that moves the GitHub Actions jobs of a repository onto an OpenRunner server. Copy the directory to `~/.claude/skills/` to use it.
+- `plugins/openrunner/`: the [plugin for coding agents](#plugin-for-coding-agents), with the skill that moves a repository onto an OpenRunner server.
 - `docs/`: bilingual end-user guides (`*.md` / `*.tr.md`) and `protocol.md` (with `mkdocs.yml` for GitHub Pages).
 - `tests/fixtures/protocol/`: recorded protocol exchanges between GitHub and two runner clients, with fake values in place of secrets, account names, and IDs.
 - `tools/capture/`: tools that scrub recorded traffic and check that no recorded value reaches a public file. See [tools/capture/README.md](tools/capture/README.md).
