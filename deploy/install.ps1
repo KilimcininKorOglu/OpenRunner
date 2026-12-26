@@ -12,7 +12,7 @@ Apply the changes to the system (default: dry run).
 .PARAMETER Binary
 Path to the openrunner binary (required).
 .PARAMETER Version
-Version directory name (default: 1.5.0).
+Version directory name (default: 1.5.1).
 .PARAMETER ConfigDir
 Directory of config.toml and of the service log (default: C:\ProgramData\openrunner).
 .PARAMETER DataDir
@@ -31,7 +31,7 @@ Leave out the service, its event log source and PATH.
 param(
     [switch]$Apply,
     [string]$Binary,
-    [string]$Version = '1.5.0',
+    [string]$Version = '1.5.1',
     [string]$ConfigDir = 'C:\ProgramData\openrunner',
     [string]$DataDir = 'C:\ProgramData\openrunner',
     [string]$BinDir = 'C:\Program Files\OpenRunner',
