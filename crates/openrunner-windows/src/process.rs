@@ -18,7 +18,6 @@ use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQueryEx};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS,
     PROCESS_BASIC_INFORMATION, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -156,7 +155,8 @@ pub fn hold(pid: u32) -> io::Result<OwnedHandle> {
 /// hold for a process of another user.
 pub fn variable(pid: u32, name: &str) -> io::Result<Option<String>> {
     let process = open(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
-    let block = environment_block(&process)?;
+    let start = environment_address(&process)?;
+    let block = environment::block(start, |address, into| read(&process, address, into))?;
     Ok(environment::value(&block, name))
 }
 
@@ -179,35 +179,6 @@ fn ended(process: &Handle) -> bool {
     // SAFETY: `code` is writable for one exit code.
     let read = unsafe { GetExitCodeProcess(process.0, &raw mut code) };
     read != 0 && i32::try_from(code).ok() != Some(STILL_ACTIVE)
-}
-
-/// The environment block of `process`, from its start to the end of the
-/// memory region it is in.
-fn environment_block(process: &Handle) -> io::Result<Vec<u16>> {
-    let start = environment_address(process)?;
-    let mut region = MEMORY_BASIC_INFORMATION::default();
-    // SAFETY: `region` is writable, and the call gets its size.
-    let written = unsafe {
-        VirtualQueryEx(
-            process.0,
-            ptr::with_exposed_provenance(start),
-            &raw mut region,
-            size_of::<MEMORY_BASIC_INFORMATION>(),
-        )
-    };
-    if written == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let length = region
-        .BaseAddress
-        .addr()
-        .checked_add(region.RegionSize)
-        .and_then(|end| end.checked_sub(start))
-        .ok_or(io::ErrorKind::InvalidData)?;
-    let mut bytes = vec![0_u8; length];
-    read(process, start, &mut bytes)?;
-    let (units, _) = bytes.as_chunks::<2>();
-    Ok(units.iter().copied().map(u16::from_le_bytes).collect())
 }
 
 /// The address of the environment block in the memory of `process`.

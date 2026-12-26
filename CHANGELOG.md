@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- On Windows, the end of a job finds more of the programs that the job left running. Earlier versions could miss a program that gave back memory at that moment, and the program stayed open.
+
 ## [1.5.0] - 2026-12-26
 
 ### Added

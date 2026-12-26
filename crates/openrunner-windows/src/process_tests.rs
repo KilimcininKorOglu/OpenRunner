@@ -115,6 +115,27 @@ fn variable_of_a_32_bit_process_is_read() {
     assert_eq!(read.unwrap().as_deref(), Some("narrow"));
 }
 
+/// How often the variable of a new `shell` cannot be read in 100 reads.
+fn failed_reads(shell: &str) -> usize {
+    let shell = settled(shell, "steady");
+    let failed = (0..100)
+        .filter(|_| variable(shell.id(), NAME).ok().flatten().as_deref() != Some("steady"))
+        .count();
+    stop(shell);
+    failed
+}
+
+#[test]
+fn variable_is_read_while_a_shell_gives_back_memory() {
+    // A shell gives back the memory after its variables in the first
+    // milliseconds after its first line.
+    let narrow = narrow_shell();
+    for shell in ["cmd.exe", narrow.to_str().unwrap()] {
+        let failed: usize = (0..20).map(|_| failed_reads(shell)).sum();
+        assert_eq!(failed, 0, "failed reads of {shell}");
+    }
+}
+
 #[test]
 fn variable_of_a_process_of_the_system_is_refused() {
     // The process 4 is the kernel, which no user may open.
