@@ -30,7 +30,7 @@ const NAME_START: &str = "openrunner-";
 const NAME_END: usize = 6;
 
 const REGISTER: &str = "https://github.com/settings/apps/new";
-const HOME: &str = "https://github.com/KilimcininKorOglu/OpenRunner";
+const HOME: &str = "https://github.com/Open-Runner/OpenRunner";
 
 /// The path of the page of the server that sends the form, for an admin
 /// who has no open page of the server. The secret of the page follows it.

@@ -2,7 +2,7 @@
 name: openrunner
 description: >
   Moves the GitHub Actions jobs of the current repository onto a self-hosted
-  OpenRunner runner (github.com/KilimcininKorOglu/OpenRunner). It scans every
+  OpenRunner runner (github.com/Open-Runner/OpenRunner). It scans every
   workflow and the test code, reads which runners the repository has on GitHub,
   measures the runner server over SSH when the user gives a connection, tells the
   user what breaks in container mode and in host mode before the user picks one,

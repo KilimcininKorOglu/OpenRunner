@@ -3,7 +3,7 @@
 OpenRunner publishes images for jobs that run in a container. They hold the tools that workflows use most, so a job does not install them again. All images are tags of one package, for `x64` and `arm64`:
 
 ```text
-ghcr.io/kilimcininkoroglu/openrunner-job
+ghcr.io/open-runner/openrunner-job
 ```
 
 ## Tags
@@ -34,7 +34,7 @@ For one job, name the image in the workflow:
 jobs:
   test:
     runs-on: [self-hosted, openrunner]
-    container: ghcr.io/kilimcininkoroglu/openrunner-job:go
+    container: ghcr.io/open-runner/openrunner-job:go
     steps:
       - uses: actions/checkout@v7
       - run: go test ./...
@@ -43,11 +43,11 @@ jobs:
 For every job in a container that names no image, set `default_image`:
 
 ```sh
-openrunner set default_image ghcr.io/kilimcininkoroglu/openrunner-job:full
+openrunner set default_image ghcr.io/open-runner/openrunner-job:full
 ```
 
 ## Fixed Versions
 
 The tags above move. The images are built again each week to get the security updates of the packages, and every job pulls its image, so the next job uses the new build. A server that has the image downloads only the updated packages. When the version of a tool changes, it downloads the image again, except for the parts that stayed the same. While there is no newer build, a job downloads nothing. A build that fails its checks moves no tag.
 
-Each build also gets a tag that never moves, the name with the date and a number, for example `go-20270104-12`. Use it when a job must not change by itself. The [package page](https://github.com/KilimcininKorOglu/OpenRunner/pkgs/container/openrunner-job) lists these tags.
+Each build also gets a tag that never moves, the name with the date and a number, for example `go-20270104-12`. Use it when a job must not change by itself. The [package page](https://github.com/Open-Runner/OpenRunner/pkgs/container/openrunner-job) lists these tags.

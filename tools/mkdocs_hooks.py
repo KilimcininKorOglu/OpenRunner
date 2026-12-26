@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-REPO_BASE = "https://github.com/KilimcininKorOglu/OpenRunner"
+REPO_BASE = "https://github.com/Open-Runner/OpenRunner"
 PARENT_LINK_RE = re.compile(r"\]\(\.\./((?:tests|tools)/[^)]+)\)")
 
 

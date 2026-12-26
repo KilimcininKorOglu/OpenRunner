@@ -7,6 +7,7 @@
 - Windows `x64` and `arm64`. `install.ps1` installs OpenRunner as a Windows service that runs the jobs of all registrations on the machine, by default under the account `NT AUTHORITY\NetworkService`. `openrunner update`, the web interface and `auto_update` install later versions, and the running jobs end first. `container:`, `services:` and Docker actions do not run on Windows, as with the official runner. A job finds the programs that Git for Windows brings, such as the `gzip` that `actions/cache` needs, without a change of `PATH`.
 
 ### Changed
+- The project moved to `github.com/Open-Runner/OpenRunner`. Links to the old address and `openrunner update` of earlier versions still work. The job images are now at `ghcr.io/open-runner/openrunner-job`. The images at `ghcr.io/kilimcininkoroglu/openrunner-job` stay, but they get no new builds. A server without `default_image` uses the new address after the update. Change the address in a workflow or in a `default_image` that names the old one.
 - A job downloads up to four of its actions at the same time. "Set up job" takes less time for a job with several actions, and its log keeps the same lines in the same order.
 - The clean-up of the action and tool caches at the end of a job no longer holds up the live logs and the lock renewals of the other jobs. During a clean-up, a directory whose name ends with `.evicted` and a number can show up in these caches.
 

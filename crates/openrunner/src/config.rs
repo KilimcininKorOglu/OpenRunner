@@ -27,8 +27,7 @@ pub const DEFAULT_CONFIG_PATH: &str = r"C:\ProgramData\openrunner\config.toml";
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/openrunner";
 #[cfg(windows)]
 pub const DEFAULT_DATA_DIR: &str = r"C:\ProgramData\openrunner";
-pub const DEFAULT_UPDATE_URL: &str =
-    "https://api.github.com/repos/KilimcininKorOglu/OpenRunner/releases";
+pub const DEFAULT_UPDATE_URL: &str = "https://api.github.com/repos/Open-Runner/OpenRunner/releases";
 #[cfg(unix)]
 pub const DEFAULT_BIN_LINK: &str = "/usr/local/bin/openrunner";
 #[cfg(windows)]
@@ -39,7 +38,7 @@ pub const DEFAULT_REPORTED_VERSION: &str = "3.0.0";
 pub const DEFAULT_LABEL: &str = "openrunner";
 /// The image of a job that names no container: the `full` target of
 /// `images/Dockerfile`, with the tools that jobs expect.
-pub const DEFAULT_IMAGE: &str = "ghcr.io/kilimcininkoroglu/openrunner-job:full";
+pub const DEFAULT_IMAGE: &str = "ghcr.io/open-runner/openrunner-job:full";
 /// Default shared action/tool cache limit (10 GiB).
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// Default limit of the local cache server for all repositories (20 GiB).
@@ -1346,7 +1345,7 @@ mod tests {
                 log_level: LogLevel::Info,
                 log_format: LogFormat::Text,
                 label: "openrunner".to_owned(),
-                default_image: "ghcr.io/kilimcininkoroglu/openrunner-job:full".to_owned(),
+                default_image: "ghcr.io/open-runner/openrunner-job:full".to_owned(),
                 execution_mode: ExecutionPolicy::Auto,
                 fork_pull_requests_disabled: Vec::new(),
                 cache_max_size: DEFAULT_CACHE_MAX_BYTES,

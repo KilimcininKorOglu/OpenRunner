@@ -11,7 +11,7 @@ description: |
   Self-hosted GitHub Actions runner written in Rust
   One service serves the jobs of many repositories and organizations.
   "openrunner update" installs later versions.
-homepage: https://github.com/KilimcininKorOglu/OpenRunner
+homepage: https://github.com/Open-Runner/OpenRunner
 license: MIT OR Apache-2.0
 
 overrides:

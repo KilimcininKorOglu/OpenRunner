@@ -2,10 +2,10 @@ cask "openrunner" do
   version "@VERSION@"
   sha256 "@SHA256@"
 
-  url "https://github.com/KilimcininKorOglu/OpenRunner/releases/download/v#{version}/openrunner-darwin-arm64.tar.gz"
+  url "https://github.com/Open-Runner/OpenRunner/releases/download/v#{version}/openrunner-darwin-arm64.tar.gz"
   name "OpenRunner"
   desc "Self-hosted runner for GitHub Actions"
-  homepage "https://github.com/KilimcininKorOglu/OpenRunner"
+  homepage "https://github.com/Open-Runner/OpenRunner"
 
   livecheck do
     url :url

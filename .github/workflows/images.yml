@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PACKAGE: ghcr.io/kilimcininkoroglu/openrunner-job
+  PACKAGE: ghcr.io/open-runner/openrunner-job
   IMAGES: go rust node python php java dotnet swift full
 
 jobs:

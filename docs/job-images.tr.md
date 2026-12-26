@@ -3,7 +3,7 @@
 OpenRunner, container içinde çalışan job'lar için hazır image'lar yayınlar. Bu image'larda workflow'ların en çok kullandığı araçlar bulunur, bu yüzden job'lar onları her seferinde yeniden kurmaz. Bütün image'lar tek bir paketin tag'leridir ve `x64` ile `arm64` için hazırlanır:
 
 ```text
-ghcr.io/kilimcininkoroglu/openrunner-job
+ghcr.io/open-runner/openrunner-job
 ```
 
 ## Tag'ler
@@ -34,7 +34,7 @@ Tek bir job için image'ı workflow içinde yazın:
 jobs:
   test:
     runs-on: [self-hosted, openrunner]
-    container: ghcr.io/kilimcininkoroglu/openrunner-job:go
+    container: ghcr.io/open-runner/openrunner-job:go
     steps:
       - uses: actions/checkout@v7
       - run: go test ./...
@@ -43,11 +43,11 @@ jobs:
 Container içinde çalışan ve image belirtmeyen bütün job'lar için `default_image` ayarını değiştirin:
 
 ```sh
-openrunner set default_image ghcr.io/kilimcininkoroglu/openrunner-job:full
+openrunner set default_image ghcr.io/open-runner/openrunner-job:full
 ```
 
 ## Sabit Sürümler
 
 Yukarıdaki tag'ler yeni sürümlere geçer. Image'lar, paketlerin güvenlik güncellemelerini almak için her hafta yeniden derlenir. Her job image'ın yeni sürümü olup olmadığına baktığı için sonraki job yeni sürümü kullanır. Image'ı daha önce indirmiş bir sunucu yalnızca güncellenen paketleri indirir. Bir aracın sürümü değişirse image yeniden iner, yalnızca aynı kalan kısımları inmez. Yeni sürüm yoksa job hiçbir şey indirmez. Denetimden geçmeyen bir derleme hiçbir tag'i değiştirmez.
 
-Her derleme ayrıca hiç değişmeyen bir tag alır. Bu tag image adından, tarihten ve bir numaradan oluşur, örneğin `go-20270104-12`. Bir job'ın kendiliğinden değişmemesi gerekiyorsa bu tag'i kullanın. Tag'lerin listesi [paket sayfasındadır](https://github.com/KilimcininKorOglu/OpenRunner/pkgs/container/openrunner-job).
+Her derleme ayrıca hiç değişmeyen bir tag alır. Bu tag image adından, tarihten ve bir numaradan oluşur, örneğin `go-20270104-12`. Bir job'ın kendiliğinden değişmemesi gerekiyorsa bu tag'i kullanın. Tag'lerin listesi [paket sayfasındadır](https://github.com/Open-Runner/OpenRunner/pkgs/container/openrunner-job).
